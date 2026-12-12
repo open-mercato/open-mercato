@@ -2,6 +2,17 @@ jest.mock('../../events', () => ({
   emitCartEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/logger')
+  return {
+    ...actual,
+    createLogger: (namespace: string, options?: unknown) => {
+      const logger = actual.createLogger(namespace, options)
+      return { ...logger, warn: (...args: unknown[]) => mockSessionBindingWarn(...args) }
+    },
+  }
+})
+
 type FakeRow = Record<string, any>
 
 function compareDates(actual: unknown, operator: string, expected: unknown): boolean {
@@ -54,7 +65,7 @@ import { resolveCartLockTimeoutMs } from '../../lib/sweepConfig'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
 import { repriceCartCommand } from '../cart'
 import type { CartRepriceInput, CartRepriceResult } from '../cart'
-import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS } from '../lock'
+import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS, resolveSessionBindingCaller } from '../lock'
 import type {
   CartLockInput,
   CartLockResult,
@@ -671,103 +682,188 @@ describe('cart.lock', () => {
 
 })
 
-describe('cart.unlock', () => {
-  it('clears the lock columns and restores status to active', async () => {
-    seededCarts = [makeCartFixture({ status: 'locked', lockedAt: new Date('2026-03-01T00:00:00.000Z'), lockExpiresAt: new Date('2026-03-01T00:30:00.000Z'), checkoutSessionId: 'checkout-session-1' })]
-    const handler = getHandler<CartUnlockInput, CartUnlockResult>('cart.unlock')
-    const em = makeEm()
-    const ctx = makeCtx({ em })
+const mockSessionBindingWarn = jest.fn()
 
-    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
+function sessionBindingWarnings(command: string): unknown[][] {
+  return mockSessionBindingWarn.mock.calls.filter(
+    ([message, meta]) => message === 'cart.session_binding.missing' && (meta as { command?: string })?.command === command,
+  )
+}
 
-    expect(result.cart.status).toBe('active')
-    expect(result.cart.lockedAt).toBeNull()
-    expect(result.cart.lockExpiresAt).toBeNull()
-    expect(result.cart.checkoutSessionId).toBeNull()
+function seedHeldLock(overrides: FakeRow = {}): FakeRow {
+  const row = makeCartFixture({
+    status: 'locked',
+    lockedAt: new Date(Date.now() - 60_000),
+    lockExpiresAt: new Date(Date.now() + 10 * 60_000),
+    checkoutSessionId: 'checkout-session-1',
+    lockPurpose: 'order',
+    email: 'buyer@example.com',
+    ...overrides,
+  })
+  seededCarts = [row]
+  return row
+}
 
-    const cartRow = seededCarts.find((row) => row.id === CART_ID)!
-    expect(cartRow.status).toBe('active')
-    expect(cartRow.lockedAt).toBeNull()
-    expect(cartRow.lockExpiresAt).toBeNull()
-    expect(cartRow.checkoutSessionId).toBeNull()
+async function attemptRelease<I, R>(
+  commandId: 'cart.unlock' | 'cart.markConverted',
+  input: Partial<I> = {},
+): Promise<{ result?: R; error?: { status: number; body?: Record<string, unknown> }; em: any }> {
+  const handler = getHandler<I, R>(commandId)
+  const em = makeEm()
+  try {
+    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, ...input } as I, makeCtx({ em }))
+    return { result, em }
+  } catch (err) {
+    if (!isCrudHttpError(err)) throw err
+    return { error: err as { status: number; body?: Record<string, unknown> }, em }
+  }
+}
 
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.lock.released', expect.objectContaining({ cartId: CART_ID }))
+describe('cart.unlock session binding (TC-CART-LOCK-03, TC-CART-LOCK-10, D-R5-CA13)', () => {
+  it('without checkoutSessionId keeps the Release 4 behaviour and logs cart.session_binding.missing once per caller and process', async () => {
+    seedHeldLock()
+    const first = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock')
+    expect(first.result!.cart.status).toBe('active')
+    seedHeldLock({ checkoutSessionId: 'another-session' })
+    const second = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock')
+    expect(second.result!.cart.status).toBe('active')
+
+    expect(sessionBindingWarnings('cart.unlock')).toHaveLength(1)
+    const [, meta] = sessionBindingWarnings('cart.unlock')[0]
+    expect(meta).toEqual({ event: 'cart.session_binding.missing', command: 'cart.unlock', callerModule: 'unknown', cartId: CART_ID })
   })
 
-  it('refuses to unlock a cart that is not currently locked with the generic 404', async () => {
-    seededCarts = [makeCartFixture({ status: 'active' })]
-    const handler = getHandler<CartUnlockInput, CartUnlockResult>('cart.unlock')
-    const em = makeEm()
-    const ctx = makeCtx({ em })
+  it('unlocks under the cart lock with the matching session and clears every lock column', async () => {
+    const row = seedHeldLock({ lockPurpose: 'quote' })
 
-    let captured: unknown
-    try {
-      await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
-    } catch (err) {
-      captured = err
-    }
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', { checkoutSessionId: 'checkout-session-1' })
 
-    expect(isCrudHttpError(captured)).toBe(true)
-    expect((captured as { status: number }).status).toBe(404)
+    expect(attempt.result!.cart.status).toBe('active')
+    expect(row).toMatchObject({ status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null })
+    expect(attempt.em.execute).toHaveBeenCalledWith(
+      'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+      [`cart:lines:${CART_ID}`],
+    )
+    expect(attempt.em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ id: CART_ID, status: 'locked', checkoutSessionId: 'checkout-session-1' }),
+      expect.objectContaining({ status: 'active', lockPurpose: null }),
+    )
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.lock.released', expect.objectContaining({ cartId: CART_ID }))
+    expect(sessionBindingWarnings('cart.unlock')).toHaveLength(0)
+  })
+
+  it('unlocks a lapsed lock that is not yet swept, as the sweeper would', async () => {
+    const row = seedHeldLock({ lockExpiresAt: new Date(Date.now() - 1_000) })
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', { checkoutSessionId: 'checkout-session-1' })
+    expect(attempt.result!.cart.status).toBe('active')
+    expect(row.checkoutSessionId).toBeNull()
+  })
+
+  it.each([
+    ['a mismatched session', { checkoutSessionId: 'other-session' }],
+    ['an unlocked (swept) cart', { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null }],
+    ['a converted cart', { status: 'converted' }],
+  ])('answers the uniform 404 for %s and changes nothing', async (_label, overrides) => {
+    const row = seedHeldLock(overrides as FakeRow)
+    const snapshot = { ...row }
+    const attempt = await attemptRelease<CartUnlockInput, CartUnlockResult>('cart.unlock', { checkoutSessionId: 'checkout-session-1' })
+    expect(attempt.error?.status).toBe(404)
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
   })
 })
 
-describe('cart.markConverted', () => {
-  it('sets status to converted and stamps resolvedAt', async () => {
-    seededCarts = [makeCartFixture({ status: 'locked', checkoutSessionId: 'checkout-session-1' })]
-    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
-    const em = makeEm()
-    const ctx = makeCtx({ em })
+describe('cart.markConverted session binding and purpose (TC-CART-LOCK-03, TC-CART-LOCK-07, TC-CART-LOCK-10)', () => {
+  it('without checkoutSessionId keeps the Release 4 behaviour, lapsed lock included, and warns once', async () => {
+    seedHeldLock({ lockExpiresAt: new Date(Date.now() - 1_000) })
+    const first = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    expect(first.result!.cart.status).toBe('converted')
+    seedHeldLock()
+    await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    expect(sessionBindingWarnings('cart.markConverted')).toHaveLength(1)
+  })
 
-    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
+  it('converts the live lock of the matching session under the cart lock and keeps the lock purpose', async () => {
+    const row = seedHeldLock()
 
-    expect(result.cart.status).toBe('converted')
-    expect(result.cart.resolvedAt).toBeInstanceOf(Date)
+    const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+      checkoutSessionId: 'checkout-session-1',
+      salesOrderId: 'order-1',
+    })
 
-    const cartRow = seededCarts.find((row) => row.id === CART_ID)!
-    expect(cartRow.status).toBe('converted')
-    expect(cartRow.resolvedAt).toBeInstanceOf(Date)
-
+    expect(attempt.result!.cart.status).toBe('converted')
+    expect(row.status).toBe('converted')
+    expect(row.resolvedAt).toBeInstanceOf(Date)
+    expect(row.checkoutSessionId).toBe('checkout-session-1')
+    expect(row.lockPurpose).toBe('order')
+    expect(attempt.em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ status: 'locked', checkoutSessionId: 'checkout-session-1', lockExpiresAt: { $gt: expect.any(Date) } }),
+      expect.objectContaining({ status: 'converted' }),
+    )
     expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.converted', expect.objectContaining({ cartId: CART_ID }))
   })
 
-  // Terminal (§3.1a: "no command mutates a converted cart"): a second `cart.markConverted`
-  // call against an already-converted cart is refused with the SAME generic 404 every other
-  // non-locked status gets — there is no dedicated "already converted" signal in §15a's
-  // error-code catalogue, so this is the documented judgment call for what "refused" means
-  // here (see `commands/lock.ts`'s own comment on `markConvertedCommand`).
-  it('is terminal: a second call against an already-converted cart is refused with the generic 404', async () => {
-    seededCarts = [makeCartFixture({ status: 'converted', resolvedAt: new Date('2026-03-01T00:00:00.000Z') })]
-    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
-    const em = makeEm()
-    const ctx = makeCtx({ em })
-
-    let captured: unknown
-    try {
-      await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
-    } catch (err) {
-      captured = err
-    }
-
-    expect(isCrudHttpError(captured)).toBe(true)
-    expect((captured as { status: number }).status).toBe(404)
+  it.each([
+    ['a mismatched session', { checkoutSessionId: 'other-session' }],
+    ['a lapsed lock not yet swept', { lockExpiresAt: new Date(Date.now() - 1_000) }],
+    ['a swept cart', { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null }],
+    ['an already converted cart', { status: 'converted', resolvedAt: new Date('2026-03-01T00:00:00.000Z') }],
+  ])('answers the uniform 404 for %s, writes nothing and never 409 cart_lock_lost', async (_label, overrides) => {
+    const row = seedHeldLock(overrides as FakeRow)
+    const snapshot = { ...row }
+    const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+      checkoutSessionId: 'checkout-session-1',
+      salesOrderId: 'order-1',
+    })
+    expect(attempt.error?.status).toBe(404)
+    expect(row).toEqual(snapshot)
+    expect(attempt.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
   })
 
-  it('refuses converting a cart that is not currently locked with the generic 404', async () => {
-    seededCarts = [makeCartFixture({ status: 'active' })]
-    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
-    const em = makeEm()
-    const ctx = makeCtx({ em })
+  it.each([
+    ['an order on a quote lock', 'quote', { salesOrderId: 'order-1' }],
+    ['a quote on an order lock', 'order', { salesQuoteId: 'quote-1' }],
+  ])('answers 409 cart_lock_purpose_mismatch for %s and writes nothing', async (_label, lockPurpose, outcome) => {
+    const row = seedHeldLock({ lockPurpose })
+    const snapshot = { ...row }
+    const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+      checkoutSessionId: 'checkout-session-1',
+      ...outcome,
+    })
+    expect(attempt.error?.status).toBe(409)
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_lock_purpose_mismatch' })
+    expect(row).toEqual(snapshot)
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
 
-    let captured: unknown
-    try {
-      await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx)
-    } catch (err) {
-      captured = err
-    }
+  it.each([
+    ['a quote on a quote lock', 'quote', { salesQuoteId: 'quote-1' }],
+    ['an order on a lock from before lock_purpose existed', null, { salesOrderId: 'order-1' }],
+  ])('converts %s', async (_label, lockPurpose, outcome) => {
+    seedHeldLock({ lockPurpose })
+    const attempt = await attemptRelease<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted', {
+      checkoutSessionId: 'checkout-session-1',
+      ...outcome,
+    })
+    expect(attempt.result!.cart.status).toBe('converted')
+  })
+})
 
-    expect(isCrudHttpError(captured)).toBe(true)
-    expect((captured as { status: number }).status).toBe(404)
+describe('resolveSessionBindingCaller', () => {
+  it('names the first module outside cart on the stack', () => {
+    const stack = [
+      'Error',
+      '    at warn (/repo/packages/cart/src/modules/cart/commands/lock.ts:10:1)',
+      '    at execute (/repo/packages/shared/dist/lib/commands/command-bus.js:5:1)',
+      '    at async submit (/repo/node_modules/@open-mercato/checkout/dist/modules/checkout/lib/submit.js:1:1)',
+    ].join('\n')
+    expect(resolveSessionBindingCaller(stack)).toBe('checkout')
+    expect(resolveSessionBindingCaller('Error\n    at x (/repo/node_modules/jest-circus/build/run.js:1:1)')).toBe('unknown')
+    expect(resolveSessionBindingCaller(undefined)).toBe('unknown')
   })
 })
 

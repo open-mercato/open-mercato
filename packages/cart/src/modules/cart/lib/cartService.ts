@@ -25,8 +25,19 @@ export type CartServiceContainer = {
 }
 
 export type CartService = {
+  /** §9.1: a fresh lock, or (same session, live lock, or `extendOnly`) an extend of it; `extended` tells which. */
   lock(input: CartLockInput): Promise<CartLockResult>
+  /**
+   * §9.1: releases the lock held by `input.checkoutSessionId`. Pass it on every call; omitting it
+   * is deprecated (Release 4 behaviour plus the `cart.session_binding.missing` warning) and
+   * becomes the uniform `404` in a later minor release (earliest-removal=0.13.0).
+   */
   unlock(input: CartUnlockInput): Promise<CartUnlockResult>
+  /**
+   * §9.1: converts the live lock held by `input.checkoutSessionId`; `salesOrderId` /
+   * `salesQuoteId` must match the lock purpose. Omitting the session id is deprecated as on
+   * `unlock` (earliest-removal=0.13.0).
+   */
   markConverted(input: CartMarkConvertedInput): Promise<CartMarkConvertedResult>
 }
 
