@@ -212,8 +212,8 @@ export type PinnedFetch = (
 ) => Promise<Response>
 
 /**
- * Validates an outbound URL and performs `fetch()` with the connection pinned to a
- * pre-validated IP address, so DNS cannot be re-resolved between validation and connect
+ * Validates an outbound URL and performs `fetch()` with the connection pinned to the
+ * pre-validated IP addresses, so DNS cannot be re-resolved between validation and connect
  * (DNS rebinding). Always defaults to `redirect: 'manual'` — callers MUST decide what to
  * do with 3xx responses (re-validate the redirect target before following).
  *
@@ -242,9 +242,13 @@ export async function safeOutboundFetch(
     return globalThis.fetch(rawUrl, mergedInit)
   }
 
+  const pinnedLookup = createPinnedLookup(hostname, addresses[0], addresses.slice(1))
   const dispatcher: Dispatcher = new Agent({
+    autoSelectFamily: true,
     connect: {
-      lookup: createPinnedDnsLookup(hostname, addresses[0]),
+      lookup: (host, opts, callback) => {
+        process.nextTick(pinnedLookup, host, opts, callback)
+      },
     },
   })
 
@@ -268,13 +272,19 @@ export type PinnedDnsLookup = (
 
 /**
  * Builds a `dns.lookup`-shaped callback that always returns the supplied pre-validated
- * address for the expected hostname, and refuses to resolve any other hostname. Used as
- * `Agent.connect.lookup` to bind an outbound TCP connect to an IP that has already been
- * validated, so attacker-controlled DNS cannot rebind between validation and connect.
+ * address for the expected hostname, and refuses to resolve any other hostname.
  */
 export function createPinnedDnsLookup(
   expectedHostname: string,
   pinned: ResolvedHostAddress,
+): PinnedDnsLookup {
+  return createPinnedLookup(expectedHostname, pinned, [])
+}
+
+function createPinnedLookup(
+  expectedHostname: string,
+  firstAddress: ResolvedHostAddress,
+  otherAddresses: ReadonlyArray<ResolvedHostAddress>,
 ): PinnedDnsLookup {
   return (host, opts, cb) => {
     if (host !== expectedHostname) {
@@ -286,9 +296,9 @@ export function createPinnedDnsLookup(
       return
     }
     if (opts.all) {
-      cb(null, [pinned])
+      cb(null, [firstAddress, ...otherAddresses])
       return
     }
-    cb(null, pinned.address, pinned.family)
+    cb(null, firstAddress.address, firstAddress.family)
   }
 }

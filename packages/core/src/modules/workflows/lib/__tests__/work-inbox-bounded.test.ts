@@ -19,6 +19,7 @@ import {
   sortWorkInboxRows,
 } from '../work-inbox/provider'
 import type { WorkInboxQuery, WorkInboxRow, WorkInboxScope, WorkInboxSourceContext } from '../work-inbox/provider'
+import { sqlWorkInboxReadSession } from '../work-inbox/read-session'
 import { listClaimableWorkInbox, listWorkInbox } from '../work-inbox/service'
 import { buildUserTaskWorkInboxWhere, userTaskWorkInboxSource } from '../work-inbox/user-task-source'
 import { UserTask } from '../../data/entities'
@@ -339,6 +340,61 @@ describe('bounded coordinator', () => {
     expect(result.rows).toEqual([])
     expect(result.total).toBe(0)
     expect(result.degradedKinds).toEqual(['user_task'])
+  })
+
+  test('a row must belong to the source that contributed its key', async () => {
+    const row = makeRow()
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [row], {
+      hydrate: async () => ({ rows: [{ ...row, moduleId: 'other' }], total: 1 }),
+    })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+    expect(result.rows).toEqual([])
+    expect(result.degradedKinds).toEqual(['user_task'])
+  })
+
+  test('a provider timeout during hydration leaves healthy sources available', async () => {
+    const failure = Object.assign(new Error('provider timeout'), { code: 'ETIMEDOUT' })
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow()], {
+      hydrate: async () => { throw failure },
+    })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const other = makeBoundedStubSource('other', 'other', [makeRow({ kind: 'other', moduleId: 'other', id: 'ok' })])
+    registerWorkInboxSources([{ moduleId: 'other', sources: [other] }])
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+    expect(result.rows.map((row) => row.id)).toEqual(['ok'])
+    expect(result.degradedKinds).toEqual(['user_task'])
+  })
+
+  test('a failure establishing the shared savepoint fails the request', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow()])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const em = { transactional: async () => { throw new Error('connection unavailable') } }
+    session.isolate = sqlWorkInboxReadSession.isolate
+    await expect(listWorkInbox(makeQuery(), makeContext(session, em))).rejects.toThrow('read transaction failed')
+  })
+
+  test('a failed rollback cannot be mistaken for an isolated source error', async () => {
+    const transaction = {}
+    const execute = jest.fn(async () => { throw new Error('aborted transaction') })
+    const em = {
+      transactional: (work: (nested: unknown) => Promise<unknown>) => work({}),
+      getConnection: () => ({ execute }),
+      getTransactionContext: () => transaction,
+    } as unknown as EntityManager
+    await expect(sqlWorkInboxReadSession.isolate(em, async () => {
+      throw new Error('provider failure')
+    })).rejects.toThrow('read transaction failed')
+    expect(execute).toHaveBeenCalledWith('select 1', [], 'get', transaction)
+  })
+
+  test('counts that exceed the exact integer range when combined fail the request', async () => {
+    for (const name of ['alpha', 'beta']) {
+      const source = makeBoundedStubSource(name, name, [makeRow({ kind: name, moduleId: name })])
+      registerWorkInboxSources([{ moduleId: name, sources: [source] }])
+    }
+    session.countKeys = async () => ({ total: Number.MAX_SAFE_INTEGER, distinctIds: Number.MAX_SAFE_INTEGER })
+    await expect(listWorkInbox(makeQuery(), makeContext(session))).rejects.toThrow('safe integer range')
   })
 
   test('a source that cannot match the query contributes zero and stays a healthy kind', async () => {

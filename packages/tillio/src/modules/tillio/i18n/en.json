@@ -1,4 +1,12 @@
 {
+  "tillio.credentials.apiKey.helpText": "Global application key (X-Api-Key) for your Tillio environment.",
+  "tillio.credentials.apiKey.label": "Tillio API Key",
+  "tillio.credentials.apiUrl.helpText": "Base URL of your Tillio environment.",
+  "tillio.credentials.apiUrl.label": "Tillio API URL",
+  "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
+  "tillio.credentials.timeZone.helpText": "IANA zone the instance reports call timestamps in. Leave empty for Europe/Warsaw.",
+  "tillio.credentials.timeZone.label": "Tillio time zone",
+  "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "Tillio VoIP provider for the phone_calls hub (Ringostat operator).",
   "tillio.errors.appUrlMissing": "APP_URL is not configured, so the operator webhook domain cannot be derived.",
   "tillio.errors.attachFailed": "Could not attach the operator.",

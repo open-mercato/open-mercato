@@ -56,6 +56,7 @@ function mockBootstrapDependencies({
   sectionModules = [],
   codeWorkflows = [],
   loadCacheProviderManifest = () => ({ cacheProviders: [] }),
+  loadSearchTokenProviderManifest = () => ({ searchTokenProviders: [] }),
 }: {
   fullModules?: object[]
   appModules?: object[]
@@ -63,6 +64,7 @@ function mockBootstrapDependencies({
   sectionModules?: CrudFormSectionServerModule[]
   codeWorkflows?: CodeWorkflowDefinition[]
   loadCacheProviderManifest?: () => { cacheProviders: object[] }
+  loadSearchTokenProviderManifest?: () => { searchTokenProviders: unknown }
 } = {}) {
   jest.doMock('@open-mercato/shared/lib/i18n/server', () => ({
     registerAppDictionaryLoader: registerAppDictionaryLoaderMock,
@@ -100,6 +102,7 @@ function mockBootstrapDependencies({
     },
   }), { virtual: true })
   jest.doMock('@/.mercato/generated/cache-providers.generated', loadCacheProviderManifest, { virtual: true })
+  jest.doMock('@/.mercato/generated/search-token-providers.generated', loadSearchTokenProviderManifest, { virtual: true })
   jest.doMock('@/.mercato/generated/bootstrap-registrations.generated', () => ({
     runBootstrapRegistrations: runBootstrapRegistrationsMock,
   }))
@@ -198,6 +201,61 @@ describe('app bootstrap', () => {
     } finally {
       if (previousProvider === undefined) delete process.env.CACHE_PROVIDER
       else process.env.CACHE_PROVIDER = previousProvider
+    }
+  })
+
+  it('wires the app search-token provider manifest loader and prepares the registered provider', async () => {
+    const registration = {
+      id: 'open-mercato/postgres',
+      edition: 'oss' as const,
+      contractVersion: 1 as const,
+      packageName: '@open-mercato/search-token-provider-postgres',
+      load: jest.fn(async () => {
+        const { searchTokenProvider } = await import('@open-mercato/search-token-provider-postgres')
+        return searchTokenProvider
+      }),
+      settings: jest.fn(() => ({})),
+    }
+    const loadManifest = jest.fn(() => ({ searchTokenProviders: [registration] }))
+    mockBootstrapDependencies({ loadSearchTokenProviderManifest: loadManifest })
+
+    const {
+      getPreparedSearchTokenProviderId,
+      prepareSearchTokenProvider,
+      resetSearchTokenProviderRegistryForTests,
+    } = await import('@open-mercato/shared/lib/search/tokenProvider')
+
+    try {
+      await import('@/bootstrap-common')
+      expect(loadManifest).not.toHaveBeenCalled()
+
+      const provider = await prepareSearchTokenProvider({ forceReload: true })
+      expect(loadManifest).toHaveBeenCalledTimes(1)
+      expect(registration.load).toHaveBeenCalledTimes(1)
+      expect(registration.settings).toHaveBeenCalledTimes(1)
+      expect(provider.id).toBe('open-mercato/postgres')
+      expect(getPreparedSearchTokenProviderId()).toBe('open-mercato/postgres')
+    } finally {
+      resetSearchTokenProviderRegistryForTests()
+    }
+  })
+
+  it('fails fast when the app search-token provider manifest is malformed', async () => {
+    const loadManifest = jest.fn(() => ({ searchTokenProviders: [{ id: 'acme/invalid' }] }))
+    mockBootstrapDependencies({ loadSearchTokenProviderManifest: loadManifest })
+
+    const {
+      prepareSearchTokenProvider,
+      resetSearchTokenProviderRegistryForTests,
+    } = await import('@open-mercato/shared/lib/search/tokenProvider')
+
+    try {
+      await import('@/bootstrap-common')
+      await expect(prepareSearchTokenProvider({ forceReload: true })).rejects.toMatchObject({
+        code: 'invalid_registration',
+      })
+    } finally {
+      resetSearchTokenProviderRegistryForTests()
     }
   })
 })

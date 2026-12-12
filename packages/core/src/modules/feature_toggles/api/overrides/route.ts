@@ -20,6 +20,7 @@ import {
   featureToggleOverrideListResponseSchema,
   featureToggleErrorSchema,
   changeOverrideStateResponseSchema,
+  optimisticLockConflictResponseSchema,
 } from '../openapi'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -96,8 +97,9 @@ export async function PUT(req: Request) {
     }
 
     // Optimistic lock: refuse a stale override overwrite when two admins edit the
-    // same global toggle override in parallel. Only enforced when an override row
-    // already exists (first set has no prior version). Strictly additive.
+    // same global toggle override in parallel. This early check covers an existing
+    // row; the command re-checks against its own read, so the reserved
+    // not-yet-saved version also guards the first save. Strictly additive.
     const em = ctx.container.resolve('em') as EntityManager
     const existingOverride = await em.findOne(FeatureToggleOverride, {
       tenantId: scope.tenantId,
@@ -150,7 +152,7 @@ export async function PUT(req: Request) {
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    const { result, logEntry } = await commandBus.execute<ProcessedChangeOverrideStateInput, { overrideToggleId: string | null }>('feature_toggles.overrides.changeState', {
+    const { result, logEntry } = await commandBus.execute<ProcessedChangeOverrideStateInput, { overrideToggleId: string | null; updatedAt: string | null }>('feature_toggles.overrides.changeState', {
       input: {
         toggleId: parsed.data.toggleId,
         tenantId: scope.tenantId,
@@ -165,6 +167,7 @@ export async function PUT(req: Request) {
     const response = NextResponse.json({
       ok: true,
       overrideToggleId: result?.overrideToggleId ?? null,
+      updatedAt: result?.updatedAt ?? null,
     })
 
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
@@ -224,7 +227,7 @@ const overrideGetDoc: OpenApiMethodDoc = {
 
 const overridePutDoc: OpenApiMethodDoc = {
   summary: 'Change override state',
-  description: 'Enable, disable or inherit a feature toggle for a specific tenant.',
+  description: 'Enable, disable or inherit a feature toggle for a specific tenant. Send the override\'s `updatedAt` in `x-om-ext-optimistic-lock-expected-updated-at`, or `1970-01-01T00:00:00.000Z` (reserved not-yet-saved version) while no override exists; a stale version answers 409 `optimistic_lock_conflict`.',
   tags: [featureTogglesTag],
   requestBody: {
     contentType: 'application/json',
@@ -238,6 +241,7 @@ const overridePutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Validation failed', schema: featureToggleErrorSchema },
     { status: 401, description: 'Authentication required', schema: featureToggleErrorSchema },
     { status: 404, description: 'Not found', schema: featureToggleErrorSchema },
+    { status: 409, description: 'The override changed since it was loaded (optimistic lock)', schema: optimisticLockConflictResponseSchema },
     { status: 500, description: 'Internal server error', schema: featureToggleErrorSchema },
   ],
 }

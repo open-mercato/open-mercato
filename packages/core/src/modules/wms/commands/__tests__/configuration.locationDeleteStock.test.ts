@@ -96,6 +96,7 @@ describe('wms.locations.delete stock guard', () => {
       'location',
       `warehouse:${JSON.stringify({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG })}:lock`,
       'location:lock:refresh',
+      'location',
     ])
     expect(store.balanceQueries).toEqual([
       {

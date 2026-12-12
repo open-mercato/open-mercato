@@ -166,6 +166,13 @@ export const openApi = createWmsCrudOpenApi({
     schema: warehouseLocationUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description: 'Updates a warehouse location by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'Location code already exists in the warehouse or the location was moved concurrently (code `location_moved`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_moved']).optional() }),
+      },
+    ],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
@@ -174,8 +181,8 @@ export const openApi = createWmsCrudOpenApi({
     errors: [
       {
         status: 409,
-        description: 'The location still holds stock (code `location_has_stock`) or was moved to another warehouse meanwhile (code `location_moved`)',
-        schema: z.object({ error: z.string(), code: z.enum(['location_has_stock', 'location_moved']) }),
+        description: 'The location still has active child locations (code `location_has_children`), still holds stock (code `location_has_stock`) or was moved to another warehouse meanwhile (code `location_moved`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_has_children', 'location_has_stock', 'location_moved']) }),
       },
     ],
   },

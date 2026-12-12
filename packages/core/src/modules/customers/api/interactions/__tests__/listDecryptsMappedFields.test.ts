@@ -65,9 +65,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 const mockGetEncryptedFieldNames = jest.fn<Promise<string[]>, unknown[]>(async () => ['title', 'body'])
+const mockIsEnabled = jest.fn(() => true)
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   resolveTenantEncryptionService: () => ({
-    isEnabled: () => true,
+    isEnabled: () => mockIsEnabled(),
     getEncryptedFieldNames: (...args: unknown[]) => mockGetEncryptedFieldNames(...args),
     decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => payload,
   }),
@@ -81,6 +82,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   },
 }))
 
+import * as encryptionToggles from '@open-mercato/shared/lib/encryption/toggles'
 import { GET } from '../route'
 
 function ciphertextRow(overrides: Record<string, unknown> = {}) {
@@ -142,10 +144,13 @@ async function listItems() {
   return payload.items as Array<Record<string, unknown>>
 }
 
+afterEach(() => jest.restoreAllMocks())
+
 beforeEach(() => {
   scope = { filterIds: [orgId], selectedId: orgId }
   listRows = [ciphertextRow()]
   decryptedInteractions = [decryptedInteraction()]
+  mockIsEnabled.mockReturnValue(true)
   mockGetEncryptedFieldNames.mockReset()
   mockGetEncryptedFieldNames.mockImplementation(async () => ['title', 'body'])
 })
@@ -175,7 +180,7 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
   test('the field set comes from the resolved map for the caller tenant and organization', async () => {
     await listItems()
 
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId)
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId, { ignoreRuntimeHealth: true })
   })
 
   test('the shipped title/body map keeps decrypting exactly those two fields', async () => {
@@ -187,14 +192,26 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
   })
 
   test('with encryption disabled the response keeps the raw column values', async () => {
-    mockGetEncryptedFieldNames.mockImplementation(async () => [])
-    listRows = [ciphertextRow({ title: 'Plain title', body: 'Plain body', location: 'Room 4' })]
+    jest.spyOn(encryptionToggles, 'isTenantDataEncryptionEnabled').mockReturnValue(false)
+    listRows = [ciphertextRow({ title: 'Plain title', body: 'Plain body', location: 'Room 4', duration_minutes: 30 })]
 
     const [item] = await listItems()
 
     expect(item.title).toBe('Plain title')
     expect(item.body).toBe('Plain body')
     expect(item.location).toBe('Room 4')
+    expect(item.duration).toBe(30)
+    expect(item.durationMinutes).toBe(30)
+    expect(mockGetEncryptedFieldNames).not.toHaveBeenCalled()
+  })
+
+  test('an unhealthy KMS still overlays fields returned by the decrypting read', async () => {
+    mockIsEnabled.mockReturnValue(false)
+
+    const [item] = await listItems()
+
+    expect(item.title).toBe('Quarterly review')
+    expect(item.body).toBe('Agenda and notes')
   })
 
   test('a row with no decrypted record falls back to its raw column values', async () => {
@@ -236,7 +253,7 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
     // Child row's own map covers `location` too — the fix resolves the covered
     // set per row's organization rather than only for the selected one.
     expect(childItem?.location).toBe('https://meet.example.test/room-child')
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId)
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, childOrgId)
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId, { ignoreRuntimeHealth: true })
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, childOrgId, { ignoreRuntimeHealth: true })
   })
 })

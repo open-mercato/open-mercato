@@ -4,7 +4,7 @@ import * as React from 'react'
 import { buildFormFieldsFromCustomFields, fetchCustomFieldFormStructure } from '@open-mercato/ui/backend/utils/customFieldForms'
 import { filterCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { validateValuesAgainstDefs } from '@open-mercato/shared/modules/entities/validation'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createScopedEditorCache, useEditorScopeKey } from './scopedEditorCache'
 
 export function selectCalendarCustomFields(definitions: CustomFieldDefDto[], fieldsetIds: readonly string[]) {
@@ -79,7 +79,7 @@ export function useCalendarCustomFields(open: boolean, entityId: string, fieldse
     }).catch((error) => {
       if (!active) return
       cachedDefinitions.delete(cacheKey)
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'customers',
         code: 'customers.calendar_custom_fields_load_failed',
       })

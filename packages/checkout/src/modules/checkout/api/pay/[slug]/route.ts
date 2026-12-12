@@ -5,6 +5,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutLink } from '../../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../lib/customFields'
+import { resolveTenantLegalEntityName } from '../../../lib/optionalLegalServices'
 import { checkoutPublicViewRateLimitConfig, enforceCheckoutRateLimit } from '../../../lib/rateLimiter'
 import { handleCheckoutRouteError, readCheckoutAccessCookie, requirePreviewContext } from '../../helpers'
 import {
@@ -89,9 +90,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       customValues: normalizedCustomValues,
       displayCustomFieldsOnPage: link.displayCustomFieldsOnPage,
     })
+    const legalEntity = await resolveTenantLegalEntityName(container, link.tenantId)
     return NextResponse.json({
       ...serializePublicPayLink(link),
       publicCustomFields,
+      legalEntity,
       available: previewRequested ? false : available,
       remainingUses: link.maxCompletions == null
         ? null
