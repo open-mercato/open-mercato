@@ -147,7 +147,7 @@ Wcześniejsze wersje projektowały publiczne API `@open-mercato/shared/lib/telem
 ### 7.2 Wymagania na wejściu APM
 
 1. **Generyczne przyjmowanie:** każda metryka zgodna z konwencją nazw (`om.*` dla core, prefiks modułu dla pozostałych), bez sztywnej listy w kodzie APM; metryki spoza OM w sekcji *Custom Metrics*.
-2. **Strażnik cardinality:** budżet kombinacji etykiet per nazwa metryki — v1.0 maks. **1 etykieta × 16 wartości** (sufit kombinacji do rozstrzygnięcia, §12.2 pkt 4), v1.1 do 2 etykiet i **32 kombinacji**; nadmiar → `__other__` + `apm_cardinality_overflow_hits`. Limit nazw metryk per proces (np. `200` custom) → `__overflow__`.
+2. **Strażnik cardinality:** budżet kombinacji etykiet per nazwa metryki — v1.0 maks. **1 etykieta × 16 wartości**, v1.1 do 2 etykiet i **32 kombinacji**; nadmiar → `__other__` + `apm_cardinality_overflow_hits`. Limit nazw metryk per proces (np. `200` custom) → `__overflow__`.
 3. **PII:** etykiety i atrybuty spoza allowlisty odrzucane (licznik `dropped_attributes`), `SECRET_KEY_RE` + regex UUID/email/token (`__redacted__`) jako druga warstwa — niezależnie od emitenta.
 4. **Brak double-countingu:** jedno wywołanie helpera zasila niezależnie APM (gdy włączony) i providera OTLP (gdy aktywny) — przez seam obserwatora metryk z §2.2 pkt 1.
 
@@ -301,7 +301,13 @@ Na gotowych komponentach `@open-mercato/ui` (`Page`, `KpiCard`, `LineChart`, `Ba
 3. **Key Queries & Slow Samples** — *Query Metrics* (odciski bez PII wg *Total DB Time*, `__other__`) oraz *Slow & Error Samples* (opcjonalny UUID tenanta, odczyt audytowany).
 4. **Custom Metrics & Driver Health** — metryki custom z licznikami odrzuconych etykiet i `__other__`, status drivera (`probe()`), circuit breaker, kompletność, test połączenia, konfiguracja SLO/Apdex i retencji.
 
-**MVP v1.1 — nowe widoki** (liczba zakładek do rozstrzygnięcia, §12.2 pkt 5): **Cache & Saturation** (8 warstw breakdownu z §4.1, KMS DEK cache, `pg_stat_statements`), **Slow Traces (Waterfall)**, **Noisy Neighbors (Top-K)**, **alerty** (notyfikacje in-app + webhooki OM). Poza zakładkami: sezonowy Double-MAD na wykresach Overview i odznaki *Potential N+1* w Key Queries.
+**MVP v1.1 — 8 zakładek** (4 z v1.0 + 4 nowe):
+5. **Cache & Saturation** — 8 warstw breakdownu z §4.1, KMS DEK cache, `pg_stat_statements`.
+6. **Slow Traces (Waterfall)** — oś czasu pojedynczego wolnego requestu.
+7. **Noisy Neighbors (Top-K)** — tenanci o największym API/DB time i liczbie `5xx`.
+8. **Alerts** — reguły i historia alertów (notyfikacje in-app + webhooki OM).
+
+Poza zakładkami: sezonowy Double-MAD na wykresach Overview i odznaki *Potential N+1* w Key Queries.
 
 **Faza 2:** *Frontend / Browser RUM*, On-Demand `EXPLAIN`, linki `Open trace` do Tempo/Grafany (`#9347`).
 
@@ -417,7 +423,7 @@ Gałąź testowa `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, przełączni
 | **Storage** | Zapis `1m`, WAL, idempotencja, rozmiar wierszy na osobnym PG | Driver `postgres`: `1m → 5m → 1h`, `raw_5m` → Tenant Health, `deleteTenantSamples`, guard L1 + L2 | TimescaleDB (auto-detekcja), dev-SQLite | ClickHouse, Prometheus/VictoriaMetrics + Tempo |
 | **Instrumentacja i kwerendy** | Profil CPU, p95/p99, throughput, RAM (licznik bufora) z I/O; hit-rate LRU; `IN(5000)`, `Promise.all`, burst błędów | Konsumpcja gotowych sygnałów (§11.4; `om.encryption.*` po `#12402` lub fast-path); nowe: Wall-Clock vs Cumulative + interval union, Key Queries (100% fingerprintingu, `2 000–5 000` + `__other__`) + Slow Samples, oba histogramy HTTP, SLO | Pełne 8 warstw breakdownu, obserwacja zapytań w pulach `search`/`pgvector`, *Potential N+1*, poller `pg_stat_statements` | On-Demand `EXPLAIN`, Browser RUM Lane 1, Business Transaction Monitoring |
 | **Baseline, tenanci, metryki custom, alerty** | Koszt strażnika cardinality/PII i atrybucji `_tenant` | SLO + rolling median + stany + rekalibracja, `lowSampleSlowTags`, Tenant Health, metryki custom (1 etykieta × 16 wartości), adnotacje wersji | Double-MAD (168 slotów, `OM_APM_TIMEZONE`, `maintenance`, kotwica 90d), 2 etykiety / 32 kombinacje, Top-K Noisy Neighbors, alerty (in-app + webhooki) | API dla klientów (§7.3), kalendarze biznesowe, `APM_PINNED_TENANT_IDS`, podgląd dla tenant-adminów |
-| **UI** | — | 4 zakładki (§10) | Cache & Saturation, Slow Traces, Noisy Neighbors, alerty (§12.2 pkt 5) | Browser RUM, eksport raportów, linki Tempo/Grafana |
+| **UI** | — | 4 zakładki (§10) | 8 zakładek: + Cache & Saturation, Slow Traces, Noisy Neighbors, Alerts (§10) | Browser RUM, eksport raportów, linki Tempo/Grafana |
 
 **Poza zakresem:** porównywanie wydajności między wersjami i raporty regresji wydań (wymóg CTO; dopuszczalne tylko adnotacje deploymentu), metryki APM w głównej bazie, ciągłe profilowanie CPU (eBPF), agregacja logów (Loki — `#9347`), panel dla administratorów tenantów w MVP, dane APM w *phone-home*.
 
@@ -426,7 +432,7 @@ Gałąź testowa `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, przełączni
 1. **Faza 0 i odchudzone v1.0** — przyjęte: Faza 0 dla wariantu D z zakresem z §8.5; Double-MAD w v1.1.
 2. **Guard `same_pg_cluster`** — przyjęte: blokada startu w produkcji z jawnym opt-in (§8.4).
 3. **`OM_APM_TENANT_ATTRIBUTION`** — przyjęte: domyślnie `health`, `off` jako opt-out.
-4. **Limit cardinality metryk custom w v1.0 — otwarte.** Raport od pierwszej wersji podaje „1 etykieta × 16 wartości, twardy sufit 24 kombinacje”; przy jednej etykiecie sufit 24 nigdy nie zadziała. Do wyboru: sam limit 16 wartości albo budżet 24 kombinacji niezależnie od liczby etykiet.
-5. **Liczba zakładek v1.1 — otwarte.** Raport podawał „6 zakładek”, ale 4 z v1.0 + Cache & Saturation, Slow Traces, Noisy Neighbors to 7, a z alertami 8. Do wyboru: alerty jako osobna zakładka albo w *Driver Health*.
+4. **Limit cardinality metryk custom** — przyjęte (2026-12-12): v1.0 — 1 etykieta, maks. 16 wartości, nadmiar do `__other__` (usunięto niespójny „sufit 24 kombinacje”); budżet kombinacji dopiero w v1.1 (2 etykiety, 32 kombinacje).
+5. **Zakładki v1.1** — przyjęte (2026-12-12): 8 zakładek, alerty jako osobna zakładka *Alerts* (§10).
 6. **Issues `#12099`–`#12101`** — nie blokują v1.0.
 7. **Synchronizacja przed specem:** `@patzick` (wnioski z Module Telemetry `#3760`), `@andrzejewsky` (wzorzec `requestCost.ts` i cold import), `@pkarw` (granica Built-in APM vs Grafana Bundle `#9347`, brak styku z `#2502`), `@jtomaszewski` (`BrowserTelemetry.tsx` pod Fazę 2).
