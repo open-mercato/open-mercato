@@ -365,4 +365,49 @@ describe('rate-limit provider contract v1', () => {
     await closePreparedRateLimitProvider()
     expect(store.closed).toBe(true)
   })
+
+  it('rejects mismatched namespace in getPreparedRateLimitProvider, guards throwing healthcheck, and respects ownsStore: false', async () => {
+    const store = createInMemoryReferenceStore()
+    const def = defineRateLimitProvider({
+      id: 'acme/lifecycle-test',
+      settings: z.object({}).strict(),
+      capability: () => ({ placement: 'shared' }),
+      create: () => store,
+    })
+    setRateLimitProviderRegistrations([
+      defineRateLimitProviderRegistration({
+        id: 'acme/lifecycle-test',
+        load: async () => def,
+        settings: () => ({}),
+      }),
+    ])
+    const env = {
+      RATE_LIMIT_ENABLED: 'true',
+      [RATE_LIMIT_PROVIDER_ENV]: 'acme/lifecycle-test',
+      [RATE_LIMIT_NAMESPACE_ENV]: 'ns-a',
+    }
+    const prepared = await prepareRateLimitProviderSelection({ env })
+    expect(prepared?.namespace).toBe('ns-a')
+
+    // Namespace mismatch must not return the prepared store from another namespace
+    expect(() =>
+      getPreparedRateLimitProvider({
+        ...env,
+        [RATE_LIMIT_NAMESPACE_ENV]: 'ns-b',
+      }),
+    ).toThrow(RateLimitProviderError)
+
+    const svc = new RateLimiterService(
+      { enabled: true, strategy: 'memory', keyPrefix: 'rl', trustProxyDepth: 0 },
+      { store: prepared!.store, providerId: prepared!.id, placement: 'shared', namespace: 'ns-a', ownsStore: false },
+    )
+    store.failNext = new Error('transient healthcheck boom')
+    expect(await svc.healthcheck()).toEqual({ ok: false, detail: 'unavailable' })
+
+    // ownsStore: false leaves store lifecycle to closePreparedRateLimitProvider()
+    await svc.destroy()
+    expect(store.closed).toBe(false)
+    await closePreparedRateLimitProvider()
+    expect(store.closed).toBe(true)
+  })
 })

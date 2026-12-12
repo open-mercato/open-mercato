@@ -224,7 +224,7 @@ describe('@open-mercato/enterprise-rate-limit-cloudflare-durable-objects', () =>
     expect(oversizedResp.status).toBe(413)
     expect(harness.getIdFromNameCalls()).toBe(0)
 
-    // 3. Stale timestamp (> 30s) rejected with 401 before DO routing
+    // 3. Stale or non-integer timestamp rejected with 401 before DO routing
     const body = JSON.stringify({ op: 'delete', bucketKey: 'abc' })
     const staleResp = await handleRateLimitWorkerRequest(
       new Request('https://rl.example.workers.dev/v1/ops', {
@@ -242,6 +242,21 @@ describe('@open-mercato/enterprise-rate-limit-cloudflare-durable-objects', () =>
       baseEnv,
     )
     expect(staleResp.status).toBe(401)
+    expect(harness.getIdFromNameCalls()).toBe(0)
+
+    const nonIntTsResp = await handleRateLimitWorkerRequest(
+      new Request('https://rl.example.workers.dev/v1/health', {
+        method: 'GET',
+        headers: {
+          'x-om-rl-protocol': '1',
+          'x-om-rl-namespace': 'prod-cf',
+          'x-om-rl-timestamp': '1e12',
+          'x-om-rl-signature': '0'.repeat(64),
+        },
+      }),
+      baseEnv,
+    )
+    expect(nonIntTsResp.status).toBe(401)
     expect(harness.getIdFromNameCalls()).toBe(0)
 
     // 4. Namespace mismatch rejected with 403

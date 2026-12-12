@@ -630,7 +630,15 @@ export async function prepareRateLimitProviderSelection(
     }
 
     if (state.prepared && state.prepared !== prepared) {
-      await state.prepared.store.close().catch(() => {})
+      const previous = state.prepared
+      try {
+        await previous.store.close()
+      } catch (closeError) {
+        runtimeLogger.warn('Failed to close previous rate-limit provider store during re-preparation', {
+          providerId: previous.id,
+          detail: scrubRateLimitSecrets(closeError instanceof Error ? closeError.message : String(closeError)),
+        })
+      }
     }
     state.prepared = prepared
     state.preparedKey = selectionKey
@@ -661,7 +669,12 @@ export function getPreparedRateLimitProvider(env: RateLimitProviderEnv = process
   if (!selectedId) return null
 
   const state = getRuntimeState()
-  if (state.prepared && state.prepared.id === selectedId) {
+  const configuredNamespace = env[RATE_LIMIT_NAMESPACE_ENV]?.trim()
+  if (
+    state.prepared
+    && state.prepared.id === selectedId
+    && (!configuredNamespace || state.prepared.namespace === configuredNamespace)
+  ) {
     return state.prepared
   }
   throw new RateLimitProviderError(

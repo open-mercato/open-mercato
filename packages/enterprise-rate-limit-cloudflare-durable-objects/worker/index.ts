@@ -110,7 +110,11 @@ async function readBoundedBody(request: Request): Promise<{ ok: true; bytes: Uin
       if (!value) continue
       total += value.byteLength
       if (total > CF_RL_MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {})
+        try {
+          await reader.cancel()
+        } catch {
+          // Stream may already be closed or errored by the peer
+        }
         return { ok: false, status: 413 }
       }
       chunks.push(value)
@@ -206,12 +210,26 @@ export class MercatoRateLimitBucketDO {
     const desired = expiryMs + ALARM_GRACE_MS
     const current = await this.ctx.storage.getAlarm()
     if (current === null || desired > current) {
+      // Re-verify row state after async yield so a concurrent delete/indefinite block cannot be overwritten
+      const latest = this.ctx.storage.transactionSync(() => {
+        this.ensureSchema()
+        return this.readRow()
+      })
+      if (!latest || this.effectiveExpiry(latest) !== expiryMs) {
+        return
+      }
       await this.ctx.storage.setAlarm(desired)
     }
   }
 
   async fetch(request: Request): Promise<Response> {
-    const parsed = cfRateLimitOpRequestSchema.safeParse(await request.json())
+    let rawJson: unknown
+    try {
+      rawJson = await request.json()
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON payload' }, 400)
+    }
+    const parsed = cfRateLimitOpRequestSchema.safeParse(rawJson)
     if (!parsed.success) {
       return jsonResponse({ error: 'Invalid operation payload' }, 400)
     }
@@ -305,11 +323,12 @@ export class MercatoRateLimitBucketDO {
         this.writeRow(consumed, windowExp, blockExp)
         desiredAlarmExpiry = this.effectiveExpiry(nextRow)
 
+        const remaining = Math.max(0, req.limit.points - consumed)
         return {
           found: true,
-          allowed: consumed <= req.limit.points,
+          allowed: remaining > 0,
           consumedPoints: consumed,
-          remainingPoints: Math.max(0, req.limit.points - consumed),
+          remainingPoints: remaining,
           msBeforeNext: this.msBeforeNext(nextRow, nowMs),
         }
       }
@@ -418,8 +437,8 @@ export async function handleRateLimitWorkerRequest(
 
   const timestampHeader = request.headers.get(CF_RL_HEADERS.timestamp) ?? ''
   const signatureHeader = request.headers.get(CF_RL_HEADERS.signature) ?? ''
-  const timestampMs = Number(timestampHeader)
-  if (!Number.isFinite(timestampMs) || Math.abs(now() - timestampMs) > CF_RL_MAX_CLOCK_SKEW_MS) {
+  const timestampMs = /^\d+$/.test(timestampHeader) ? Number(timestampHeader) : Number.NaN
+  if (!Number.isSafeInteger(timestampMs) || Math.abs(now() - timestampMs) > CF_RL_MAX_CLOCK_SKEW_MS) {
     return jsonResponse({ error: 'Unauthorized: timestamp outside allowed skew' }, 401)
   }
 

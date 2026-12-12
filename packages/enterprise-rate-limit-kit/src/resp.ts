@@ -95,14 +95,23 @@ async function authenticateConnection(connection: Redis, credentials: ManagedRes
   }
 }
 
-async function reauthenticateAll(client: ManagedRespClient, credentials: ManagedRespCredentials): Promise<void> {
+async function reauthenticateAll(
+  client: ManagedRespClient,
+  credentials: ManagedRespCredentials,
+  onFailure?: (error: unknown) => void,
+): Promise<void> {
   const connections: Redis[] = isCluster(client) ? client.nodes('all') : [client]
-  await Promise.all(
+  const results = await Promise.allSettled(
     connections.map(async (conn) => {
       if (conn.status !== 'ready') return
       await authenticateConnection(conn, credentials)
     }),
   )
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      onFailure?.(result.reason)
+    }
+  }
 }
 
 /**
@@ -252,7 +261,7 @@ export async function createManagedRespRateLimitStore(options: ManagedRespStoreO
       try {
         const creds = await credentialsProvider()
         applyToAllTargets(creds)
-        await reauthenticateAll(client, creds)
+        await reauthenticateAll(client, creds, reportError)
       } catch (err) {
         reportError(err)
       } finally {

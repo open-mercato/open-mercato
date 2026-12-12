@@ -31,6 +31,8 @@ export type RateLimiterServiceOptions = {
   placement?: RateLimitProviderPlacement
   namespace?: string
   digestKey?: string
+  /** Whether `destroy()` should close `store` (default: `true`; set `false` when process shutdown owns lifecycle). */
+  ownsStore?: boolean
 }
 
 export class RateLimiterService {
@@ -39,6 +41,7 @@ export class RateLimiterService {
   private insuranceLimiters = new Map<string, RateLimiterMemory>()
   private redisClient: RedisRateLimitClient | null = null
   private externalStore: RateLimitStore | null = null
+  private ownsExternalStore = true
   private externalProviderId: string | null = null
   private externalNamespace: string | null = null
   private externalDigestKey: string | null = null
@@ -52,6 +55,7 @@ export class RateLimiterService {
 
     if (options.store) {
       this.externalStore = options.store
+      this.ownsExternalStore = options.ownsStore ?? true
       this.externalProviderId = options.providerId ?? globalConfig.providerId ?? 'provider:custom'
       this.externalNamespace = options.namespace ?? globalConfig.namespace ?? 'default'
       this.externalDigestKey = options.digestKey ?? resolveRateLimitDigestKey(this.externalNamespace).key
@@ -195,7 +199,20 @@ export class RateLimiterService {
       return { ok: true, detail: 'disabled' }
     }
     if (this.externalStore) {
-      return this.externalStore.healthcheck()
+      try {
+        return await this.externalStore.healthcheck()
+      } catch (error) {
+        const sanitized = scrubRateLimitSecrets(error instanceof Error ? error.message : String(error))
+        logger.error('Rate limiter provider healthcheck failed', {
+          providerId: this.externalProviderId,
+          detail: sanitized,
+        })
+        reportTelemetryError(new Error('[internal] Rate limiter provider healthcheck failed'), {
+          module: 'ratelimit',
+          code: 'ratelimit.healthcheck_failed',
+        })
+        return { ok: false, detail: 'unavailable' }
+      }
     }
     if (this.globalConfig.strategy === 'redis') {
       return { ok: this.redisClient !== null, detail: this.redisClient ? 'redis' : 'redis_not_initialized' }
@@ -206,8 +223,11 @@ export class RateLimiterService {
   async destroy(): Promise<void> {
     if (this.externalStore) {
       const store = this.externalStore
+      const shouldClose = this.ownsExternalStore
       this.externalStore = null
-      await store.close()
+      if (shouldClose) {
+        await store.close()
+      }
     }
     if (this.redisClient) {
       this.redisClient.disconnect()

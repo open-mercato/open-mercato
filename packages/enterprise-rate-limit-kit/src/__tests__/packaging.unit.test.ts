@@ -19,7 +19,15 @@ const OSS_MANIFESTS = [
   'packages/cli/package.json',
   'packages/enterprise/package.json',
   'apps/mercato/package.json',
-  'packages/create-app/template/package.json',
+  'packages/create-app/template/package.json.template',
+] as const
+
+const COMMERCIAL_CLOUD_SDKS = [
+  '@aws-sdk/credential-provider-node',
+  '@smithy/signature-v4',
+  'google-auth-library',
+  '@azure/identity',
+  '@upstash/redis',
 ] as const
 
 describe('Enterprise rate-limit packaging isolation & commercial boundary', () => {
@@ -56,19 +64,24 @@ describe('Enterprise rate-limit packaging isolation & commercial boundary', () =
     }
   })
 
-  it('prevents OSS packages, apps/mercato, and create-app template from depending on any @open-mercato/enterprise-rate-limit-* package', () => {
+  it('prevents OSS packages, apps/mercato, and create-app template from depending on any @open-mercato/enterprise-rate-limit-* package or commercial cloud SDK', () => {
     for (const relPath of OSS_MANIFESTS) {
       const fullPath = path.join(REPO_ROOT, relPath)
-      if (!fs.existsSync(fullPath)) continue
-      const pkg = JSON.parse(fs.readFileSync(fullPath, 'utf8'))
+      expect(fs.existsSync(fullPath)).toBe(true)
+      const raw = fs.readFileSync(fullPath, 'utf8').replaceAll('{{PACKAGE_VERSION}}', '0.11.0')
+      const pkg = JSON.parse(raw)
       const allDeps = {
         ...(pkg.dependencies ?? {}),
         ...(pkg.devDependencies ?? {}),
         ...(pkg.optionalDependencies ?? {}),
         ...(pkg.peerDependencies ?? {}),
       }
-      const leaked = Object.keys(allDeps).filter((dep) => dep.startsWith('@open-mercato/enterprise-rate-limit-'))
-      expect(leaked).toEqual([])
+      const leakedEnterprise = Object.keys(allDeps).filter((dep) => dep.startsWith('@open-mercato/enterprise-rate-limit-'))
+      expect(leakedEnterprise).toEqual([])
+      const leakedSdks = Object.keys(allDeps).filter((dep) =>
+        (COMMERCIAL_CLOUD_SDKS as ReadonlyArray<string>).includes(dep),
+      )
+      expect(leakedSdks).toEqual([])
     }
   })
 

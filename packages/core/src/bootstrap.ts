@@ -318,6 +318,7 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
             placement: prepared.placement,
             namespace: prepared.namespace,
             digestKey: prepared.digestKey,
+            ownsStore: false,
           }
           : undefined,
       )

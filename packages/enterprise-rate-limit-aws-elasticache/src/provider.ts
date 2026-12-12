@@ -31,7 +31,7 @@ export const AWS_MAX_REAUTH_INTERVAL_MS = 10 * 60_000
 
 const iamUserIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'Expected a lowercase ElastiCache IAM user id')
 const cacheNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, 'Expected a lowercase ElastiCache replication group id')
-const regionSchema = z.string().regex(/^[a-z]{2}(-gov)?-[a-z]+-\d$/, 'Expected an AWS region such as eu-west-1')
+const regionSchema = z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d+$/, 'Expected an AWS region such as eu-west-1')
 
 /**
  * First release profile only: Node-based Valkey, cluster mode disabled, IAM SigV4 auth, strict TLS.

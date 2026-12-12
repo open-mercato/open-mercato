@@ -67,7 +67,6 @@ function toDecision(res: RateLimiterRes, allowed: boolean): MemoryRateLimitDecis
 export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {}): MemoryRateLimitStore {
   const keyPrefix = options.keyPrefix ?? 'rl'
   const limiters = new Map<string, RateLimiterMemory>()
-  const keyLimiters = new Map<string, Set<RateLimiterMemory>>()
 
   const limiterFor = (limit: MemoryNormalizedLimit): RateLimiterMemory => {
     const cacheKey = `${limit.points}:${limit.durationSec}:${limit.blockDurationSec}`
@@ -84,19 +83,9 @@ export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {})
     return limiter
   }
 
-  const track = (bucketKey: string, limiter: RateLimiterMemory) => {
-    let set = keyLimiters.get(bucketKey)
-    if (!set) {
-      set = new Set()
-      keyLimiters.set(bucketKey, set)
-    }
-    set.add(limiter)
-  }
-
   return {
     async consume(bucketKey: string, limit: MemoryNormalizedLimit, weight = 1): Promise<MemoryRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safeWeight = Number.isFinite(weight) && weight > 0 ? Math.floor(weight) : 1
       try {
         const res = await limiter.consume(bucketKey, safeWeight)
@@ -116,18 +105,11 @@ export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {})
     },
 
     async delete(bucketKey: string): Promise<void> {
-      const tracked = keyLimiters.get(bucketKey)
-      if (tracked) {
-        await Promise.all([...tracked].map((limiter) => limiter.delete(bucketKey)))
-        keyLimiters.delete(bucketKey)
-        return
-      }
       await Promise.all([...limiters.values()].map((limiter) => limiter.delete(bucketKey)))
     },
 
     async penalty(bucketKey: string, points: number, limit: MemoryNormalizedLimit): Promise<MemoryRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safePoints = Number.isFinite(points) && points > 0 ? Math.floor(points) : 0
       const res = await limiter.penalty(bucketKey, safePoints)
       return toDecision(res, res.remainingPoints > 0)
@@ -135,7 +117,6 @@ export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {})
 
     async reward(bucketKey: string, points: number, limit: MemoryNormalizedLimit): Promise<MemoryRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safePoints = Number.isFinite(points) && points > 0 ? Math.floor(points) : 0
       const existing = await limiter.get(bucketKey)
       const current = existing ? Math.max(0, existing.consumedPoints) : 0
@@ -146,7 +127,6 @@ export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {})
 
     async block(bucketKey: string, durationSec: number, limit: MemoryNormalizedLimit): Promise<void> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? Math.floor(durationSec) : 0
       await limiter.block(bucketKey, safeDuration)
     },
@@ -157,7 +137,6 @@ export function createMemoryRateLimitStore(options: { keyPrefix?: string } = {})
 
     async close() {
       limiters.clear()
-      keyLimiters.clear()
     },
   }
 }

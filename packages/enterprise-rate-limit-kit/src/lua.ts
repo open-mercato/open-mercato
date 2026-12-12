@@ -162,7 +162,7 @@ if remaining < 0 then
   remaining = 0
 end
 local allowed = 0
-if consumed <= points then
+if remaining > 0 then
   allowed = 1
 end
 return { allowed, consumed, remaining, ttl }

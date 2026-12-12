@@ -6,6 +6,7 @@ export const REDIS_RATE_LIMIT_PROVIDER_ID = 'open-mercato/redis' as const
 export interface RedisRateLimitClient {
   disconnect(): void
   ping?: () => Promise<string>
+  del?: (key: string) => Promise<number>
   on?(event: string, listener: (...args: unknown[]) => void): unknown
 }
 
@@ -43,8 +44,21 @@ export type RedisRateLimitStore = {
   close(): Promise<void>
 }
 
+const redisUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'Redis URL is required')
+  .refine((raw) => {
+    try {
+      const parsed = new URL(raw)
+      return parsed.protocol === 'redis:' || parsed.protocol === 'rediss:'
+    } catch {
+      return false
+    }
+  }, 'Redis URL must use the redis:// or rediss:// scheme')
+
 export const settings = z.object({
-  url: z.string().trim().min(1, 'Redis URL is required'),
+  url: redisUrlSchema,
   keyPrefix: z.string().trim().min(1).max(64).optional(),
 }).strict()
 
@@ -66,13 +80,18 @@ export function parseSimpleRedisUrl(rawUrl: string): Record<string, unknown> {
 
 export async function createRedisRateLimiterClient(options: {
   connectionOptions: Record<string, unknown>
+  maxRetriesPerRequest?: number
+  autoResendUnfulfilledCommands?: boolean
   onError?: (error: unknown) => void
 }): Promise<RedisRateLimitClient> {
   const { default: Redis } = await import('ioredis')
   const client = new Redis({
     ...options.connectionOptions,
     enableOfflineQueue: false,
-    maxRetriesPerRequest: 1,
+    maxRetriesPerRequest: options.maxRetriesPerRequest ?? 1,
+    ...(options.autoResendUnfulfilledCommands !== undefined
+      ? { autoResendUnfulfilledCommands: options.autoResendUnfulfilledCommands }
+      : {}),
   })
   if (options.onError) {
     client.on('error', options.onError)
@@ -113,7 +132,6 @@ export function createRedisRateLimitStore(options: {
 }): RedisRateLimitStore {
   const keyPrefix = options.keyPrefix ?? 'rl'
   const limiters = new Map<string, RateLimiterRedis>()
-  const keyLimiters = new Map<string, Set<RateLimiterRedis>>()
 
   const limiterFor = (limit: RedisNormalizedLimit): RateLimiterRedis => {
     const cacheKey = `${limit.points}:${limit.durationSec}:${limit.blockDurationSec}`
@@ -132,19 +150,9 @@ export function createRedisRateLimitStore(options: {
     return limiter
   }
 
-  const track = (bucketKey: string, limiter: RateLimiterRedis) => {
-    let set = keyLimiters.get(bucketKey)
-    if (!set) {
-      set = new Set()
-      keyLimiters.set(bucketKey, set)
-    }
-    set.add(limiter)
-  }
-
   return {
     async consume(bucketKey: string, limit: RedisNormalizedLimit, weight = 1): Promise<RedisRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safeWeight = Number.isFinite(weight) && weight > 0 ? Math.floor(weight) : 1
       try {
         const res = await limiter.consume(bucketKey, safeWeight)
@@ -164,18 +172,26 @@ export function createRedisRateLimitStore(options: {
     },
 
     async delete(bucketKey: string): Promise<void> {
-      const tracked = keyLimiters.get(bucketKey)
-      if (tracked) {
-        await Promise.all([...tracked].map((limiter) => limiter.delete(bucketKey)))
-        keyLimiters.delete(bucketKey)
+      if (typeof options.storeClient.del === 'function') {
+        await options.storeClient.del(`${keyPrefix}:${bucketKey}`)
         return
       }
-      await Promise.all([...limiters.values()].map((limiter) => limiter.delete(bucketKey)))
+      if (limiters.size > 0) {
+        await Promise.all([...limiters.values()].map((limiter) => limiter.delete(bucketKey)))
+        return
+      }
+      const fallbackLimiter = createRedisRateLimiter({
+        storeClient: options.storeClient,
+        keyPrefix,
+        points: 1,
+        duration: 1,
+        rejectIfRedisNotReady: true,
+      })
+      await fallbackLimiter.delete(bucketKey)
     },
 
     async penalty(bucketKey: string, points: number, limit: RedisNormalizedLimit): Promise<RedisRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safePoints = Number.isFinite(points) && points > 0 ? Math.floor(points) : 0
       const res = await limiter.penalty(bucketKey, safePoints)
       return toDecision(res, res.remainingPoints > 0)
@@ -183,7 +199,6 @@ export function createRedisRateLimitStore(options: {
 
     async reward(bucketKey: string, points: number, limit: RedisNormalizedLimit): Promise<RedisRateLimitDecision> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safePoints = Number.isFinite(points) && points > 0 ? Math.floor(points) : 0
       const existing = await limiter.get(bucketKey)
       const current = existing ? Math.max(0, existing.consumedPoints) : 0
@@ -194,7 +209,6 @@ export function createRedisRateLimitStore(options: {
 
     async block(bucketKey: string, durationSec: number, limit: RedisNormalizedLimit): Promise<void> {
       const limiter = limiterFor(limit)
-      track(bucketKey, limiter)
       const safeDuration = Number.isFinite(durationSec) && durationSec > 0 ? Math.floor(durationSec) : 0
       await limiter.block(bucketKey, safeDuration)
     },
@@ -214,7 +228,6 @@ export function createRedisRateLimitStore(options: {
 
     async close() {
       limiters.clear()
-      keyLimiters.clear()
       options.storeClient.disconnect()
     },
   }
@@ -225,9 +238,19 @@ export const redisRateLimitProvider = {
   id: REDIS_RATE_LIMIT_PROVIDER_ID,
   settings,
   capability: () => ({ placement: 'shared' as const }),
-  async create(config: RedisRateLimitProviderSettings, context: { namespace: string }): Promise<RedisRateLimitStore> {
+  async create(
+    config: RedisRateLimitProviderSettings,
+    context: { namespace: string; logger?: { warn(message: string, meta?: Record<string, unknown>): void } },
+  ): Promise<RedisRateLimitStore> {
     const storeClient = await createRedisRateLimiterClient({
       connectionOptions: parseSimpleRedisUrl(config.url),
+      maxRetriesPerRequest: 0,
+      autoResendUnfulfilledCommands: false,
+      onError: (error: unknown) => {
+        context.logger?.warn('Redis rate-limit provider connection error', {
+          detail: error instanceof Error ? error.message : String(error),
+        })
+      },
     })
     return createRedisRateLimitStore({
       storeClient,

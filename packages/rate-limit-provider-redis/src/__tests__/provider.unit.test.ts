@@ -26,12 +26,17 @@ describe('@open-mercato/rate-limit-provider-redis', () => {
       url: '[redacted]',
       keyPrefix: 'namespace',
     })
+    expect(redisRateLimitProvider.settings.safeParse({ url: 'redis://localhost:6379' }).success).toBe(true)
+    expect(redisRateLimitProvider.settings.safeParse({ url: 'rediss://redis.internal:6379' }).success).toBe(true)
+    expect(redisRateLimitProvider.settings.safeParse({ url: 'https://not-redis.example.com' }).success).toBe(false)
+    expect(redisRateLimitProvider.settings.safeParse({ url: 'not-a-url' }).success).toBe(false)
   })
 
-  it('constructs RateLimiterRedis, exposes healthcheck/close, and registers under open-mercato/redis', async () => {
+  it('constructs RateLimiterRedis, deletes cross-replica buckets directly via del(), and exposes healthcheck/close', async () => {
     const disconnect = jest.fn()
     const ping = jest.fn().mockResolvedValue('PONG')
-    const client = { disconnect, ping }
+    const del = jest.fn().mockResolvedValue(1)
+    const client = { disconnect, ping, del }
 
     const limiter = createRedisRateLimiter({
       storeClient: client,
@@ -43,6 +48,10 @@ describe('@open-mercato/rate-limit-provider-redis', () => {
     expect(limiter).toBeInstanceOf(RateLimiterRedis)
 
     const store = createRedisRateLimitStore({ storeClient: client, keyPrefix: 'ns:rl' })
+    // Deleting on a fresh replica (before any local consume populated limiters) must still delete in Redis
+    await store.delete('opaque-bucket-key')
+    expect(del).toHaveBeenCalledWith('ns:rl:opaque-bucket-key')
+
     expect(await store.healthcheck()).toMatchObject({ ok: true, detail: 'redis' })
     await store.close()
     expect(disconnect).toHaveBeenCalledTimes(1)
