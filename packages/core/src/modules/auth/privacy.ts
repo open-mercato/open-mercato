@@ -14,6 +14,8 @@ export const privacy: PrivacyModuleDeclaration = {
         'user_sidebar_preferences',
         'sidebar_variants',
         'user_consents',
+        'consent_events',
+        'consent_subjects',
       ],
       handler: 'authPrivacyHandler',
       eraseMode: 'delete',
