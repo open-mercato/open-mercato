@@ -183,6 +183,7 @@
   "access_scopes.errors.fieldNotProtected": "This field is not protected by a field policy.",
   "access_scopes.errors.fieldNotRevealable": "This value is computed from other fields and cannot be revealed.",
   "access_scopes.errors.fieldPolicyNotFound": "Field policy not found.",
+  "access_scopes.errors.fieldPolicyRestoreConflict": "A newer policy for this field exists. Edit that policy instead.",
   "access_scopes.errors.fieldReadOnly": "You cannot change this field.",
   "access_scopes.errors.fieldRevealDenied": "You cannot reveal this field.",
   "access_scopes.errors.grantIdRequired": "Grant id is required.",

@@ -183,6 +183,7 @@
   "access_scopes.errors.fieldNotProtected": "To pole nie jest chronione polityką pola.",
   "access_scopes.errors.fieldNotRevealable": "Ta wartość jest wyliczana z innych pól i nie można jej odsłonić.",
   "access_scopes.errors.fieldPolicyNotFound": "Nie znaleziono zasady dostępu do pola.",
+  "access_scopes.errors.fieldPolicyRestoreConflict": "Dla tego pola istnieje nowsza polityka. Edytuj tamtą politykę.",
   "access_scopes.errors.fieldReadOnly": "Nie możesz zmienić tego pola.",
   "access_scopes.errors.fieldRevealDenied": "Nie możesz odsłonić tego pola.",
   "access_scopes.errors.grantIdRequired": "Identyfikator uprawnienia jest wymagany.",

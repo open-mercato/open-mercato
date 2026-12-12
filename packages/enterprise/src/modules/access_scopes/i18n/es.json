@@ -183,6 +183,7 @@
   "access_scopes.errors.fieldNotProtected": "Este campo no está protegido por una política de campo.",
   "access_scopes.errors.fieldNotRevealable": "Este valor se calcula a partir de otros campos y no se puede revelar.",
   "access_scopes.errors.fieldPolicyNotFound": "No se encontró la política de campo.",
+  "access_scopes.errors.fieldPolicyRestoreConflict": "Existe una política más reciente para este campo. Edita esa política en su lugar.",
   "access_scopes.errors.fieldReadOnly": "No puedes modificar este campo.",
   "access_scopes.errors.fieldRevealDenied": "No puedes revelar este campo.",
   "access_scopes.errors.grantIdRequired": "El id de la concesión es obligatorio.",

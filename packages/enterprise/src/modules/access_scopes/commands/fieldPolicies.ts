@@ -4,7 +4,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -209,6 +209,16 @@ async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyU
   if (!policy) return
   const before = payload?.before ?? null
   const wasLive = policy.deletedAt === null
+  const restores = !!before && before.id === policy.id && !before.deleted
+  if (restores && !wasLive) {
+    const live = await findFieldPolicy(em, tenantId, policy.entityId, policy.field)
+    if (live && live.id !== policy.id) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.fieldPolicyRestoreConflict', 'A newer policy for this field exists. Edit that policy instead.'),
+      })
+    }
+  }
   await withAtomicFlush(em, [
     () => {
       if (before && before.id === policy.id && !before.deleted) {

@@ -255,6 +255,25 @@ describe('field policy delete command', () => {
   })
 })
 
+describe('field policy delete undo conflicts', () => {
+  it('answers 409 instead of restoring when a newer live policy exists for the field', async () => {
+    const deleted = storedPolicy({ deletedAt: new Date() })
+    const { ctx, em } = createContext(deleted)
+    const newer = storedPolicy({ id: '50000000-0000-4000-8000-000000000099' })
+    em.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+      const filter = where as Record<string, unknown>
+      return filter.id ? deleted : newer
+    })
+    const conflict = await rejection(Promise.resolve(deleteFieldPolicyCommand.undo?.({
+      input: {},
+      ctx,
+      logEntry: { commandPayload: { undo: { before: storedPolicySnapshot(), after: { ...storedPolicySnapshot(), deleted: true } } } },
+    } as never)))
+    expect(conflict.status).toBe(409)
+    expect(deleted.deletedAt).toBeInstanceOf(Date)
+  })
+})
+
 describe('field policy validation and listing', () => {
   it('rejects a mask rule on a non-masked mode, an unsafe regex and a bad field name', () => {
     expect(accessScopeFieldPolicyUpdateSchema.safeParse({

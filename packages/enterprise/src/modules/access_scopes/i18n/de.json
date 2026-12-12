@@ -183,6 +183,7 @@
   "access_scopes.errors.fieldNotProtected": "Dieses Feld ist durch keine Feldrichtlinie geschützt.",
   "access_scopes.errors.fieldNotRevealable": "Dieser Wert wird aus anderen Feldern berechnet und kann nicht aufgedeckt werden.",
   "access_scopes.errors.fieldPolicyNotFound": "Feldrichtlinie nicht gefunden.",
+  "access_scopes.errors.fieldPolicyRestoreConflict": "Für dieses Feld gibt es eine neuere Richtlinie. Bearbeiten Sie stattdessen diese Richtlinie.",
   "access_scopes.errors.fieldReadOnly": "Sie können dieses Feld nicht ändern.",
   "access_scopes.errors.fieldRevealDenied": "Sie können dieses Feld nicht aufdecken.",
   "access_scopes.errors.grantIdRequired": "Freigabe-ID ist erforderlich.",

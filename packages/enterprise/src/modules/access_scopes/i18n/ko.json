@@ -183,6 +183,7 @@
   "access_scopes.errors.fieldNotProtected": "이 필드는 필드 정책으로 보호되지 않습니다.",
   "access_scopes.errors.fieldNotRevealable": "이 값은 다른 필드에서 계산되므로 표시할 수 없습니다.",
   "access_scopes.errors.fieldPolicyNotFound": "필드 정책을 찾을 수 없습니다.",
+  "access_scopes.errors.fieldPolicyRestoreConflict": "이 필드에 더 최신 정책이 있습니다. 대신 해당 정책을 편집하세요.",
   "access_scopes.errors.fieldReadOnly": "이 필드는 변경할 수 없습니다.",
   "access_scopes.errors.fieldRevealDenied": "이 필드를 표시할 수 없습니다.",
   "access_scopes.errors.grantIdRequired": "부여 ID가 필요합니다.",
