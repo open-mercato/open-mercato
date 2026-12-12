@@ -40,6 +40,8 @@ function setup(overrides: Partial<ExchangeRate> = {}, duplicates: ExchangeRate[]
   const flush = jest.fn().mockResolvedValue(undefined)
   const em = {
     fork: jest.fn(), flush,
+    isInTransaction: jest.fn(() => true),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(async (work: (manager: unknown) => Promise<unknown>): Promise<unknown> => work(em)),
     create: jest.fn((_entity: unknown, data: Partial<ExchangeRate>) => Object.assign(new ExchangeRate(), { id: '66666666-6666-4666-8666-666666666666', deletedAt: null }, data)),
     persist: jest.fn((created: ExchangeRate) => records.push(created)),

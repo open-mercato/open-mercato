@@ -7,6 +7,7 @@
   "currencies.currencies.update": "Update currency",
   "currencies.edit.title": "Edit Currency",
   "currencies.errors.baseCurrencyUnset": "Choose another currency as the base instead of clearing it.",
+  "currencies.errors.codeChangeHasRates": "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.",
   "currencies.errors.undoHasRates": "This change can't be undone because exchange rates now use this currency. Delete or deactivate those exchange rates first.",
   "currencies.errors.undoRateChanged": "This change cannot be undone because the exchange rate has changed since this edit.",
   "currencies.errors.undoRateKeyOccupied": "This change cannot be undone because another exchange rate now occupies its original currency pair, date, and source.",
