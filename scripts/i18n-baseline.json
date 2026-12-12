@@ -6925,7 +6925,7 @@
         "empty": []
       },
       "customers": {
-        "count": 776,
+        "count": 775,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -7298,7 +7298,6 @@
           "customers.people.decisionMakers.count",
           "customers.people.decisionMakers.label",
           "customers.people.decisionMakers.sendInvitation",
-          "customers.people.detail.actions.delete",
           "customers.people.detail.actions.editEmail",
           "customers.people.detail.actions.editPhone",
           "customers.people.detail.actions.history",
