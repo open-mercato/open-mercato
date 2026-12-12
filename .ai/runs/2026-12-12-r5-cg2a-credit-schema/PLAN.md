@@ -18,8 +18,8 @@
 | 1 | 1.2 | Encryption maps and their two backfill migrations | inline | done | 92ef28ef4a |
 | 1 | 1.3 | Privacy declaration exempting the two credit tables | inline | done | af6a1667cf |
 | 1 | 1.4 | Entity-shape credit validators with Money input | inline | done | 3cef055cba |
-| 1 | 1.5 | Optimistic-lock and record-locks guard rows for CustomerCreditAccount | inline | done | pending |
-| 2 | 2.1 | Real-Postgres migration and backfill integration tests | inline | todo | — |
+| 1 | 1.5 | Optimistic-lock and record-locks guard rows for CustomerCreditAccount | inline | done | 4056b99d12 |
+| 2 | 2.1 | Real-Postgres migration and backfill integration tests | inline | done | pending |
 | 2 | 2.2 | Spec changelog: CG2a implemented | inline | todo | — |
 
 ## Goal
