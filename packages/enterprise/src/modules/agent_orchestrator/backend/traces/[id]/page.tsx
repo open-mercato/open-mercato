@@ -40,7 +40,6 @@ import { findProposalOption, normalizeProposalEnvelope, rankProposalOptions } fr
 import { buildSpanTimeline, truncateSpanName } from '../../../lib/trace/spanTimeline'
 import { runStatusVariant, runStatusLabelKey, confidenceFace, confidencePctOf, ConfidenceFaceValue } from '../../../components/cockpitStatus'
 import { EmptyArt } from '../../../components/EmptyArt'
-import { loadAuditUserLabels } from '../../../components/auditLabels'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
 import { GuardrailsCard } from '../../../components/trace/GuardrailsCard'
@@ -458,12 +457,9 @@ function ReasoningCard({
  * A trace that records only "approved" hides the decision: with N ranked
  * alternatives the interesting fact is which one ran and who chose it.
  * `disposition_by` is `rule:threshold` for an auto-approval and the acting
- * user's id otherwise, with display labels from the scoped staff directory when available.
+ * user's id otherwise, shown by the server-resolved `dispositionByName` when available.
  */
-function DispositionCard({ proposals, userLabels }: {
-  proposals: ProposalView[]
-  userLabels: ReadonlyMap<string, string>
-}) {
+function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
   const t = useT()
   const locale = useLocale()
   if (proposals.length === 0) return null
@@ -513,7 +509,7 @@ function DispositionCard({ proposals, userLabels }: {
                   ) : auto ? (
                     t('agent_orchestrator.traces.detail.disposedByRule')
                   ) : (
-                    <span title={proposal.dispositionBy}>{userLabels.get(proposal.dispositionBy) ?? proposal.dispositionBy}</span>
+                    <span title={proposal.dispositionBy}>{proposal.dispositionByName ?? proposal.dispositionBy}</span>
                   )}
                 </dd>
                 {proposal.dispositionReason ? (
@@ -694,16 +690,6 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
-
-  const [dispositionUsers, setDispositionUsers] = React.useState<Map<string, string>>(() => new Map())
-  const dispositionUserIds = detail?.proposals.map((proposal) => proposal.dispositionBy ?? '').join(',') ?? ''
-  React.useEffect(() => {
-    let active = true
-    if (dispositionUserIds) void loadAuditUserLabels(dispositionUserIds.split(',')).then((labels) => {
-      if (active) setDispositionUsers(labels)
-    })
-    return () => { active = false }
-  }, [dispositionUserIds])
 
   const timeline = React.useMemo(
     () => (detail ? buildSpanTimeline(detail.spans, detail.run.latencyMs) : null),
@@ -1189,7 +1175,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                 {/* Run analysis: Reasoning + Guardrails + Context assembled (TDCR) — three columns */}
                 <div className="grid gap-6 lg:grid-cols-3">
                   <ReasoningCard proposals={detail.proposals} input={run.input} output={run.output} />
-                  <DispositionCard proposals={detail.proposals} userLabels={dispositionUsers} />
+                  <DispositionCard proposals={detail.proposals} />
                   {detail.guardrailChecks.length > 0 ? (
                     <GuardrailsCard
                       checks={detail.guardrailChecks}
@@ -1202,7 +1188,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   <RunFilesCard runId={run.id} />
                   <RunActionsCard runId={run.id} />
                   {detail.contextBundle ? <ContextAssembledCard bundle={detail.contextBundle} /> : null}
-                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} />
+                  <RunManifestCard spans={detail.spans} agentVersion={run.agentVersion} userNames={detail.manifestUserNames} />
                 </div>
                 {/* Absence is still stated — it just no longer costs a card each.
                     The copy was right; the footprint was not. */}

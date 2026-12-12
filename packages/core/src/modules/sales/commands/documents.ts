@@ -28,7 +28,6 @@ import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacService";
 import { resolveNotificationService } from "../../notifications/lib/notificationService";
 import { buildFeatureNotificationFromType } from "../../notifications/lib/notificationBuilder";
-import { emitSalesEvent } from "../events";
 import { setRecordCustomFields } from "@open-mercato/core/modules/entities/lib/helpers";
 import { loadCustomFieldValues } from "@open-mercato/shared/lib/crud/custom-fields";
 import {
@@ -229,6 +228,7 @@ import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculatio
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
+import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -652,6 +652,7 @@ type CreditMemoGraphSnapshot = {
     metadata: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
+    updatedAt?: string | Date | null;
   };
   lines: CreditMemoLineSnapshot[];
 };
@@ -904,15 +905,16 @@ async function resolveCustomerSnapshot(
   tenantId: string,
   customerEntityId?: string | null,
   customerContactId?: string | null,
-): Promise<Record<string, unknown> | null> {
-  if (!customerEntityId) return null;
+): Promise<Record<string, unknown> | null | undefined> {
   const reader = container.resolve<CustomerReferenceReader>(
     "customerReferenceReader",
     { allowUnregistered: true },
   );
-  return reader?.resolveCustomerSnapshot(
+  if (!reader) return undefined;
+  if (!customerEntityId) return null;
+  return reader.resolveCustomerSnapshot(
     em, { organizationId, tenantId }, customerEntityId, customerContactId,
-  ) ?? null;
+  );
 }
 
 async function resolveAddressSnapshot(
@@ -921,13 +923,14 @@ async function resolveAddressSnapshot(
   organizationId: string,
   tenantId: string,
   addressId?: string | null,
-): Promise<Record<string, unknown> | null> {
-  if (!addressId) return null;
+): Promise<Record<string, unknown> | null | undefined> {
   const reader = container.resolve<CustomerReferenceReader>(
     "customerReferenceReader",
     { allowUnregistered: true },
   );
-  return reader?.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId) ?? null;
+  if (!reader) return undefined;
+  if (!addressId) return null;
+  return reader.resolveAddressSnapshot(em, { organizationId, tenantId }, addressId);
 }
 
 async function resolveDocumentReferences(
@@ -1034,66 +1037,6 @@ function normalizeStatusValue(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return trimmed.length ? trimmed : null;
-}
-
-function isConfirmedOrderStatus(status: string | null): boolean {
-  return status === "confirmed";
-}
-
-async function emitOrderLifecycleEvent(input: {
-  eventId: "sales.order.confirmed" | "sales.order.cancelled";
-  order: SalesOrder;
-  previousStatus: string | null;
-}): Promise<void> {
-  await emitSalesEvent(input.eventId, {
-    id: input.order.id,
-    orderId: input.order.id,
-    orderNumber: input.order.orderNumber,
-    previousStatus: input.previousStatus,
-    status: normalizeStatusValue(input.order.status),
-    tenantId: input.order.tenantId,
-    organizationId: input.order.organizationId,
-  });
-}
-
-function emitOrderLifecycleEventsForTransition(input: {
-  order: SalesOrder;
-  previousStatus: string | null;
-}): void {
-  const nextStatus = normalizeStatusValue(input.order.status);
-  if (input.previousStatus === nextStatus) return;
-
-  if (isConfirmedOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.confirmed",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      // Surface as warning so downstream automations (e.g. WMS reservation
-      // subscriber) failing to register/persist their own follow-up state is
-      // observable in logs instead of being silently dropped. The order
-      // status transition itself is already committed at this point.
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.confirmed",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
-
-  if (isCancelledOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.cancelled",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.cancelled",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
 }
 
 function resolveNoteAuthorFromAuth(auth: AuthContext | null): string | null {
@@ -1261,47 +1204,95 @@ async function applyDocumentUpdate({
     (entity as SalesQuote).quoteNumber = input.quoteNumber;
   }
 
-  if (input.customerEntityId !== undefined) {
-    const nextCustomerEntityId = input.customerEntityId ?? null;
+  const hasCustomerInput = input.customerEntityId !== undefined;
+  const hasContactInput = input.customerContactId !== undefined;
+  if (hasCustomerInput || hasContactInput) {
+    const previousCustomerId = entity.customerEntityId ?? null;
+    const nextCustomerEntityId = hasCustomerInput
+      ? (input.customerEntityId ?? null)
+      : previousCustomerId;
     const customerChanged =
+      hasCustomerInput &&
       (nextCustomerEntityId?.toLowerCase() ?? null) !==
-      (entity.customerEntityId?.toLowerCase() ?? null);
-    const snapshotContactId =
-      input.customerContactId !== undefined
-        ? input.customerContactId
-        : customerChanged
-          ? null
-          : entity.customerContactId ?? null;
+        (previousCustomerId?.toLowerCase() ?? null);
+    const previousContactId = entity.customerContactId ?? null;
+    const nextContactId = hasContactInput
+      ? (input.customerContactId ?? null)
+      : customerChanged
+        ? null
+        : previousContactId;
+    const contactChanged =
+      (nextContactId?.toLowerCase() ?? null) !==
+      (previousContactId?.toLowerCase() ?? null);
+
     if (customerChanged) {
       entity.customerEntityId = nextCustomerEntityId;
-    }
-    entity.customerSnapshot = await resolveCustomerSnapshot(
-      container,
-      em,
-      organizationId,
-      tenantId,
-      entity.customerEntityId ?? null,
-      snapshotContactId,
-    );
-    if (customerChanged) {
-      entity.customerContactId = input.customerContactId ?? null;
+      entity.customerContactId = nextContactId;
       entity.billingAddressId = null;
       entity.shippingAddressId = null;
       entity.billingAddressSnapshot = null;
       entity.shippingAddressSnapshot = null;
-    }
-  }
-  if (input.customerContactId !== undefined) {
-    entity.customerContactId = input.customerContactId ?? null;
-    if (entity.customerEntityId) {
-      entity.customerSnapshot = await resolveCustomerSnapshot(
-        container,
-        em,
-        organizationId,
-        tenantId,
-        entity.customerEntityId,
-        input.customerContactId,
-      );
+      if (input.customerSnapshot === undefined) {
+        if (!nextCustomerEntityId) {
+          entity.customerSnapshot = null;
+        } else {
+          const snapshot = await resolveCustomerSnapshot(
+            container,
+            em,
+            organizationId,
+            tenantId,
+            nextCustomerEntityId,
+            nextContactId,
+          );
+          entity.customerSnapshot = snapshot ?? null;
+        }
+      }
+    } else if (contactChanged) {
+      entity.customerContactId = nextContactId;
+      if (input.customerSnapshot === undefined) {
+        const existingSnapshot =
+          entity.customerSnapshot &&
+          typeof entity.customerSnapshot === "object"
+            ? cloneJson(entity.customerSnapshot)
+            : null;
+        if (entity.customerEntityId) {
+          const snapshot = await resolveCustomerSnapshot(
+            container,
+            em,
+            organizationId,
+            tenantId,
+            entity.customerEntityId,
+            nextContactId,
+          );
+          if (snapshot) {
+            entity.customerSnapshot =
+              existingSnapshot && existingSnapshot.customer
+                ? {
+                    ...snapshot,
+                    ...existingSnapshot,
+                    contact: snapshot.contact ?? null,
+                  }
+                : snapshot;
+          } else if (
+            existingSnapshot &&
+            (nextContactId === null ||
+              Object.prototype.hasOwnProperty.call(existingSnapshot, "contact"))
+          ) {
+            entity.customerSnapshot = {
+              ...existingSnapshot,
+              contact: null,
+            };
+          }
+        } else if (
+          existingSnapshot &&
+          Object.prototype.hasOwnProperty.call(existingSnapshot, "contact")
+        ) {
+          entity.customerSnapshot = {
+            ...existingSnapshot,
+            contact: null,
+          };
+        }
+      }
     }
   }
   if (input.customerSnapshot !== undefined) {
@@ -1474,27 +1465,37 @@ async function applyDocumentUpdate({
     }
   }
   if (input.shippingAddressId !== undefined) {
+    const addressChanged =
+      input.shippingAddressId?.toLowerCase() !== entity.shippingAddressId?.toLowerCase();
     entity.shippingAddressId = input.shippingAddressId ?? null;
     if (input.shippingAddressSnapshot === undefined) {
-      entity.shippingAddressSnapshot = await resolveAddressSnapshot(
+      const snapshot = await resolveAddressSnapshot(
         container,
         em,
         organizationId,
         tenantId,
         input.shippingAddressId,
       );
+      if (snapshot !== undefined || addressChanged) {
+        entity.shippingAddressSnapshot = snapshot ?? null;
+      }
     }
   }
   if (input.billingAddressId !== undefined) {
+    const addressChanged =
+      input.billingAddressId?.toLowerCase() !== entity.billingAddressId?.toLowerCase();
     entity.billingAddressId = input.billingAddressId ?? null;
     if (input.billingAddressSnapshot === undefined) {
-      entity.billingAddressSnapshot = await resolveAddressSnapshot(
+      const snapshot = await resolveAddressSnapshot(
         container,
         em,
         organizationId,
         tenantId,
         input.billingAddressId,
       );
+      if (snapshot !== undefined || addressChanged) {
+        entity.billingAddressSnapshot = snapshot ?? null;
+      }
     }
   }
   if (input.shippingAddressSnapshot !== undefined) {
@@ -2355,43 +2356,58 @@ async function loadCreditMemoSnapshot(
   id: string,
 ): Promise<CreditMemoGraphSnapshot | null> {
   const creditMemo = await em.findOne(SalesCreditMemo, { id, deletedAt: null });
-  if (!creditMemo) return null;
-  const lines = await em.find(
-    SalesCreditMemoLine,
-    { creditMemo: creditMemo },
-    { orderBy: { lineNumber: "asc" } },
-  );
-  const [creditMemoCustomFields] = await Promise.all([
-    loadCustomFieldValues({
-      em,
-      entityId: E.sales.sales_credit_memo,
-      recordIds: [creditMemo.id],
-      tenantIdByRecord: { [creditMemo.id]: creditMemo.tenantId },
-      organizationIdByRecord: { [creditMemo.id]: creditMemo.organizationId },
-    }),
-  ]);
+  return creditMemo ? snapshotCreditMemoGraph(em, creditMemo) : null;
+}
+
+function snapshotCreditMemoHeader(
+  creditMemo: SalesCreditMemo,
+  customFields: CreditMemoGraphSnapshot["creditMemo"]["customFields"],
+): CreditMemoGraphSnapshot["creditMemo"] {
   return {
-    creditMemo: {
-      id: creditMemo.id,
-      organizationId: creditMemo.organizationId,
-      tenantId: creditMemo.tenantId,
-      creditMemoNumber: creditMemo.creditMemoNumber,
-      orderId: creditMemo.order?.id ?? null,
-      invoiceId: creditMemo.invoice?.id ?? null,
-      statusEntryId: creditMemo.statusEntryId ?? null,
-      status: creditMemo.status ?? null,
-      reason: creditMemo.reason ?? null,
-      issueDate: creditMemo.issueDate ?? null,
-      currencyCode: creditMemo.currencyCode,
-      subtotalNetAmount: String(creditMemo.subtotalNetAmount),
-      subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
-      taxTotalAmount: String(creditMemo.taxTotalAmount),
-      grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
-      grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
-      metadata: creditMemo.metadata ?? null,
-      customFieldSetId: creditMemo.customFieldSetId ?? null,
-      customFields: creditMemoCustomFields[creditMemo.id] ?? null,
-    },
+    id: creditMemo.id,
+    organizationId: creditMemo.organizationId,
+    tenantId: creditMemo.tenantId,
+    creditMemoNumber: creditMemo.creditMemoNumber,
+    orderId: creditMemo.order?.id ?? null,
+    invoiceId: creditMemo.invoice?.id ?? null,
+    statusEntryId: creditMemo.statusEntryId ?? null,
+    status: creditMemo.status ?? null,
+    reason: creditMemo.reason ?? null,
+    issueDate: creditMemo.issueDate ?? null,
+    currencyCode: creditMemo.currencyCode,
+    subtotalNetAmount: String(creditMemo.subtotalNetAmount),
+    subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
+    taxTotalAmount: String(creditMemo.taxTotalAmount),
+    grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
+    grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
+    metadata: cloneJson(creditMemo.metadata ?? null),
+    customFieldSetId: creditMemo.customFieldSetId ?? null,
+    customFields,
+    updatedAt: creditMemo.updatedAt ?? null,
+  };
+}
+
+async function snapshotCreditMemoGraph(
+  em: EntityManager,
+  creditMemo: SalesCreditMemo,
+): Promise<CreditMemoGraphSnapshot> {
+  const scope = { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId };
+  const lines = await findWithDecryption(
+    em,
+    SalesCreditMemoLine,
+    { creditMemo, ...scope },
+    { orderBy: { lineNumber: "asc" } },
+    scope,
+  );
+  const customFields = await loadCustomFieldValues({
+    em,
+    entityId: E.sales.sales_credit_memo,
+    recordIds: [creditMemo.id],
+    tenantIdByRecord: { [creditMemo.id]: scope.tenantId },
+    organizationIdByRecord: { [creditMemo.id]: scope.organizationId },
+  });
+  return {
+    creditMemo: snapshotCreditMemoHeader(creditMemo, customFields[creditMemo.id] ?? null),
     lines: lines.map((line) => ({
       id: line.id,
       orderLineId: line.orderLineId ?? null,
@@ -4898,20 +4914,24 @@ async function restoreQuoteGraph(
   return quote;
 }
 
-async function throwDocumentUndoStale(kind: "order" | "quote"): Promise<never> {
+async function throwDocumentUndoStale(kind: "order" | "quote" | "credit_memo"): Promise<never> {
   const { translate } = await resolveTranslations();
-  throw new CrudHttpError(409, {
-    error:
-      kind === "order"
+  const error =
+    kind === "order"
+      ? translate(
+          "sales.documents.errors.undoStaleOrder",
+          "This change can no longer be undone because the order was changed afterwards.",
+        )
+      : kind === "quote"
         ? translate(
-            "sales.documents.errors.undoStaleOrder",
-            "This change can no longer be undone because the order was changed afterwards.",
-          )
-        : translate(
             "sales.documents.errors.undoStaleQuote",
             "This change can no longer be undone because the quote was changed afterwards.",
-          ),
-  });
+          )
+        : translate(
+            "sales.documents.errors.undoStaleCreditMemo",
+            "This change can no longer be undone because the credit memo was changed afterwards.",
+          );
+  throw new CrudHttpError(409, { error });
 }
 
 type ComparableRecord = Record<string, unknown>;
@@ -5147,6 +5167,7 @@ async function undoOrderGraph(
 ): Promise<void> {
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
+  let previousStatus: string | null = null;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5167,12 +5188,15 @@ async function undoOrderGraph(
         },
         addresses: await restoreAdditionalAddressBags("order", before.addresses, after.addresses, current.addresses),
       } : before;
-      restored = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      const result = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      restored = result.order;
+      previousStatus = result.previousStatus;
       await tx.flush();
     },
     true,
   );
   if (!restored) return;
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5192,7 +5216,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<SalesOrder> {
+): Promise<{ order: SalesOrder; previousStatus: string | null }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5205,6 +5229,7 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
     },
   );
+  const existedBeforeRestore = Boolean(order);
   let existingLines: SalesOrderLine[] = [];
   if (order) {
     if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
@@ -5306,6 +5331,7 @@ async function restoreOrderGraph(
     });
     em.persist(order);
   }
+  const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
@@ -5568,7 +5594,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return order;
+  return { order, previousStatus };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
@@ -6980,8 +7006,8 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
-    emitOrderLifecycleEventsForTransition({ order, previousStatus });
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
     // wrote EAV custom fields still returned the pre-update values on the next
@@ -7543,7 +7569,7 @@ const createOrderCommand = {
       "created",
     );
 
-    emitOrderLifecycleEventsForTransition({
+    await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
     });
@@ -7739,6 +7765,7 @@ const deleteOrderCommand: CommandHandler<
       ],
       { transaction: true },
     );
+    await emitOrderDeletedEvent(order);
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     await Promise.all([
       queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
@@ -11879,21 +11906,61 @@ function applyCreditMemoHeaderUpdate(
   if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
 }
 
+function sameExactDecimal(
+  left: string | number | null | undefined,
+  right: string | number | null | undefined,
+): boolean {
+  const leftDecimal = parseDecimal(left);
+  const rightDecimal = parseDecimal(right);
+  if (!leftDecimal || !rightDecimal) return (left ?? null) === (right ?? null);
+  return leftDecimal.eq(rightDecimal);
+}
+
+function isCreditMemoHeaderUndoCurrent(
+  current: SalesCreditMemo,
+  expected: CreditMemoGraphSnapshot["creditMemo"],
+): boolean {
+  if (expected.updatedAt != null && !auditValuesEqual(current.updatedAt, expected.updatedAt)) {
+    return false;
+  }
+  return (
+    current.id === expected.id &&
+    current.organizationId === expected.organizationId &&
+    current.tenantId === expected.tenantId &&
+    current.creditMemoNumber === expected.creditMemoNumber &&
+    (current.order?.id ?? null) === (expected.orderId ?? null) &&
+    (current.invoice?.id ?? null) === (expected.invoiceId ?? null) &&
+    (current.statusEntryId ?? null) === (expected.statusEntryId ?? null) &&
+    (current.status ?? null) === (expected.status ?? null) &&
+    (current.reason ?? null) === (expected.reason ?? null) &&
+    auditValuesEqual(current.issueDate ?? null, expected.issueDate ?? null) &&
+    current.currencyCode === expected.currencyCode &&
+    sameExactDecimal(current.subtotalNetAmount, expected.subtotalNetAmount) &&
+    sameExactDecimal(current.subtotalGrossAmount, expected.subtotalGrossAmount) &&
+    sameExactDecimal(current.taxTotalAmount, expected.taxTotalAmount) &&
+    sameExactDecimal(current.grandTotalNetAmount, expected.grandTotalNetAmount) &&
+    sameExactDecimal(current.grandTotalGrossAmount, expected.grandTotalGrossAmount) &&
+    auditValuesEqual(cloneJson(current.metadata ?? null), cloneJson(expected.metadata ?? null)) &&
+    (current.customFieldSetId ?? null) === (expected.customFieldSetId ?? null)
+  );
+}
+
+function findCreditMemoHeader(
+  em: EntityManager,
+  id: string,
+  scope: Pick<SalesCreditMemo, "organizationId" | "tenantId">,
+  options: { refresh: true; lockMode?: LockMode.PESSIMISTIC_WRITE },
+) {
+  return findOneWithDecryption(em, SalesCreditMemo, { id, ...scope, deletedAt: null }, options, scope);
+}
+
+const lockedCreditMemoSnapshots = new WeakMap<object, LockedGraphSnapshots<CreditMemoGraphSnapshot>>();
+
 const updateCreditMemoCommand: CommandHandler<
   z.infer<typeof creditMemoUpdateSchema>,
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.update",
-  async prepare(input, ctx) {
-    const id = requireId(input);
-    const em = ctx.container.resolve("em") as EntityManager;
-    const snapshot = await loadCreditMemoSnapshot(em, id);
-    if (snapshot) {
-      ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
-    }
-    return snapshot ? { before: snapshot } : {};
-  },
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(
       creditMemoUpdateSchema.parse(rawInput ?? {}),
@@ -11904,24 +11971,49 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-    if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== creditMemo.creditMemoNumber) {
-      await ensureDocumentNumberEditPermission(ctx, creditMemo);
-    }
-
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId });
-    }
-
-    applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
+    const result = { creditMemoId: id };
+    let creditMemo!: SalesCreditMemo;
+    let before!: CreditMemoGraphSnapshot;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+          }
+          ensureOrganizationScope(ctx, locked.organizationId);
+          ensureTenantScope(ctx, locked.tenantId);
+          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          const resolvedStatus = parsed.statusEntryId === undefined
+            ? undefined
+            : await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+                tenantId: locked.tenantId,
+                organizationId: locked.organizationId,
+              });
+          before = await snapshotCreditMemoGraph(em, locked);
+          applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
+          locked.updatedAt = new Date();
+        },
+        async () => {
+          const persisted = await findCreditMemoHeader(em, id, scope, { refresh: true });
+          if (!persisted) throw new Error("[internal] Locked credit memo disappeared during update");
+          creditMemo = persisted;
+          const after = {
+            creditMemo: snapshotCreditMemoHeader(persisted, before.creditMemo.customFields),
+            lines: before.lines,
+          };
+          lockedCreditMemoSnapshots.set(result, { before, after });
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -11949,14 +12041,12 @@ const updateCreditMemoCommand: CommandHandler<
       "updated",
     );
 
-    return { creditMemoId: creditMemo.id };
+    return result;
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadCreditMemoSnapshot(em, result.creditMemoId);
-  },
+  captureAfter: (_input, result) => lockedCreditMemoSnapshots.get(result)?.after,
   buildLog: async ({ input, result, snapshots }) => {
-    const before = snapshots.before as CreditMemoGraphSnapshot | undefined;
+    const before = lockedCreditMemoSnapshots.get(result)?.before ??
+      (snapshots.before as CreditMemoGraphSnapshot | undefined);
     const after = snapshots.after as CreditMemoGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -11985,31 +12075,48 @@ const updateCreditMemoCommand: CommandHandler<
     const payload = extractUndoPayload<CreditMemoUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
+    const after = payload?.after ?? (logEntry.snapshotAfter as CreditMemoGraphSnapshot | undefined);
+    const scope = {
+      organizationId: before.creditMemo.organizationId,
+      tenantId: before.creditMemo.tenantId,
+    };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOne(SalesCreditMemo, { id: before.creditMemo.id });
-    if (!creditMemo) return;
-    ensureOrganizationScope(ctx, creditMemo.organizationId);
-    ensureTenantScope(ctx, creditMemo.tenantId);
-    creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
-    creditMemo.order = before.creditMemo.orderId
-      ? em.getReference(SalesOrder, before.creditMemo.orderId)
-      : null;
-    creditMemo.invoice = before.creditMemo.invoiceId
-      ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
-      : null;
-    creditMemo.statusEntryId = before.creditMemo.statusEntryId;
-    creditMemo.status = before.creditMemo.status;
-    creditMemo.reason = before.creditMemo.reason;
-    creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
-    creditMemo.currencyCode = before.creditMemo.currencyCode;
-    creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
-    creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
-    creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
-    creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
-    creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
-    creditMemo.metadata = before.creditMemo.metadata;
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const creditMemo = await findCreditMemoHeader(em, before.creditMemo.id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!creditMemo || !after?.creditMemo || !isCreditMemoHeaderUndoCurrent(creditMemo, after.creditMemo)) {
+            return throwDocumentUndoStale("credit_memo");
+          }
+          creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
+          creditMemo.order = before.creditMemo.orderId
+            ? em.getReference(SalesOrder, before.creditMemo.orderId)
+            : null;
+          creditMemo.invoice = before.creditMemo.invoiceId
+            ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
+            : null;
+          creditMemo.statusEntryId = before.creditMemo.statusEntryId;
+          creditMemo.status = before.creditMemo.status;
+          creditMemo.reason = before.creditMemo.reason;
+          creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
+          creditMemo.currencyCode = before.creditMemo.currencyCode;
+          creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
+          creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
+          creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
+          creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
+          creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
+          creditMemo.metadata = before.creditMemo.metadata ? cloneJson(before.creditMemo.metadata) : null;
+          creditMemo.updatedAt = new Date();
+        },
+      ],
+      { transaction: true },
+    );
   },
 };
 

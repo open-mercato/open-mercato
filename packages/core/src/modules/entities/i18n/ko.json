@@ -297,6 +297,8 @@
   "entities.userEntities.records.errors.notFound": "레코드를 찾을 수 없습니다",
   "entities.userEntities.records.errors.recordIdRequired": "레코드 식별자는 필수입니다",
   "entities.userEntities.records.errors.systemEntity": "이 엔터티는 시스템에서 관리합니다. 레코드는 커스텀 엔터티에서만 사용할 수 있습니다.",
+  "entities.userEntities.records.export.fullDescription": "사용자 정의 필드를 포함한 모든 필드의 원시 레코드를 내보냅니다.",
+  "entities.userEntities.records.export.viewDescription": "필터와 열 표시 설정을 반영하여 현재 목록을 내보냅니다.",
   "entities.userEntities.records.form.createTitle": "레코드 생성",
   "entities.userEntities.records.form.editTitle": "레코드 편집",
   "entities.userEntities.records.form.submitCreate": "생성",

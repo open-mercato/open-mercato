@@ -4,11 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerAddress } from '@open-mercato/core/modules/customers/data/entities'
+import type { CustomerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import type { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import {
   addressCustomValuesSchema,
@@ -120,9 +119,14 @@ export async function readCopiedAddressValues(
   if (!userId || !rbac || !await rbac.userHasAllFeatures(userId, ['customers.activities.view'], scope)) {
     throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
   }
-  const source = await findOneWithDecryption(
-    em, CustomerAddress, { id: sourceId, entity: customerId, ...scope },
-    { fields: replay ? ['id', 'tenantId', 'organizationId'] : ['id', 'tenantId', 'organizationId', 'customValues'] }, scope,
+  const reader = ctx.container.resolve<CustomerReferenceReader>('customerReferenceReader', { allowUnregistered: true })
+  if (!reader) throw missingSource()
+  const source = await reader.readCustomerAddressCustomValues(
+    em,
+    scope,
+    customerId,
+    sourceId,
+    { includeCustomValues: !replay },
   )
   if (!source) throw missingSource()
   if (replay) return readAddressValuesForRedo(replay, scope, sourceId)
