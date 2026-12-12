@@ -22,6 +22,7 @@
     "de": {
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
+      "catalog.products.compliance.omnibus.title": "Omnibus (EU 2019/2161)",
       "data_exit.list.columns.status": "Status",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
