@@ -109,11 +109,14 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
 
     // Decrypting scan for email lookup (email has no blind index)
     if (emails.size > 0) {
+      const markIncomplete = opts?.markScanIncomplete ?? (() => {
+        throw new Error('[internal] Cart privacy scan did not complete')
+      })
       const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
       let lastId: string | null = null
       for (;;) {
         if (Date.now() >= deadline) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           break
         }
         const batch: Cart[] = await findWithDecryption(
@@ -132,7 +135,7 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
           lastId = cart.id
           if (cart.email === null || cart.email === undefined) continue
           if (looksLikeEncryptedPayload(cart.email)) {
-            opts?.markScanIncomplete?.()
+            markIncomplete()
             continue
           }
           const normalized = typeof cart.email === 'string' ? cart.email.trim().toLowerCase() : ''

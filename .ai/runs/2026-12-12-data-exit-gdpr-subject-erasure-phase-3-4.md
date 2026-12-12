@@ -32,3 +32,11 @@ Complete Phases 3 and 4 of `.ai/specs/enterprise/GDPR/2026-12-08-data-exit-gdpr-
 - [x] 4.3 Source-linked privacy metadata in `packages/cli/src/lib/generators/module-facts.ts` + tests — `740de9a7f9`
 - [x] 4.4 Framework module guides (`.ai/docs/module-development.md`, create-app guides, upgrade notes) — `740de9a7f9`
 - [x] 4.5 Program closure tests (`TC-PRIVACY-013`, `TC-PRIVACY-014`, `TC-PRIVACY-016`), full validation, and live browser QA with screenshots — `740de9a7f9`
+
+### Review follow-up
+
+- Physically delete eligible sales documents, form submissions, and calls. Shared or operationally linked records are explicitly accounted for, with surviving subject roots where necessary. Form submissions with other actors refuse hard deletion because the revision payload cannot be safely split by actor.
+- Report sent-message and operational staff attribution retention in preview and apply. Warehouse movements, putaway tasks, warehouse assignments, category suggestions, progress jobs, and scheduled jobs use scoped staff lookups.
+- Persist scoped agent artifact cleanup intent before removing external bytes. Finalize the owner receipt only after storage deletion succeeds.
+- Fail closed on incomplete cart, message, and forms scans and unreadable form revision ciphertext. Batch sales subject profile resolution per scope.
+- Validate sales, forms, and calls with isolated PostgreSQL deletion, refusal, and replay fixtures. Run focused privacy, artifact-storage, and zero-baseline coverage tests.

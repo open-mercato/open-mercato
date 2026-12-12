@@ -50,6 +50,7 @@ import { warnIfAgentInvokeEnforcementDisabled } from './lib/access/agentInvokeAc
 import { warnIfAgentIntegrityShadowMode } from './lib/guardrails/integrity/integritySets'
 import { GuardrailService } from './lib/guardrails/guardrailService'
 import { DbAgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
+import { deleteArtifactBytes } from './lib/runtime/artifactFileStore'
 import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
 import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
 import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
@@ -207,6 +208,15 @@ function registerLegacy(container: AppContainer) {
       createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
         workflowPrivacyService:
           scope.resolve<WorkflowTerminalDeleter>('workflowPrivacyService', { allowUnregistered: true }) ?? null,
+        artifactStorage: {
+          async remove(artifactScope, storageKey) {
+            if (!artifactScope.organizationId) throw new Error('agent_artifact_storage_scope_missing')
+            await deleteArtifactBytes(scope, {
+              tenantId: artifactScope.tenantId,
+              organizationId: artifactScope.organizationId,
+            }, storageKey)
+          },
+        },
       }),
     ),
     agentDelegationsPrivacyHandler: asScopedService((scope) =>

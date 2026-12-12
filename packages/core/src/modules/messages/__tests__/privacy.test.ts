@@ -20,6 +20,26 @@ const MSG_OUTBOUND_ID = '55555555-5555-4555-8555-555555555553'
 const SOURCE_ID = '66666666-6666-4666-8666-666666666666'
 
 describe('messages privacy', () => {
+  it('refuses to erase after an unreadable email scan', async () => {
+    const encryptedEmail = 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    const em = {
+      find: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+        if (where.externalEmailHash === null) {
+          return [{ id: 'opaque-row', externalEmail: encryptedEmail }]
+        }
+        return []
+      }),
+      nativeDelete: jest.fn(),
+      flush: jest.fn(),
+    }
+    const handler = createMessagesPrivacyHandler(em as never)
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' }))
+      .rejects.toThrow('privacy scan did not complete')
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('validates privacy declaration', () => {
     const validated = validatePrivacyDeclaration('messages', privacy)
     expect(validated.dataClasses[0]?.id).toBe('messages.messages')
@@ -87,6 +107,34 @@ describe('messages privacy', () => {
     expect(sentMsg.subject).toBe('Internal update')
     expect(sentMsg.senderUserId).toBe(USER_ID)
     expect(em.nativeDelete).toHaveBeenCalledTimes(3)
+  })
+
+  it('accounts for sent-only records in preview and apply', async () => {
+    const sent = Object.assign(new Message(), {
+      id: MSG_SENT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      senderUserId: USER_ID,
+      body: 'Shared conversation',
+    })
+    const em = {
+      find: jest.fn(async (entity: unknown) => entity === Message ? [sent] : []),
+      nativeDelete: jest.fn(),
+      flush: jest.fn(),
+    }
+    const handler = createMessagesPrivacyHandler(em as never)
+    const subject = { kind: 'auth:user', id: USER_ID }
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject, lookup: {} }
+
+    const preview = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+    expect(preview.blockers).toEqual([expect.objectContaining({ table: 'messages', count: 1, requiresRootRef: subject })])
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true })
+    expect(result.blockers).toEqual([])
+    expect(result.retained).toEqual([expect.objectContaining({ table: 'messages', count: 1, requiresRootRef: subject })])
+    expect(result.tableBreakdown).toContainEqual({ table: 'messages', action: 'retain', count: 1, reason: 'other_party' })
+    expect(sent.senderUserId).toBe(USER_ID)
+    expect(sent.body).toBe('Shared conversation')
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
   it('clears external party fields, inbound subject/body, and message_objects snapshots', async () => {

@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { PrivacyEraseOptions, PrivacyEraseReceiptTransaction, PrivacyEraseResult, PrivacyRequest } from '@open-mercato/shared/modules/privacy'
+import { AgentRun, AgentRunArtifact, ProcessInstance } from '../../data/entities'
 import {
   createAgentDelegationsPrivacyHandler,
   createAgentOrchestratorPrivacyHandler,
@@ -14,25 +16,30 @@ const mockedFind = findWithDecryption as jest.Mock
 
 function createMockEm() {
   const nativeDelete = jest.fn(async () => 1)
-  const tx = { nativeDelete } as unknown as EntityManager
+  const nativeUpdate = jest.fn(async () => 1)
+  const tx = { nativeDelete, nativeUpdate } as unknown as EntityManager
   const em = {
     nativeDelete,
     fork: jest.fn(() => ({
       transactional: jest.fn(async (fn: (txEm: EntityManager) => Promise<unknown>) => fn(tx)),
     })),
   } as unknown as EntityManager
-  return { em, nativeDelete }
+  return { em, tx, nativeDelete, nativeUpdate }
 }
 
 describe('agent_orchestrator privacy handlers', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockedFind.mockReset()
   })
 
   it('blocks running processes with open_case and deletes terminal process trees with delegated child runs', async () => {
     const { em, nativeDelete } = createMockEm()
     const workflowPrivacyService = { deleteTerminalInstance: jest.fn(async () => true) }
-    const handler = createAgentOrchestratorPrivacyHandler(em, { workflowPrivacyService })
+    const handler = createAgentOrchestratorPrivacyHandler(em, {
+      workflowPrivacyService,
+      artifactStorage: { remove: jest.fn(async () => undefined) },
+    })
 
     // Running process -> open_case blocker
     mockedFind.mockResolvedValueOnce([
@@ -75,6 +82,81 @@ describe('agent_orchestrator privacy handlers', () => {
       'wf-1',
     )
     expect(nativeDelete).toHaveBeenCalled()
+  })
+
+  it('commits hidden artifact intents before storage I/O and retries across storage and receipt failures', async () => {
+    const { em, tx, nativeDelete, nativeUpdate } = createMockEm()
+    const scope = { tenantId: 't1', organizationId: 'org-1' }
+    const request: PrivacyRequest = { scope, subject: { kind: 'customers:person', id: 'p1' }, lookup: {} }
+    const artifact = { ...scope, id: 'art-1', storageKey: 'key-1' }
+    const steps: string[] = []
+    let rowsExist = true
+    let committedIntent = false
+    let storageAvailable = false
+    let receiptFailure = true
+    let receipt: PrivacyEraseResult | undefined
+
+    mockedFind.mockImplementation(async (_manager, entity, where) => {
+      if (!rowsExist) return []
+      if (entity === ProcessInstance) {
+        return [{ ...scope, id: 'proc-1', status: 'completed', workflowInstanceId: 'wf-1' }]
+      }
+      if (entity === AgentRun && where.workflowInstanceId) return [{ ...scope, id: 'run-1' }]
+      return entity === AgentRunArtifact ? [artifact] : []
+    })
+    const remove = jest.fn(async () => {
+      expect(committedIntent).toBe(true)
+      expect(rowsExist).toBe(true)
+      steps.push('storage')
+      if (!storageAvailable) throw new Error('storage outage')
+    })
+    const withReceipt: PrivacyEraseReceiptTransaction = async (kind, mutate) => {
+      if (kind === 'erase' && receipt) return receipt as Awaited<ReturnType<typeof mutate>>
+      const result = await mutate(tx)
+      if ('pending' in result && result.pending) {
+        committedIntent = true
+        steps.push('intent committed')
+      } else if ('deleted' in result) {
+        if (receiptFailure) {
+          steps.push('receipt rolled back')
+          throw new Error('SQL rollback')
+        }
+        rowsExist = false
+        receipt = result
+        steps.push('receipt committed')
+      }
+      return result
+    }
+    const handler = createAgentOrchestratorPrivacyHandler(em, { artifactStorage: { remove } })
+    const options: PrivacyEraseOptions = {
+      dryRun: false,
+      execution: { runId: 'erase-1', receiptId: 'receipt-1', leaseToken: 'lease-1', withReceipt },
+    }
+
+    await expect(handler.eraseSubject!(request, { dryRun: true })).resolves.toMatchObject({ deleted: 3 })
+    expect(nativeUpdate).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    await expect(handler.eraseSubject!(request, options)).rejects.toThrow('storage outage')
+    expect(nativeDelete).not.toHaveBeenCalled()
+
+    storageAvailable = true
+    await expect(handler.eraseSubject!(request, options)).rejects.toThrow('SQL rollback')
+    expect(rowsExist).toBe(true)
+
+    receiptFailure = false
+    await expect(handler.eraseSubject!(request, options)).resolves.toMatchObject({ deleted: 3, filesToDelete: [] })
+    await expect(handler.eraseSubject!(request, options)).resolves.toMatchObject({ deleted: 3, filesToDelete: [] })
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      AgentRunArtifact,
+      { ...scope, id: { $in: ['art-1'] }, deletedAt: null },
+      { deletedAt: expect.any(Date) },
+    )
+    expect(remove).toHaveBeenCalledWith(scope, 'key-1')
+    expect(steps).toEqual([
+      'intent committed', 'storage',
+      'intent committed', 'storage', 'receipt rolled back',
+      'intent committed', 'storage', 'receipt committed',
+    ])
   })
 
   it('refuses erasing an agent principal account and deletes human delegator grants', async () => {

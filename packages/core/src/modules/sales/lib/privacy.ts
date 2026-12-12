@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -21,12 +22,19 @@ import {
 import {
   SalesCreditMemo,
   SalesDocumentAddress,
+  SalesDocumentTagAssignment,
   SalesInvoice,
   SalesNote,
   SalesOrder,
+  SalesOrderAdjustment,
+  SalesOrderRecurrence,
   SalesOrderLine,
   SalesPayment,
+  SalesPaymentAllocation,
   SalesQuote,
+  SalesQuoteAdjustment,
+  SalesQuoteRecurrence,
+  SalesRecurringPeriod,
   SalesQuoteLine,
   SalesReturn,
   SalesShipment,
@@ -71,6 +79,7 @@ const TAX_INFO_ALLOWED_KEYS = [
 
 export type CustomerPersonLookupServiceLike = {
   getProfileId(scope: PrivacyScope, personEntityId: string): Promise<string | null>
+  getProfileIds?(scope: PrivacyScope, personEntityIds: readonly string[]): Promise<ReadonlyMap<string, string>>
 }
 
 export type ShippingCarrierPrivacyServiceLike = {
@@ -349,9 +358,10 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
     targetEm: EntityManager,
     scope: PrivacyScope,
     personId: string,
-  ): Promise<{ orders: SalesOrder[]; quotes: SalesQuote[] }> => {
+    lock = false,
+  ): Promise<{ orders: SalesOrder[]; quotes: SalesQuote[]; profileId: string | null }> => {
     if (!scope.tenantId || !UUID_RE.test(personId)) {
-      return { orders: [], quotes: [] }
+      return { orders: [], quotes: [], profileId: null }
     }
     const base = scopeWhere(scope)
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
@@ -370,18 +380,18 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
         targetEm,
         SalesOrder,
         { ...base, ...matchFilter },
-        { orderBy: { createdAt: 'asc' } },
+        { orderBy: { createdAt: 'asc', id: 'asc' }, ...(lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {}) },
         decryptScope,
       ),
       findWithDecryption(
         targetEm,
         SalesQuote,
         { ...base, ...matchFilter },
-        { orderBy: { createdAt: 'asc' } },
+        { orderBy: { createdAt: 'asc', id: 'asc' }, ...(lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {}) },
         decryptScope,
       ),
     ])
-    return { orders, quotes }
+    return { orders, quotes, profileId }
   }
 
   return {
@@ -392,12 +402,15 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
 
       const base = scopeWhere(scope)
       const profileToPerson = new Map<string, string>()
-      if (customerPersonLookupService) {
+      if (customerPersonLookupService?.getProfileIds) {
+        const profileIdsByPerson = await customerPersonLookupService.getProfileIds(scope, personIds)
+        for (const [personId, profileId] of profileIdsByPerson) {
+          if (personIds.includes(personId) && UUID_RE.test(profileId)) profileToPerson.set(profileId, personId)
+        }
+      } else if (customerPersonLookupService) {
         for (const personId of personIds) {
           const profileId = await customerPersonLookupService.getProfileId(scope, personId)
-          if (profileId && UUID_RE.test(profileId)) {
-            profileToPerson.set(profileId, personId)
-          }
+          if (profileId && UUID_RE.test(profileId)) profileToPerson.set(profileId, personId)
         }
       }
 
@@ -841,13 +854,32 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           return emptyEraseResult()
         }
 
-        const { orders, quotes } = await findSubjectDocuments(ownerEm, request.scope, request.subject.id)
-        if (orders.length === 0 && quotes.length === 0) {
-          return emptyEraseResult()
-        }
-
+        const subject = request.subject
         const mode = resolveEffectiveEraseMode(opts, 'anonymize')
+        const matched = await findSubjectDocuments(ownerEm, request.scope, subject.id, !opts.dryRun && mode === 'hard_delete')
+        if (matched.orders.length === 0 && matched.quotes.length === 0) return emptyEraseResult()
+
         const fallbackToAnonymize = opts.fallbackToAnonymize === true
+        const hasOtherParty = (document: SalesOrder | SalesQuote) =>
+          Boolean(
+            (document.customerEntityId && document.customerEntityId !== subject.id) ||
+            (document.customerContactId && document.customerContactId !== matched.profileId),
+          )
+        const sharedOrders = matched.orders.filter(hasOtherParty)
+        const sharedQuotes = matched.quotes.filter(hasOtherParty)
+        const orders = matched.orders.filter((order) => !hasOtherParty(order))
+        const quotes = matched.quotes.filter((quote) => !hasOtherParty(quote))
+        const sharedRetained: PrivacyRetainedEntry[] = [
+          { table: 'sales_orders', count: sharedOrders.length },
+          { table: 'sales_quotes', count: sharedQuotes.length },
+        ].filter((entry) => entry.count > 0).map((entry) => ({
+          ...entry,
+          reason: 'other_party',
+          retainedUntil: null,
+          subject,
+          disposition: 'retained_personal_data',
+          requiresRootRef: subject,
+        }))
         const base = scopeWhere(request.scope)
         const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
         const orderIds = orders.map((order) => order.id)
@@ -922,61 +954,120 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           )
         }
 
-        // Strict hard_delete blocks when commercial orders exist and fallback is not enabled
-        if (mode === 'hard_delete' && !fallbackToAnonymize && commercialOrders.length > 0) {
-          const orderDates = commercialOrders.map((order) => orderRetainedUntil.get(order.id) ?? null)
-          const blockers: PrivacyEraseBlocker[] = [
-            {
+        const linkedOrderIds = new Set(
+          [...payments, ...shipments, ...returns, ...creditMemos]
+            .map((row) => resolveRelationId(row.order))
+            .filter((id): id is string => id !== null),
+        )
+        if (mode === 'hard_delete' && nonCommercialOrderIds.length > 0) {
+          const linkedFilters = { ...base, order: { $in: nonCommercialOrderIds } }
+          const [allocations, recurrences, periods] = await Promise.all([
+            ownerEm.find(SalesPaymentAllocation, linkedFilters, { fields: ['order'] }),
+            ownerEm.find(SalesOrderRecurrence, { ...base, orderId: { $in: nonCommercialOrderIds } }, { fields: ['orderId'] }),
+            ownerEm.find(SalesRecurringPeriod, linkedFilters, { fields: ['order'] }),
+          ])
+          for (const row of [...allocations, ...periods]) {
+            const id = resolveRelationId(row.order)
+            if (id) linkedOrderIds.add(id)
+          }
+          for (const recurrence of recurrences) linkedOrderIds.add(recurrence.orderId)
+        }
+
+        const linkedOrders = nonCommercialOrders.filter((order) => linkedOrderIds.has(order.id))
+        const linkedRetained: PrivacyRetainedEntry[] = mode === 'hard_delete' && linkedOrders.length > 0
+          ? [{
               table: 'sales_orders',
-              count: commercialOrders.length,
-              reason: 'legal_retention',
-              subject: request.subject,
-              retainedUntil: resolveBlockerRetainedUntil(orderDates),
-              canFallbackAnonymize: true,
-              requiresRootRef: request.subject,
-            },
-          ]
-          const tableBreakdown: PrivacyEraseTableBreakdown[] = [
-            {
-              table: 'sales_orders',
-              action: 'blocked',
-              count: commercialOrders.length,
-              reason: 'legal_retention',
-            },
-          ]
-          if (commercialInvoices.length > 0) {
-            const invoiceDates = commercialInvoices.map((inv) => {
+              count: linkedOrders.length,
+              reason: 'other_party',
+              retainedUntil: null,
+              subject,
+              disposition: 'retained_personal_data',
+              requiresRootRef: subject,
+            }]
+          : []
+        const retained: PrivacyRetainedEntry[] = [
+          ...groupRetainedEntries(
+            'sales_orders',
+            commercialOrders.map((order) => orderRetainedUntil.get(order.id) ?? null),
+            subject,
+          ),
+          ...groupRetainedEntries(
+            'sales_invoices',
+            commercialInvoices.map((inv) => {
               const oid = resolveRelationId(inv.order)
               return oid ? (orderRetainedUntil.get(oid) ?? null) : null
-            })
-            blockers.push({
-              table: 'sales_invoices',
-              count: commercialInvoices.length,
-              reason: 'legal_retention',
-              subject: request.subject,
-              retainedUntil: resolveBlockerRetainedUntil(invoiceDates),
-              canFallbackAnonymize: true,
-              requiresRootRef: request.subject,
-            })
-            tableBreakdown.push({
-              table: 'sales_invoices',
-              action: 'blocked',
-              count: commercialInvoices.length,
-              reason: 'legal_retention',
-            })
-          }
+            }),
+            subject,
+          ),
+          ...sharedRetained,
+          ...linkedRetained,
+        ]
+
+        if (mode === 'hard_delete' && !fallbackToAnonymize && retained.length > 0) {
+          const legalBlockers: PrivacyEraseBlocker[] = [
+            { table: 'sales_orders', count: commercialOrders.length },
+            { table: 'sales_invoices', count: commercialInvoices.length },
+          ].filter((entry) => entry.count > 0).map((entry) => ({
+            ...entry,
+            reason: 'legal_retention',
+            subject,
+            retainedUntil: resolveBlockerRetainedUntil(
+              retained.filter((row) => row.table === entry.table && row.reason === 'legal_retention').map((row) => row.retainedUntil),
+            ),
+            canFallbackAnonymize: true,
+            requiresRootRef: subject,
+          }))
+          const blockers: PrivacyEraseBlocker[] = [
+            ...legalBlockers,
+            ...sharedRetained.map(({ table, count }) => ({
+              table, count, reason: 'other_party' as const, subject, canFallbackAnonymize: true, requiresRootRef: subject,
+            })),
+            ...linkedRetained.map(({ table, count }) => ({
+              table, count, reason: 'referential_integrity' as const, subject, canFallbackAnonymize: true, requiresRootRef: subject,
+            })),
+          ]
           return {
-            deleted: 0,
-            anonymized: 0,
-            retained: [],
-            touched: [],
-            filesToDelete: [],
-            deletedRefs: [],
-            anonymizedRefs: [],
+            ...emptyEraseResult(),
             blockers,
-            tableBreakdown,
+            tableBreakdown: blockers.map(({ table, count, reason }) => ({ table, action: 'blocked', count, reason })),
           }
         }
+
+        const ordersToDelete = mode === 'hard_delete'
+          ? nonCommercialOrders.filter((order) => !linkedOrderIds.has(order.id))
+          : []
+        const quotesToDelete = mode === 'hard_delete' ? quotes : []
+        const deletedOrderIds = new Set(ordersToDelete.map((order) => order.id))
+        const deletedQuoteIds = new Set(quotesToDelete.map((quote) => quote.id))
+        const ordersToAnonymize = nonCommercialOrders.filter((order) => !deletedOrderIds.has(order.id))
+        const quotesToAnonymize = quotes.filter((quote) => !deletedQuoteIds.has(quote.id))
+        const hardOrderFilter = { ...base, order: { $in: [...deletedOrderIds] } }
+        const hardQuoteFilter = { ...base, quote: { $in: [...deletedQuoteIds] } }
+        const [orderAdjustments, quoteAdjustments, quoteRecurrences, tagAssignments] = await Promise.all([
+          ordersToDelete.length > 0
+            ? ownerEm.find(SalesOrderAdjustment, hardOrderFilter, { fields: ['id', 'organizationId'] })
+            : [],
+          quotesToDelete.length > 0
+            ? ownerEm.find(SalesQuoteAdjustment, hardQuoteFilter, { fields: ['id', 'organizationId'] })
+            : [],
+          quotesToDelete.length > 0
+            ? ownerEm.find(SalesQuoteRecurrence, hardQuoteFilter, { fields: ['id', 'organizationId'] })
+            : [],
+          ordersToDelete.length > 0 || quotesToDelete.length > 0
+            ? ownerEm.find(SalesDocumentTagAssignment, {
+                ...base,
+                $or: [
+                  { order: hardOrderFilter.order },
+                  { quote: hardQuoteFilter.quote },
+                  { documentId: { $in: [...deletedOrderIds, ...deletedQuoteIds] } },
+                ],
+              }, { fields: ['id', 'organizationId'] })
+            : [],
+        ])
+        const belongsToDeletedOrder = (line: SalesOrderLine) => deletedOrderIds.has(resolveRelationId(line.order) ?? '')
+        const belongsToDeletedQuote = (line: SalesQuoteLine) => deletedQuoteIds.has(resolveRelationId(line.quote) ?? '')
+        const deletedOrderLines = orderLines.filter(belongsToDeletedOrder)
+        const deletedQuoteLines = quoteLines.filter(belongsToDeletedQuote)
 
         const invoiceIds = invoices.map((inv) => inv.id)
         const creditMemoIds = creditMemos.map((cm) => cm.id)
@@ -1044,23 +1135,22 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
         }
 
-        const retained: PrivacyRetainedEntry[] = [
-          ...groupRetainedEntries(
-            'sales_orders',
-            commercialOrders.map((order) => orderRetainedUntil.get(order.id) ?? null),
-            request.subject,
-          ),
-          ...groupRetainedEntries(
-            'sales_invoices',
-            commercialInvoices.map((inv) => {
-              const oid = resolveRelationId(inv.order)
-              return oid ? (orderRetainedUntil.get(oid) ?? null) : null
-            }),
-            request.subject,
-          ),
+        const deletedGraphs = [
+          { table: 'sales_orders', entityType: 'sales:sales_order', records: ordersToDelete },
+          { table: 'sales_quotes', entityType: 'sales:sales_quote', records: quotesToDelete },
+          { table: 'sales_order_lines', entityType: 'sales:sales_order_line', records: deletedOrderLines },
+          { table: 'sales_quote_lines', entityType: 'sales:sales_quote_line', records: deletedQuoteLines },
+          { table: 'sales_order_adjustments', entityType: 'sales:sales_order_adjustment', records: orderAdjustments },
+          { table: 'sales_quote_adjustments', entityType: 'sales:sales_quote_adjustment', records: quoteAdjustments },
+          { table: 'sales_quote_recurrences', entityType: 'sales:sales_quote_recurrence', records: quoteRecurrences },
+          { table: 'sales_document_tag_assignments', entityType: 'sales:sales_document_tag_assignment', records: tagAssignments },
         ]
-
         const deletedRefs: PrivacyRecordRef[] = [
+          ...deletedGraphs.flatMap(({ entityType, records }) => records.map((record) => ({
+            entityType,
+            recordId: record.id,
+            organizationId: record.organizationId ?? null,
+          }))),
           ...deletableAddresses.map((addr) => ({
             entityType: 'sales:sales_document_address',
             recordId: addr.id,
@@ -1074,12 +1164,12 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
         ]
 
         const anonymizedRefs: PrivacyRecordRef[] = [
-          ...nonCommercialOrders.map((order) => ({
+          ...ordersToAnonymize.map((order) => ({
             entityType: 'sales:sales_order',
             recordId: order.id,
             organizationId: order.organizationId ?? null,
           })),
-          ...quotes.map((quote) => ({
+          ...quotesToAnonymize.map((quote) => ({
             entityType: 'sales:sales_quote',
             recordId: quote.id,
             organizationId: quote.organizationId ?? null,
@@ -1107,12 +1197,12 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
             recordId: cm.id,
             organizationId: cm.organizationId ?? null,
           })),
-          ...orderLines.map((line) => ({
+          ...orderLines.filter((line) => !belongsToDeletedOrder(line)).map((line) => ({
             entityType: 'sales:sales_order_line',
             recordId: line.id,
             organizationId: line.organizationId ?? null,
           })),
-          ...quoteLines.map((line) => ({
+          ...quoteLines.filter((line) => !belongsToDeletedQuote(line)).map((line) => ({
             entityType: 'sales:sales_quote_line',
             recordId: line.id,
             organizationId: line.organizationId ?? null,
@@ -1141,11 +1231,17 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           ...(commercialInvoices.length > 0
             ? [{ table: 'sales_invoices', action: 'retain' as const, count: commercialInvoices.length, reason: 'legal_retention' as const }]
             : []),
-          ...(nonCommercialOrders.length > 0
-            ? [{ table: 'sales_orders', action: 'anonymize' as const, count: nonCommercialOrders.length }]
+          ...[...sharedRetained, ...linkedRetained].map(({ table, count, reason }) => ({
+            table, action: 'retain' as const, count, reason,
+          })),
+          ...deletedGraphs.filter(({ records }) => records.length > 0).map(({ table, records }) => ({
+            table, action: 'delete' as const, count: records.length,
+          })),
+          ...(ordersToAnonymize.length > 0
+            ? [{ table: 'sales_orders', action: 'anonymize' as const, count: ordersToAnonymize.length }]
             : []),
-          ...(quotes.length > 0
-            ? [{ table: 'sales_quotes', action: 'anonymize' as const, count: quotes.length }]
+          ...(quotesToAnonymize.length > 0
+            ? [{ table: 'sales_quotes', action: 'anonymize' as const, count: quotesToAnonymize.length }]
             : []),
           ...(deletableAddresses.length > 0
             ? [{ table: 'sales_document_addresses', action: 'delete' as const, count: deletableAddresses.length }]
@@ -1155,8 +1251,8 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
             : []),
         ]
 
-        const deletedCount = deletableAddresses.length + notes.length
-        const anonymizedCount = nonCommercialOrders.length + quotes.length
+        const deletedCount = deletedRefs.length
+        const anonymizedCount = anonymizedRefs.length
 
         if (opts.dryRun) {
           const dryRunCarrierRefs =
@@ -1206,11 +1302,11 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
 
           // 2. Anonymize non-commercial orders
-          if (nonCommercialOrderIds.length > 0) {
-            const managedNonCommercial = await tx.find(SalesOrder, {
+          if (ordersToAnonymize.length > 0) {
+            const managedNonCommercial = await findWithDecryption(tx, SalesOrder, {
               ...base,
-              id: { $in: nonCommercialOrderIds },
-            })
+              id: { $in: ordersToAnonymize.map((order) => order.id) },
+            }, undefined, decryptScope)
             for (const order of managedNonCommercial) {
               order.customerSnapshot = null
               order.billingAddressSnapshot = null
@@ -1226,11 +1322,11 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
 
           // 3. Anonymize quotes
-          if (quoteIds.length > 0) {
-            const managedQuotes = await tx.find(SalesQuote, {
+          if (quotesToAnonymize.length > 0) {
+            const managedQuotes = await findWithDecryption(tx, SalesQuote, {
               ...base,
-              id: { $in: quoteIds },
-            })
+              id: { $in: quotesToAnonymize.map((quote) => quote.id) },
+            }, undefined, decryptScope)
             for (const quote of managedQuotes) {
               quote.customerSnapshot = null
               quote.billingAddressSnapshot = null
@@ -1246,11 +1342,12 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
 
           // 4. Null free-text / metadata fields on lines
-          if (orderIds.length > 0) {
-            const managedOrderLines = await tx.find(SalesOrderLine, {
+          const retainedOrderIds = orderIds.filter((id) => !deletedOrderIds.has(id))
+          if (retainedOrderIds.length > 0) {
+            const managedOrderLines = await findWithDecryption(tx, SalesOrderLine, {
               ...base,
-              order: { $in: orderIds },
-            })
+              order: { $in: retainedOrderIds },
+            }, undefined, decryptScope)
             for (const line of managedOrderLines) {
               line.description = null
               line.comment = null
@@ -1258,11 +1355,12 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
               line.metadata = null
             }
           }
-          if (quoteIds.length > 0) {
-            const managedQuoteLines = await tx.find(SalesQuoteLine, {
+          const retainedQuoteIds = quoteIds.filter((id) => !deletedQuoteIds.has(id))
+          if (retainedQuoteIds.length > 0) {
+            const managedQuoteLines = await findWithDecryption(tx, SalesQuoteLine, {
               ...base,
-              quote: { $in: quoteIds },
-            })
+              quote: { $in: retainedQuoteIds },
+            }, undefined, decryptScope)
             for (const line of managedQuoteLines) {
               line.description = null
               line.comment = null
@@ -1273,29 +1371,29 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
 
           // 5. Invoices, credit memos, payments, shipments, returns
           if (commercialInvoices.length > 0) {
-            const managedInvoices = await tx.find(SalesInvoice, {
+            const managedInvoices = await findWithDecryption(tx, SalesInvoice, {
               ...base,
               id: { $in: commercialInvoices.map((inv) => inv.id) },
-            })
+            }, undefined, decryptScope)
             for (const inv of managedInvoices) {
               inv.metadata = null
             }
           }
           if (creditMemoIds.length > 0) {
-            const managedMemos = await tx.find(SalesCreditMemo, {
+            const managedMemos = await findWithDecryption(tx, SalesCreditMemo, {
               ...base,
               id: { $in: creditMemoIds },
-            })
+            }, undefined, decryptScope)
             for (const cm of managedMemos) {
               cm.reason = null
               cm.metadata = null
             }
           }
           if (payments.length > 0) {
-            const managedPayments = await tx.find(SalesPayment, {
+            const managedPayments = await findWithDecryption(tx, SalesPayment, {
               ...base,
               id: { $in: payments.map((p) => p.id) },
-            })
+            }, undefined, decryptScope)
             for (const payment of managedPayments) {
               const oid = resolveRelationId(payment.order)
               payment.metadata = null
@@ -1305,20 +1403,20 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
             }
           }
           if (shipments.length > 0) {
-            const managedShipments = await tx.find(SalesShipment, {
+            const managedShipments = await findWithDecryption(tx, SalesShipment, {
               ...base,
               id: { $in: shipments.map((s) => s.id) },
-            })
+            }, undefined, decryptScope)
             for (const shipment of managedShipments) {
               shipment.notesText = null
               shipment.metadata = null
             }
           }
           if (returns.length > 0) {
-            const managedReturns = await tx.find(SalesReturn, {
+            const managedReturns = await findWithDecryption(tx, SalesReturn, {
               ...base,
               id: { $in: returns.map((r) => r.id) },
-            })
+            }, undefined, decryptScope)
             for (const ret of managedReturns) {
               ret.reason = null
               ret.notes = null
@@ -1327,10 +1425,10 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
 
           // 6. Strip non-address metadata from commercial document addresses; delete others
           if (commercialAddresses.length > 0) {
-            const managedCommercialAddresses = await tx.find(SalesDocumentAddress, {
+            const managedCommercialAddresses = await findWithDecryption(tx, SalesDocumentAddress, {
               ...base,
               id: { $in: commercialAddresses.map((addr) => addr.id) },
-            })
+            }, undefined, decryptScope)
             for (const addr of managedCommercialAddresses) {
               addr.customerAddressId = null
               addr.purpose = null
@@ -1364,10 +1462,23 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           }
 
           await tx.flush()
+          if (tagAssignments.length > 0) {
+            await tx.nativeDelete(SalesDocumentTagAssignment, { ...base, id: { $in: tagAssignments.map((tag) => tag.id) } })
+          }
+          if (ordersToDelete.length > 0) {
+            await tx.nativeDelete(SalesOrderAdjustment, hardOrderFilter)
+            await tx.nativeDelete(SalesOrderLine, hardOrderFilter)
+            await tx.nativeDelete(SalesOrder, { ...base, id: { $in: [...deletedOrderIds] } })
+          }
+          if (quotesToDelete.length > 0) {
+            await tx.nativeDelete(SalesQuoteRecurrence, hardQuoteFilter)
+            await tx.nativeDelete(SalesQuoteAdjustment, hardQuoteFilter)
+            await tx.nativeDelete(SalesQuoteLine, hardQuoteFilter)
+            await tx.nativeDelete(SalesQuote, { ...base, id: { $in: [...deletedQuoteIds] } })
+          }
         }
 
-        if (ownerTx) await mutate(ownerTx)
-        else await em.fork().transactional(mutate)
+        await mutate(ownerEm)
 
         return {
           deleted: deletedCount,
@@ -1383,7 +1494,8 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
       }
 
       const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
-      return withReceipt ? withReceipt('erase', erase) : erase()
+      if (withReceipt) return withReceipt('erase', erase)
+      return opts.dryRun ? erase() : em.fork().transactional(erase)
     },
 
     async pruneExpired(
@@ -1439,7 +1551,7 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
       let deletedCount = 0
 
       await em.fork().transactional(async (tx) => {
-        const managedOrders = await tx.find(SalesOrder, { ...base, id: { $in: orderIds } })
+        const managedOrders = await findWithDecryption(tx, SalesOrder, { ...base, id: { $in: orderIds } }, undefined, decryptScope)
         for (const order of managedOrders) {
           order.customerEntityId = null
           order.customerContactId = null

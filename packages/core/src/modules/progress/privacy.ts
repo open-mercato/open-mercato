@@ -1,12 +1,18 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
-  dataClasses: [],
-  exemptTables: {
-    progress_jobs: {
-      reason: 'Operational background-job progress tracking store (staff started_by_user_id/cancelled_by_user_id references only), age-bounded under operational retention; no direct subject personal data.',
-    },
-  },
+  dataClasses: [{
+    id: 'progress.staff_attribution',
+    subjectKinds: ['auth:user'],
+    identifierKinds: ['user_id'],
+    tables: ['progress_jobs'],
+    handler: 'progressActorPrivacyHandler',
+    eraseMode: 'anonymize',
+    erasePhase: 'dependant',
+    eraseOrder: 60,
+    supportedEraseModes: ['anonymize', 'hard_delete'],
+    capabilities: ['erase', 'retention'],
+  }],
 }
 
 export default privacy

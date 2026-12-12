@@ -147,6 +147,22 @@ export function register(container: AppContainer) {
     customerPersonLookupService: asScopedService((container) => {
       const em = container.resolve<EntityManager>('em')
       return {
+        async getProfileIds(
+          scope: { tenantId: string; organizationId?: string },
+          personEntityIds: readonly string[],
+        ): Promise<ReadonlyMap<string, string>> {
+          if (!scope.tenantId || personEntityIds.length === 0) return new Map()
+          const profiles = await em.find(
+            CustomerPersonProfile,
+            {
+              tenantId: scope.tenantId,
+              ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+              entity: { $in: [...personEntityIds] },
+            },
+            { fields: ['id', 'entity'] as const },
+          )
+          return new Map(profiles.map((profile) => [profile.entity.id, profile.id]))
+        },
         async getProfileId(
           scope: { tenantId: string; organizationId?: string },
           personEntityId: string,

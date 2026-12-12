@@ -22,6 +22,26 @@ const PERSON_ID = '33333333-3333-4333-8333-333333333333'
 const PORTAL_USER_ID = '44444444-4444-4444-8444-444444444444'
 
 describe('cart privacy declaration', () => {
+  it('refuses to erase after an unreadable email scan', async () => {
+    const encryptedEmail = 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    const em = {
+      find: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+        if (where.email) {
+          return [{ id: 'opaque-row', email: encryptedEmail }]
+        }
+        return []
+      }),
+      nativeDelete: jest.fn(),
+      flush: jest.fn(),
+    }
+    const handler = createCartPrivacyHandler(em as never)
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+    await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' }))
+      .rejects.toThrow('privacy scan did not complete')
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('validates and covers every snapshot table with zero extras', () => {
     const validated = validatePrivacyDeclaration('cart', privacy)
     const snapshotTables = snapshot.tables.map((t) => t.name).sort()

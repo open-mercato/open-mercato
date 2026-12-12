@@ -1,7 +1,18 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
-  dataClasses: [],
+  dataClasses: [{
+    id: 'catalog.staff_attribution',
+    subjectKinds: ['auth:user'],
+    identifierKinds: ['user_id'],
+    tables: ['catalog_product_category_suggestions'],
+    handler: 'catalogActorPrivacyHandler',
+    eraseMode: 'anonymize',
+    erasePhase: 'dependant',
+    eraseOrder: 60,
+    supportedEraseModes: ['anonymize', 'hard_delete'],
+    capabilities: ['erase', 'retention'],
+  }],
   exemptTables: {
     catalog_price_history_entries: {
       reason: 'Product and variant pricing history ledger for catalog offers and channels; no direct subject personal data.',
@@ -14,9 +25,6 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     catalog_product_category_assignments: {
       reason: 'Product-to-category taxonomy assignments; no personal data.',
-    },
-    catalog_product_category_suggestions: {
-      reason: 'Operational AI category suggestion telemetry for products (staff requester/reviewer user ID references only); no subject personal data.',
     },
     catalog_product_offers: {
       reason: 'Sales-channel catalog offer listings and descriptions; no personal data.',

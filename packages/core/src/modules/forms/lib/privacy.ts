@@ -1,8 +1,11 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEraseOptions,
   type PrivacyEraseResult,
@@ -85,10 +88,16 @@ async function scanInvitationsByEmails(
   const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
   const matched: FormInvitation[] = []
   let lastId: string | null = null
+  const markIncomplete = () => {
+    if (!opts?.markScanIncomplete) {
+      throw new Error('[internal] Forms invitation privacy scan did not complete')
+    }
+    opts.markScanIncomplete()
+  }
 
   for (;;) {
     if (Date.now() >= deadline) {
-      opts?.markScanIncomplete?.()
+      markIncomplete()
       break
     }
     const batch: FormInvitation[] = await findWithDecryption(
@@ -102,11 +111,15 @@ async function scanInvitationsByEmails(
       { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
       decryptScope,
     )
+    if (Date.now() >= deadline) {
+      markIncomplete()
+      break
+    }
     if (batch.length === 0) break
     for (const invitation of batch) {
       lastId = invitation.id
       if (looksLikeEncryptedPayload(invitation.recipientEmail)) {
-        opts?.markScanIncomplete?.()
+        markIncomplete()
         continue
       }
       const value = typeof invitation.recipientEmail === 'string'
@@ -136,20 +149,27 @@ export function createFormsPrivacyHandler(
   em: EntityManager,
   encryptionService?: EncryptionService | (() => EncryptionService | null) | null,
 ): PrivacyHandler {
-  const resolveEncryptionService = (): EncryptionService | null => {
-    if (!encryptionService) return null
-    if (typeof encryptionService === 'function') {
-      try {
-        return encryptionService() ?? null
-      } catch {
-        return null
-      }
+  const readRevisionAnswers = async (enc: EncryptionService, revision: FormSubmissionRevision) => {
+    const plaintext = await enc.decrypt(revision.organizationId, revision.data)
+    return JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
+  }
+  const withRevisionEncryption = async <Result>(
+    code: string,
+    operation: (service: EncryptionService) => Promise<Result>,
+  ): Promise<Result> => {
+    try {
+      const service = typeof encryptionService === 'function' ? encryptionService() : encryptionService
+      if (!service) throw new Error('[internal] Forms revision encryption is unavailable')
+      return await operation(service)
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'forms', code })
+      throw error
     }
-    return encryptionService
   }
   const resolveSubjectRecords = async (
     targetEm: EntityManager,
     request: PrivacyRequest,
+    lockSubmissions = false,
   ): Promise<ResolvedFormsRecords> => {
     const empty: ResolvedFormsRecords = {
       submissions: [],
@@ -165,6 +185,7 @@ export function createFormsPrivacyHandler(
     const base = scopeWhere(request.scope)
     const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
     const subject = request.subject
+    const submissionOptions = lockSubmissions ? { lockMode: LockMode.PESSIMISTIC_WRITE as const } : undefined
     const emails = getLookupValuesByKind(request.lookup, 'email')
 
     const submissionMap = new Map<string, FormSubmission>()
@@ -177,7 +198,7 @@ export function createFormsPrivacyHandler(
       const directSubmissions = await targetEm.find(FormSubmission, {
         ...base,
         subjectId: subject.id,
-      })
+      }, submissionOptions)
       for (const submission of directSubmissions) {
         submissionMap.set(submission.id, submission)
       }
@@ -244,7 +265,7 @@ export function createFormsPrivacyHandler(
         const linkedSubmissions = await targetEm.find(FormSubmission, {
           ...base,
           id: { $in: linkedSubmissionIds },
-        })
+        }, submissionOptions)
         for (const submission of linkedSubmissions) {
           submissionMap.set(submission.id, submission)
         }
@@ -258,6 +279,10 @@ export function createFormsPrivacyHandler(
     let attachments: FormAttachment[] = []
 
     if (submissionIds.length > 0) {
+      const childScope = {
+        submissionId: { $in: submissionIds },
+        organizationId: { $in: Array.from(new Set(submissions.map((submission) => submission.organizationId))) },
+      }
       const [
         subRevisions,
         subActors,
@@ -268,12 +293,12 @@ export function createFormsPrivacyHandler(
       ] = await Promise.all([
         targetEm.find(
           FormSubmissionRevision,
-          { submissionId: { $in: submissionIds } },
+          childScope,
           { orderBy: { revisionNumber: 'asc' } },
         ),
-        targetEm.find(FormSubmissionActor, { submissionId: { $in: submissionIds } }),
-        targetEm.find(FormAttachment, { submissionId: { $in: submissionIds } }),
-        targetEm.find(FormAccessAudit, { submissionId: { $in: submissionIds } }),
+        targetEm.find(FormSubmissionActor, childScope),
+        targetEm.find(FormAttachment, childScope),
+        targetEm.find(FormAccessAudit, childScope),
         findWithDecryption(
           targetEm,
           FormInvitation,
@@ -438,18 +463,12 @@ export function createFormsPrivacyHandler(
       }
 
       if (records.revisions.length > 0) {
-        const enc = resolveEncryptionService()
         const revisionExports: Array<Record<string, unknown>> = []
-        for (const revision of records.revisions) {
-          let answers: Record<string, unknown> | null = null
-          if (enc && revision.data) {
-            try {
-              const plaintext = await enc.decrypt(revision.organizationId, revision.data)
-              answers = JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
-            } catch {
-              answers = null
-            }
-          }
+        const answersByRevision = await withRevisionEncryption('forms.privacy_export_revision_failed', (enc) =>
+          Promise.all(records.revisions.map((revision) => readRevisionAnswers(enc, revision))),
+        )
+        for (const [index, revision] of records.revisions.entries()) {
+          const answers = answersByRevision[index]
           revisionExports.push({
             id: revision.id,
             submissionId: revision.submissionId,
@@ -562,7 +581,7 @@ export function createFormsPrivacyHandler(
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
-        const records = await resolveSubjectRecords(ownerEm, request)
+        const records = await resolveSubjectRecords(ownerEm, request, !opts.dryRun)
         const filesToDeleteSet = new Set<string>()
         for (const submission of records.submissions) {
           if (submission.pdfSnapshotAttachmentId) filesToDeleteSet.add(submission.pdfSnapshotAttachmentId)
@@ -584,6 +603,72 @@ export function createFormsPrivacyHandler(
               },
             ]
           : []
+
+        if (resolveEffectiveEraseMode(opts) === 'hard_delete') {
+          const subject = request.subject
+          const sharedSubmissionIds = new Set([
+            ...records.actors.filter((actor) => actor.userId !== subject?.id).map((actor) => actor.submissionId),
+            ...records.accessAudits.filter((audit) => audit.accessedBy !== subject?.id).map((audit) => audit.submissionId),
+          ])
+          const sharedSubmissions = records.submissions.filter((submission) =>
+            !subject
+            || submission.subjectId !== subject.id
+            || inferSubjectKindFromSubmissionType(submission.subjectType) !== subject.kind
+            || sharedSubmissionIds.has(submission.id),
+          )
+          if (sharedSubmissions.length > 0) {
+            return {
+              deleted: 0,
+              anonymized: 0,
+              retained,
+              touched: [],
+              filesToDelete: [],
+              blockers: [{
+                table: 'forms_form_submission',
+                count: sharedSubmissions.length,
+                reason: 'other_party',
+                canFallbackAnonymize: false,
+                ...(subject ? { subject, requiresRootRef: subject } : {}),
+              }],
+              tableBreakdown: [{
+                table: 'forms_form_submission',
+                action: 'blocked',
+                count: sharedSubmissions.length,
+                reason: 'other_party',
+              }],
+            }
+          }
+          const deletionGroups = [
+            { entity: FormSubmissionRevision, kind: 'form_submission_revision', table: 'forms_form_submission_revision', rows: records.revisions },
+            { entity: FormSubmissionActor, kind: 'form_submission_actor', table: 'forms_form_submission_actor', rows: records.actors },
+            { entity: FormAttachment, kind: 'form_attachment', table: 'forms_form_attachment', rows: records.attachments },
+            { entity: FormAccessAudit, kind: 'form_access_audit', table: 'forms_form_access_audit', rows: records.accessAudits },
+            { entity: FormInvitation, kind: 'form_invitation', table: 'forms_invitation', rows: records.invitations },
+            { entity: FormSubmission, kind: 'form_submission', table: 'forms_form_submission', rows: records.submissions },
+          ] as const
+          const deletedRefs: PrivacyRecordRef[] = []
+          const tableBreakdown: PrivacyEraseTableBreakdown[] = []
+          for (const { entity, kind, table, rows } of deletionGroups) {
+            if (rows.length === 0) continue
+            for (const row of rows) {
+              deletedRefs.push({ entityType: `forms:${kind}`, recordId: row.id, organizationId: row.organizationId })
+            }
+            tableBreakdown.push({ table, action: 'delete', count: rows.length })
+            if (!opts.dryRun) await ownerEm.nativeDelete<{ id: string }>(entity, { id: { $in: rows.map((row) => row.id) } })
+          }
+          tableBreakdown.push(...retained.map(({ table, count, reason }) => ({ table, action: 'retain' as const, count, reason })))
+          return {
+            deleted: deletedRefs.length,
+            anonymized: 0,
+            retained,
+            touched: deletedRefs,
+            filesToDelete,
+            deletedRefs,
+            anonymizedRefs: [],
+            blockers: [],
+            tableBreakdown,
+          }
+        }
 
         const actorIdsToDelete = records.actors
           .filter((actor) => request.subject && actor.userId === request.subject.id)
@@ -684,36 +769,24 @@ export function createFormsPrivacyHandler(
 
         const now = new Date()
 
-        const enc = records.revisions.length > 0 ? resolveEncryptionService() : null
-        for (const revision of records.revisions) {
-          let tombstonedBuffer: Buffer
-          if (enc && revision.data) {
-            let decoded: Record<string, unknown> = {}
-            try {
-              const plaintext = await enc.decrypt(revision.organizationId, revision.data)
-              decoded = JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
-            } catch {
-              decoded = {}
-            }
-            const tombstoned = tombstoneAllFields(decoded)
-            tombstonedBuffer = await enc.encrypt(
-              revision.organizationId,
-              Buffer.from(JSON.stringify(tombstoned), 'utf-8'),
-            )
-          } else {
-            let decoded: Record<string, unknown> = {}
-            if (revision.data) {
-              try {
-                decoded = JSON.parse(revision.data.toString('utf-8')) as Record<string, unknown>
-              } catch {
-                decoded = {}
-              }
-            }
-            tombstonedBuffer = Buffer.from(JSON.stringify(tombstoneAllFields(decoded)), 'utf-8')
+        if (records.revisions.length > 0) {
+          const encryptedTombstones = await withRevisionEncryption('forms.privacy_erase_revision_failed', async (enc) =>
+            Promise.all(records.revisions.map(async (revision) => {
+              const answers = await readRevisionAnswers(enc, revision)
+              const data = await enc.encrypt(
+                revision.organizationId,
+                Buffer.from(JSON.stringify(tombstoneAllFields(answers)), 'utf-8'),
+              )
+              const keyVersion = await enc.currentKeyVersion(revision.organizationId)
+              return { revision, data, keyVersion }
+            })),
+          )
+          for (const { revision, data, keyVersion } of encryptedTombstones) {
+            revision.data = data
+            revision.encryptionKeyVersion = keyVersion
+            revision.changeSummary = null
+            revision.anonymizedAt = now
           }
-          revision.data = tombstonedBuffer
-          revision.changeSummary = null
-          revision.anonymizedAt = now
         }
 
         for (const attachment of records.attachments) {
@@ -770,7 +843,7 @@ export function createFormsPrivacyHandler(
       if (!opts.dryRun && opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', (tx) => runErase(tx))
       }
-      return runErase(em)
+      return opts.dryRun ? runErase(em) : em.transactional(runErase)
     },
   }
 }

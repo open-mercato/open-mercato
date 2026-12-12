@@ -16,7 +16,7 @@ describe('phone_calls privacy', () => {
     expect(validated.dataClasses[0]?.identifierKinds).toEqual(['person_id', 'phone', 'email'])
   })
 
-  it('clears all participants of matched calls and raw call data while preserving timestamps/duration/status', async () => {
+  it.each(['anonymize', 'hard_delete', 'shared'] as const)('handles %s with participant ownership checks', async (scenario) => {
     const startedAt = new Date('2025-02-01T10:00:00.000Z')
     const call = Object.assign(new PhoneCall(), {
       id: CALL_ID,
@@ -56,16 +56,20 @@ describe('phone_calls privacy', () => {
       metadata: { extension: '101' },
     })
 
+    let deleted = false
     const em = {
       find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (deleted) return []
         if (entity === PhoneCallParticipant) {
           if (where.id && typeof where.id === 'object' && '$gt' in (where.id as object)) return []
-          return [caller, agent]
+          return scenario === 'shared' ? [caller, agent] : [caller]
         }
         if (entity === PhoneCall) return [call]
         return []
       }),
+      nativeDelete: jest.fn(async () => { deleted = true; return 1 }),
       flush: jest.fn(async () => undefined),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     }
 
     const handler = createPhoneCallsPrivacyHandler(em as never)
@@ -79,11 +83,35 @@ describe('phone_calls privacy', () => {
     expect(count.files).toBe(1)
     expect(count.sections).toEqual([
       { key: 'phone_calls', records: 1 },
-      { key: 'phone_call_participants', records: 2 },
+      { key: 'phone_call_participants', records: scenario === 'shared' ? 2 : 1 },
     ])
 
-    const result = await handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })
-    expect(result.anonymized).toBe(3)
+    const mode = scenario === 'anonymize' ? 'anonymize' : 'hard_delete'
+    const preview = await handler.eraseSubject!(request, { dryRun: true, mode })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode })
+    expect(result).toEqual(preview)
+
+    if (scenario === 'shared') {
+      expect(result.blockers).toEqual([expect.objectContaining({ reason: 'other_party', requiresRootRef: request.subject })])
+      expect(result.filesToDelete).toEqual([])
+      expect(agent.email).toBe('support@acme.com')
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+      return
+    }
+
+    if (scenario === 'hard_delete') {
+      expect(result.deleted).toBe(2)
+      expect(em.nativeDelete).toHaveBeenCalledWith(PhoneCall, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        id: { $in: [CALL_ID] },
+      })
+      expect((await handler.eraseSubject!(request, { dryRun: false, mode })).deleted).toBe(0)
+      return
+    }
+
+    expect(result.anonymized).toBe(2)
     expect(result.filesToDelete).toEqual([RECORDING_ATT_ID])
     expect(call.rawSnapshot).toBeNull()
     expect(call.providerFacts).toBeNull()
@@ -92,11 +120,9 @@ describe('phone_calls privacy', () => {
     expect(call.startedAt).toBe(startedAt)
     expect(call.durationSeconds).toBe(180)
     expect(call.status).toBe('completed')
-    for (const p of [caller, agent]) {
-      expect(p.phoneNumber).toBeNull()
-      expect(p.displayName).toBeNull()
-      expect(p.email).toBeNull()
-      expect(p.metadata).toBeNull()
-    }
+    expect(caller.phoneNumber).toBeNull()
+    expect(caller.displayName).toBeNull()
+    expect(caller.email).toBeNull()
+    expect(caller.metadata).toBeNull()
   })
 })

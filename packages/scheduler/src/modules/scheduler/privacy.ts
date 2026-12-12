@@ -1,11 +1,19 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
-  dataClasses: [],
+  dataClasses: [{
+    id: 'scheduler.staff_attribution',
+    subjectKinds: ['auth:user'],
+    identifierKinds: ['user_id'],
+    tables: ['scheduled_jobs'],
+    handler: 'schedulerActorPrivacyHandler',
+    eraseMode: 'anonymize',
+    erasePhase: 'dependant',
+    eraseOrder: 60,
+    supportedEraseModes: ['anonymize', 'hard_delete'],
+    capabilities: ['erase', 'retention'],
+  }],
   exemptTables: {
-    scheduled_jobs: {
-      reason: 'Scheduled job configuration, cron/interval definitions, and target commands (staff created_by_user_id/updated_by_user_id references only); no subject personal data.',
-    },
     scheduled_job_occurrences: {
       reason: 'Operational schedule delivery and execution state containing schedule and tenant scope references, controller leases, and timestamps, without job payloads or subject identifiers.',
     },

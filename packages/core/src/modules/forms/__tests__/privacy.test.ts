@@ -27,6 +27,7 @@ function makePassThroughEncryption(): EncryptionService {
   return {
     encrypt: jest.fn(async (_orgId: string, plaintext: Buffer) => Buffer.from(plaintext)),
     decrypt: jest.fn(async (_orgId: string, ciphertext: Buffer) => Buffer.from(ciphertext)),
+    currentKeyVersion: jest.fn(async () => 1),
   } as unknown as EncryptionService
 }
 
@@ -125,6 +126,7 @@ describe('forms privacy', () => {
       }),
       nativeDelete: jest.fn(async () => 0),
       flush: jest.fn(async () => undefined),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(em)),
     }
 
     const encryption = makePassThroughEncryption()
@@ -152,7 +154,19 @@ describe('forms privacy', () => {
     ])
     expect(em.flush).not.toHaveBeenCalled()
 
-    const applied = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
+    const unavailable = new Error('test KMS outage')
+    const unavailableHandler = createFormsPrivacyHandler(em as never, () => { throw unavailable })
+    const originalData = Buffer.from(revision.data)
+    await expect(unavailableHandler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })).rejects.toThrow(unavailable)
+    expect(revision.data).toEqual(originalData)
+    expect(em.flush).not.toHaveBeenCalled()
+
+    jest.mocked(encryption.decrypt).mockRejectedValueOnce(unavailable)
+    await expect(handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })).rejects.toThrow(unavailable)
+    expect(revision.data).toEqual(originalData)
+    expect(em.flush).not.toHaveBeenCalled()
+
+    const applied = await handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })
     expect(applied.filesToDelete.sort()).toEqual([FILE_ID, PDF_ID].sort())
     expect(applied.blockers).toEqual([])
     expect(applied.retained).toHaveLength(1)
@@ -170,6 +184,53 @@ describe('forms privacy', () => {
     expect(attachment.payloadInline).toBeNull()
     expect(submission.pdfSnapshotAttachmentId).toBeNull()
     expect(em.flush).toHaveBeenCalledTimes(1)
+    const reread = await handler.exportSubject(request)
+    expect(reread.sections.find((section) => section.key === 'revisions')?.records[0]?.answers).toEqual({
+      full_name: ANONYMIZED_FIELD_TOKEN,
+      notes: ANONYMIZED_FIELD_TOKEN,
+    })
+  })
+
+  it('refuses partial invitation scans for counting and for both erase paths', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(0)
+    try {
+      const em = {
+        find: jest.fn(async () => {
+          clock.mockReturnValue(30_001)
+          return []
+        }),
+        transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(em)),
+        nativeDelete: jest.fn(),
+      }
+      const handler = createFormsPrivacyHandler(em as never)
+      const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+      await expect(handler.countSubject(request)).rejects.toThrow('invitation privacy scan did not complete')
+      clock.mockReturnValue(0)
+      await expect(handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })).rejects.toThrow('invitation privacy scan did not complete')
+      clock.mockReturnValue(0)
+      await expect(handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })).rejects.toThrow('invitation privacy scan did not complete')
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('rejects a matching email scan when an invitation cannot be decrypted', async () => {
+    const invitation = Object.assign(new FormInvitation(), {
+      id: FILE_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      recipientEmail: 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1',
+    })
+    const em = { find: jest.fn(async () => [invitation]) }
+    const handler = createFormsPrivacyHandler(em as never)
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const lookup = { emails: ['jan@example.com'] }
+    const markScanIncomplete = jest.fn()
+    expect(await handler.findSubjects(scope, lookup, { markScanIncomplete })).toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+    await expect(handler.countSubject({ scope, lookup })).rejects.toThrow('invitation privacy scan did not complete')
+    await expect(handler.exportSubject({ scope, lookup })).rejects.toThrow('invitation privacy scan did not complete')
   })
 
   it('AnonymizeService supports full erasure mode clearing all fields, changeSummary, and access audits', async () => {

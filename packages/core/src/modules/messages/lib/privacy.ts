@@ -3,6 +3,7 @@ import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/s
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEraseOptions,
   type PrivacyEraseResult,
@@ -70,11 +71,11 @@ export function createMessagesPrivacyService(em: EntityManager): MessagesPrivacy
       if (validIds.length === 0) return []
 
       const base = scopeWhere(scope)
-      const messages = await em.find(Message, {
+      const messages = await findWithDecryption(em, Message, {
         ...base,
         sourceEntityType,
         sourceEntityId: { $in: validIds },
-      })
+      }, undefined, scope)
       if (messages.length === 0) return []
 
       const messageIds = messages.map((msg) => msg.id)
@@ -131,6 +132,9 @@ async function findExternalMessagesByEmails(
   const base = scopeWhere(scope)
   const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
   const found = new Map<string, Message>()
+  const markIncomplete = opts?.markScanIncomplete ?? (() => {
+    throw new Error('[internal] Message privacy scan did not complete')
+  })
 
   if (hashes.length > 0) {
     const indexed = await findWithDecryption(
@@ -149,7 +153,7 @@ async function findExternalMessagesByEmails(
         if (msg.externalEmailHash && hashes.includes(msg.externalEmailHash)) {
           found.set(msg.id, msg)
         } else {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
         }
         continue
       }
@@ -165,7 +169,7 @@ async function findExternalMessagesByEmails(
   let lastId: string | null = null
   for (;;) {
     if (Date.now() >= deadline) {
-      opts?.markScanIncomplete?.()
+      markIncomplete()
       break
     }
     const batch: Message[] = await findWithDecryption(
@@ -184,7 +188,7 @@ async function findExternalMessagesByEmails(
     for (const msg of batch) {
       lastId = msg.id
       if (looksLikeEncryptedPayload(msg.externalEmail)) {
-        opts?.markScanIncomplete?.()
+        markIncomplete()
         continue
       }
       const value = typeof msg.externalEmail === 'string' ? msg.externalEmail.trim().toLowerCase() : ''
@@ -444,6 +448,46 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         const deletedRefs: PrivacyRecordRef[] = []
         const anonymizedRefs: PrivacyRecordRef[] = []
         const orgId = request.scope.organizationId ?? null
+        const subject = request.subject
+        const sentCount = records.sentMessages.length
+        const retained: PrivacyEraseResult['retained'] = []
+        const blockers: NonNullable<PrivacyEraseResult['blockers']> = []
+        if (subject && sentCount > 0) {
+          const reason = 'other_party'
+          retained.push({
+            table: 'messages',
+            count: sentCount,
+            reason,
+            retainedUntil: null,
+            subject,
+            disposition: 'retained_personal_data',
+            requiresRootRef: subject,
+          })
+          if (resolveEffectiveEraseMode(opts, 'anonymize') === 'hard_delete' && !opts.fallbackToAnonymize) {
+            blockers.push({
+              table: 'messages',
+              count: sentCount,
+              reason,
+              subject,
+              canFallbackAnonymize: true,
+              requiresRootRef: subject,
+            })
+          }
+        }
+
+        if (blockers.length > 0) {
+          return {
+            deleted: 0,
+            anonymized: 0,
+            retained,
+            touched: [],
+            filesToDelete: [],
+            deletedRefs: [],
+            anonymizedRefs: [],
+            blockers,
+            tableBreakdown: blockers.map(({ table, count, reason }) => ({ table, action: 'blocked', count, reason })),
+          }
+        }
 
         for (const rec of records.recipients) {
           const ref: PrivacyRecordRef = { entityType: 'messages:message_recipient', recordId: rec.id, organizationId: orgId }
@@ -488,6 +532,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         const anonymizedCount = records.externalMessages.length + objectsWithSnapshot.length
 
         const tableBreakdown: PrivacyEraseTableBreakdown[] = [
+          ...retained.map(({ table, count, reason }) => ({ table, action: 'retain' as const, count, reason })),
           ...(records.recipients.length > 0 ? [{ table: 'message_recipients', action: 'delete' as const, count: records.recipients.length }] : []),
           ...(records.accessTokens.length > 0 ? [{ table: 'message_access_tokens', action: 'delete' as const, count: records.accessTokens.length }] : []),
           ...(records.confirmations.length > 0 ? [{ table: 'message_confirmations', action: 'delete' as const, count: records.confirmations.length }] : []),
@@ -499,12 +544,12 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
           return {
             deleted: deletedCount,
             anonymized: anonymizedCount,
-            retained: [],
+            retained,
             touched,
             filesToDelete: [],
             deletedRefs,
             anonymizedRefs,
-            blockers: [],
+            blockers,
             tableBreakdown,
           }
         }
@@ -545,12 +590,12 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         return {
           deleted: deletedCount,
           anonymized: anonymizedCount,
-          retained: [],
+          retained,
           touched,
           filesToDelete: [],
           deletedRefs,
           anonymizedRefs,
-          blockers: [],
+          blockers,
           tableBreakdown,
         }
       }

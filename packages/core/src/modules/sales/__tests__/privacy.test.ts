@@ -1,3 +1,7 @@
+import { asValue, createContainer } from 'awilix'
+import { register as registerCustomers } from '../../customers/di'
+import { CustomerPersonProfile } from '../../customers/data/entities'
+import type { CustomerPersonLookupServiceLike } from '../lib/privacy'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import snapshot from '../migrations/.snapshot-open-mercato.json'
 import privacy from '../privacy'
@@ -505,13 +509,19 @@ describe('createSalesPrivacyHandler', () => {
         retainedUntil: '2030-03-09',
         canFallbackAnonymize: true,
       }),
+      expect.objectContaining({
+        table: 'sales_orders',
+        count: 1,
+        reason: 'referential_integrity',
+        requiresRootRef: { kind: 'customers:person', id: PERSON_ID },
+      }),
     ])
     expect(f.flush).not.toHaveBeenCalled()
     expect(f.nativeDeletes).toHaveLength(0)
     expect(f.shippingCarrierService.clearForOrders).not.toHaveBeenCalled()
   })
 
-  it('retains reduced VAT block on commercial orders and anonymizes quotes/non-commercial orders under fallbackToAnonymize', async () => {
+  it('retains commercial and linked orders and hard-deletes eligible quotes during explicit fallback', async () => {
     const f = buildFixture()
     const handler = createSalesPrivacyHandler({
       em: f.em as never,
@@ -531,8 +541,8 @@ describe('createSalesPrivacyHandler', () => {
     )
 
     expect(res.blockers).toEqual([])
-    expect(res.anonymized).toBe(2) // openOrder + quote
-    expect(res.deleted).toBe(2) // quoteAddress + note
+    expect(res.anonymized).toBe(1)
+    expect(res.deleted).toBe(4)
     expect(res.retained).toEqual([
       expect.objectContaining({
         table: 'sales_orders',
@@ -546,6 +556,12 @@ describe('createSalesPrivacyHandler', () => {
         count: 1,
         reason: 'legal_retention',
         retainedUntil: '2030-03-09',
+      }),
+      expect.objectContaining({
+        table: 'sales_orders',
+        count: 1,
+        reason: 'other_party',
+        requiresRootRef: { kind: 'customers:person', id: PERSON_ID },
       }),
     ])
 
@@ -577,10 +593,14 @@ describe('createSalesPrivacyHandler', () => {
     expect(f.openOrder.customerSnapshot).toBeNull()
     expect(f.openOrder.billingAddressSnapshot).toBeNull()
     expect(f.failedPayment.paymentReference).toBeNull()
-    expect(f.quote.customerSnapshot).toBeNull()
-    expect(f.quote.acceptanceToken).toBeNull()
     expect(f.commLine.description).toBeNull()
-    expect(f.quoteLine.comment).toBeNull()
+    expect(res.deletedRefs).toEqual(expect.arrayContaining([
+      { entityType: 'sales:sales_quote', recordId: QUOTE_ID, organizationId: ORG_ID },
+      { entityType: 'sales:sales_quote_line', recordId: 'ql-1', organizationId: ORG_ID },
+    ]))
+    expect(f.nativeDeletes).toEqual(expect.arrayContaining([
+      { entity: SalesQuote, where: { tenantId: TENANT_ID, organizationId: ORG_ID, id: { $in: [QUOTE_ID] } } },
+    ]))
 
     // Carrier clearing only for non-commercial orders; commercial order files excluded from filesToDelete
     expect(f.shippingCarrierService.clearForOrders).toHaveBeenCalledWith(
@@ -638,5 +658,45 @@ describe('createSalesPrivacyHandler', () => {
       expect.objectContaining({ dryRun: false }),
     )
     expect(f.attachmentService.deleteByIds).toHaveBeenCalled()
+  })
+})
+
+describe('sales subject discovery', () => {
+  it('resolves multiple contact profiles with one scoped customer query', async () => {
+    const secondPersonId = '77555555-5555-4555-8555-555555555555'
+    const secondProfileId = '88555555-5555-4555-8555-555555555555'
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const find = jest.fn(async (entity: unknown) => {
+      if (entity === CustomerPersonProfile) {
+        return [
+          { id: PROFILE_ID, entity: { id: PERSON_ID } },
+          { id: secondProfileId, entity: { id: secondPersonId } },
+        ]
+      }
+      if (entity === SalesOrder) return [{ customerContactId: PROFILE_ID }]
+      if (entity === SalesQuote) return [{ customerContactId: secondProfileId }]
+      return []
+    })
+    const em = { find }
+    const container = createContainer().register({ em: asValue(em) })
+    registerCustomers(container)
+    const handler = createSalesPrivacyHandler({
+      em: em as never,
+      customerPersonLookupService: container.resolve<CustomerPersonLookupServiceLike>('customerPersonLookupService'),
+    })
+
+    await expect(handler.findSubjects(scope, {
+      identifiers: [
+        { kind: 'person_id', value: PERSON_ID },
+        { kind: 'person_id', value: secondPersonId },
+      ],
+    })).resolves.toEqual([
+      { kind: 'customers:person', id: PERSON_ID },
+      { kind: 'customers:person', id: secondPersonId },
+    ])
+    const profileQueries = find.mock.calls.filter(([entity]) => entity === CustomerPersonProfile)
+    expect(profileQueries).toEqual([
+      [CustomerPersonProfile, { ...scope, entity: { $in: [PERSON_ID, secondPersonId] } }, { fields: ['id', 'entity'] }],
+    ])
   })
 })
