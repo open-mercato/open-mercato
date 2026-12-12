@@ -30,6 +30,7 @@ const LOCATION_ID = '55555555-5555-4555-8555-555555555555'
 const PARENT_ID = '66666666-6666-4666-8666-666666666666'
 const OTHER_ID = '77777777-7777-4777-8777-777777777777'
 const ZONE_ID = '88888888-8888-4888-8888-888888888888'
+const CHILD_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
 type WarehouseRef = { id: string; organizationId: string; tenantId: string; deletedAt: null }
 type ScopedRecord = {
@@ -39,6 +40,7 @@ type ScopedRecord = {
   warehouse?: WarehouseRef
   parent?: ScopedRecord | null
   code?: string
+  isActive?: boolean
   createdAt?: Date
   updatedAt?: Date
   deletedAt?: Date | null
@@ -64,6 +66,10 @@ function createHarness(stored: ScopedRecord[], codes: CodeOwner[] = []) {
       if (filters.code !== undefined && filters.warehouse !== undefined) {
         const owner = codes.find((entry) => entry.warehouseId === filters.warehouse && entry.code === filters.code)
         return owner ? { id: owner.id } : null
+      }
+      if (filters.parent !== undefined) {
+        const excludedWarehouseId = (filters.warehouse as { $ne?: string } | undefined)?.$ne
+        return stored.find((entry) => entry.parent?.id === filters.parent && entry.warehouse?.id !== excludedWarehouseId && !(filters.deletedAt === null && entry.deletedAt)) ?? null
       }
       if (filters.id === SOURCE_WAREHOUSE_ID || filters.id === TARGET_WAREHOUSE_ID) return warehouseRef(filters.id)
       return stored.find((entry) => entry.id === filters.id && !(filters.deletedAt === null && entry.deletedAt)) ?? null
@@ -205,6 +211,78 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     await expect(undo).rejects.toMatchObject({ status: 409 })
     expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses with 409 to move a location that still has child locations, inactive ones included', async () => {
+    const location = record()
+    const harness = createHarness([location, record({ id: CHILD_ID, code: 'BIN-01-A', parent: idReference(LOCATION_ID), isActive: false })])
+
+    await expect(
+      commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never),
+    ).rejects.toMatchObject({ status: 409, body: { code: 'location_has_children' } })
+    expect(location.warehouse?.id).toBe(SOURCE_WAREHOUSE_ID)
+    expect(harness.em.flush).not.toHaveBeenCalled()
+    expect(harness.em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ parent: LOCATION_ID, warehouse: { $ne: TARGET_WAREHOUSE_ID }, tenantId: TENANT, organizationId: ORG, deletedAt: null }),
+    )
+  })
+
+  it('moves a location back into the warehouse its child locations were left in', async () => {
+    const location = record({ warehouse: warehouseRef(TARGET_WAREHOUSE_ID) })
+    const harness = createHarness([location, record({ id: CHILD_ID, code: 'BIN-01-A', parent: idReference(LOCATION_ID) })])
+
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: SOURCE_WAREHOUSE_ID } as never, harness.ctx as never)
+
+    expect(location.warehouse?.id).toBe(SOURCE_WAREHOUSE_ID)
+  })
+
+  it('moves a location whose only child location is archived', async () => {
+    const location = record()
+    const harness = createHarness([location, record({ id: CHILD_ID, code: 'BIN-01-A', parent: idReference(LOCATION_ID), deletedAt: new Date() })])
+
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID } as never, harness.ctx as never)
+
+    expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
+  })
+
+  it('still updates a location with child locations when its warehouse is resent unchanged', async () => {
+    const location = record()
+    const harness = createHarness([location, record({ id: CHILD_ID, code: 'BIN-01-A', parent: idReference(LOCATION_ID) })])
+
+    await commandRegistry.get('wms.locations.update')!.execute({ id: LOCATION_ID, warehouseId: SOURCE_WAREHOUSE_ID, code: 'BIN-02' } as never, harness.ctx as never)
+
+    expect(location.code).toBe('BIN-02')
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses with 409 to undo a move once a child location was added under it in the new warehouse', async () => {
+    const location = record()
+    const stored = [location]
+    const harness = createHarness(stored)
+
+    const undo = moveAndUndo('wms.locations.update', { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      stored.push(record({ id: CHILD_ID, code: 'BIN-01-A', warehouse: warehouseRef(TARGET_WAREHOUSE_ID), parent: idReference(LOCATION_ID) }))
+    })
+
+    await expect(undo).rejects.toMatchObject({ status: 409, body: { code: 'location_has_children' } })
+    expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses with 409 to undo the move of an archived location whose child stayed in the new warehouse', async () => {
+    const location = record()
+    const stored = [location]
+    const harness = createHarness(stored)
+
+    const undo = moveAndUndo('wms.locations.update', { id: LOCATION_ID, warehouseId: TARGET_WAREHOUSE_ID }, harness, () => {
+      stored.push(record({ id: CHILD_ID, code: 'BIN-01-A', warehouse: warehouseRef(TARGET_WAREHOUSE_ID), parent: idReference(LOCATION_ID) }))
+      location.deletedAt = new Date()
+    })
+
+    await expect(undo).rejects.toMatchObject({ status: 409, body: { code: 'location_has_children' } })
+    expect(location.warehouse?.id).toBe(TARGET_WAREHOUSE_ID)
+    expect(location.deletedAt).not.toBeNull()
   })
 
   it('rejects the undo of a zone move with 409 when its old code was taken in the meantime', async () => {
