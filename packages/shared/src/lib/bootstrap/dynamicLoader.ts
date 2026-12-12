@@ -1210,6 +1210,22 @@ export async function loadBootstrapData(appRoot?: string): Promise<BootstrapData
 }
 
 /**
+ * The Next.js runtime fills the notification type registry from the app's
+ * `src/bootstrap-common.ts`. Worker and CLI processes act on notifications too:
+ * the persistent `deliver-notification` subscriber resolves a type's default
+ * channels and `nonOptOut` flag, and notification actions dispatch only the
+ * commands a registered type declares. Without this the registry is empty there
+ * and those lookups silently fall back as if the type did not exist.
+ */
+async function registerNotificationTypesForProcess(notificationTypes: unknown[]): Promise<void> {
+  if (notificationTypes.length === 0) return
+  const { registerNotificationTypes } = await import(
+    '@open-mercato/core/modules/notifications/lib/notification-type-registry'
+  )
+  registerNotificationTypes(notificationTypes as Parameters<typeof registerNotificationTypes>[0], { replace: true })
+}
+
+/**
  * Create and execute bootstrap in CLI context.
  *
  * This is a convenience function that finds the app root, loads the generated
@@ -1231,6 +1247,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     data,
     appDiRegistrar,
     runBootstrapRegistrations,
+    notificationTypes,
   } = await withEsbuildLifecycle(async () => {
     // Dispatch the app's `entry.overrides` (src/modules.ts) BEFORE any registry
     // first-loads — the `bootstrap()` call below runs `registerModules(data.modules)`,
@@ -1251,7 +1268,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       })
     }
     const data = await loadBootstrapData(resolved.appDir)
-    const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
+    const [appDiRegistrar, bootstrapRegistrationsModule, notificationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),
       loadOptionalGeneratedModule(
         path.join(resolved.generatedDir, 'bootstrap-registrations.generated.ts'),
@@ -1259,14 +1276,20 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
         recordBootstrapRegistrationsFailure,
         recordBootstrapRegistrationsMissing,
       ),
+      loadOptionalGeneratedModule(
+        path.join(resolved.generatedDir, 'notifications.generated.ts'),
+        { notificationTypes: [] },
+      ),
     ])
     return {
       data,
       appDiRegistrar,
       runBootstrapRegistrations: bootstrapRegistrationsModule.runBootstrapRegistrations as () => void,
+      notificationTypes: Array.isArray(notificationsModule.notificationTypes) ? notificationsModule.notificationTypes : [],
     }
   })
   runBootstrapRegistrations()
+  await registerNotificationTypesForProcess(notificationTypes)
   const bootstrap = createBootstrap(data, appDiRegistrar ? { appDiRegistrar } : {})
   bootstrap()
   // In CLI context, wait for async registrations (UI widgets, search configs, etc.)
