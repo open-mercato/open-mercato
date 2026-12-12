@@ -37,9 +37,10 @@ export default function UserLimitScopeWidget({ context }: UserLimitScopeWidgetPr
       ) : null}
       {items.map((item) => (
         <LimitScopeEditor
-          key={item.id}
+          key={item.roleId}
           subjectKind="role_assignment"
-          subjectId={item.id}
+          subjectId={userId}
+          roleId={item.roleId}
           title={t('access_scopes.limitScope.roleTitle', 'Limit scope: {role}', { role: item.roleName })}
           viewFeatures={item.viewFeatures}
           canManage={canManage}

@@ -141,7 +141,8 @@ describe('limit scope widgets', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual({
       subjectKind: 'role_assignment',
-      subjectId: ASSIGNMENT_ID,
+      subjectId: USER_ID,
+      roleId: ROLE_ID,
       featurePatterns: VIEW_FEATURES,
       organizationIds: [SOUTH],
       includeDescendants: true,

@@ -211,6 +211,7 @@
   "access_scopes.errors.reportingReachExceeded": "Ta zmiana daje przełożonemu więcej podwładnych niż skonfigurowany limit.",
   "access_scopes.errors.restrictionDimensionCap": "Uprawnienie może zawierać najwyżej 1000 wartości na wymiar.",
   "access_scopes.errors.restrictionGrantCap": "Uprawnienie może zawierać łącznie najwyżej 5000 wartości ograniczeń.",
+  "access_scopes.errors.roleAssignmentRole": "Uprawnienie przypisania roli wskazuje użytkownika i rolę.",
   "access_scopes.errors.shareDenied": "Ten rekord może udostępnić tylko jego właściciel lub użytkownik uprawniony do zarządzania udostępnieniami.",
   "access_scopes.errors.shareEscalation": "Nie możesz udostępnić większego dostępu, niż sam masz do tego rekordu.",
   "access_scopes.errors.shareExists": "Ten rekord jest już udostępniony temu odbiorcy. Zmień istniejące udostępnienie.",

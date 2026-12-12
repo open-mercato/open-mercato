@@ -56,28 +56,28 @@ test.describe('TC-ACCESS-SCOPES-001: per-feature company scope', () => {
       expect(baseline.status).toBe(200)
       expect(baseline.ids, 'before any grant the role reaches only the home company').toEqual([dealHome].sort())
 
-      const assignmentId = await fixtures.assignmentId(coordinator.id, roleId)
+      const assignment = await fixtures.assignmentSubject(coordinator.id, roleId)
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.*'],
         organizationIds: [companyA, companyB],
       })
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.view'],
         organizationIds: [companyC],
       })
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: null,
         organizationIds: null,
       })
 
       const grantList = await fixtures.request.fetch(
-        `/api/access_scopes/grants?subjectKind=role_assignment&subjectId=${assignmentId}`,
+        `/api/access_scopes/grants?subjectKind=role_assignment&subjectId=${assignment.subjectId}&roleId=${assignment.roleId}`,
         { headers: { Authorization: `Bearer ${fixtures.adminToken}` } },
       )
       expect(grantList.status()).toBe(200)

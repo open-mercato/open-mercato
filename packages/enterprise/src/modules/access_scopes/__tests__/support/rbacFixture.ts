@@ -22,6 +22,7 @@ export type GrantRow = {
   tenantId: string
   subjectKind: 'role_assignment' | 'role' | 'user'
   subjectId: string
+  roleId?: string | null
   featurePatterns: string[] | null
   organizationIds: string[] | null
   includeDescendants: boolean
@@ -95,7 +96,9 @@ export function createEm(data: Dataset): EntityManager {
       return data.grants.filter((row) => (
         row.tenantId === where.tenantId
         && alternatives.some((alternative) => (
-          alternative.subjectKind === row.subjectKind && matchesValue(alternative.subjectId, row.subjectId)
+          alternative.subjectKind === row.subjectKind
+          && matchesValue(alternative.subjectId, row.subjectId)
+          && matchesValue(alternative.roleId, row.roleId ?? null)
         ))
       ))
     }
@@ -199,11 +202,11 @@ export function transportDataset(): Dataset {
       { id: 'key-coord', tenantId: TENANT, organizationId: null, rolesJson: ['r-key'], sessionUserId: 'u-key-owner', expiresAt: null, deletedAt: null },
     ],
     grants: [
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord', featurePatterns: ['transport.*'], organizationIds: [ORG_A, ORG_B], replacesGeneral: true }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord', featurePatterns: ['transport.tours.view'], organizationIds: [ORG_C], replacesGeneral: true }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-coord' }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-coord', roleId: 'r-transport', featurePatterns: ['transport.*'], organizationIds: [ORG_A, ORG_B], replacesGeneral: true }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-coord', roleId: 'r-transport', featurePatterns: ['transport.tours.view'], organizationIds: [ORG_C], replacesGeneral: true }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-coord', roleId: 'r-transport' }),
       grant({ subjectKind: 'role', subjectId: 'r-catalog' }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-key-owner', organizationIds: [ORG_A] }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-key-owner', roleId: 'r-key', organizationIds: [ORG_A] }),
       grant({ subjectKind: 'role', subjectId: 'r-catalog', featurePatterns: ['catalog.products.view'], organizationIds: [ORG_B] }),
     ],
   }

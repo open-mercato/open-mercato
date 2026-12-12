@@ -138,10 +138,10 @@ test.describe('TC-ACCESS-SCOPES-007: pipeline restriction on deals and their not
       })
       expect(baselineWrite.status(), `an edit before any grant: ${await baselineWrite.text()}`).toBe(200)
 
-      const assignmentId = await fixtures.assignmentId(seller.id, roleId)
+      const assignment = await fixtures.assignmentSubject(seller.id, roleId)
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: null,
         organizationIds: null,
         restrictions: { sales_pipeline: [pipelineA] },

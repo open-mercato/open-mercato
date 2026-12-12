@@ -44,7 +44,7 @@ export type EffectiveAccessReportResult =
 
 type OrganizationEntry = { id: string; name: string; ancestorIds: string[] }
 
-type RoleLabels = { byAssignment: Map<string, string>; byRole: Map<string, string> }
+type RoleLabels = { byRole: Map<string, string> }
 
 export function isEffectiveAccessExplainer(value: unknown): value is EffectiveAccessExplainer {
   return typeof value === 'object'
@@ -91,13 +91,12 @@ async function loadRoleLabels(em: EntityManager, tenantId: string, userId: strin
     { populate: ['role'] },
     { tenantId, organizationId: null },
   )
-  const labels: RoleLabels = { byAssignment: new Map(), byRole: new Map() }
+  const labels: RoleLabels = { byRole: new Map() }
   for (const link of Array.isArray(links) ? links : []) {
     const role = readRole(link.role)
     if (!role.id) continue
     const name = role.name || role.id
     labels.byRole.set(role.id, name)
-    labels.byAssignment.set(String(link.id), name)
   }
   return labels
 }
@@ -106,7 +105,6 @@ function subjectLabel(grant: ResolvedGrant, labels: RoleLabels, userLabel: strin
   const { origin, subjectId } = grant
   if (origin === 'oss_user_acl' || origin === 'user') return userLabel
   if (!subjectId) return null
-  if (origin === 'role_assignment') return labels.byAssignment.get(subjectId) ?? null
   return labels.byRole.get(subjectId) ?? null
 }
 
@@ -212,7 +210,7 @@ export async function buildEffectiveAccessReport(input: {
   })
   const labels = explanation.grants.length > 0 || Boolean(explanation.restrictions?.dimensions.length)
     ? await loadRoleLabels(em, tenantId, user.id)
-    : { byAssignment: new Map<string, string>(), byRole: new Map<string, string>() }
+    : { byRole: new Map<string, string>() }
   const userLabel = (typeof user.name === 'string' && user.name.trim().length > 0 ? user.name.trim() : null)
     ?? (typeof user.email === 'string' && user.email.length > 0 ? user.email : user.id)
 

@@ -13,9 +13,17 @@ const ORG_B = '2d0a4a1f-3b5c-4d7e-9f10-2b3c4d5e6f70'
 
 describe('access scope grant validators', () => {
   test('accepts a minimal grant that inherits everything', () => {
-    const parsed = accessScopeGrantCreateSchema.parse({ subjectKind: 'role_assignment', subjectId: SUBJECT_ID })
+    const parsed = accessScopeGrantCreateSchema.parse({ subjectKind: 'role_assignment', subjectId: SUBJECT_ID, roleId: ORG_A })
     expect(parsed.featurePatterns).toBeUndefined()
     expect(parsed.organizationIds).toBeUndefined()
+  })
+
+  test('keys a role assignment grant on the user and the role', () => {
+    expect(accessScopeGrantCreateSchema.safeParse({ subjectKind: 'role_assignment', subjectId: SUBJECT_ID }).success).toBe(false)
+    expect(accessScopeGrantCreateSchema.safeParse({ subjectKind: 'role', subjectId: SUBJECT_ID, roleId: ORG_A }).success).toBe(false)
+    expect(accessScopeGrantCreateSchema.safeParse({ subjectKind: 'user', subjectId: SUBJECT_ID, roleId: ORG_A }).success).toBe(false)
+    expect(accessScopeGrantListQuerySchema.safeParse({ subjectKind: 'role_assignment', subjectId: SUBJECT_ID }).success).toBe(false)
+    expect(accessScopeGrantListQuerySchema.safeParse({ subjectKind: 'role_assignment', subjectId: SUBJECT_ID, roleId: ORG_A }).success).toBe(true)
   })
 
   test('accepts null inheritance, companies, patterns and restrictions', () => {

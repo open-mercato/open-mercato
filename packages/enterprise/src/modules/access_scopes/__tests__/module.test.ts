@@ -74,7 +74,7 @@ describe('access_scopes module skeleton', () => {
   })
 
   test('links grants to every subject kind by id only', () => {
-    expect(extensions.map((extension) => extension.base).sort()).toEqual(['auth:role', 'auth:user', 'auth:user_role'])
+    expect(extensions.map((extension) => extension.base).sort()).toEqual(['auth:role', 'auth:user'])
     expect(extensions.every((extension) => extension.extension === 'access_scopes:access_scope_grant')).toBe(true)
     expect(extensions.every((extension) => extension.join.extensionKey === 'subject_id')).toBe(true)
   })

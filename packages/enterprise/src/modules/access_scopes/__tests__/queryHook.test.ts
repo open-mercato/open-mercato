@@ -215,10 +215,10 @@ function restrictedDataset(): Dataset {
       { id: 'key-buyer', tenantId: TENANT, organizationId: null, rolesJson: ['r-buyer'], sessionUserId: 'u-buyer', expiresAt: null, deletedAt: null },
     ],
     grants: [
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-buyer', featurePatterns: ['catalog.*'], organizationIds: [ORG_A], restrictions: { supplier: ['s-2', 's-1'] } }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-broad', featurePatterns: ['catalog.*'], organizationIds: [ORG_A], restrictions: { supplier: ['s-1'] } }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-broad', featurePatterns: ['catalog.products.view'], organizationIds: [ORG_B], restrictions: { supplier: ['__all__'] }, replacesGeneral: true }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-super', restrictions: { supplier: ['s-1'] } }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-buyer', roleId: 'r-buyer', featurePatterns: ['catalog.*'], organizationIds: [ORG_A], restrictions: { supplier: ['s-2', 's-1'] } }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-broad', roleId: 'r-buyer', featurePatterns: ['catalog.*'], organizationIds: [ORG_A], restrictions: { supplier: ['s-1'] } }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-broad', roleId: 'r-buyer', featurePatterns: ['catalog.products.view'], organizationIds: [ORG_B], restrictions: { supplier: ['__all__'] }, replacesGeneral: true }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-super', roleId: 'r-super', restrictions: { supplier: ['s-1'] } }),
     ],
   }
 }

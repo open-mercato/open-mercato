@@ -211,6 +211,7 @@
   "access_scopes.errors.reportingReachExceeded": "This change gives a manager more reports than the configured limit.",
   "access_scopes.errors.restrictionDimensionCap": "A grant can list at most 1000 values per dimension.",
   "access_scopes.errors.restrictionGrantCap": "A grant can list at most 5000 restriction values in total.",
+  "access_scopes.errors.roleAssignmentRole": "A role assignment grant names the user and the role.",
   "access_scopes.errors.shareDenied": "Only the record owner or a user allowed to manage shares can share this record.",
   "access_scopes.errors.shareEscalation": "You cannot share more access than you have on this record.",
   "access_scopes.errors.shareExists": "This record is already shared with this grantee. Change the existing share instead.",

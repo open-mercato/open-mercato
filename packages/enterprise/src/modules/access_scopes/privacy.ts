@@ -4,7 +4,7 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [],
   exemptTables: {
     access_scope_grants: {
-      reason: 'Authorization scope configuration (feature patterns, organization ids, restrictions) keyed by role/user/assignment id; no personal data fields',
+      reason: 'Authorization scope configuration (feature patterns, organization ids, restrictions) keyed by role id, user id or user and role id pair; no personal data fields',
     },
     access_scope_visibility_policies: {
       reason: 'Record visibility rules (read/write presets per record type) per tenant; no personal data fields',

@@ -9,7 +9,7 @@ export type AccessScopeRestrictions = Record<string, string[]>
 @Index({
   name: 'access_scope_grants_subject_idx',
   expression:
-    `create index "access_scope_grants_subject_idx" on "access_scope_grants" ("tenant_id", "subject_kind", "subject_id") where deleted_at is null`,
+    `create index "access_scope_grants_subject_idx" on "access_scope_grants" ("tenant_id", "subject_kind", "subject_id", "role_id") where deleted_at is null`,
 })
 export class AccessScopeGrant {
   [OptionalProps]?:
@@ -23,6 +23,7 @@ export class AccessScopeGrant {
     | 'restrictions'
     | 'source'
     | 'note'
+    | 'roleId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -35,6 +36,9 @@ export class AccessScopeGrant {
 
   @Property({ name: 'subject_id', type: 'uuid' })
   subjectId!: string
+
+  @Property({ name: 'role_id', type: 'uuid', nullable: true })
+  roleId: string | null = null
 
   @Property({ name: 'feature_patterns', type: 'jsonb', nullable: true })
   featurePatterns: string[] | null = null

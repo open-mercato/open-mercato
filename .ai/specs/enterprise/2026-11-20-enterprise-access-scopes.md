@@ -388,12 +388,13 @@ All tables live in the enterprise module, with `tenant_id`, `created_at`, `updat
 ### `access_scope_grants`
 - `id`, `tenant_id`.
 - `subject_kind`: `role_assignment` | `role` | `user`.
-- `subject_id`: a `user_roles.id`, `roles.id` or `users.id` (FK id, linked in `data/extensions.ts`).
+- `subject_id`: a `users.id` (for `role_assignment` and `user`) or a `roles.id` (FK id, linked in `data/extensions.ts`).
+- `role_id` uuid null: the role of a `role_assignment` grant, null otherwise. A role assignment grant is keyed on the stable pair `(subject_id = user, role_id)`, not on the `user_roles` row id: OSS undo and redo of a user update delete and recreate the link rows, and the narrowing must survive that. The grant applies while the user holds the role and is pruned only when the user no longer holds it.
 - `feature_patterns` jsonb null; `organization_ids` jsonb null; `include_descendants` bool default false; `replaces_general` bool default false.
 - `restrictions` jsonb default `{}`.
 - `source` text default `manual`; `note` text null.
-- Indexes: `(tenant_id, subject_kind, subject_id) where deleted_at is null`.
-- Orphan handling: resolution joins the live `user_roles` / `roles` / `users` rows, so a grant whose subject is gone is ignored. A subscriber on the auth user and role deletion events soft-deletes such grants.
+- Indexes: `(tenant_id, subject_kind, subject_id, role_id) where deleted_at is null`.
+- Orphan handling: resolution joins the live `user_roles` / `roles` / `users` rows, so a grant whose subject is gone is ignored. A subscriber on the auth user and role deletion events soft-deletes such grants; a role assignment grant counts as orphaned only when no live `user_roles` row links its user and role.
 
 ### `access_scope_dimensions` (admin-defined)
 - `id`, `tenant_id`, `code` (`custom.*`, unique per tenant), `label`, `value_source` (`dictionary` | `text`), `dictionary_id` null, `multi_value` bool.

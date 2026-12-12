@@ -581,15 +581,18 @@ export class EnterpriseRbacService extends RbacService {
         { populate: ['role'] },
         { tenantId, organizationId: null },
       )
-    const assignments = (Array.isArray(links) ? links : [])
-      .map((link) => ({ assignmentId: normalizeId(link.id), roleId: readRoleId(link) }))
-      .filter((entry): entry is { assignmentId: string; roleId: string } => !!entry.assignmentId && !!entry.roleId)
-    const assignmentIds = assignments.map((entry) => entry.assignmentId)
-    const roleIds = Array.from(new Set(assignments.map((entry) => entry.roleId)))
+    const roleIds = Array.from(new Set(
+      (Array.isArray(links) ? links : [])
+        .map((link) => readRoleId(link))
+        .filter((roleId): roleId is string => !!roleId),
+    ))
+    const assignments = roleIds.map((roleId) => ({ roleId }))
 
     const subjectFilters: FilterQuery<AccessScopeGrant>[] = [{ subjectKind: 'user', subjectId: userId }]
-    if (assignmentIds.length) subjectFilters.push({ subjectKind: 'role_assignment', subjectId: { $in: assignmentIds } })
-    if (roleIds.length) subjectFilters.push({ subjectKind: 'role', subjectId: { $in: roleIds } })
+    if (roleIds.length) {
+      subjectFilters.push({ subjectKind: 'role_assignment', subjectId: userId, roleId: { $in: roleIds } })
+      subjectFilters.push({ subjectKind: 'role', subjectId: { $in: roleIds } })
+    }
     const grantRows = await em.find(AccessScopeGrant, { tenantId, deletedAt: null, $or: subjectFilters })
     if (!grantRows.length) return inert
 
@@ -598,6 +601,7 @@ export class EnterpriseRbacService extends RbacService {
       : []
     const assemblyInput = {
       isHomeTenant: user.tenantId === tenantId,
+      userId,
       userAcl: userAcl
         ? {
           isSuperAdmin: userAcl.isSuperAdmin === true,
@@ -618,6 +622,7 @@ export class EnterpriseRbacService extends RbacService {
         id: row.id,
         subjectKind: row.subjectKind,
         subjectId: row.subjectId,
+        roleId: row.roleId ?? null,
         featurePatterns: isStringList(row.featurePatterns) ? [...row.featurePatterns] : null,
         organizationIds: isStringList(row.organizationIds) ? [...row.organizationIds] : null,
         includeDescendants: row.includeDescendants === true,

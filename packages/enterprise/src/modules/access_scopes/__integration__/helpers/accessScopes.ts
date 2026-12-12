@@ -23,6 +23,7 @@ export type ScopedUser = { id: string; email: string; password: string; token: s
 export type GrantInput = {
   subjectKind: 'role_assignment' | 'role' | 'user'
   subjectId: string
+  roleId?: string | null
   featurePatterns?: string[] | null
   organizationIds?: string[] | null
   includeDescendants?: boolean
@@ -155,12 +156,13 @@ export class AccessScopeFixtures {
     })
   }
 
-  async assignmentId(userId: string, roleId: string, token: string = this.adminToken): Promise<string> {
+  async assignmentSubject(userId: string, roleId: string, token: string = this.adminToken): Promise<{ subjectId: string; roleId: string }> {
     const response = await apiRequest(this.request, 'GET', `/api/access_scopes/subjects?userId=${userId}`, { token })
     expect(response.status(), 'GET /api/access_scopes/subjects').toBe(200)
     const body = await readJsonSafe<{ items?: Array<{ kind: string; id: string; roleId: string }> }>(response)
     const assignment = (body?.items ?? []).find((item) => item.kind === 'role_assignment' && item.roleId === roleId)
-    return expectId(assignment?.id, 'role assignment subject is listed')
+    expectId(assignment?.id, 'role assignment subject is listed')
+    return { subjectId: userId, roleId }
   }
 
   async postGrant(input: GrantInput, token: string = this.adminToken): Promise<APIResponse> {

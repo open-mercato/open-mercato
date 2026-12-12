@@ -43,10 +43,10 @@ test.describe('TC-ACCESS-SCOPES-003: API key clamp', () => {
       expect(before.status).toBe(200)
       expect(before.ids, 'before the limit the key reads home deals').toEqual([dealHome])
 
-      const assignmentId = await fixtures.assignmentId(owner.id, roleId)
+      const assignment = await fixtures.assignmentSubject(owner.id, roleId)
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.*'],
         organizationIds: [companyA],
       })

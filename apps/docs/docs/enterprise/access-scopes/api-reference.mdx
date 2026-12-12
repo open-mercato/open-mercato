@@ -10,7 +10,7 @@ Every route below requires authentication. Request bodies and queries are valida
 
 | Route | Methods | Features | Notes |
 |---|---|---|---|
-| `/api/access_scopes/grants` | GET, POST, PUT, DELETE | GET `grants.view`; writes `grants.manage` + `auth.users.edit` | GET by `subjectKind` + `subjectId`. POST `{ subjectKind, subjectId, featurePatterns?, organizationIds?, includeDescendants?, replacesGeneral?, restrictions?, note?, source? }`. PUT by `id`. DELETE `?id=`. |
+| `/api/access_scopes/grants` | GET, POST, PUT, DELETE | GET `grants.view`; writes `grants.manage` + `auth.users.edit` | A `role_assignment` grant is keyed on the user (`subjectId`) and the role (`roleId`), so it survives the assignment row being recreated. GET by `subjectKind` + `subjectId` (+ `roleId` for `role_assignment`). POST `{ subjectKind, subjectId, roleId?, featurePatterns?, organizationIds?, includeDescendants?, replacesGeneral?, restrictions?, note?, source? }`. PUT by `id`. DELETE `?id=`. |
 | `/api/access_scopes/subjects` | GET | `grants.view` | `?userId=` or `?roleId=`: role assignments or the role a grant can attach to, with the role's view features |
 | `/api/access_scopes/dimensions` | GET, POST, PUT, DELETE | `dimensions.view` / `dimensions.manage` | Declared dimensions are listed read-only; only `custom.*` dimensions can be written |
 | `/api/access_scopes/dimensions/[code]/values` | GET | `grants.manage` | `?q=&features=&limit=`: values for pickers, limited to the caller's own reach |

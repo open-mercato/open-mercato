@@ -72,7 +72,7 @@ function fixture(hook?: SsoRoleAssignmentSyncHook) {
 describe('SSO role sync notifies the optional role assignment sync hook', () => {
   beforeEach(() => jest.mocked(findOneWithDecryption).mockResolvedValue(null))
 
-  it('reports removed SSO role assignments through the transaction entity manager', async () => {
+  it('reports the roles removed from the user through the transaction entity manager', async () => {
     const hook = { syncSsoGrants: jest.fn(async () => ({ pruned: 1 })) }
     const { em, run, managerAssignment, ghostAssignment, manualAssignment } = fixture(hook)
 
@@ -86,7 +86,7 @@ describe('SSO role sync notifies the optional role assignment sync hook', () => 
       em,
       tenantId: 'tenant-1',
       userId: 'user-1',
-      removedAssignmentIds: ['assignment-manager', 'assignment-ghost'],
+      removedRoleIds: ['role-manager', 'role-employee'],
     })
     expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(hook.syncSsoGrants.mock.invocationCallOrder[0])
   })

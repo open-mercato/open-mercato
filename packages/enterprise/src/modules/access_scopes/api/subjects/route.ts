@@ -116,9 +116,15 @@ export async function GET(req: Request) {
     { user: userId, tenantId, deletedAt: null } as FilterQuery<UserAcl>,
     { fields: ['id'] },
   )
-  const assignments = links
-    .map((link) => ({ id: String(link.id), roleId: readRelationId(link.role), roleName: readRelationName(link.role) }))
-    .filter((entry): entry is { id: string; roleId: string; roleName: string } => Boolean(entry.roleId))
+  const assignmentsByRole = new Map<string, { id: string; roleId: string; roleName: string }>()
+  for (const link of links) {
+    const roleId = readRelationId(link.role)
+    if (!roleId) continue
+    const entry = { id: String(link.id), roleId, roleName: readRelationName(link.role) }
+    const existing = assignmentsByRole.get(roleId)
+    if (!existing || compareCodeUnits(entry.id, existing.id) < 0) assignmentsByRole.set(roleId, entry)
+  }
+  const assignments = Array.from(assignmentsByRole.values())
   const viewFeatures = await loadViewFeaturesByRole(em, tenantId, Array.from(new Set(assignments.map((entry) => entry.roleId))))
   const items: AccessScopeSubjectItem[] = assignments
     .map((entry) => ({ kind: 'role_assignment' as const, ...entry, viewFeatures: viewFeatures.get(entry.roleId) ?? [] }))
@@ -134,7 +140,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List the role assignments of a user, or a role, as access scope grant subjects',
-      description: 'Returns the role assignments of `userId` (or the role `roleId`) in the caller tenant with the exact view features of each role, used by the Limit scope editor to store View only company rows.',
+      description: 'Returns the role assignments of `userId` (or the role `roleId`) in the caller tenant with the exact view features of each role, used by the Limit scope editor to store View only company rows. Role assignment grants are keyed on the user and `roleId`, not on the assignment `id`, so they survive the assignment row being recreated.',
       query: accessScopeSubjectsQuerySchema,
       responses: [
         { status: 200, description: 'Grant subjects', schema: accessScopeSubjectsResponseSchema },

@@ -101,6 +101,32 @@ describe('EnterpriseRbacService with grants', () => {
     expect(acl.organizations?.sort()).toEqual([ORG_A, ORG_B, ORG_C, ORG_HOME].sort())
   })
 
+  it('keeps a role assignment narrowing when the user role link is deleted and recreated (undo or redo of a user update)', async () => {
+    const data = transportDataset()
+    const recreatedService = new EnterpriseRbacService(createEm(data), createMemoryStrategy(), createHierarchy(data))
+    const before = await recreatedService.resolveFeatureOrganizationAccess('u-coord', ['transport.tours.edit'], { tenantId: TENANT })
+    expect(before.filterOrganizationIds(candidates).sort()).toEqual([ORG_A, ORG_B].sort())
+
+    const index = data.userRoles.findIndex((link) => link.id === 'ua-coord')
+    const [original] = data.userRoles.splice(index, 1)
+    data.userRoles.push({ ...original, id: 'ua-coord-recreated' })
+    await recreatedService.invalidateUserCache('u-coord')
+
+    const after = await recreatedService.resolveFeatureOrganizationAccess('u-coord', ['transport.tours.edit'], { tenantId: TENANT })
+    expect(after.unrestricted).toBe(false)
+    expect(after.filterOrganizationIds(candidates).sort()).toEqual([ORG_A, ORG_B].sort())
+    await expect(recreatedService.userHasAllFeatures('u-coord', ['transport.tours.edit'], { tenantId: TENANT, organizationId: ORG_HOME })).resolves.toBe(false)
+    await expect(recreatedService.userHasAllFeatures('u-coord', ['transport.tours.edit'], { tenantId: TENANT, organizationId: ORG_A })).resolves.toBe(true)
+  })
+
+  it('stops applying a role assignment narrowing once the user no longer holds the role', async () => {
+    const data = transportDataset()
+    data.userRoles = data.userRoles.filter((link) => link.user !== 'u-coord')
+    data.userRoles.push({ id: 'ua-coord-other', user: 'u-coord', role: { id: 'r-catalog', tenantId: TENANT, name: 'Role r-catalog' }, deletedAt: null })
+    const reassigned = new EnterpriseRbacService(createEm(data), createMemoryStrategy(), createHierarchy(data))
+    await expect(reassigned.userHasAllFeatures('u-coord', ['transport.tours.edit'], { tenantId: TENANT, organizationId: ORG_A })).resolves.toBe(false)
+  })
+
   it('gives view-only reach in one company and edit reach in another', async () => {
     await expect(gate('u-catalog', ['catalog.products.edit'], ORG_A)).resolves.toBe(true)
     await expect(gate('u-catalog', ['catalog.products.edit'], ORG_A_CHILD)).resolves.toBe(true)

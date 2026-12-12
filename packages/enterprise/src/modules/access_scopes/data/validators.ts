@@ -86,20 +86,39 @@ const grantFieldsSchema = z.object({
   note: z.string().trim().max(2000).nullable().optional(),
 })
 
-export const accessScopeGrantCreateSchema = grantFieldsSchema.extend({
-  subjectKind: accessScopeGrantSubjectKindSchema,
-  subjectId: z.string().uuid(),
-  source: accessScopeGrantSourceSchema.optional(),
-})
+const roleAssignmentRoleIssue = {
+  message: 'roleId is required for a role assignment subject and not allowed otherwise',
+  path: ['roleId'],
+  params: {
+    i18nKey: 'access_scopes.errors.roleAssignmentRole',
+    i18nFallback: 'A role assignment grant names the user and the role.',
+  },
+}
+
+function hasRoleIdOnlyForRoleAssignment(value: { subjectKind: string; roleId?: string | null }): boolean {
+  return (value.subjectKind === 'role_assignment') === Boolean(value.roleId)
+}
+
+export const accessScopeGrantCreateSchema = grantFieldsSchema
+  .extend({
+    subjectKind: accessScopeGrantSubjectKindSchema,
+    subjectId: z.string().uuid(),
+    roleId: z.string().uuid().nullable().optional(),
+    source: accessScopeGrantSourceSchema.optional(),
+  })
+  .refine(hasRoleIdOnlyForRoleAssignment, roleAssignmentRoleIssue)
 
 export const accessScopeGrantUpdateSchema = grantFieldsSchema.extend({
   id: z.string().uuid(),
 })
 
-export const accessScopeGrantListQuerySchema = z.object({
-  subjectKind: accessScopeGrantSubjectKindSchema,
-  subjectId: z.string().uuid(),
-})
+export const accessScopeGrantListQuerySchema = z
+  .object({
+    subjectKind: accessScopeGrantSubjectKindSchema,
+    subjectId: z.string().uuid(),
+    roleId: z.string().uuid().optional(),
+  })
+  .refine(hasRoleIdOnlyForRoleAssignment, roleAssignmentRoleIssue)
 
 export type AccessScopeGrantCreateInput = z.infer<typeof accessScopeGrantCreateSchema>
 export type AccessScopeGrantUpdateInput = z.infer<typeof accessScopeGrantUpdateSchema>

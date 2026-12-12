@@ -12,7 +12,6 @@ export type AssemblyAcl = {
 export type AssemblyRoleAcl = AssemblyAcl & { roleId: string }
 
 export type AssemblyAssignment = {
-  assignmentId: string
   roleId: string
 }
 
@@ -20,6 +19,7 @@ export type AssemblyGrantRow = {
   id?: string
   subjectKind: AccessScopeGrantSubjectKind
   subjectId: string
+  roleId?: string | null
   featurePatterns: string[] | null
   organizationIds: string[] | null
   includeDescendants: boolean
@@ -29,6 +29,7 @@ export type AssemblyGrantRow = {
 
 export type GrantAssemblyInput = {
   isHomeTenant: boolean
+  userId: string
   userAcl: AssemblyAcl | null
   assignments: AssemblyAssignment[]
   roleAcls: AssemblyRoleAcl[]
@@ -72,7 +73,7 @@ function roleDerivedGrant(
   const inherits = row.organizationIds === null
   return {
     origin,
-    subjectId: row.subjectId,
+    subjectId: origin === 'role_assignment' ? row.roleId ?? row.subjectId : row.subjectId,
     ...(row.id ? { grantId: row.id } : {}),
     features: aclFeatures(roleAcl, superAdmin),
     featurePatterns: row.featurePatterns ? [...row.featurePatterns] : null,
@@ -98,6 +99,10 @@ function ossRoleGrant(roleId: string, roleAcl: AssemblyAcl, superAdmin: boolean)
   }
 }
 
+function isAssignmentRow(row: AssemblyGrantRow, userId: string, roleId: string): boolean {
+  return row.subjectKind === 'role_assignment' && row.subjectId === userId && row.roleId === roleId
+}
+
 export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant[] {
   const general: ResolvedGrant[] = []
   if (input.userAcl) {
@@ -115,18 +120,16 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
   } else {
     const seenRoles = new Set<string>()
     for (const assignment of input.assignments) {
+      if (seenRoles.has(assignment.roleId)) continue
+      seenRoles.add(assignment.roleId)
       const roleAcl = mergeRoleAcls(assignment.roleId, input.roleAcls)
       if (!roleAcl) continue
       const superAdmin = input.isHomeTenant && roleAcl.isSuperAdmin
-      const assignmentRows = input.grantRows.filter(
-        (row) => row.subjectKind === 'role_assignment' && row.subjectId === assignment.assignmentId,
-      )
+      const assignmentRows = input.grantRows.filter((row) => isAssignmentRow(row, input.userId, assignment.roleId))
       if (assignmentRows.length) {
         general.push(...assignmentRows.map((row) => roleDerivedGrant('role_assignment', row, roleAcl, superAdmin)))
         continue
       }
-      if (seenRoles.has(assignment.roleId)) continue
-      seenRoles.add(assignment.roleId)
       const roleRows = input.grantRows.filter((row) => row.subjectKind === 'role' && row.subjectId === assignment.roleId)
       if (roleRows.length) {
         general.push(...roleRows.map((row) => roleDerivedGrant('role', row, roleAcl, superAdmin)))
@@ -156,10 +159,9 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
 export function hasApplicableGrantRows(input: GrantAssemblyInput): boolean {
   if (input.grantRows.some((row) => row.subjectKind === 'user')) return true
   if (input.userAcl) return false
-  const assignmentIds = new Set(input.assignments.map((assignment) => assignment.assignmentId))
   const roleIds = new Set(input.assignments.map((assignment) => assignment.roleId))
   return input.grantRows.some((row) => (
-    (row.subjectKind === 'role_assignment' && assignmentIds.has(row.subjectId))
+    (row.subjectKind === 'role_assignment' && row.subjectId === input.userId && roleIds.has(row.roleId ?? ''))
     || (row.subjectKind === 'role' && roleIds.has(row.subjectId))
   ))
 }

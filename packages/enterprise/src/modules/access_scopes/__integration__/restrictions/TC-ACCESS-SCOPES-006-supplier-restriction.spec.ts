@@ -78,10 +78,10 @@ test.describe('TC-ACCESS-SCOPES-006: supplier restriction on products', () => {
       expect(await productIds(request, token, { ids: ours.join(',') }), 'without a grant the purchaser sees every product')
         .toEqual([...ours].sort())
 
-      const assignmentId = await fixtures.assignmentId(purchaser.id, roleId)
+      const assignment = await fixtures.assignmentSubject(purchaser.id, roleId)
       await fixtures.grant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: null,
         organizationIds: null,
         restrictions: { fixture_supplier: ['north_supply'] },

@@ -211,6 +211,7 @@
   "access_scopes.errors.reportingReachExceeded": "Este cambio da a un responsable más subordinados que el límite configurado.",
   "access_scopes.errors.restrictionDimensionCap": "Una concesión puede incluir como máximo 1000 valores por dimensión.",
   "access_scopes.errors.restrictionGrantCap": "Una concesión puede incluir como máximo 5000 valores de restricción en total.",
+  "access_scopes.errors.roleAssignmentRole": "Una concesión de asignación de rol indica el usuario y el rol.",
   "access_scopes.errors.shareDenied": "Solo el propietario del registro o un usuario autorizado para gestionar registros compartidos puede compartir este registro.",
   "access_scopes.errors.shareEscalation": "No puedes compartir más acceso del que tienes sobre este registro.",
   "access_scopes.errors.shareExists": "Este registro ya está compartido con este destinatario. Cambia el registro compartido existente.",

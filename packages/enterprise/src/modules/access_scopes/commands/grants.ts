@@ -50,6 +50,7 @@ export type AccessScopeGrantSnapshot = {
   tenantId: string
   subjectKind: AccessScopeGrantSubjectKind
   subjectId: string
+  roleId: string | null
   featurePatterns: string[] | null
   organizationIds: string[] | null
   includeDescendants: boolean
@@ -73,6 +74,7 @@ export function snapshotGrant(grant: AccessScopeGrant): AccessScopeGrantSnapshot
     tenantId: grant.tenantId,
     subjectKind: grant.subjectKind,
     subjectId: grant.subjectId,
+    roleId: grant.roleId ?? null,
     featurePatterns: grant.featurePatterns ? [...grant.featurePatterns] : null,
     organizationIds: grant.organizationIds ? [...grant.organizationIds] : null,
     includeDescendants: grant.includeDescendants === true,
@@ -179,18 +181,11 @@ async function invalidateForSubject(ctx: CommandRuntimeContext, subject: Pick<Gr
   await invalidateGrantCaches(ctx.container, { tenantId: subject.tenantId, userId: subject.userId })
 }
 
-async function resolveSubjectForInvalidation(
-  em: EntityManager,
+function resolveSubjectForInvalidation(
   snapshot: Pick<AccessScopeGrantSnapshot, 'tenantId' | 'subjectKind' | 'subjectId'>,
-): Promise<Pick<GrantSubject, 'tenantId' | 'userId'>> {
-  if (snapshot.subjectKind === 'user') return { tenantId: snapshot.tenantId, userId: snapshot.subjectId }
+): Pick<GrantSubject, 'tenantId' | 'userId'> {
   if (snapshot.subjectKind === 'role') return { tenantId: snapshot.tenantId, userId: null }
-  try {
-    const subject = await loadGrantSubject(em, snapshot.tenantId, snapshot.subjectKind, snapshot.subjectId)
-    return { tenantId: subject.tenantId, userId: subject.userId }
-  } catch {
-    return { tenantId: snapshot.tenantId, userId: null }
-  }
+  return { tenantId: snapshot.tenantId, userId: snapshot.subjectId }
 }
 
 function applySnapshot(grant: AccessScopeGrant, snapshot: AccessScopeGrantSnapshot): void {
@@ -232,7 +227,7 @@ async function authorizeReplayOfLog(ctx: CommandRuntimeContext, logEntry: Comman
   const tenantId = await requireTenantId(ctx)
   if (snapshots.some((snapshot) => snapshot.tenantId !== tenantId)) await grantNotFound()
   const em = forkEm(ctx)
-  const subject = await loadGrantSubject(em, tenantId, snapshots[0].subjectKind, snapshots[0].subjectId)
+  const subject = await loadGrantSubject(em, tenantId, snapshots[0].subjectKind, snapshots[0].subjectId, snapshots[0].roleId ?? null)
   await authorizeGrantChange(ctx, em, subject, snapshots.map(toShape))
 }
 
@@ -242,7 +237,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const input = accessScopeGrantCreateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
     const em = forkEm(ctx)
-    const subject = await loadGrantSubject(em, tenantId, input.subjectKind, input.subjectId)
+    const subject = await loadGrantSubject(em, tenantId, input.subjectKind, input.subjectId, input.roleId ?? null)
     const shape: GrantShape = {
       featurePatterns: input.featurePatterns ?? null,
       organizationIds: input.organizationIds ?? null,
@@ -255,6 +250,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
       tenantId,
       subjectKind: input.subjectKind,
       subjectId: input.subjectId,
+      roleId: input.subjectKind === 'role_assignment' ? input.roleId ?? null : null,
       featurePatterns: shape.featurePatterns,
       organizationIds: shape.organizationIds,
       includeDescendants: shape.includeDescendants,
@@ -290,7 +286,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     grant.deletedAt = new Date()
     await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant, true)
-    await invalidateForSubject(ctx, await resolveSubjectForInvalidation(em, snapshotGrant(grant)))
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(snapshotGrant(grant)))
   },
 }
 
@@ -320,7 +316,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
       note: input.note !== undefined ? input.note : before.note,
     }
     if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
-    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId)
+    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
     await authorizeGrantChange(ctx, em, subject, changeShapes(before, next))
     applySnapshot(grant, next)
     await em.flush()
@@ -348,7 +344,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     grant.deletedAt = null
     await em.flush()
     await emitGrantSideEffects(ctx, 'updated', grant, true)
-    await invalidateForSubject(ctx, await resolveSubjectForInvalidation(em, before))
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(before))
   },
 }
 
@@ -369,7 +365,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     const grant = await findLiveGrant(em, id, tenantId)
     if (!grant) return grantNotFound()
     const before = snapshotGrant(grant)
-    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId)
+    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
     await authorizeGrantChange(ctx, em, subject, changeShapes(before, null))
     grant.deletedAt = new Date()
     await em.flush()
@@ -392,7 +388,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     grant.deletedAt = null
     await em.flush()
     await emitGrantSideEffects(ctx, 'created', grant, true)
-    await invalidateForSubject(ctx, await resolveSubjectForInvalidation(em, before))
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(before))
   },
 }
 

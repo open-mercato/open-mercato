@@ -22,7 +22,7 @@ function grantBody(payload: ScopeGrantPayload) {
   }
 }
 
-export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string | null, contextId: string) {
+export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string | null, contextId: string, roleId: string | null = null) {
   const [grants, setGrants] = React.useState<ScopeGrantRecord[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadFailed, setLoadFailed] = React.useState(false)
@@ -36,7 +36,7 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
     }
     setIsLoading(true)
     setLoadFailed(false)
-    const search = new URLSearchParams({ subjectKind, subjectId })
+    const search = new URLSearchParams({ subjectKind, subjectId, ...(roleId ? { roleId } : {}) })
     const response = await apiCall<{ items?: ScopeGrantRecord[] }>(`${GRANTS_API}?${search.toString()}`)
     if (response.ok) {
       setGrants(Array.isArray(response.result?.items) ? response.result.items : [])
@@ -44,7 +44,7 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
       setLoadFailed(true)
     }
     setIsLoading(false)
-  }, [subjectId, subjectKind])
+  }, [roleId, subjectId, subjectKind])
 
   React.useEffect(() => {
     void load()
@@ -56,14 +56,14 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
     try {
       await runMutation({
         context: { retryLastMutation },
-        mutationPayload: { subjectKind, subjectId, writes: writes.map((write) => write.kind) },
+        mutationPayload: { subjectKind, subjectId, roleId, writes: writes.map((write) => write.kind) },
         operation: async () => {
           for (const write of writes) {
             if (write.kind === 'create') {
               await readApiResultOrThrow(GRANTS_API, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ subjectKind, subjectId, ...grantBody(write.payload) }),
+                body: JSON.stringify({ subjectKind, subjectId, ...(roleId ? { roleId } : {}), ...grantBody(write.payload) }),
               })
               appliedCount += 1
               continue
@@ -91,7 +91,7 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
       if (appliedCount > 0) await load()
       throw error
     }
-  }, [load, retryLastMutation, runMutation, subjectId, subjectKind])
+  }, [load, retryLastMutation, roleId, runMutation, subjectId, subjectKind])
 
   return { grants, isLoading, loadFailed, load, applyWrites }
 }

@@ -289,8 +289,8 @@ function relationshipDataset(): Dataset {
       { id: 'key-broad', tenantId: TENANT, organizationId: null, rolesJson: ['r-manager'], sessionUserId: 'u-manager', expiresAt: null, deletedAt: null },
     ],
     grants: [
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-scoped' }),
-      grant({ subjectKind: 'role_assignment', subjectId: 'ua-scoped', featurePatterns: ['customers.deals.view_all'], organizationIds: [ORG_B], replacesGeneral: true }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-scoped', roleId: 'r-scoped' }),
+      grant({ subjectKind: 'role_assignment', subjectId: 'u-scoped', roleId: 'r-scoped', featurePatterns: ['customers.deals.view_all'], organizationIds: [ORG_B], replacesGeneral: true }),
     ],
   }
 }

@@ -56,15 +56,6 @@ function readStringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 }
 
-function readRelationId(value: unknown): string | null {
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object') {
-    const id = (value as { id?: unknown }).id
-    return typeof id === 'string' ? id : null
-  }
-  return null
-}
-
 async function subjectNotFound(): Promise<never> {
   const { translate } = await resolveTranslations()
   throw notFound(translate('access_scopes.errors.subjectNotFound', 'The selected user or role was not found.'))
@@ -87,6 +78,7 @@ export async function loadGrantSubject(
   tenantId: string,
   kind: AccessScopeGrantSubjectKind,
   subjectId: string,
+  roleId: string | null = null,
 ): Promise<GrantSubject> {
   if (kind === 'user') {
     const user = await findOneWithDecryption(
@@ -110,17 +102,16 @@ export async function loadGrantSubject(
     if (!role) return subjectNotFound()
     return { kind, id: subjectId, tenantId, userId: null, roleIds: [subjectId], roleFeatures: await loadRoleFeatures(em, tenantId, [subjectId]) }
   }
+  if (!roleId) return subjectNotFound()
   const link = await findOneWithDecryption(
     em,
     UserRole,
-    { id: subjectId, deletedAt: null, role: { tenantId, deletedAt: null } } as FilterQuery<UserRole>,
+    { user: subjectId, role: { id: roleId, tenantId, deletedAt: null }, deletedAt: null } as FilterQuery<UserRole>,
     {},
     { tenantId, organizationId: null },
   )
-  const roleId = readRelationId(link?.role)
-  const userId = readRelationId(link?.user)
-  if (!link || !roleId || !userId) return subjectNotFound()
-  return { kind, id: subjectId, tenantId, userId, roleIds: [roleId], roleFeatures: await loadRoleFeatures(em, tenantId, [roleId]) }
+  if (!link) return subjectNotFound()
+  return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [roleId], roleFeatures: await loadRoleFeatures(em, tenantId, [roleId]) }
 }
 
 export async function assertSubjectNotProtected(input: {

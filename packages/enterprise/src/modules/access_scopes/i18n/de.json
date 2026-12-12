@@ -211,6 +211,7 @@
   "access_scopes.errors.reportingReachExceeded": "Durch diese Änderung hat eine Führungskraft mehr Mitarbeitende als das konfigurierte Limit.",
   "access_scopes.errors.restrictionDimensionCap": "Eine Berechtigung kann höchstens 1000 Werte pro Dimension enthalten.",
   "access_scopes.errors.restrictionGrantCap": "Eine Berechtigung kann insgesamt höchstens 5000 Einschränkungswerte enthalten.",
+  "access_scopes.errors.roleAssignmentRole": "Eine Berechtigung für eine Rollenzuweisung nennt den Benutzer und die Rolle.",
   "access_scopes.errors.shareDenied": "Nur der Eigentümer des Datensatzes oder ein Benutzer mit Berechtigung zur Freigabeverwaltung kann diesen Datensatz freigeben.",
   "access_scopes.errors.shareEscalation": "Sie können nicht mehr Zugriff freigeben, als Sie selbst auf diesen Datensatz haben.",
   "access_scopes.errors.shareExists": "Dieser Datensatz ist für diesen Empfänger bereits freigegeben. Ändern Sie stattdessen die bestehende Freigabe.",

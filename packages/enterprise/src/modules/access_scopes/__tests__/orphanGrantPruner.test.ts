@@ -13,26 +13,34 @@ type GrantRow = {
   tenantId: string
   subjectKind: 'role_assignment' | 'role' | 'user'
   subjectId: string
+  roleId: string | null
   deletedAt: Date | null
   updatedAt: Date
 }
 
-type Filter = {
+type LinkRow = { id: string; user: string; role: string }
+
+type GrantFilter = {
+  id?: { $in: string[] }
   tenantId?: string
-  subjectKind: GrantRow['subjectKind']
-  subjectId: string | { $in: string[] }
-  deletedAt: null
+  subjectKind?: GrantRow['subjectKind']
+  subjectId?: string
+  roleId?: string
+  deletedAt?: null
 }
 
-function matches(row: GrantRow, filter: Filter): boolean {
+function matches(row: GrantRow, filter: GrantFilter): boolean {
   if (filter.tenantId && row.tenantId !== filter.tenantId) return false
-  if (row.subjectKind !== filter.subjectKind || row.deletedAt !== null) return false
-  return typeof filter.subjectId === 'string' ? row.subjectId === filter.subjectId : filter.subjectId.$in.includes(row.subjectId)
+  if (filter.subjectKind && row.subjectKind !== filter.subjectKind) return false
+  if (filter.subjectId && row.subjectId !== filter.subjectId) return false
+  if (filter.roleId && row.roleId !== filter.roleId) return false
+  if (filter.id && !filter.id.$in.includes(row.id)) return false
+  return row.deletedAt === null
 }
 
-function createEm(rows: GrantRow[], liveAssignmentIds: string[]) {
+function createEm(rows: GrantRow[], links: LinkRow[]) {
   const em = {
-    nativeUpdate: jest.fn(async (_entity: unknown, filter: Filter, patch: Partial<GrantRow>) => {
+    nativeUpdate: jest.fn(async (_entity: unknown, filter: GrantFilter, patch: Partial<GrantRow>) => {
       let count = 0
       for (const row of rows) {
         if (!matches(row, filter)) continue
@@ -41,9 +49,9 @@ function createEm(rows: GrantRow[], liveAssignmentIds: string[]) {
       }
       return count
     }),
-    find: jest.fn(async (entity: unknown, filter: { id?: { $in: string[] } } & Partial<Filter>) => {
-      if (entity === AccessScopeGrant) return rows.filter((row) => matches(row, { ...filter, subjectId: { $in: rows.map((r) => r.subjectId) } } as Filter))
-      if (entity === UserRole) return liveAssignmentIds.filter((id) => filter.id?.$in.includes(id)).map((id) => ({ id }))
+    find: jest.fn(async (entity: unknown, filter: GrantFilter & { user?: { $in: string[] } }) => {
+      if (entity === AccessScopeGrant) return rows.filter((row) => matches(row, filter))
+      if (entity === UserRole) return links.filter((link) => filter.user?.$in.includes(link.user)).map((link) => ({ ...link }))
       return []
     }),
     fork: () => em,
@@ -51,30 +59,45 @@ function createEm(rows: GrantRow[], liveAssignmentIds: string[]) {
   return em
 }
 
-function row(id: string, subjectKind: GrantRow['subjectKind'], subjectId: string, tenantId = 'tenant-1'): GrantRow {
-  return { id, tenantId, subjectKind, subjectId, deletedAt: null, updatedAt: new Date('2026-12-01T00:00:00.000Z') }
+function row(id: string, subjectKind: GrantRow['subjectKind'], subjectId: string, tenantId = 'tenant-1', roleId: string | null = null): GrantRow {
+  return { id, tenantId, subjectKind, subjectId, roleId, deletedAt: null, updatedAt: new Date('2026-12-01T00:00:00.000Z') }
+}
+
+function assignmentRow(id: string, userId: string, roleId: string, tenantId = 'tenant-1'): GrantRow {
+  return row(id, 'role_assignment', userId, tenantId, roleId)
 }
 
 describe('pruneOrphanGrants', () => {
-  it('soft-deletes the deleted user grants and orphaned role assignment grants only', async () => {
+  it('soft-deletes the deleted user grants and role assignment grants whose user no longer holds the role', async () => {
     const rows = [
       row('g1', 'user', 'user-1'),
-      row('g2', 'role_assignment', 'assignment-gone'),
-      row('g3', 'role_assignment', 'assignment-live'),
+      assignmentRow('g2', 'user-3', 'role-gone'),
+      assignmentRow('g3', 'user-3', 'role-live'),
       row('g4', 'user', 'user-2'),
-      row('g5', 'role_assignment', 'assignment-gone', 'tenant-2'),
+      assignmentRow('g5', 'user-3', 'role-gone', 'tenant-2'),
+      assignmentRow('g6', 'user-1', 'role-live'),
     ]
-    const em = createEm(rows, ['assignment-live'])
+    const em = createEm(rows, [{ id: 'link-1', user: 'user-3', role: 'role-live' }, { id: 'link-2', user: 'user-1', role: 'role-live' }])
     const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', userId: 'user-1' })
-    expect(pruned).toBe(2)
-    expect(rows.filter((entry) => entry.deletedAt !== null).map((entry) => entry.id)).toEqual(['g1', 'g2'])
+    expect(pruned).toBe(3)
+    expect(rows.filter((entry) => entry.deletedAt !== null).map((entry) => entry.id)).toEqual(['g1', 'g2', 'g6'])
   })
 
-  it('soft-deletes role grants when the role is deleted', async () => {
-    const rows = [row('g1', 'role', 'role-1'), row('g2', 'role', 'role-2')]
-    const em = createEm(rows, [])
+  it('keeps a role assignment grant when the user role link is deleted and recreated with a new id (undo of a user update)', async () => {
+    const rows = [assignmentRow('g1', 'user-1', 'role-1')]
+    const links: LinkRow[] = [{ id: 'link-original', user: 'user-1', role: 'role-1' }]
+    links.splice(0, 1, { id: 'link-recreated', user: 'user-1', role: 'role-1' })
+    const em = createEm(rows, links)
+    const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', roleId: 'role-other' })
+    expect(pruned).toBe(0)
+    expect(rows[0].deletedAt).toBeNull()
+  })
+
+  it('soft-deletes role grants and role assignment grants of the deleted role', async () => {
+    const rows = [row('g1', 'role', 'role-1'), row('g2', 'role', 'role-2'), assignmentRow('g3', 'user-1', 'role-1')]
+    const em = createEm(rows, [{ id: 'link-1', user: 'user-1', role: 'role-1' }])
     await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', roleId: 'role-1' })
-    expect(rows.map((entry) => entry.deletedAt !== null)).toEqual([true, false])
+    expect(rows.map((entry) => entry.deletedAt !== null)).toEqual([true, false, true])
   })
 })
 

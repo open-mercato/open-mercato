@@ -597,6 +597,23 @@
           "enumItems": [],
           "mappedType": "json"
         },
+        "role_id": {
+          "name": "role_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "source": {
           "name": "source",
           "type": "text",
@@ -701,7 +718,7 @@
           "keyName": "access_scope_grants_subject_idx",
           "primary": false,
           "unique": false,
-          "expression": "create index \"access_scope_grants_subject_idx\" on \"access_scope_grants\" (\"tenant_id\", \"subject_kind\", \"subject_id\") where deleted_at is null"
+          "expression": "create index \"access_scope_grants_subject_idx\" on \"access_scope_grants\" (\"tenant_id\", \"subject_kind\", \"subject_id\", \"role_id\") where deleted_at is null"
         }
       ],
       "checks": [],

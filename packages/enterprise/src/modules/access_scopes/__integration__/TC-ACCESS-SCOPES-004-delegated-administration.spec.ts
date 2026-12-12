@@ -46,11 +46,11 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
       expect(unlimited.status).toBe(200)
       expect(unlimited.ids, 'the coordinator role reaches every company').toEqual([...deals].sort())
 
-      const assignmentId = await fixtures.assignmentId(coordinator.id, coordinatorRole, scopeAdmin.token)
+      const assignment = await fixtures.assignmentSubject(coordinator.id, coordinatorRole, scopeAdmin.token)
 
       const escalation = await fixtures.postGrant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.*'],
         organizationIds: [companyA, companyB],
       }, scopeAdmin.token)
@@ -59,7 +59,7 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
 
       const allCompanies = await fixtures.postGrant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.*'],
         organizationIds: ['__all__'],
       }, scopeAdmin.token)
@@ -68,7 +68,7 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
 
       const limited = await fixtures.postGrant({
         subjectKind: 'role_assignment',
-        subjectId: assignmentId,
+        ...assignment,
         featurePatterns: ['customers.deals.*'],
         organizationIds: [companyA],
       }, scopeAdmin.token)

@@ -7,7 +7,7 @@ export type SsoRoleAssignmentSyncInput = {
   em: EntityManager
   tenantId: string
   userId: string
-  removedAssignmentIds: readonly string[]
+  removedRoleIds: readonly string[]
 }
 
 export type SsoRoleAssignmentSyncHook = {

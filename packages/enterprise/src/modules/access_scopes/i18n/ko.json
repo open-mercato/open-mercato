@@ -211,6 +211,7 @@
   "access_scopes.errors.reportingReachExceeded": "이 변경으로 관리자의 하위 직원 수가 설정된 한도를 초과합니다.",
   "access_scopes.errors.restrictionDimensionCap": "권한 하나에는 차원당 최대 1000개의 값만 지정할 수 있습니다.",
   "access_scopes.errors.restrictionGrantCap": "권한 하나에는 제한 값을 모두 합쳐 최대 5000개까지 지정할 수 있습니다.",
+  "access_scopes.errors.roleAssignmentRole": "역할 할당 권한에는 사용자와 역할이 모두 지정되어야 합니다.",
   "access_scopes.errors.shareDenied": "레코드 소유자 또는 공유 관리 권한이 있는 사용자만 이 레코드를 공유할 수 있습니다.",
   "access_scopes.errors.shareEscalation": "이 레코드에 대해 본인이 가진 것보다 더 많은 권한을 공유할 수 없습니다.",
   "access_scopes.errors.shareExists": "이 레코드는 이미 이 대상과 공유되어 있습니다. 기존 공유를 변경하세요.",

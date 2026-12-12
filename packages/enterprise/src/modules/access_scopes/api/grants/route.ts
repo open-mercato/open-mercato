@@ -90,6 +90,7 @@ export async function GET(req: Request) {
   const parsed = accessScopeGrantListQuerySchema.safeParse({
     subjectKind: url.searchParams.get('subjectKind') ?? undefined,
     subjectId: url.searchParams.get('subjectId') ?? undefined,
+    roleId: url.searchParams.get('roleId') ?? undefined,
   })
   if (!parsed.success) {
     return NextResponse.json({ error: translate('access_scopes.errors.invalidQuery', 'Invalid grant query.') }, { status: 400 })
@@ -98,7 +99,13 @@ export async function GET(req: Request) {
   const em = container.resolve<EntityManager>('em').fork()
   const grants = await em.find(
     AccessScopeGrant,
-    { tenantId: auth.tenantId, subjectKind: parsed.data.subjectKind, subjectId: parsed.data.subjectId, deletedAt: null },
+    {
+      tenantId: auth.tenantId,
+      subjectKind: parsed.data.subjectKind,
+      subjectId: parsed.data.subjectId,
+      ...(parsed.data.roleId ? { roleId: parsed.data.roleId } : {}),
+      deletedAt: null,
+    },
     { orderBy: { createdAt: 'asc', id: 'asc' } },
   )
   return NextResponse.json({ items: grants.map(snapshotGrant) })
@@ -109,6 +116,7 @@ const grantItemSchema = z.object({
   tenantId: z.string().uuid(),
   subjectKind: z.enum(['role_assignment', 'role', 'user']),
   subjectId: z.string().uuid(),
+  roleId: z.string().uuid().nullable(),
   featurePatterns: z.array(z.string()).nullable(),
   organizationIds: z.array(z.string()).nullable(),
   includeDescendants: z.boolean(),
@@ -124,7 +132,7 @@ const createOpenApi = createCrudOpenApiFactory({ defaultTag: 'Access Scopes' })
 export const openApi = createOpenApi({
   resourceName: 'AccessScopeGrant',
   pluralName: 'AccessScopeGrants',
-  description: 'Returns the live access scope grants of one subject (role assignment, role or user) in the caller tenant.',
+  description: 'Returns the live access scope grants of one subject in the caller tenant: a role assignment (`subjectId` is the user, `roleId` the role), a role or a user.',
   querySchema: accessScopeGrantListQuerySchema,
   listResponseSchema: z.object({ items: z.array(grantItemSchema) }),
   create: {

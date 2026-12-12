@@ -35,6 +35,7 @@ import { RestrictionsEditor } from './RestrictionsEditor'
 export type LimitScopeEditorProps = {
   subjectKind: 'role_assignment' | 'role'
   subjectId: string
+  roleId?: string | null
   title: string
   viewFeatures: readonly string[]
   canManage: boolean
@@ -51,9 +52,10 @@ function readErrorMessage(error: unknown): string | null {
   return null
 }
 
-export function LimitScopeEditor({ subjectKind, subjectId, title, viewFeatures, canManage }: LimitScopeEditorProps) {
+export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title, viewFeatures, canManage }: LimitScopeEditorProps) {
   const t = useT()
-  const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants(subjectKind, subjectId, CONTEXT_ID)
+  const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants(subjectKind, subjectId, CONTEXT_ID, roleId)
+  const fieldIdSuffix = roleId ? `${subjectId}-${roleId}` : subjectId
   const manualGrants = React.useMemo(() => grants.filter((grant) => grant.source === 'manual'), [grants])
   const managedGrants = React.useMemo(() => grants.filter((grant) => grant.source !== 'manual'), [grants])
   const [draft, setDraft] = React.useState<ScopeDraft>(emptyScopeDraft)
@@ -198,9 +200,9 @@ export function LimitScopeEditor({ subjectKind, subjectId, title, viewFeatures, 
             ) : null}
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`access-scope-features-${subjectId}`}>{t('access_scopes.limitScope.features', 'Limit to features')}</Label>
+            <Label htmlFor={`access-scope-features-${fieldIdSuffix}`}>{t('access_scopes.limitScope.features', 'Limit to features')}</Label>
             <Input
-              id={`access-scope-features-${subjectId}`}
+              id={`access-scope-features-${fieldIdSuffix}`}
               value={featureText}
               onChange={(event) => setFeatureText(event.target.value)}
               onKeyDown={preventEnterSubmit}
@@ -212,7 +214,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, title, viewFeatures, 
             </p>
           </div>
           <RestrictionsEditor
-            idPrefix={`access-scope-restrictions-${subjectId}`}
+            idPrefix={`access-scope-restrictions-${fieldIdSuffix}`}
             rows={draft.restrictions}
             onChange={(restrictions) => setDraft((current) => ({ ...current, restrictions }))}
             disabled={disabled}

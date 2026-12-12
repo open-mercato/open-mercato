@@ -144,8 +144,8 @@ describe('effective access report', () => {
         unrestricted: false,
         values: ['s-1', 's-2'],
         grants: [
-          { grantId: 'grant-0', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['s-1'] },
-          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['s-2'] },
+          { grantId: 'grant-0', origin: 'role_assignment', subjectId: 'r-transport', subjectLabel: 'Role r-transport', values: ['s-1'] },
+          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'r-transport', subjectLabel: 'Role r-transport', values: ['s-2'] },
         ],
       },
       {
@@ -155,7 +155,7 @@ describe('effective access report', () => {
         unrestricted: true,
         values: [],
         grants: [
-          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'ua-coord', subjectLabel: 'Role r-transport', values: ['__all__'] },
+          { grantId: 'grant-1', origin: 'role_assignment', subjectId: 'r-transport', subjectLabel: 'Role r-transport', values: ['__all__'] },
         ],
       },
     ])
@@ -174,7 +174,7 @@ describe('effective access report', () => {
       expect.objectContaining({
         grantId: 'grant-1',
         origin: 'role_assignment',
-        subjectId: 'ua-coord',
+        subjectId: 'r-transport',
         subjectLabel: 'Role r-transport',
         organizationIds: [ORG_C],
         replacesGeneral: true,

@@ -21,7 +21,8 @@ jest.mock('../services/grantAdministration', () => administration)
 import { createGrantCommand, deleteGrantCommand, updateGrantCommand } from '../commands/grants'
 
 const TENANT = '10000000-0000-4000-8000-000000000001'
-const ASSIGNMENT = '30000000-0000-4000-8000-000000000001'
+const USER_TARGET = '30000000-0000-4000-8000-000000000001'
+const ROLE = '50000000-0000-4000-8000-000000000001'
 const GRANT = '40000000-0000-4000-8000-000000000001'
 const ORG = '20000000-0000-4000-8000-00000000000a'
 
@@ -54,9 +55,9 @@ function createContext(existing: StoredGrant | null = null) {
 
 const subject = {
   kind: 'role_assignment',
-  id: ASSIGNMENT,
+  id: USER_TARGET,
   tenantId: TENANT,
-  userId: 'user-target',
+  userId: USER_TARGET,
   roleIds: ['role-1'],
   roleFeatures: ['transport.orders.view'],
 }
@@ -66,7 +67,8 @@ function storedGrant(): StoredGrant {
     id: GRANT,
     tenantId: TENANT,
     subjectKind: 'role_assignment',
-    subjectId: ASSIGNMENT,
+    subjectId: USER_TARGET,
+    roleId: ROLE,
     featurePatterns: null,
     organizationIds: [ORG],
     includeDescendants: false,
@@ -93,7 +95,8 @@ describe('access scope grant commands', () => {
     const { ctx, em } = createContext()
     const failure = await Promise.resolve(createGrantCommand.execute({
       subjectKind: 'role_assignment',
-      subjectId: ASSIGNMENT,
+      subjectId: USER_TARGET,
+      roleId: ROLE,
       organizationIds: [ORG],
     }, ctx)).catch((error) => error)
     expect((failure as CrudHttpError).body).toMatchObject({ code: 'ACCESS_SCOPE_ESCALATION' })
@@ -105,15 +108,23 @@ describe('access scope grant commands', () => {
     const { ctx, em, dataEngine } = createContext()
     const result = await createGrantCommand.execute({
       subjectKind: 'role_assignment',
-      subjectId: ASSIGNMENT,
+      subjectId: USER_TARGET,
+      roleId: ROLE,
       organizationIds: [ORG],
       replacesGeneral: true,
     }, ctx)
     expect(result.id).toBe(GRANT)
-    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: TENANT, replacesGeneral: true, source: 'manual' }))
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tenantId: TENANT,
+      subjectId: USER_TARGET,
+      roleId: ROLE,
+      replacesGeneral: true,
+      source: 'manual',
+    }))
+    expect(administration.loadGrantSubject).toHaveBeenCalledWith(expect.anything(), TENANT, 'role_assignment', USER_TARGET, ROLE)
     expect(administration.assertGrantWithinReach).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: 'grantor' }))
     expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'created' }))
-    expect(administration.invalidateGrantCaches).toHaveBeenCalledWith(ctx.container, { tenantId: TENANT, userId: 'user-target' })
+    expect(administration.invalidateGrantCaches).toHaveBeenCalledWith(ctx.container, { tenantId: TENANT, userId: USER_TARGET })
   })
 
   it('checks both the previous and next shape on update and invalidates the cache', async () => {

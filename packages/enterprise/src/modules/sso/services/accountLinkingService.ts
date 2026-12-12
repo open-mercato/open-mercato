@@ -401,7 +401,7 @@ export class AccountLinkingService {
       em.persist(grant)
     }
 
-    const removedAssignmentIds: string[] = []
+    const removedRoleIds: string[] = []
 
     // Remove stale SSO-sourced roles
     for (const grant of toRemove) {
@@ -411,7 +411,7 @@ export class AccountLinkingService {
         deletedAt: null,
       } as FilterQuery<UserRole>)
       if (userRole) {
-        removedAssignmentIds.push(String(userRole.id))
+        removedRoleIds.push(grant.roleId)
         em.remove(userRole)
       }
       em.remove(grant)
@@ -419,7 +419,7 @@ export class AccountLinkingService {
 
     // Clean up orphaned soft-deleted UserRole rows (ghost rows from previous soft-delete logic)
     for (const userRole of softDeletedUserRoles) {
-      removedAssignmentIds.push(String(userRole.id))
+      removedRoleIds.push(String(userRole.role?.id ?? userRole.role))
       em.remove(userRole)
     }
 
@@ -427,12 +427,12 @@ export class AccountLinkingService {
       await em.flush()
     }
 
-    if (removedAssignmentIds.length > 0 && this.roleAssignmentSyncHook) {
+    if (removedRoleIds.length > 0 && this.roleAssignmentSyncHook) {
       await this.roleAssignmentSyncHook.syncSsoGrants({
         em,
         tenantId: resolvedTenantId,
         userId: String(user.id),
-        removedAssignmentIds,
+        removedRoleIds,
       })
     }
   }

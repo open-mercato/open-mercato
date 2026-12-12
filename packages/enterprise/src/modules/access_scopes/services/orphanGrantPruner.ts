@@ -13,40 +13,61 @@ async function softDelete(em: EntityManager, filter: FilterQuery<AccessScopeGran
   return em.nativeUpdate(AccessScopeGrant, filter, { deletedAt: now, updatedAt: now })
 }
 
+function readRelationId(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') {
+    const id = (value as { id?: unknown }).id
+    return typeof id === 'string' ? id : null
+  }
+  return null
+}
+
+function pairKey(userId: string, roleId: string): string {
+  return `${userId}:${roleId}`
+}
+
 export async function pruneOrphanGrants(em: EntityManager, input: OrphanGrantPruneInput): Promise<number> {
   const now = new Date()
   const tenantFilter = input.tenantId ? { tenantId: input.tenantId } : {}
   let pruned = 0
   if (input.userId) {
     pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'user', subjectId: input.userId, deletedAt: null }, now)
+    pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'role_assignment', subjectId: input.userId, deletedAt: null }, now)
   }
   if (input.roleId) {
     pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'role', subjectId: input.roleId, deletedAt: null }, now)
+    pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'role_assignment', roleId: input.roleId, deletedAt: null }, now)
   }
   if (!input.tenantId) return pruned
   const assignmentGrants = await em.find(
     AccessScopeGrant,
     { tenantId: input.tenantId, subjectKind: 'role_assignment', deletedAt: null },
-    { fields: ['id', 'subjectId'] },
+    { fields: ['id', 'subjectId', 'roleId'] },
   )
-  const assignmentIds = Array.from(new Set(assignmentGrants.map((grant) => grant.subjectId)))
-  if (!assignmentIds.length) return pruned
+  if (!assignmentGrants.length) return pruned
+  const userIds = Array.from(new Set(assignmentGrants.map((grant) => grant.subjectId)))
   const liveLinks = await em.find(
     UserRole,
-    { id: { $in: assignmentIds }, deletedAt: null } as FilterQuery<UserRole>,
-    { fields: ['id'] },
+    { user: { $in: userIds }, deletedAt: null, role: { tenantId: input.tenantId, deletedAt: null } } as FilterQuery<UserRole>,
+    { fields: ['id', 'user', 'role'] },
   )
-  const live = new Set(liveLinks.map((link) => String(link.id)))
-  const orphanIds = assignmentIds.filter((id) => !live.has(id))
+  const live = new Set<string>()
+  for (const link of liveLinks) {
+    const userId = readRelationId(link.user)
+    const roleId = readRelationId(link.role)
+    if (userId && roleId) live.add(pairKey(userId, roleId))
+  }
+  const orphanIds = assignmentGrants
+    .filter((grant) => !grant.roleId || !live.has(pairKey(grant.subjectId, grant.roleId)))
+    .map((grant) => grant.id)
   if (!orphanIds.length) return pruned
   pruned += await softDelete(
     em,
-    { tenantId: input.tenantId, subjectKind: 'role_assignment', subjectId: { $in: orphanIds }, deletedAt: null },
+    { tenantId: input.tenantId, subjectKind: 'role_assignment', id: { $in: orphanIds }, deletedAt: null },
     now,
   )
   return pruned
 }
-
 
 export type SubjectDeletedPayload = {
   id?: unknown
