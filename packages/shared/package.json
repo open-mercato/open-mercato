@@ -29,6 +29,10 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/access": {
+      "types": "./src/lib/access/index.ts",
+      "default": "./dist/lib/access/index.js"
+    },
     "./lib/money": {
       "types": "./src/lib/money/index.ts",
       "default": "./dist/lib/money/index.js"
@@ -101,6 +105,10 @@
       "types": "./src/lib/data/consistency.ts",
       "default": "./dist/lib/data/consistency.js"
     },
+    "./lib/crud/conflict-metrics": {
+      "types": "./src/lib/crud/conflict-metrics.ts",
+      "default": "./dist/lib/crud/conflict-metrics.js"
+    },
     "./lib/host-pinning": {
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
@@ -108,6 +116,14 @@
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
+    },
+    "./lib/ocr/provider": {
+      "types": "./src/lib/ocr/provider.ts",
+      "default": "./dist/lib/ocr/provider.js"
+    },
+    "./lib/ocr/conformance": {
+      "types": "./src/lib/ocr/conformance.ts",
+      "default": "./dist/lib/ocr/conformance.js"
     },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
@@ -128,6 +144,10 @@
     "./lib/search/tokenLookup": {
       "types": "./src/lib/search/tokenLookup.ts",
       "default": "./dist/lib/search/tokenLookup.js"
+    },
+    "./lib/search/tokenProvider": {
+      "types": "./src/lib/search/tokenProvider.ts",
+      "default": "./dist/lib/search/tokenProvider.js"
     },
     "./modules/search": {
       "types": "./src/modules/search.ts",
@@ -181,6 +201,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.1",

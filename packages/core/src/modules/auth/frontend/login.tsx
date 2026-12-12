@@ -1,5 +1,5 @@
 "use client"
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/auth/extension-points'
 import type { ReactNode } from 'react'
 import Image from 'next/image'
@@ -22,6 +22,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
 /**
@@ -122,7 +123,13 @@ function emitLoginResponseEvent(detail: LoginResponseEventDetail) {
   window.dispatchEvent(new CustomEvent('om:auth:login-response', { detail }))
 }
 
-export default function LoginPage() {
+type DemoAccount = { role: string; email: string; password: string }
+
+export type LoginPageProps = {
+  branding?: TenantBranding | null
+}
+
+export default function LoginPage({ branding }: LoginPageProps = {}) {
   const t = useT()
   const translate = useCallback(
     (key: string, fallback: string, params?: Record<string, string | number>) =>
@@ -154,6 +161,8 @@ export default function LoginPage() {
   const [tenantName, setTenantName] = useState<string | null>(null)
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
   const LoginFormSection = useRegisteredComponent<LoginFormSectionProps>(
     'section:auth.login.form',
@@ -162,6 +171,36 @@ export default function LoginPage() {
 
   useEffect(() => {
     setClientReady(true)
+  }, [])
+
+  useEffect(() => {
+    if (hasPendingMfaChallenge) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await apiCall<{ accounts?: DemoAccount[] }>('/api/auth/demo-accounts', { cache: 'no-store' })
+        const list = res.result?.accounts
+        const accounts = Array.isArray(list) ? list : []
+        if (!cancelled) setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+      } catch {
+        if (!cancelled) setDemoAccounts([])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [hasPendingMfaChallenge])
+
+  const fillDemoAccount = useCallback((account: DemoAccount) => {
+    const form = formRef.current
+    if (!form) return
+    const emailField = form.elements.namedItem('email')
+    const passwordField = form.elements.namedItem('password')
+    if (emailField instanceof HTMLInputElement) emailField.value = account.email
+    if (passwordField instanceof HTMLInputElement) passwordField.value = account.password
+    setEmail(account.email)
+    setError(null)
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus()
   }, [])
 
   useEffect(() => {
@@ -412,18 +451,57 @@ export default function LoginPage() {
   }), [email, tenantId, searchParams])
 
   const formReady = clientReady && !authOverridePending
+  const brandTitle = branding?.productName || translate('auth.login.brandName', 'Open Mercato')
+  const brandLightLogo = branding?.logos?.light
+  const brandDarkLogo = branding?.logos?.dark
+  const brandLogoAlt = translate('appShell.brandLogoAlt', brandTitle, { productName: brandTitle })
 
   return (
     <div className="min-h-svh flex items-center justify-center p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="flex flex-col items-center gap-4 text-center p-10">
-          <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
-          <h1 className="text-2xl font-semibold">{translate('auth.login.brandName', 'Open Mercato')}</h1>
+          {brandLightLogo?.src ? (
+            brandDarkLogo?.src ? (
+              <>
+                <Image
+                  alt={brandLightLogo.alt ?? brandLogoAlt}
+                  src={brandLightLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain dark:hidden"
+                  priority
+                  unoptimized
+                />
+                <Image
+                  alt={brandDarkLogo.alt ?? brandLogoAlt}
+                  src={brandDarkLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain hidden dark:block"
+                  priority
+                  unoptimized
+                />
+              </>
+            ) : (
+              <Image
+                alt={brandLightLogo.alt ?? brandLogoAlt}
+                src={brandLightLogo.src}
+                width={150}
+                height={150}
+                className="max-h-16 w-auto object-contain"
+                priority
+                unoptimized
+              />
+            )
+          ) : (
+            <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
+          )}
+          <h1 className="text-2xl font-semibold">{brandTitle}</h1>
           <CardDescription>{translate('auth.login.subtitle', 'Access your workspace')}</CardDescription>
         </CardHeader>
         <CardContent>
           <LoginFormSection>
-            <form className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
+            <form ref={formRef} className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
               {submittedTenantId ? (
                 <input type="hidden" name="tenantId" value={submittedTenantId} />
               ) : null}
@@ -536,6 +614,44 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
+          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (() => {
+            const sharedDemoPassword = demoAccounts.every((account) => account.password === demoAccounts[0].password)
+              ? demoAccounts[0].password
+              : null
+            return (
+              <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
+                    {translate('auth.login.demoAccounts.title', 'Demo accounts')}
+                  </h2>
+                  {sharedDemoPassword ? (
+                    <span className="text-xs text-muted-foreground">
+                      {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: sharedDemoPassword })}
+                    </span>
+                  ) : null}
+                </div>
+                {demoAccounts.map((account) => (
+                  <button
+                    key={account.email}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => fillDemoAccount(account)}
+                    aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
+                  >
+                    <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
+                    <span className="flex min-w-0 flex-col items-end">
+                      <span className="max-w-full truncate text-xs text-muted-foreground">{account.email}</span>
+                      {!sharedDemoPassword ? (
+                        <span className="max-w-full truncate text-xs text-muted-foreground">
+                          {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: account.password })}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            )
+          })() : null}
         </CardContent>
       </Card>
     </div>

@@ -250,6 +250,7 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
 
 describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
   const originalMutationMode = process.env.OM_MCP_MUTATION_MODE
+  const originalNodeEnv = process.env.NODE_ENV
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -262,6 +263,8 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
   afterEach(() => {
     if (originalMutationMode === undefined) delete process.env.OM_MCP_MUTATION_MODE
     else process.env.OM_MCP_MUTATION_MODE = originalMutationMode
+    if (originalNodeEnv === undefined) delete (process.env as Record<string, string | undefined>).NODE_ENV
+    else (process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv
   })
 
   it.each([undefined, 'direct', 'deny', 'approval'])(
@@ -309,6 +312,39 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
         requester: { userId: 'user-1', apiKeyId: null },
         correlationId: expect.any(String),
       },
+    )
+  })
+
+  it('defaults to approval across environments when OM_MCP_MUTATION_MODE is unset and honors explicit direct override', async () => {
+    delete process.env.OM_MCP_MUTATION_MODE
+    getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
+    executeToolMock.mockResolvedValue({ success: true, result: {} })
+
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'test'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'approval' }),
+    )
+
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'approval' }),
+    )
+
+    process.env.OM_MCP_MUTATION_MODE = 'direct'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'direct' }),
     )
   })
 

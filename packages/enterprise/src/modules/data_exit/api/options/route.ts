@@ -30,13 +30,14 @@ export async function GET(req: Request) {
   const requestedTenantId = new URL(req.url).searchParams.get('tenantId')
   const tenantId = resolveTargetTenantId(requestedTenantId, ctx.access)
   if (!tenantId) return apiError(requestedTenantId ? 'forbidden' : 'tenant_required', requestedTenantId ? 403 : 400)
-  const [organizations, view, organizationExport, tenantExport, plain, download, tenants] = await Promise.all([
+  const [organizations, view, organizationExport, tenantExport, plain, download, subjectExport, tenants] = await Promise.all([
     listTenantOrganizations(ctx, tenantId),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.export_organization']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.export_tenant']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.export_plain']),
     resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.download']),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.subject_export']),
     ctx.access.isSuperAdmin ? listTenants(ctx.em) : [],
   ])
   const visible = organizations.filter(({ id, archived }) => !archived && view.visibleOrganizationIds.has(id))
@@ -52,6 +53,8 @@ export async function GET(req: Request) {
       exportTenant: tenantExport.tenantWide,
       exportPlain: (tenantExport.tenantWide && plain.tenantWide) || exportable.some(({ id }) => plain.visibleOrganizationIds.has(id)),
       download: download.tenantWide || download.visibleOrganizationIds.size > 0,
+      subjectExport: subjectExport.tenantWide || subjectExport.visibleOrganizationIds.size > 0,
+      subjectExportTenantWide: subjectExport.tenantWide,
     },
     modules: getModules()
       .map((module) => module.id)
@@ -73,7 +76,14 @@ const optionsSchema = z.object({
   isSuperAdmin: z.boolean(),
   tenants: z.array(namedRefSchema),
   organizations: z.array(namedRefSchema),
-  capabilities: z.object({ exportOrganization: z.boolean(), exportTenant: z.boolean(), exportPlain: z.boolean(), download: z.boolean() }),
+  capabilities: z.object({
+    exportOrganization: z.boolean(),
+    exportTenant: z.boolean(),
+    exportPlain: z.boolean(),
+    download: z.boolean(),
+    subjectExport: z.boolean(),
+    subjectExportTenantWide: z.boolean(),
+  }),
   modules: z.array(z.string()),
   schedulerAvailable: z.boolean(),
   retention: z.object({ days: z.number(), plainHours: z.number() }),

@@ -26,6 +26,7 @@ const logger = createLogger('data_exit').child({ component: 'run-worker' })
 
 export type RunRuntime = Omit<ExecutorDeps, 'onSeal' | 'onProgress' | 'isCancelled' | 'now'> & {
   plan: DataExitPlan
+  archivePassword?: string | null
 }
 
 export type FinalStatus = 'completed' | 'incomplete' | 'cancelled' | 'failed'
@@ -57,6 +58,17 @@ export type RunWorkerPorts = {
   ): Promise<DataExitRun>
   freeBytes(dir: string): Promise<number>
   recordEstimate?(run: DataExitRun, runtime: RunRuntime): Promise<void>
+  executeSubject?(
+    run: DataExitRun,
+    ctx: {
+      workspaceDir: string
+      resume: ExecutorCheckpoint | null
+      now: () => Date
+      onSeal: (part: SealedPart, checkpoint: ExecutorCheckpoint) => Promise<void>
+      onProgress: (progress: ExecutorProgress, items: readonly ExecutorItemState[]) => Promise<void>
+      isCancelled: () => Promise<boolean>
+    },
+  ): Promise<ExecutorResult>
 }
 
 export type RunWorkerHooks = {
@@ -169,33 +181,16 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
     if ((await ports.freeBytes(config.workspaceDir)) < partSizeBytes * 2) throw new DataExitError('workspace_insufficient')
     workspace = await createLocalWorkspace(runWorkspaceDir(config, run.id, leaseId))
 
-    const runtime = await ports.loadRuntime(run)
-    await ports.ensureItems(run, runtime.plan)
-    const resume = await ports.loadCheckpoint(run)
-    if (!run.estimate && ports.recordEstimate) {
-      try {
-        await ports.recordEstimate(run, runtime)
-      } catch (error) {
-        logger.warn('Data exit estimate failed; progress continues without a total', { err: error, runId: run.id })
-        getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.estimate_failed' })
+    let result: ExecutorResult
+    if (run.kind === 'subject') {
+      if (!ports.executeSubject) {
+        throw new DataExitError('subject_executor_unavailable', 'Subject export executor is not configured')
       }
-    }
-    await hooks?.onStarted?.(run, resume !== null)
-
-    const { plan, ...runtimeDeps } = runtime
-    const result = await executeDataExit(
-      {
-        runId: run.id,
-        scope,
-        mode: run.mode,
-        includeFiles: run.includeFiles,
-        partSizeBytes,
-        plan,
+      const resume = await ports.loadCheckpoint(run)
+      await hooks?.onStarted?.(run, resume !== null)
+      result = await ports.executeSubject(run, {
         workspaceDir: workspace.directory,
         resume,
-      },
-      {
-        ...runtimeDeps,
         now,
         onSeal: async (part, checkpoint) => {
           await ports.storeSeal(run, part, checkpoint)
@@ -207,8 +202,50 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
           await beat()
         },
         isCancelled: async () => leaseLost || cancelFromProgress || (await ports.isCancelRequested(run.id)),
-      },
-    )
+      })
+    } else {
+      const runtime = await ports.loadRuntime(run)
+      await ports.ensureItems(run, runtime.plan)
+      const resume = await ports.loadCheckpoint(run)
+      if (!run.estimate && ports.recordEstimate) {
+        try {
+          await ports.recordEstimate(run, runtime)
+        } catch (error) {
+          logger.warn('Data exit estimate failed; progress continues without a total', { err: error, runId: run.id })
+          getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.estimate_failed' })
+        }
+      }
+      await hooks?.onStarted?.(run, resume !== null)
+
+      const { plan, archivePassword, ...runtimeDeps } = runtime
+      result = await executeDataExit(
+        {
+          runId: run.id,
+          scope,
+          mode: run.mode,
+          includeFiles: run.includeFiles,
+          partSizeBytes,
+          plan,
+          workspaceDir: workspace.directory,
+          archivePassword,
+          resume,
+        },
+        {
+          ...runtimeDeps,
+          now,
+          onSeal: async (part, checkpoint) => {
+            await ports.storeSeal(run, part, checkpoint)
+            await fs.rm(part.filePath, { force: true })
+          },
+          onProgress: async (progress) => {
+            latest = progress
+            if (now().getTime() - lastBeat < heartbeatIntervalMs) return
+            await beat()
+          },
+          isCancelled: async () => leaseLost || cancelFromProgress || (await ports.isCancelRequested(run.id)),
+        },
+      )
+    }
 
     if (leaseLost) return superseded()
     const finishedAt = now()

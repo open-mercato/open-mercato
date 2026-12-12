@@ -72,6 +72,7 @@ describe.each(endpoints)('$operation verified tenant continuation', ({ handler, 
           createSession: async () => { await mockWrite(); return { rawToken: 'test-session', jwt: 'test-jwt' } },
           revokeAllUserSessions: mockWrite,
         }
+        if (name === 'customerAuthSecondFactorGate') return undefined
         if (name === 'em') return { ...manager, transactional: async (callback: (transaction: typeof manager) => Promise<void>) => callback(manager) }
         throw new Error('Unexpected test service: ' + name)
       },

@@ -3,12 +3,14 @@ import { isEncryptedReadEnabled } from './readGate'
 import { isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { decryptCustomFieldValue } from './customFieldValues'
 import { resolveCustomFieldKind, type CustomFieldKindMap } from '../custom-fields/kinds'
+import type { KyselyPolicyExecutor } from './policyMemo'
 import type { DecryptStatus, TenantDataEncryptionService } from './tenantDataEncryptionService'
 
 export type IndexDocScope = {
   tenantId: string | null
   organizationId?: string | null
   em?: EntityManager
+  trx?: KyselyPolicyExecutor
 }
 
 async function decryptValue(
@@ -74,8 +76,12 @@ export async function decryptIndexDocForSearch(
   }
 
   let working: Record<string, unknown> = doc
-  const decryptOptions = status || scope.em
-    ? { ...(status ? { status } : {}), ...(scope.em ? { em: scope.em } : {}) }
+  const decryptOptions = status || scope.em || scope.trx
+    ? {
+        ...(status ? { status } : {}),
+        ...(scope.em ? { em: scope.em } : {}),
+        ...(scope.trx ? { trx: scope.trx } : {}),
+      }
     : undefined
   const decryptEntity = async (targetEntityId: string) => {
     const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
@@ -102,13 +108,17 @@ export async function encryptIndexDocForStorage(
   if (!service || typeof service.encryptEntityPayload !== 'function') return doc
 
   let working: Record<string, unknown> = doc
+  const encryptOptions = scope.em || scope.trx
+    ? {
+        ...(scope.em ? { em: scope.em } : {}),
+        ...(scope.trx ? { trx: scope.trx } : {}),
+      }
+    : undefined
   const encryptEntity = async (targetEntityId: string) => {
-    const encrypted = await service.encryptEntityPayload(
-      targetEntityId,
-      working,
-      scope.tenantId ?? null,
-      scope.organizationId ?? null,
-    )
+    const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
+    const encrypted = encryptOptions
+      ? await service.encryptEntityPayload(...args, encryptOptions)
+      : await service.encryptEntityPayload(...args)
     working = { ...working, ...encrypted }
   }
 

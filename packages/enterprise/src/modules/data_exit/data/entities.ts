@@ -15,6 +15,24 @@ export type DataExitRunCheckpointState = {
   pendingPartUploads?: string[]
 }
 
+export type DataExitRunKind = 'scope' | 'subject'
+
+export type DataExitSubjectRequestSubject = {
+  kind: string
+  id: string
+  maskedLabel?: string
+}
+
+export type DataExitSubjectRequest = {
+  subjects: DataExitSubjectRequestSubject[]
+  identifiers?: Array<{ kind: string; value: string }>
+  sealedManifest?: {
+    files: Array<{ attachmentId: string; fileName: string; path: string }>
+    related: Array<{ kind: string; id: string }>
+    legacyIncomplete?: boolean
+  }
+}
+
 export type DataExitEstimateSnapshot = {
   modules: Array<{
     moduleId: string
@@ -34,7 +52,7 @@ export type DataExitEstimateSnapshot = {
 @Index({ name: 'data_exit_runs_tenant_created_idx', properties: ['tenantId', 'createdAt'] })
 @Index({ name: 'data_exit_runs_status_scheduled_idx', properties: ['status', 'scheduledFor'] })
 export class DataExitRun {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'kind' | 'includeFiles' | 'resumable' | 'attempt' | 'cancelRequested'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'kind' | 'includeFiles' | 'archiveEncrypted' | 'resumable' | 'attempt' | 'cancelRequested'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -46,13 +64,28 @@ export class DataExitRun {
   organizationId?: string | null
 
   @Property({ type: 'text', default: 'scope' })
-  kind: 'scope' = 'scope'
+  kind: DataExitRunKind = 'scope'
+
+  @Property({ name: 'subject_request', type: 'jsonb', nullable: true })
+  subjectRequest?: DataExitSubjectRequest | null
+
+  @Property({ name: 'origin_key', type: 'text', nullable: true })
+  originKey?: string | null
+
+  @Property({ name: 'origin_ref', type: 'jsonb', nullable: true })
+  originRef?: Record<string, unknown> | null
 
   @Property({ type: 'text' })
   mode!: 'encrypted' | 'plain'
 
   @Property({ name: 'include_files', type: 'boolean', default: true })
   includeFiles: boolean = true
+
+  @Property({ name: 'archive_encrypted', type: 'boolean', default: false })
+  archiveEncrypted: boolean = false
+
+  @Property({ name: 'archive_password', type: 'text', nullable: true })
+  archivePassword?: string | null
 
   @Property({ name: 'part_size_bytes', type: 'bigint' })
   partSizeBytes!: string
