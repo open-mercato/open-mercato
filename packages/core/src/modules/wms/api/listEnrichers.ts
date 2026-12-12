@@ -10,19 +10,19 @@
 // data enrichers.
 
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { E } from '#generated/entities.ids.generated'
-
-const logger = createLogger('wms')
+import { batchLoadById, type LookupRow } from '../lib/listLabelLookup'
+import {
+  WMS_ORDER_RESERVATION_LABELS,
+  WMS_VENDOR_LOOKUP,
+  type WmsOrderReservationLabels,
+  type WmsVendorLookup,
+} from '../lib/integrationLabels'
+import { tryResolve } from '../lib/tryResolve'
 
 type AnyListPayload = {
   items?: Array<Record<string, unknown>>
 }
-
-type LookupRow = Record<string, unknown> & { id?: string | null }
-
-const LOOKUP_BATCH_SIZE = 500
 
 function uniqueIdsFromKeys(
   items: Array<Record<string, unknown>>,
@@ -36,45 +36,6 @@ function uniqueIdsFromKeys(
     }
   }
   return Array.from(set)
-}
-
-/**
- * Internal: batch-load `entityId` rows by primary id through the QueryEngine
- * and return them keyed by id. Splits requests into chunks of 500. Errors are
- * logged (with a `source` tag for grep-ability) and degrade to an empty map so
- * the surrounding list response still goes through.
- */
-async function batchLoadById(
-  ctx: CrudCtx,
-  entityId: string,
-  ids: string[],
-  fields: string[],
-  source: string,
-): Promise<Map<string, LookupRow>> {
-  if (ids.length === 0) return new Map()
-  const tenantId = ctx.auth?.tenantId
-  if (!tenantId) return new Map()
-  const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
-  const map = new Map<string, LookupRow>()
-  for (let offset = 0; offset < ids.length; offset += LOOKUP_BATCH_SIZE) {
-    const slice = ids.slice(offset, offset + LOOKUP_BATCH_SIZE)
-    try {
-      const result = await queryEngine.query<LookupRow>(entityId, {
-        tenantId,
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
-        organizationIds: ctx.organizationIds ?? undefined,
-        filters: { id: { $in: slice } },
-        fields,
-        page: { page: 1, pageSize: slice.length },
-      })
-      for (const row of result.items ?? []) {
-        if (row?.id && typeof row.id === 'string') map.set(row.id, row)
-      }
-    } catch (err) {
-      logger.warn('batch lookup failed', { source, entityId, err })
-    }
-  }
-  return map
 }
 
 function decorateOnce(item: Record<string, unknown>, key: string, value: unknown): void {
@@ -267,87 +228,42 @@ export async function attachInventoryProfileCatalogLabelsToListItems(
 }
 
 // ---------------------------------------------------------------------------
-// Customers (ASN vendors)
+// Vendor and order labels
 // ---------------------------------------------------------------------------
 
-type CustomerLookupRow = LookupRow & { display_name?: string | null }
-
-const CUSTOMER_FIELDS = ['id', 'display_name']
-
-/**
- * Decorate list items with `vendor_name` when they carry a `vendor_id` column
- * referencing `customers.customer_entity` by UUID only (no ORM cross-module
- * relations). No-op when the optional `customers` module is not enabled.
- * Mutates `payload.items` in place.
- */
 export async function attachVendorLabelsToListItems(
   payload: AnyListPayload,
   ctx: CrudCtx,
 ): Promise<void> {
   const items = Array.isArray(payload?.items) ? payload.items : []
   if (items.length === 0) return
-  const customerEntityId = E.customers?.customer_entity
-  if (!customerEntityId) return
+  const lookup = tryResolve<WmsVendorLookup>(ctx.container, WMS_VENDOR_LOOKUP)
+  if (!lookup) return
   const ids = uniqueIdsFromKeys(items, ['vendor_id'])
   if (ids.length === 0) return
-  const map = (await batchLoadById(
-    ctx,
-    customerEntityId,
-    ids,
-    CUSTOMER_FIELDS,
-    'vendor',
-  )) as Map<string, CustomerLookupRow>
-  if (map.size === 0) return
+  const labels = await lookup.loadLabels(ctx, ids)
   for (const item of items) {
     const id = item?.vendor_id
-    if (typeof id !== 'string' || !id) continue
-    const row = map.get(id)
-    if (!row) continue
-    decorateOnce(item, 'vendor_name', row.display_name ?? null)
+    if (typeof id !== 'string' || !labels.has(id)) continue
+    decorateOnce(item, 'vendor_name', labels.get(id))
   }
 }
 
-// ---------------------------------------------------------------------------
-// Reservation sources
-// ---------------------------------------------------------------------------
-
-type SalesOrderLookupRow = LookupRow & { order_number?: string | null }
-
-const SALES_ORDER_FIELDS = ['id', 'order_number']
-
-/**
- * Decorate reservation rows with `source_label` when the source can be resolved
- * to a human-readable reference (currently sales orders). Mutates
- * `payload.items` in place.
- */
 export async function attachReservationSourceLabelsToListItems(
   payload: AnyListPayload,
   ctx: CrudCtx,
 ): Promise<void> {
   const items = Array.isArray(payload?.items) ? payload.items : []
   if (items.length === 0) return
-
-  const orderIds = uniqueIdsFromKeys(
-    items.filter((item) => item?.source_type === 'order'),
-    ['source_id'],
-  )
+  const loadLabels = tryResolve<WmsOrderReservationLabels>(ctx.container, WMS_ORDER_RESERVATION_LABELS)
+  if (!loadLabels) return
+  const orders = items.filter((item) => item?.source_type === 'order')
+  const orderIds = uniqueIdsFromKeys(orders, ['source_id'])
   if (orderIds.length === 0) return
-
-  const map = (await batchLoadById(
-    ctx,
-    E.sales.sales_order,
-    orderIds,
-    SALES_ORDER_FIELDS,
-    'reservation-source',
-  )) as Map<string, SalesOrderLookupRow>
-  if (map.size === 0) return
-
-  for (const item of items) {
-    if (item?.source_type !== 'order') continue
+  const labels = await loadLabels(ctx, orderIds)
+  for (const item of orders) {
     const id = item?.source_id
-    if (typeof id !== 'string' || !id) continue
-    const row = map.get(id)
-    const orderNumber = row?.order_number?.trim()
-    if (orderNumber) decorateOnce(item, 'source_label', orderNumber)
+    if (typeof id !== 'string' || !labels.has(id)) continue
+    decorateOnce(item, 'source_label', labels.get(id))
   }
 }

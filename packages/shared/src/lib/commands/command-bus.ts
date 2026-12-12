@@ -25,12 +25,17 @@ import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/
 import { getAllCommandInterceptorInstances } from './command-interceptor-store'
 import {
   runCommandInterceptorsBefore,
+  applyCommandInterceptorInput,
   runCommandInterceptorsAfter,
   runCommandInterceptorsBeforeUndo,
   runCommandInterceptorsAfterUndo,
 } from './command-interceptor-runner'
 import type { CommandInterceptorContext } from './command-interceptor'
-import { CommandInterceptorError, isCommandInterceptorError } from './errors'
+import {
+  CommandInterceptorError,
+  getCommandInterceptorHttpRejection,
+  isCommandInterceptorError,
+} from './errors'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { createLogger } from '../logger'
 import { runWithContainerWritePin } from '../encryption/writeKeyPin'
@@ -89,6 +94,16 @@ export function resetCommandPinWarningsForTests(): void {
 
 const COMMAND_DURATION_METRIC = 'om.command.duration'
 const METRIC_FAILURE_LOG_THROTTLE_MS = 30_000
+const NOOP_COMMAND_SPAN: TelemetrySpan = { setAttributes() {} }
+const STANDARD_COMMAND_ERROR_TYPES = new Set([
+  'EvalError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'AggregateError',
+])
 
 type CommandTelemetryMode = 'execute' | 'redo' | 'undo'
 type CommandTelemetryOutcome = 'ok' | 'error'
@@ -147,28 +162,44 @@ function safeSetSpanAttributes(span: TelemetrySpan | undefined, attributes: Tele
 }
 
 function classifyCommandErrorType(err: unknown): string {
-  if (isCrudHttpError(err)) {
-    return Number.isInteger(err.status) ? `http_${err.status}` : 'CrudHttpError'
+  try {
+    if (isCrudHttpError(err)) {
+      const status = err.status
+      return Number.isInteger(status) && status >= 400 && status <= 599
+        ? `http_${status}`
+        : 'Error'
+    }
+    if (isCommandInterceptorError(err)) {
+      const rejection = getCommandInterceptorHttpRejection(err)
+      return rejection ? `http_${rejection.status}` : 'command_interceptor_error'
+    }
+    if (err instanceof Error) {
+      const name = err.name
+      return STANDARD_COMMAND_ERROR_TYPES.has(name) ? name : 'Error'
+    }
+    return 'unknown_error'
+  } catch {
+    return 'unknown_error'
   }
-  if (isCommandInterceptorError(err)) {
-    return Number.isInteger(err.status) ? `http_${err.status}` : 'command_interceptor_error'
-  }
-  if (err instanceof Error) return err.name || 'Error'
-  return 'unknown_error'
 }
 
 /**
  * Wrap a resolved command in an internal span (`command <commandId>`) and record
- * `om.command.duration` in seconds. Measures the synchronous phase only — deferred
- * `runPostCommit()` hooks (ambient or joined atomic replay) are excluded and
- * tagged with `command.post_commit = 'deferred'`. Nested commands nest spans
- * naturally, so an outer command's duration includes its synchronous children.
+ * `om.command.duration` in seconds. Measures the awaited command invocation only —
+ * deferred `runPostCommit()` hooks (ambient or joined atomic replay) are excluded
+ * and tagged with `command.post_commit = 'deferred'`. Nested commands nest spans
+ * naturally, so an outer command's duration includes its awaited child commands.
  */
 async function runObservedCommand<T>(
   commandId: string,
   mode: CommandTelemetryMode,
   fn: (span: TelemetrySpan) => Promise<T>,
 ): Promise<T> {
+  if (!getTelemetryRuntime()) return fn(NOOP_COMMAND_SPAN)
+
+  let commandRejected = false
+  let commandRejection: unknown
+
   const run = async (span: TelemetrySpan): Promise<T> => {
     const startedAt = performance.now()
     let outcome: CommandTelemetryOutcome = 'ok'
@@ -176,11 +207,9 @@ async function runObservedCommand<T>(
       return await fn(span)
     } catch (err) {
       outcome = 'error'
-      try {
-        span?.setAttributes?.({ 'error.type': classifyCommandErrorType(err) })
-      } catch {
-        // Error classification and span annotation must preserve the command rejection.
-      }
+      commandRejected = true
+      commandRejection = err
+      safeSetSpanAttributes(span, { 'error.type': classifyCommandErrorType(err) })
       throw err
     } finally {
       const finishedAt = performance.now()
@@ -189,7 +218,13 @@ async function runObservedCommand<T>(
   }
 
   let command: Promise<T> | undefined
-  const runOnce = (span: TelemetrySpan) => command ??= run(span)
+  const runOnce = (span: TelemetrySpan) => {
+    if (!command) {
+      command = run(span)
+      command.catch(() => {})
+    }
+    return command
+  }
   try {
     await withTelemetrySpan(`command ${commandId}`, runOnce, {
       kind: 'internal',
@@ -201,9 +236,11 @@ async function runObservedCommand<T>(
   } catch (error) {
     if (!command) {
       reportTelemetryError(error, { module: 'commands', code: 'commands.span_setup_failed' })
+    } else if (!commandRejected || !Object.is(error, commandRejection)) {
+      reportTelemetryError(error, { module: 'commands', code: 'commands.span_finalization_failed' })
     }
   }
-  return command ?? runOnce({ setAttributes() {} })
+  return command ?? runOnce(NOOP_COMMAND_SPAN)
 }
 
 type CommandActionLogService = {
@@ -585,11 +622,9 @@ export class CommandBus {
           const blocked = beforeResult.error!
           throw new CommandInterceptorError(blocked.message, { status: blocked.status, body: blocked.body })
         }
-        const preparedOptions = beforeResult.modifiedInput
-          ? {
-              ...baseOptions,
-              input: { ...(baseOptions.input as object), ...beforeResult.modifiedInput } as TInput,
-            }
+        const preparedInput = applyCommandInterceptorInput(baseOptions.input, beforeResult)
+        const preparedOptions = preparedInput !== baseOptions.input
+          ? { ...baseOptions, input: preparedInput }
           : baseOptions
         return {
           effectiveOptions: preparedOptions,

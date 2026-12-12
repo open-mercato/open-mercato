@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 
 const mockReadApiResultOrThrow = jest.fn()
 
@@ -40,6 +41,14 @@ async function renderAndSettle() {
 describe('useSalesChannelsEnabled', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    registerEnabledModuleIds(['feature_toggles', 'sales'])
+  })
+
+  it('keeps channels visible without checking the route when Feature Toggles is disabled', async () => {
+    registerEnabledModuleIds(['sales'])
+
+    expect(await renderAndSettle()).toBe('true')
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
 
   it('checks the sales channels toggle', async () => {

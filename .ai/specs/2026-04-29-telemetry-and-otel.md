@@ -342,16 +342,16 @@ When `TELEMETRY_BACKEND` is set, `initTelemetry()` registers:
 
 > **AI SDK spans are a follow-up owned by `ai-assistant`, not part of this package.** Open Mercato ships the Vercel AI SDK (`ai@^6`) across `core`/`search`/`ai-assistant`, and the OTLP provider installs a global tracer the AI SDK can emit into — but the SDK only emits `ai.*` spans when a call passes `experimental_telemetry: { isEnabled: true }`, which no call site does today. Enabling it is per-call-site (or chokepoint) opt-in, concentrates the prompt/completion PII-review burden, and is module-owned. The clean home is the **model-factory chokepoint** (`packages/ai-assistant/.../model-factory.ts` / `packages/shared/src/lib/ai/llm-provider.ts`): enable telemetry once there with `recordInputs`/`recordOutputs` **forced off** so prompts/completions never reach spans, rather than editing all 15 call sites. Tracked as a follow-up; this PR ships no AI instrumentation.
 
-Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments where one exists, reserve `om.*` for what has none **or** for a name an auto-instrumentation registered by the OTLP provider already emits (two instruments must never share a name). Under OTLP, every histogram recorded in seconds is created with explicit second-scaled bucket boundaries (`SECONDS_HISTOGRAM_BUCKETS`, 1 ms … 10 s) so percentiles survive aggregation:
+Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments where one exists, reserve `om.*` for what has none **or** for a name an auto-instrumentation registered by the OTLP provider already emits (two instruments must never share a name). Under OTLP, every histogram recorded in seconds is created with explicit second-scaled bucket boundaries (`SECONDS_HISTOGRAM_BUCKETS`, 1 ms … 300 s) so percentiles survive aggregation:
 
 | Metric | Type | Labels | Notes |
 |---|---|---|---|
 | `http.server.request.duration` | histogram (`s`) | `http.request.method`, `http.route`, `http.response.status_code`, `error.type` | semconv standard; request count derives from histogram count |
 | `om.errors` | counter | `module` | app-specific; no semconv equivalent |
-| `om.db.pool.connections` | gauge (`{connection}`) | `pool=primary`, `state=idle\|used` | sampled primary-pool connections by state; `om.*` because `PgInstrumentation` already emits the semconv `db.client.connection.count` |
-| `om.db.pool.pending_requests` | gauge (`{request}`) | `pool=primary` | sampled callers waiting to acquire a connection; `om.*` because `PgInstrumentation` already emits the semconv `db.client.connection.pending_requests` |
-| `om.db.pool.max` | gauge (`{connection}`) | `pool=primary` | configured primary-pool maximum |
-| `om.db.pool.wait_time` | histogram (`s`) | `pool=primary` | caller-observed promise/callback acquisition duration, including new-connection establishment |
+| `om.db.pool.connections` | gauge (`{connection}`) | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>`, `state=idle\|used` | sampled database-pool connections by state across primary, read replicas, and long-lived secondary pools; `om.*` because `PgInstrumentation` already emits the semconv `db.client.connection.count` |
+| `om.db.pool.pending_requests` | gauge (`{request}`) | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | sampled callers waiting to acquire a connection; `om.*` because `PgInstrumentation` already emits the semconv `db.client.connection.pending_requests` |
+| `om.db.pool.max` | gauge (`{connection}`) | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | configured maximum size per instrumented database pool |
+| `om.db.pool.wait_time` | histogram (`s`) | `pool=primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | caller-observed promise/callback acquisition duration, including new-connection establishment (no `connect` wrapper installed when telemetry is off) |
 | `nodejs.eventloop.utilization` | gauge (`1`) | none | utilization delta over the sampling interval |
 | `nodejs.eventloop.delay.p50/p90/p99` | gauge (`s`) | none | event-loop delay percentiles over the sampling interval; include the 20 ms monitor resolution (idle ≈ 0.020 s) |
 | `process.memory.usage` | gauge (`By`) | none | process RSS |
@@ -359,12 +359,17 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.audit_logs.pending_writes` | gauge (`{task}`) | `stage=crud_dispatch` or `stage=service_write` | sampled accepted access-log tasks at each independently bounded stage |
 | `om.audit_logs.oldest_pending_age` | gauge (`s`) | `stage=crud_dispatch` or `stage=service_write` | monotonic age of the oldest accepted task; zero when empty |
 | `om.audit_logs.dropped` | counter (`{task}`) | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` | immediate capacity rejections before async work starts |
-| `om.queue.jobs` / `om.queue.duration` | counter / histogram | queue, status | partial — RED is also derivable by the backend from queue spans |
+| `om.queue.wait_time` | histogram (`s`) | `queue.name` | time from runnable (`availableAt ?? createdAt` / `timestamp + delay`) to worker start; covers all attempts on local and first delivery on BullMQ/external drivers (brokers do not expose a per-retry ready timestamp) |
+| `om.queue.job.duration` | histogram (`s`) | `queue.name`, `outcome=ok\|failed` | worker handler execution time across local, BullMQ (with or without `bullmq-otel`), and external drivers; skips quarantine, concurrency refusal, and payload-open deferral |
+| `om.queue.job.retries` | counter (`{job}`) | `queue.name` | retried executions (`attemptNumber > 1`) across all queue drivers |
+| `om.queue.job.stalled` | counter (`{job}`) | `queue.name` | BullMQ stalled-job redelivery signal |
 | `om.queue.depth` | gauge | queue | needs a core queue hook |
 | `om.event.subscribers.duration` | histogram | event_id | |
-| `om.enricher.duration` | histogram (`s`) | `enricher.id` | response-enricher execution time, list and detail paths |
-| `om.command.duration` | histogram (`s`) | `command.id`, `command.mode`, `outcome` | CommandBus synchronous execution time (`execute`\|`redo`\|`undo`, `ok`\|`error`); recorded only after `resolveHandler` succeeds; excludes deferred ambient/atomic-replay post-commit hooks and includes nested child commands |
-| `om.cache.hits` / `om.cache.misses` | counter | layer, namespace | needs a core cache hook |
+| `om.enricher.duration` | histogram (`s`) | `enricher.id`, `outcome=success\|error\|timeout` | response-enricher execution time across list and detail paths (cache misses only); recorded in `finally` alongside `enricher <id>` internal spans |
+| `om.command.duration` | histogram (`s`) | `command.id`, `command.mode`, `outcome` | CommandBus awaited execution time (`execute`\|`redo`\|`undo`, `ok`\|`error`); recorded only after `resolveHandler` succeeds; excludes deferred ambient/atomic-replay post-commit hooks and includes awaited nested child commands |
+| `om.cache.operations` | counter (`{operation}`) | `op`, `outcome`, `strategy` | caller-level `get`/`set`/`delete`/`delete_by_tags` counts; `hit`/`miss` on `get`, `ok`/`error` on writes/deletes; closed `strategy` (`memory\|redis\|sqlite\|jsonfile\|provider:<id>`) |
+| `om.cache.duration` | histogram (`s`) | `op`, `strategy` | caller-level cache operation duration in seconds |
+| `om.cache.fallback_active` | gauge (`1`) | `strategy` | `0` on configured backend, `1` when stock backend falls back to in-memory storage |
 
 All metric labels are **low-cardinality only**. Tenant/organization/user IDs are emitted as **span attributes**, never as metric labels (metric explosion + cost).
 
@@ -377,6 +382,8 @@ The legacy `newrelic.js` agent and the new facade are not mutually exclusive:
 - **Modern New Relic ingests OTLP** (`otlp.nr-data.net`), so NR is reachable as a plain OTLP backend — a one-env-var switch, **no adapter and no proprietary SDK**. The pluggable provider model keeps a custom NR-API adapter possible via `registerProvider()` if a deployment ever needs the agent's proprietary feature set, but it is not required.
 
 Long-term, retiring the legacy `newrelic.js` host agent in favor of the OTLP provider (which ships to NR via OTLP) is a follow-up spec, not part of this work.
+
+**Deprecated (#12102, 2026-12-10):** the `NEW_RELIC_LICENSE_KEY` → `-r newrelic` preload, the bundled `newrelic` dependency and the repository `newrelic.js` are deprecated with `earliest-removal=0.12.0`. The bridge keeps working throughout 0.11.x and prints a one-time CLI warning. Migration lives in `UPGRADE_NOTES.md`. The removal PR must reference a spec with a Migration & Backward Compatibility section (`BACKWARD_COMPATIBILITY.md` step 5).
 
 ### S8 — Error reporting and issue #60 integration
 
@@ -652,6 +659,12 @@ Touched areas (cross-package wiring, for reviewer awareness):
 ---
 
 ## Changelog
+
+- **2026-12-11 (#12334, UMES enricher observability and timer cleanup)** — Updated `packages/shared/src/lib/crud/enricher-runner.ts` to wrap cache-miss enricher executions in internal `enricher <id>` spans (`enricher.id`, `enricher.target_entity`), time with `performance.now()`, clear timeout timers in `finally`, record `om.enricher.duration` in `finally` with additive `outcome=success|error|timeout` across list and detail paths, call `logSlowEnricher` on the detail path as well as the list path, and report non-critical failures/timeouts once via `reportTelemetryError` (`umes.enricher_failed` / `umes.enricher_timeout`) while keeping critical rethrows free of double-reporting.
+- **2026-12-10 (#12102, legacy New Relic agent deprecation)** — Deprecated the `NEW_RELIC_LICENSE_KEY` agent preload, the bundled `newrelic` dependency and `newrelic.js` (`earliest-removal=0.12.0`); the bridge stays functional through 0.11.x with a one-time CLI warning. See S7 and `UPGRADE_NOTES.md`.
+- **2026-12-10 (#12174, queue execution metrics)** — Added `@open-mercato/queue-provider-kit/metrics` (`recordJobExecution`) and instrumented all three queue dispatch sites (local, BullMQ both `bullmq-otel` and `runJobInTrace` branches, and external `driver-runtime`) to emit `om.queue.wait_time` (`s`, `queue.name`), `om.queue.job.duration` (`s`, `queue.name`, `outcome=ok|failed`), and `om.queue.job.retries` (`{job}`, `queue.name`, when `attemptNumber > 1`). Added optional `availableAt` to `QueueDriverEnvelope` for delayed external jobs (omitted for zero delay or when it would exceed the provider’s payload limit; consumers fall back to `createdAt` if the optional timestamp is missing or invalid). Drivers can specify an optional `delayGranularityMs` capability to account for native delay rounding. Extended `SECONDS_HISTOGRAM_BUCKETS` with `30`, `60`, and `300` s boundaries.
+
+- **2026-12-11 (#12333, secondary pools and read replicas)** — Generalized `instrumentPrimaryPool` to `instrumentDatabasePool(pool, name)` (with `instrumentPrimaryPool` kept as a thin wrapper and `pool=primary` unchanged) and wired `om.db.pool.{connections,pending_requests,max,wait_time}` to read replicas (`replica:<i>`, `replica:<module>:<i>`), `search.pgvector`, `events.publisher`, and owned `enterprise.kms` pools. Wrappers install before `configureDatabasePool` / `configureDatabaseTransport`, ended pools are pruned from reporting, and `pool.connect` is left unwrapped when telemetry is off.
 
 - **2026-11-18 (#9805, credential URLs)** — Remove embedded authority credentials and redact every URL query value and token-shaped path segment of 32+ characters (preserving UUIDs), including URL-bearing span names, Next.js mirrored `next.span_name` attributes, and raw Next.js/OpenTelemetry spans. Wrap default and injected server processors and the browser batch processor before export; preserve processor lifecycle and source spans. Regression coverage includes raw API exports, browser processor wiring, absolute/scheme-relative authority credentials, encoded paths, reset tokens, OAuth codes, and search values. No startup, configuration, dependency, or provider-interface changes.
 

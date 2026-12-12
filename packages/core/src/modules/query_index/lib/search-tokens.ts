@@ -226,6 +226,41 @@ export type BuildTokenOptions = {
   multilineCustomFields?: ReadonlySet<string>
   parentCopiedFields?: ReadonlySet<string>
   keyDeps?: SearchTokenKeyDeps
+  /**
+   * Fields the record access hook keeps out of every index (`AccessScopeQueryHook.excludedIndexFields`).
+   * They produce no tokens; their existing tokens are removed on the next write. When omitted, the
+   * writer entry points resolve them through the registered resolver.
+   */
+  accessExcludedFields?: ReadonlySet<string>
+}
+
+export type SearchTokenAccessExcludedFieldsResolver = (entityType: string, tenantId: string) => Promise<readonly string[]>
+
+let accessExcludedFieldsResolver: SearchTokenAccessExcludedFieldsResolver | null = null
+
+export function setSearchTokenAccessExcludedFieldsResolver(resolver: SearchTokenAccessExcludedFieldsResolver | null): void {
+  accessExcludedFieldsResolver = resolver
+}
+
+export async function resolveSearchTokenAccessExcludedFields(
+  entityType: string,
+  tenantId: string | null | undefined,
+): Promise<ReadonlySet<string> | undefined> {
+  if (!accessExcludedFieldsResolver || !tenantId) return undefined
+  const fields = await accessExcludedFieldsResolver(entityType, tenantId)
+  return fields.length > 0 ? new Set(fields) : undefined
+}
+
+export function createAccessExcludedFieldsLookup(): (entityType: string, tenantId: string | null | undefined) => Promise<ReadonlySet<string> | undefined> {
+  const cache = new Map<string, Promise<ReadonlySet<string> | undefined>>()
+  return (entityType, tenantId) => {
+    const cacheKey = `${entityType}\u0000${tenantId ?? ''}`
+    const cached = cache.get(cacheKey)
+    if (cached) return cached
+    const pending = resolveSearchTokenAccessExcludedFields(entityType, tenantId)
+    cache.set(cacheKey, pending)
+    return pending
+  }
 }
 
 const DEFAULT_SCOPE = { organizationId: null, tenantId: null }
@@ -357,6 +392,14 @@ function buildNormalizedEncryptedFieldSet(
   return normalized.size > 0 ? normalized : undefined
 }
 
+function isAccessExcludedSearchField(field: string, normalizedExcludedFields: ReadonlySet<string> | undefined): boolean {
+  if (!normalizedExcludedFields) return false
+  if (isEncryptedSearchField(field, normalizedExcludedFields)) return true
+  const trimmed = field.trim()
+  if (!trimmed.toLowerCase().startsWith('cf:')) return false
+  return isEncryptedSearchField(trimmed.slice(3), normalizedExcludedFields)
+}
+
 function isEncryptedSearchField(
   field: string,
   normalizedEncryptedFields: ReadonlySet<string> | undefined,
@@ -477,6 +520,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
   const policy = resolveEntitySearchFieldPolicy(params.entityType, config)
   const parentCopiedFields = buildParentCopiedFieldSet(policy, params.parentCopiedFields)
   const normalizedEncryptedFields = buildNormalizedEncryptedFieldSet(params.encryptedFields)
+  const normalizedAccessExcludedFields = buildNormalizedEncryptedFieldSet(params.accessExcludedFields)
   const longTextPartials = resolveSearchLongTextPartials(config)
   const fieldContext: FieldPolicyCheckContext = {
     policy,
@@ -495,6 +539,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
   for (const [field, rawValue] of Object.entries(params.doc)) {
     if (collected.length >= recordLimit) break
     if (guardedFields.has(field)) continue
+    if (isAccessExcludedSearchField(field, normalizedAccessExcludedFields)) continue
     if (!shouldIndexField(field, rawValue, config, params.entityType, fieldContext)) continue
     const lowerField = field.toLowerCase()
     const domain: SearchTokenKeyDomain = isEncryptedSearchField(field, normalizedEncryptedFields)
@@ -694,10 +739,13 @@ export async function replaceSearchTokensForRecord(
     (field) => !isUnconditionallyNonIndexableSearchField(field, params.entityType, config, params.encryptedFields),
   )
 
+  const accessExcludedFields = params.accessExcludedFields
+    ?? await resolveSearchTokenAccessExcludedFields(params.entityType, params.tenantId)
   const normalizedTokens = collectNormalizedSearchTokens({
     ...params,
     config,
     guardCiphertext,
+    accessExcludedFields,
   })
 
   await getActiveSearchTokenProvider().replaceForRecord(db as SearchTokenDbExecutor, {
@@ -706,7 +754,7 @@ export async function replaceSearchTokensForRecord(
     organizationId: params.organizationId ?? null,
     tenantId: params.tenantId ?? null,
     tokens: normalizedTokens,
-    buildLegacyRows: () => buildSearchTokenRows({ ...params, config, guardCiphertext }),
+    buildLegacyRows: () => buildSearchTokenRows({ ...params, config, guardCiphertext, accessExcludedFields }),
     docFields,
     compactDeleteCandidateFields,
     preservedFields: Array.from(ciphertextFields),
@@ -761,6 +809,7 @@ export async function replaceSearchTokensForBatch(
     let processGuard: boolean | undefined
     const guardFor = (payload: BuildTokenOptions): boolean =>
       payload.guardCiphertext ?? (processGuard ??= shouldGuardCiphertext())
+    const lookupAccessExcludedFields = createAccessExcludedFieldsLookup()
 
     for (const payload of indexablePayloads) {
       const guard = guardFor(payload)
@@ -774,13 +823,15 @@ export async function replaceSearchTokensForBatch(
       const compactDeleteCandidateFields = docFields.filter(
         (field) => !isUnconditionallyNonIndexableSearchField(field, payload.entityType, config, payload.encryptedFields),
       )
+      const accessExcludedFields = payload.accessExcludedFields
+        ?? await lookupAccessExcludedFields(payload.entityType, payload.tenantId)
       records.push({
         entityType: payload.entityType,
         recordId: String(payload.recordId),
         organizationId: payload.organizationId ?? null,
         tenantId: payload.tenantId ?? null,
-        tokens: collectNormalizedSearchTokens({ ...payload, config, guardCiphertext: guard }),
-        buildLegacyRows: () => buildSearchTokenRows({ ...payload, config, guardCiphertext: guard }),
+        tokens: collectNormalizedSearchTokens({ ...payload, config, guardCiphertext: guard, accessExcludedFields }),
+        buildLegacyRows: () => buildSearchTokenRows({ ...payload, config, guardCiphertext: guard, accessExcludedFields }),
         docFields,
         compactDeleteCandidateFields,
         keyDeps: payload.keyDeps,

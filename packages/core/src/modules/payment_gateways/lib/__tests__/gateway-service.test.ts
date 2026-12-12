@@ -918,9 +918,7 @@ describe('payment gateway service — refund webhook that overtakes the capture'
     expect(transaction.unifiedStatus).toBe(refundStatus)
     expect(transaction.capturedAmount).toBe('100')
     const expectedEvents = [{ eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus, scope }]
-    if (refundStatus === 'refunded') {
-      expectedEvents.push({ eventId: 'payment_gateways.payment.refunded', previousStatus: 'captured', scope })
-    }
+    expectedEvents.push({ eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured', scope })
     expect(emitted).toEqual(expectedEvents)
   })
 
@@ -949,7 +947,10 @@ describe('payment gateway service — refund webhook that overtakes the capture'
     await service.syncTransactionStatus(transaction.id, { unifiedStatus: 'captured' }, scope)
 
     expect(transaction.unifiedStatus).toBe('partially_refunded')
-    expect(emitted.map((entry) => entry.eventId)).toEqual(['payment_gateways.payment.captured'])
+    expect(emitted.map((entry) => entry.eventId)).toEqual([
+      'payment_gateways.payment.captured',
+      'payment_gateways.payment.partially_refunded',
+    ])
   })
 
   it('keeps the direct transition for an already captured payment', async () => {

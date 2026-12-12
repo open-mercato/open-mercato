@@ -1,3 +1,5 @@
+import { asValue, createContainer } from 'awilix'
+import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { ModuleConfig } from '../../../configs/data/entities'
 import { createModuleConfigService } from '../../../configs/lib/module-config-service'
@@ -24,22 +26,28 @@ const em = {
   persist: (record: ModuleConfig) => rows.set(record.tenantId ?? null, record),
   flush: async () => undefined,
 }
-const container = {
-  resolve: <T,>(name: string, options?: { allowUnregistered?: boolean }): T => {
-    if (name === 'commandOptimisticLockGuardService') return { enforce: guardEnforce } as T
-    if (name === 'moduleConfigService' && configServiceEnabled) return configService as T
-    if (name === 'moduleConfigService' && options?.allowUnregistered) return undefined as T
-    if (name === 'em') return em as T
-    if (name === 'cache') return {
-      get: async (key: string) => cache.get(key),
-      delete: async (key: string) => { cache.delete(key) },
-      set: async (key: string, value: unknown) => { cache.set(key, value) },
-      deleteByTags: async () => { cache.clear() },
-    } as T
-    throw new Error(`[internal] Unexpected service ${name}`)
-  },
-}
-const configService = createModuleConfigService(container as never)
+const configScopes: Array<{ em: unknown; cache: unknown }> = []
+const configDisposed = jest.fn()
+const configInstances: Array<ReturnType<typeof createModuleConfigService>> = []
+const transactionEm = { ...em }
+const createConfigRegistration = () => asScopedService((scope) => {
+  configScopes.push({ em: scope.resolve('em'), cache: scope.resolve('cache') })
+  if (!configServiceEnabled) return undefined
+  const service = createModuleConfigService(scope)
+  configInstances.push(service)
+  return service
+}).disposer((service) => { configDisposed(service) })
+const container = createContainer().register({
+  commandOptimisticLockGuardService: asValue({ enforce: guardEnforce }),
+  moduleConfigService: createConfigRegistration(),
+  em: asValue(em),
+  cache: asValue({
+    get: async (key: string) => cache.get(key),
+    delete: async (key: string) => { cache.delete(key) },
+    set: async (key: string, value: unknown) => { cache.set(key, value) },
+    deleteByTags: async () => { cache.clear() },
+  }),
+})
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => auth }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => container }))
@@ -51,7 +59,7 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
-  withAdvisoryXactLock: async (_em: unknown, _key: string, operation: (transactionEm: unknown) => Promise<unknown>) => operation(em),
+  withAdvisoryXactLock: async (_em: unknown, _key: string, operation: (transactionEm: unknown) => Promise<unknown>) => operation(transactionEm),
 }))
 
 import { GET, POST } from '../settings/route'
@@ -70,6 +78,10 @@ const readSettings = async () => {
 describe('notification settings route with the real scoped module config service and cache', () => {
   beforeEach(() => {
     configServiceEnabled = true
+    configScopes.length = 0
+    configInstances.length = 0
+    configDisposed.mockClear()
+    container.register({ moduleConfigService: createConfigRegistration() })
     guardEnforce.mockReset().mockResolvedValue(undefined)
     rows.clear()
     cache.clear()
@@ -79,6 +91,31 @@ describe('notification settings route with the real scoped module config service
       tenantId: null, organizationId: null, createdAt: new Date(), updatedAt: new Date(),
     } as ModuleConfig)
     auth = { sub: 'admin-a', tenantId: tenantA, orgId: null }
+  })
+
+  it('resolves uncached transaction settings through the configured service and disposes its child scope', async () => {
+    const response = await POST(request({ strategies: { email: { replyTo: 'scoped@example.com' } } }))
+
+    expect(response.status).toBe(200)
+    expect(configScopes).toHaveLength(2)
+    expect(configScopes[0].em).toBe(em)
+    expect(configScopes[1]).toEqual({ em: transactionEm, cache: null })
+    expect(configDisposed.mock.calls.filter(([service]) => service === configInstances[1])).toHaveLength(1)
+    expect(container.resolve('em')).toBe(em)
+    expect(container.resolve('cache')).not.toBeNull()
+    expect(rows.get(tenantA)?.valueJson).toEqual(expect.objectContaining({
+      strategies: expect.objectContaining({ email: expect.objectContaining({ replyTo: 'scoped@example.com' }) }),
+    }))
+  })
+
+  it('disposes the transactional service without persisting when a lock guard refuses the write', async () => {
+    guardEnforce.mockRejectedValueOnce(new CrudHttpError(409, { error: 'Conflict', code: 'record_lock_conflict' }))
+
+    expect((await POST(request({ panelPath: '/backend/alerts' }))).status).toBe(409)
+    expect(configScopes).toHaveLength(2)
+    expect(configScopes[1]).toEqual({ em: transactionEm, cache: null })
+    expect(configDisposed.mock.calls.filter(([service]) => service === configInstances[1])).toHaveLength(1)
+    expect(rows.has(tenantA)).toBe(false)
   })
 
   it('does not persist settings when the config service is disabled after installation', async () => {
