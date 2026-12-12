@@ -1,6 +1,6 @@
 # Module and Data Contracts
 
-For entities, APIs, commands, scoping, compatibility, migrations, events, workers, search and cache. Resolve installed `customers` source as the CRUD reference.
+For module and data contracts, use installed `customers` as the CRUD reference. See [Privacy declarations](privacy.md) for table coverage.
 
 ## Entity and Scope Contract
 
@@ -91,9 +91,3 @@ Reject malformed ID lists and filters. Preserve response keys; normalize custom 
 ## Frozen Surfaces
 
 Treat API routes, public imports/signatures, DB schema, event/entity/ACL/DI/widget/notification/AI IDs, CLI commands/flags, and generated bootstrap exports as compatibility surfaces. Prefer additive fields and aliases. A rename/removal needs an explicit deprecation bridge and migration plan.
-
-## Privacy declarations (`privacy.ts`)
-
-- Every app module that defines database tables MUST ship `src/modules/<id>/privacy.ts` claiming each table in `dataClasses` (with a scoped DI `PrivacyHandler` registered in `di.ts`) or exempting it in `exemptTables` with an explicit reason.
-- `src/__tests__/privacy-coverage.test.ts` runs `checkPrivacyCoverage({ moduleRoots: [APP_MODULES_ROOT], maxBaseline: 0 })` and fails on any unclaimed snapshot table.
-- Keep handlers tenant/organization-scoped (`findWithDecryption`), dry-run safe (`opts.dryRun`), and free of peer-module ORM imports. Handlers stay inert when Enterprise `data_exit` is absent or disabled. See `src/modules/example/privacy.ts` and `src/modules/example/lib/privacy.ts` for the worked example.
