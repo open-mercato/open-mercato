@@ -255,6 +255,19 @@ describe('runDeferredProvisioning single-flight claim', () => {
     )
   })
 
+  it('leaves query-index excluded entity types out of the provisioning rebuild', async () => {
+    const { registerQueryIndexExcludedEntityTypes } = jest.requireActual<
+      typeof import('@open-mercato/shared/lib/entities/query-index-exclusions')
+    >('@open-mercato/shared/lib/entities/query-index-exclusions')
+    registerQueryIndexExcludedEntityTypes('excluded_fixture:onboarding_row')
+    flattenSystemEntityIds.mockReturnValueOnce([...REINDEX_ENTITIES, 'excluded_fixture:onboarding_row'])
+
+    await runDeferredProvisioning(RUN_ARGS)
+
+    expect(emitEvent.mock.calls.map((call) => (call[1] as { entityType: string }).entityType)).toEqual(REINDEX_ENTITIES)
+    expect(markPreparationCompleted).toHaveBeenCalledTimes(1)
+  })
+
   it('enqueues the rebuild and marks ready even when the ready email fails', async () => {
     // #2954's contract: post-provisioning steps are non-fatal. The email is sent
     // AFTER the rebuild is queued and the workspace is marked ready, so a

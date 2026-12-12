@@ -11,8 +11,11 @@ import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } fro
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, RecordNotFoundState, type SectionAction } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
@@ -26,8 +29,7 @@ import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { contactPointGuardContext, resolveContactPointProfileUpdate, type ContactPointParentChange } from '../../../../components/detail/contactPointsFlow'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
@@ -60,15 +62,23 @@ import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
+const ContactPointsSection = React.lazy(async () => ({
+  default: (await import('../../../../components/detail/ContactPointsSection')).ContactPointsSection,
+}))
 
 type CompanyDetailOverview = CompanyOverview & {
-  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+  company: CompanyOverview['company'] & { createdByUserId?: string | null; updatedAt?: string | null; updated_at?: string | null }
 }
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
   const locale = useLocale()
+  const { payload: chrome } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures
+  const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canManageContactPoints = hasFeature(grantedFeatures, 'customers.companies.view')
+    && canManageCompany
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -106,12 +116,26 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
+  const record = data?.company
+  const [reconciledVersion, setReconciledVersion] = React.useState<{ record: CompanyDetailOverview['company']; token: string } | null>(null)
+  const formVersion = reconciledVersion && reconciledVersion.record === record
+    ? reconciledVersion.token
+    : record?.updatedAt ?? record?.updated_at
+  const formState = React.useRef({ id, record, version: formVersion, dirty: isDirty })
+  React.useLayoutEffect(() => {
+    formState.current = { id, record, version: formVersion, dirty: isDirty }
+  }, [id, record, formVersion, isDirty])
+  const [projectionNoticeFor, setProjectionNoticeFor] = React.useState<string | null>(null)
+  const handleDirtyChange = React.useCallback((dirty: boolean) => {
+    formState.current.dirty = dirty
+    setIsDirty(dirty)
+    if (!dirty) setProjectionNoticeFor(null)
+  }, [])
+  const [contactPointsAction, setContactPointsAction] = React.useState<SectionAction | null>(null)
   const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
-  const { payload: chrome } = useBackendChrome()
-  const canManageCompany = hasFeature(chrome?.grantedFeatures, 'customers.companies.manage')
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
     () => ({
@@ -166,7 +190,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const loadedCompanyIdRef = React.useRef<string | null>(null)
   const activeCompanyIdRef = React.useRef(id)
   activeCompanyIdRef.current = id
-  const loadData = React.useCallback(async () => {
+  const loadData = React.useCallback(async (lockTokenOverride?: string | null, shouldRefresh?: () => boolean) => {
     if (activeCompanyIdRef.current !== id) return
     const requestId = ++loadRequestRef.current
     if (!id) {
@@ -194,8 +218,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         { errorMessage: t('customers.companies.detail.error.load', 'Failed to load company.') },
       )
       if (!isCurrentRequest()) return
+      if (shouldRefresh && !shouldRefresh()) {
+        setRefreshStatus('idle')
+        return
+      }
       loadedCompanyIdRef.current = id
-      setData(payload)
+      setData(lockTokenOverride && payload?.company
+        ? { ...payload, company: { ...payload.company, updatedAt: lockTokenOverride, updated_at: lockTokenOverride } }
+        : payload)
       setRefreshStatus('idle')
     } catch (err) {
       if (!isCurrentRequest()) return
@@ -210,6 +240,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         setData(null)
         setError(message)
       } else {
+        shouldRefresh?.()
         setRefreshStatus('failed')
         reportTelemetryError(err, {
           module: 'customers',
@@ -221,6 +252,19 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       if (isCurrentRequest()) setIsLoading(false)
     }
   }, [id, t])
+
+  const handleContactPointParentChange = React.useCallback(async (change: ContactPointParentChange) => {
+    const shouldReload = () => {
+      const update = resolveContactPointProfileUpdate(change, id, formState.current)
+      if (update.action === 'notice') setProjectionNoticeFor(update.entityId)
+      if (update.action === 'advance') {
+        formState.current = update.form
+        setReconciledVersion(update.reconciledVersion)
+      }
+      return update.action === 'reload'
+    }
+    if (shouldReload()) await loadData(change.entityUpdatedAt, shouldReload)
+  }, [id, loadData])
 
   React.useEffect(() => {
     loadData().catch((err) => logger.warn('loadData failed', { component: 'companies-v2', err }))
@@ -254,7 +298,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       return runMutation({
         operation,
         mutationPayload,
-        context: injectionContext,
+        context: { ...injectionContext, ...contactPointGuardContext(mutationPayload) },
       })
     },
     [injectionContext, runMutation],
@@ -289,9 +333,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     buildRecordInjectionContext({
       resourceKind: 'customers.company',
       resourceId: currentCompanyId,
-      updatedAt: (data?.company as { updatedAt?: string | null; updated_at?: string | null } | undefined)?.updatedAt
-        ?? (data?.company as { updated_at?: string | null } | undefined)?.updated_at
-        ?? null,
+      updatedAt: formVersion ?? null,
       data: data as Record<string, unknown> | null,
       path: pathname,
     }),
@@ -410,7 +452,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     try {
       await runMutationWithContext(
         () => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader((data?.company as { updatedAt?: string } | undefined)?.updatedAt),
+          buildOptimisticLockHeader(formState.current.version),
           () => deleteCrud('customers/companies', { id: companyId }),
         ),
         { id: companyId, operation: 'deleteCompany' },
@@ -461,7 +503,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           }
           throw err
         }
-        await updateCrud('customers/companies', payload)
+        await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(formState.current.version),
+          () => updateCrud('customers/companies', payload),
+        )
         setHierarchyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
@@ -548,6 +593,12 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             onDataReload={refreshCompany}
           />
 
+          {isDirty && projectionNoticeFor === companyId && (
+            <Alert status="warning" size="sm">
+              <AlertDescription>{t('customers.contactPoints.projectionChanged')}</AlertDescription>
+            </Alert>
+          )}
+
           {refreshStatus !== 'idle' ? (
             <ErrorMessage
               label={t('customers.companies.detail.error.refresh', 'Could not refresh company details. The displayed information may be out of date.')}
@@ -586,16 +637,17 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   initialValues={initialValues}
                   onSubmit={handleFormSubmit}
                   onDelete={handleDelete}
-                  optimisticLockUpdatedAt={(data?.company as { updatedAt?: string } | undefined)?.updatedAt}
+                  optimisticLockUpdatedAt={formVersion}
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'company-v2', chevronPosition: 'right' }}
                   sortableGroups={{ pageType: 'company-v2' }}
-                  onDirtyChange={setIsDirty}
+                  onDirtyChange={handleDirtyChange}
                 />
               </div>
             }
             zone2={
               <CompanyDetailTabs
+                showContactPoints
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
@@ -603,7 +655,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
                 activitiesCount={data.counts?.activities ?? 0}
-                sectionAction={sectionAction}
+                sectionAction={activeTab === 'contact-points' ? (canManageContactPoints ? contactPointsAction : null) : sectionAction}
               >
                 {activeTab === 'people' && canViewPeople && (
                   <CompanyPeopleSection
@@ -673,6 +725,22 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     recordId={companyId}
                     title={t('customers.companies.detail.tabs.files', 'Files')}
                   />
+                )}
+
+                {activeTab === 'contact-points' && (
+                  <React.Suspense fallback={<LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}>
+                    <ContactPointsSection
+                      key={companyId}
+                      entityId={companyId}
+                      parentKind="company"
+                      canManage={canManageContactPoints}
+                      parentVersion={formVersion ?? null}
+                      runGuardedMutation={runMutationWithContext}
+                      onParentVersionChanged={handleContactPointParentChange}
+                      t={detailTranslator}
+                      onActionChange={setContactPointsAction}
+                    />
+                  </React.Suspense>
                 )}
 
                 {activeTab === 'addresses' && (

@@ -9,6 +9,7 @@ export const privacy: PrivacyModuleDeclaration = {
         'customer_entities',
         'customer_people',
         'customer_addresses',
+        'customer_contact_points',
         'customer_comments',
         'customer_activities',
         'customer_interactions',

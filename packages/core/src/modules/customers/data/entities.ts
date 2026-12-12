@@ -5,6 +5,7 @@ import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/diction
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
 import type { InteractionBodyFormat } from './validators'
 import { hashPersonPhoneDigits } from '../lib/personPhoneLookup'
+import type { ContactPointKind } from '../lib/contactPoints/constants'
 
 export type CustomerEntityKind = 'person' | 'company'
 export type CustomerAddressFormat = 'line_first' | 'street_first'
@@ -951,6 +952,78 @@ export class CustomerAddress {
 
   @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id' })
   entity!: CustomerEntity
+}
+
+export type CustomerContactPointKind = ContactPointKind
+export type CustomerContactPointNormalizationState = 'valid' | 'legacy_unparsed'
+export type CustomerContactPointDeliveryStatus = 'unknown' | 'deliverable' | 'bounced' | 'invalid'
+
+@Entity({ tableName: 'customer_contact_points' })
+@Index({
+  name: 'customer_contact_points_entity_idx',
+  expression:
+    `create index "customer_contact_points_entity_idx" on "customer_contact_points" ("tenant_id", "organization_id", "entity_id", "kind") where "deleted_at" is null`,
+})
+@Index({
+  name: 'customer_contact_points_primary_uniq',
+  expression:
+    `create unique index "customer_contact_points_primary_uniq" on "customer_contact_points" ("tenant_id", "organization_id", "entity_id", "kind") where "deleted_at" is null and "is_primary"`,
+})
+@Index({
+  name: 'customer_contact_points_entity_all_idx',
+  expression:
+    `create index "customer_contact_points_entity_all_idx" on "customer_contact_points" ("entity_id", "kind", "deleted_at")`,
+})
+export class CustomerContactPoint {
+  [OptionalProps]?: 'normalizationState' | 'isPrimary' | 'deliveryStatus' | 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id', deleteRule: 'cascade', updateRule: 'cascade' })
+  entity!: CustomerEntity
+
+  @Property({ type: 'text' })
+  kind!: CustomerContactPointKind
+
+  @Property({ type: 'text', nullable: true })
+  type?: string | null
+
+  @Property({ type: 'text' })
+  value!: string
+
+  @Property({ name: 'normalized_value', type: 'text', nullable: true })
+  normalizedValue: string | null = null
+
+  @Property({ name: 'normalization_state', type: 'text', default: 'valid' })
+  normalizationState: CustomerContactPointNormalizationState = 'valid'
+
+  @Property({ name: 'is_primary', type: 'boolean', default: false })
+  isPrimary: boolean = false
+
+  @Property({ name: 'delivery_status', type: 'text', default: 'unknown' })
+  deliveryStatus: CustomerContactPointDeliveryStatus = 'unknown'
+
+  @Property({ name: 'delivery_status_at', type: Date, nullable: true })
+  deliveryStatusAt?: Date | null
+
+  @Property({ name: 'delivery_source', type: 'text', nullable: true })
+  deliverySource?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }
 
 @Entity({ tableName: 'customer_settings' })

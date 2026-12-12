@@ -317,6 +317,15 @@ describe('company relationship type commands', () => {
     expect(store.rows.map(row => row.value)).toEqual(['supplier'])
   })
 
+  it('shares the refreshed company lock when a profile submits primary fields and relationship types together', async () => {
+    const { ctx, store, guard } = fixture(new CompanyStore().seed(partner), originalVersion)
+    const result = await update.execute({ id: companyId, primaryEmail: null, relationshipType: ['supplier'] }, ctx)
+    expect(store.trace.filter(step => step === 'company lock')).toHaveLength(1)
+    expect(guard).toHaveBeenCalledTimes(1)
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ current: originalVersion }))
+    expect(result.relationshipTypes).toMatchObject({ before: [partner], after: [{ value: 'supplier' }], changed: true })
+  })
+
   it.each(['vanished', 'stale header', 'guard conflict'] as const)('rejects %s before reading assignments or mutating the aggregate', async failure => {
     const { ctx, store, guard, markOrmEntityChange } = fixture(new CompanyStore().seed(partner), originalVersion)
     if (failure === 'vanished') store.vanishAtLock = true

@@ -2,6 +2,7 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { upsertIndexRow, reindexSearchTokensForRecord, type UpsertIndexResult } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
+import { isQueryIndexExcludedEntityType } from '../lib/excluded-entity-types'
 import {
   loadQueryIndexRowScope,
   resolveQueryIndexRecordScope,
@@ -11,6 +12,7 @@ import {
 export const metadata = { event: 'query_index.upsert_one', persistent: false }
 
 export default async function handle(payload: any, ctx: { resolve: <T=any>(name: string) => T }) {
+  if (isQueryIndexExcludedEntityType(String(payload?.entityType || ''))) return
   // Run index maintenance on a FORKED EntityManager (fresh identity map + UnitOfWork)
   // so it can never disturb the originating CRUD write's `em`. The data engine awaits
   // this emit for read-your-writes consistency, which means the subscriber runs

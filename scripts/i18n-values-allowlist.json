@@ -30,6 +30,7 @@
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
+      "customers.contactPoints.defaultTypes.general": "General",
       "data_exit.common.no": "No"
     },
     "pl": {

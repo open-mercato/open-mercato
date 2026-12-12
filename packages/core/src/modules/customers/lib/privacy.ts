@@ -21,6 +21,7 @@ import {
   CustomerAddress,
   CustomerComment,
   CustomerCompanyProfile,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerDealPersonLink,
   CustomerEmailConversationShare,
@@ -370,6 +371,7 @@ export function createCustomersPrivacyHandler(
       const [
         profiles,
         addresses,
+        contactPoints,
         comments,
         activities,
         interactions,
@@ -384,6 +386,7 @@ export function createCustomersPrivacyHandler(
       ] = await Promise.all([
         em.count(CustomerPersonProfile, { entity: person.id, ...base }),
         em.count(CustomerAddress, { entity: person.id, ...base }),
+        em.count(CustomerContactPoint, { entity: person.id, ...base }),
         em.count(CustomerComment, { entity: person.id, ...base }),
         em.count(CustomerActivity, { entity: person.id, ...base }),
         em.count(CustomerInteraction, { entity: person.id, ...base }),
@@ -401,6 +404,7 @@ export function createCustomersPrivacyHandler(
         { key: 'person', records: 1 },
         ...(profiles > 0 ? [{ key: 'profile', records: profiles }] : []),
         ...(addresses > 0 ? [{ key: 'addresses', records: addresses }] : []),
+        ...(contactPoints > 0 ? [{ key: 'contact_points', records: contactPoints }] : []),
         ...(comments > 0 ? [{ key: 'comments', records: comments }] : []),
         ...(activities > 0 ? [{ key: 'activities', records: activities }] : []),
         ...(interactions > 0 ? [{ key: 'interactions', records: interactions }] : []),
@@ -451,6 +455,7 @@ export function createCustomersPrivacyHandler(
       const [
         profiles,
         addresses,
+        contactPoints,
         comments,
         activities,
         interactions,
@@ -465,6 +470,7 @@ export function createCustomersPrivacyHandler(
       ] = await Promise.all([
         findWithDecryption(em, CustomerPersonProfile, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerAddress, { entity: person.id, ...base }, undefined, decryptScope),
+        findWithDecryption(em, CustomerContactPoint, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerComment, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerActivity, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerInteraction, { entity: person.id, ...base }, undefined, decryptScope),
@@ -544,6 +550,25 @@ export function createCustomersPrivacyHandler(
             isPrimary: a.isPrimary,
             createdAt: toIso(a.createdAt),
             updatedAt: toIso(a.updatedAt),
+          })),
+        })
+      }
+
+      if (contactPoints.length > 0) {
+        sections.push({
+          key: 'contact_points',
+          records: contactPoints.map((point) => ({
+            id: point.id,
+            kind: point.kind,
+            type: point.type ?? null,
+            value: point.value,
+            isPrimary: point.isPrimary,
+            deliveryStatus: point.deliveryStatus,
+            deliveryStatusAt: toIso(point.deliveryStatusAt),
+            deliverySource: point.deliverySource ?? null,
+            createdAt: toIso(point.createdAt),
+            updatedAt: toIso(point.updatedAt),
+            deletedAt: toIso(point.deletedAt),
           })),
         })
       }

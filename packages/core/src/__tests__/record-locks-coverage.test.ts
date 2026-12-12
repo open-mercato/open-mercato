@@ -69,6 +69,7 @@ const RECORD_LOCKS_DECISIONS: Record<string, RecordLockDecision> = {
   // --- customers ---
   'customers:CustomerEntity': { status: 'enabled', resourceKind: 'customers.person', reason: 'enabled — Phase 1; presence (person/company) + unified guard. Company shares the same entity via `customers.company`.' },
   'customers:CustomerAddress': { status: 'enabled', resourceKind: 'customers.address', reason: 'enabled — address CRUD decorator enforces the child updated_at floor and record_locks enrichment; shared address panels send the child version.' },
+  'customers:CustomerContactPoint': { status: 'enabled', resourceKind: 'customers.contact_point', reason: 'The contact-points route runs every registered mutation guard for the target row and the dialog sends the child version.' },
   'customers:CustomerDeal': { status: 'enabled', resourceKind: 'customers.deal', reason: 'enabled — Phase 1; DealForm injectionSpotId + form/command guard. Detail-screen stage/closure ride the customers.deals.update CRUD route (auto-guarded); the custom command endpoints are the bulk ones.' },
   'customers:CustomerInteraction': { status: 'enabled', resourceKind: 'customers.interaction', reason: 'enabled — Phase 2; interactions migrated to the async command seam + merge surface. Status-transition endpoints (complete/cancel/visibility) are state-machine writes.' },
   'customers:CustomerTag': { status: 'enabled', resourceKind: 'customers.tag', reason: 'enabled — entity edit via CRUD decorator; tag assign/unassign is a junction (exempt).' },

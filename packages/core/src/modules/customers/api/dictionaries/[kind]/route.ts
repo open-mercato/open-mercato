@@ -34,6 +34,7 @@ import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/co
 import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
 import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
+import { isReservedContactPointDictionaryKind } from '../../../lib/contactPoints/constants'
 
 const logger = createLogger('customers')
 
@@ -99,7 +100,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
-    if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+    if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND || isReservedContactPointDictionaryKind(mappedKind)) {
       scopedOrganizationIds = await resolveCompanyRelationshipTypeOrganizationChain(container, { tenantId, organizationId })
     }
     if (mappedKind === DEAL_TYPE_KIND) {

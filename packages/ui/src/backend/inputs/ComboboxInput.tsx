@@ -375,6 +375,15 @@ export function ComboboxInput({
     closeAfterBlur()
   }, [clearBlurCloseTimer, closeAfterBlur, loading])
 
+  const openSuggestions = () => {
+    setTouched(true)
+    resetBlurCloseState()
+    if (loadSuggestions && availableOptions.length === 0) {
+      setLoading(true)
+    }
+    setShowSuggestions(true)
+  }
+
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (disabled) return
@@ -473,12 +482,10 @@ export function ComboboxInput({
                 suppressOpenOnFocusRef.current = false
                 return
               }
-              setTouched(true)
-              resetBlurCloseState()
-              if (loadSuggestions && availableOptions.length === 0) {
-                setLoading(true)
-              }
-              setShowSuggestions(true)
+              openSuggestions()
+            }}
+            onClick={() => {
+              if (!disabled && !showSuggestions) openSuggestions()
             }}
             onChange={(event) => {
               setTouched(true)

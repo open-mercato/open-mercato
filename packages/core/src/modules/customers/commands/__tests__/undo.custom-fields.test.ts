@@ -25,6 +25,7 @@ import {
   CustomerEntity,
   CustomerPersonProfile,
   CustomerCompanyProfile,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerInteraction,
   CustomerActivity,
@@ -330,7 +331,7 @@ describe('customers commands undo custom fields', () => {
     const profileCallIndex = em.findOne.mock.calls.findIndex(([ctor]: unknown[]) => ctor === CustomerPersonProfile)
     expect(lockCallIndex).toBeGreaterThanOrEqual(0)
     const lockWhere = em.findOne.mock.calls[lockCallIndex][1] as Record<string, unknown>
-    expect(lockWhere).toEqual({ id: 'person-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(lockWhere).toEqual({ id: 'person-1', kind: 'person', tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(lockWhere).not.toHaveProperty('deletedAt')
     expect(profileCallIndex).toBeGreaterThan(lockCallIndex)
     expect(em.findOne.mock.invocationCallOrder[lockCallIndex]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
@@ -1615,6 +1616,7 @@ describe('customers commands undo custom fields', () => {
     }
     existingEntity.companyProfile = existingProfile
 
+    const points: CustomerContactPoint[] = []
     const em = {
       fork: () => em,
       findOne: jest.fn(async (ctor, where: Record<string, unknown>) => {
@@ -1622,7 +1624,13 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerCompanyProfile && where.entity === existingEntity) return existingProfile
         return null
       }),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (model: unknown) => model === CustomerContactPoint ? points : []),
+      create: (_model: typeof CustomerContactPoint, data: Partial<CustomerContactPoint>) => Object.assign(new CustomerContactPoint(), data),
+      persist: (point: CustomerContactPoint) => points.push(point),
+      createQueryBuilder: () => ({
+        select() { return this }, where() { return this }, orderBy() { return this }, offset() { return this },
+        execute: async () => [],
+      }),
       flush: jest.fn(async () => {}),
       transactional: jest.fn(async (fn: any) => fn(em)),
       begin: jest.fn().mockResolvedValue(undefined),

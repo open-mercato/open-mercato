@@ -230,6 +230,22 @@ describe('customers.people.update — employment link replay', () => {
     expect(em.rollback).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects undo of a real company edit once the person row is soft-deleted', async () => {
+    const { ctx, em, handler, link, profile, snapshot } = makeEmploymentFixture('active')
+    const person = link.person as CustomerEntity
+    person.deletedAt = new Date('2026-11-20T00:00:00.000Z')
+    const commandPayload = {
+      undo: { before: snapshot(FIRST_COMPANY_ID, 'Before edit'), after: snapshot(SECOND_COMPANY_ID, 'After edit') },
+    }
+
+    await expect(handler.undo!({ input: commandPayload, logEntry: { commandPayload }, ctx })).rejects.toMatchObject({
+      status: 409, body: { error: 'customers.errors.person_company_employment_changed' },
+    })
+    expect(profile.department).toBe('After edit')
+    expect(link.isPrimary).not.toBe(true)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
   it('redoes an edit with an unchanged company field without reactivating the old link', async () => {
     const { ctx, handler, link, profile, snapshot } = makeEmploymentFixture()
     const commandPayload = {

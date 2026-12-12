@@ -1,6 +1,6 @@
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
+import { CustomerContactPoint, CustomerEntity, CustomerPersonProfile } from '../../data/entities'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from '../privacy'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -116,6 +116,62 @@ describe('customersPrivacyHandler', () => {
       displayName: 'Jane Doe',
       primaryEmail: 'jane@example.com',
     })
+  })
+
+  it('counts and exports every contact point of the person, tombstones included, without normalized values', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: personId,
+      tenantId,
+      organizationId: orgId,
+      kind: 'person',
+      displayName: 'Jane Doe',
+      primaryEmail: 'jane@example.com',
+      isActive: true,
+      createdAt: new Date('2026-12-01T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+      deletedAt: null,
+    })
+    const stamp = new Date('2026-12-02T10:00:00.000Z')
+    const points = [
+      {
+        id: 'cp-1', kind: 'email', type: 'work', value: 'jane@example.com', normalizedValue: 'jane@example.com', isPrimary: true,
+        deliveryStatus: 'bounced', deliveryStatusAt: stamp, deliverySource: 'mailer', createdAt: stamp, updatedAt: stamp, deletedAt: null,
+      },
+      {
+        id: 'cp-2', kind: 'phone', type: null, value: '+48 600 123 456', normalizedValue: '+48600123456', isPrimary: false,
+        deliveryStatus: 'unknown', deliveryStatusAt: null, deliverySource: null, createdAt: stamp, updatedAt: stamp, deletedAt: stamp,
+      },
+    ]
+    findWithDecryptionMock.mockImplementation(async (_em, entity, where) => {
+      if (entity !== CustomerContactPoint) return []
+      expect(where).toEqual({ entity: personId, tenantId, organizationId: orgId })
+      return points
+    })
+    const em = {
+      count: jest.fn(async (entity: unknown) => (entity === CustomerContactPoint ? points.length : 0)),
+    } as any
+    const handler = createCustomersPrivacyHandler(em, null)
+    const request = { scope: { tenantId, organizationId: orgId }, subject: { kind: 'customers:person', id: personId }, lookup: {} }
+
+    const count = await handler.countSubject!(request)
+    expect(count.sections).toEqual([
+      { key: 'person', records: 1 },
+      { key: 'contact_points', records: 2 },
+    ])
+    expect(em.count).toHaveBeenCalledWith(CustomerContactPoint, { entity: personId, tenantId, organizationId: orgId })
+
+    const exported = await handler.exportSubject(request)
+    expect(exported.sections.find((section) => section.key === 'contact_points')?.records).toEqual([
+      {
+        id: 'cp-1', kind: 'email', type: 'work', value: 'jane@example.com', isPrimary: true, deliveryStatus: 'bounced',
+        deliveryStatusAt: stamp.toISOString(), deliverySource: 'mailer', createdAt: stamp.toISOString(), updatedAt: stamp.toISOString(), deletedAt: null,
+      },
+      {
+        id: 'cp-2', kind: 'phone', type: null, value: '+48 600 123 456', isPrimary: false, deliveryStatus: 'unknown',
+        deliveryStatusAt: null, deliverySource: null, createdAt: stamp.toISOString(), updatedAt: stamp.toISOString(), deletedAt: stamp.toISOString(),
+      },
+    ])
+    expect(JSON.stringify(exported)).not.toContain('+48600123456')
   })
 
   it('finds CRM person by email via decrypting scan fallback when primary_email_hash is null (#12006)', async () => {

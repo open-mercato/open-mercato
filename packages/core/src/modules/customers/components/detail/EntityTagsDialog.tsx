@@ -21,8 +21,16 @@ import type { TagSummary } from './types'
 import { ManageTagsDialog } from './ManageTagsDialog'
 import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  COMPANY_CONTACT_TYPES_ROUTE_KIND,
+  CONTACT_POINT_RESERVED_DICTIONARY_KINDS,
+  PERSON_CONTACT_TYPES_ROUTE_KIND,
+} from '../../lib/contactPoints/constants'
 
 const logger = createLogger('customers')
+const RESERVED_TAG_CATEGORY_KINDS = new Set<string>([
+  ...CONTACT_POINT_RESERVED_DICTIONARY_KINDS, PERSON_CONTACT_TYPES_ROUTE_KIND, COMPANY_CONTACT_TYPES_ROUTE_KIND,
+])
 
 type DictEntry = { id: string; value: string; label: string; color?: string | null }
 
@@ -363,7 +371,7 @@ function buildApplicableCategories(
 ) {
   const baseCategories = CATEGORY_DEFS.filter((category) => category.supportedEntityTypes.includes(entityType))
   const customCategories = kindSettings
-    .filter((setting) => setting.visibleInTags)
+    .filter((setting) => setting.visibleInTags && !RESERVED_TAG_CATEGORY_KINDS.has(setting.kind))
     .filter((setting) => !isReservedTagCategoryKind(setting.kind))
     .filter((setting) => !CATEGORY_DEFS.some((category) => category.kind === setting.kind || category.settingKind === setting.kind))
     .map((setting) => createCustomCategoryDef(setting.kind, setting.selectionMode))

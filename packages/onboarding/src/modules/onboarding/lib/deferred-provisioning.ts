@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SearchIndexer } from '@open-mercato/search'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
+import { withoutQueryIndexExcludedEntityTypes } from '@open-mercato/shared/lib/entities/query-index-exclusions'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import type { OnboardingRequest } from '@open-mercato/onboarding/modules/onboarding/data/entities'
@@ -150,7 +151,7 @@ async function enqueueQueryIndexRebuild(args: {
   }
   if (!eventBus) return
 
-  const entityIds = flattenSystemEntityIds(getEntityIds())
+  const entityIds = withoutQueryIndexExcludedEntityTypes(flattenSystemEntityIds(getEntityIds()))
   for (const entityType of entityIds) {
     try {
       // deliverInline: false is load-bearing here. A bare `{ persistent: true }`

@@ -23,6 +23,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
 import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
@@ -182,7 +183,7 @@ export async function upsertIndexBatch(
   scope: ScopeOverrides,
   options: IndexBatchOptions = {},
 ): Promise<UpsertIndexBatchResult> {
-  if (!rows.length) return createEmptyUpsertIndexBatchResult()
+  if (!rows.length || isQueryIndexExcludedEntityType(entityType)) return createEmptyUpsertIndexBatchResult()
   const recordIds = rows.map((row) => normalizeId(row.id))
 
   const failedRecordIds: string[] = []

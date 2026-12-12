@@ -1,15 +1,24 @@
 import { isDeepStrictEqual } from 'node:util'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { loadRoleTypeUsage } from '../lib/roleTypeUsage'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { builtInContactTypeOptions, loadContactTypeChain } from '../lib/contactPoints/typeOptions'
+import {
+  COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
+  PERSON_CONTACT_TYPE_DICTIONARY_KIND,
+  isReservedContactPointDictionaryKind,
+} from '../lib/contactPoints/constants'
 import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../lib/companyRelationshipTypeConstants'
+import { loadRoleTypeUsage } from '../lib/roleTypeUsage'
 import {
   customerDictionaryEntryCreateSchema,
   customerDictionaryEntryDeleteSchema,
@@ -46,11 +55,71 @@ type CustomerDictionaryEntrySnapshot = {
   color: string | null
   icon: string | null
   behavior: CalendarEventTypeBehavior | null
+  updatedAt?: string
 }
 
 type CustomerDictionaryEntryUndoPayload = {
   before?: CustomerDictionaryEntrySnapshot | null
   after?: CustomerDictionaryEntrySnapshot | null
+  materializedDefaults?: CustomerDictionaryEntrySnapshot[]
+}
+
+const auditSnapshots = Symbol('dictionary entry audit snapshots')
+type DictionaryScope = Pick<CustomerDictionaryEntrySnapshot, 'tenantId' | 'organizationId' | 'kind'>
+type DictionaryWriteAudit = { [auditSnapshots]?: CustomerDictionaryEntryUndoPayload }
+
+async function requireContactTypeManagement(em: EntityManager, ctx: CommandRuntimeContext, scope: DictionaryScope) {
+  if (!ctx.auth && ctx.systemActor === true) return
+  const actorId = ctx.auth?.sub
+  const rbac = ctx.container.resolve<RbacService>('rbacService', { allowUnregistered: true })
+  if (!actorId || !rbac || !await rbac.userHasAllFeaturesWithEntityManager(em, actorId, ['customers.settings.manage'], {
+    tenantId: scope.tenantId, organizationId: scope.organizationId,
+  })) throw forbidden((await resolveTranslations()).translate('customers.errors.access_denied', 'Access denied'))
+}
+
+async function contactTypeReplayConflict() {
+  const { translate } = await resolveTranslations()
+  return conflict(translate(
+    'customers.config.dictionaries.errors.contactTypesChanged',
+    'Contact types have changed since this action. Reload the page to review them.',
+  ))
+}
+
+async function withDictionaryWrite<Result>(
+  ctx: CommandRuntimeContext,
+  scope: DictionaryScope,
+  write: (em: EntityManager) => Promise<Result>,
+  finalInput?: unknown,
+): Promise<Result> {
+  ensureTenantScope(ctx, scope.tenantId)
+  ensureOrganizationScope(ctx, scope.organizationId)
+  if (!isReservedContactPointDictionaryKind(scope.kind)) {
+    return write(ctx.container.resolve<EntityManager>('em').fork())
+  }
+  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+  let result!: Result
+  await withAtomicFlush(em, [async () => {
+    await requireContactTypeManagement(em, ctx, scope)
+    await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`customers:contact-point-types:${scope.tenantId}`])
+    if (finalInput !== undefined) await ctx.beforeTransactionalWrite?.(em, finalInput)
+    result = await write(em)
+  }], { transaction: true })
+  return result
+}
+
+async function materializeContactTypeDefaults(em: EntityManager, ctx: CommandRuntimeContext, scope: DictionaryScope) {
+  const { tenantId, organizationId, kind } = scope
+  if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) return []
+  const { entries } = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
+  if (entries.length) return []
+  const { translate } = await resolveTranslations()
+  const defaults = builtInContactTypeOptions(kind === PERSON_CONTACT_TYPE_DICTIONARY_KIND ? 'person' : 'company', translate)
+  const rows = defaults.map(({ value, label, icon, color }) => em.create(CustomerDictionaryEntry, {
+    tenantId, organizationId, kind, value, normalizedValue: value, label, icon, color, activityTypeBehavior: null,
+  }))
+  em.persist(rows)
+  await em.flush()
+  return rows
 }
 
 const nullableCalendarEventTypeBehaviorSchema = calendarEventTypeBehaviorSchema.nullable()
@@ -101,6 +170,7 @@ function toSnapshot(entry: CustomerDictionaryEntry): CustomerDictionaryEntrySnap
     color: entry.color ?? null,
     icon: entry.icon ?? null,
     behavior: entry.activityTypeBehavior ?? null,
+    ...(isReservedContactPointDictionaryKind(entry.kind) ? { updatedAt: entry.updatedAt.toISOString() } : {}),
   }
 }
 
@@ -143,6 +213,7 @@ function applySnapshot(entry: CustomerDictionaryEntry, snapshot: CustomerDiction
 }
 
 async function invalidateCache(
+  em: EntityManager,
   ctx: CommandRuntimeContext,
   snapshot: CustomerDictionaryEntrySnapshot | null | undefined
 ) {
@@ -155,14 +226,21 @@ async function invalidateCache(
     cache = undefined
   }
   if (!cache) return
-  await invalidateDictionaryCache(cache, {
+  const invalidate = () => invalidateDictionaryCache(cache, {
     tenantId: snapshot.tenantId,
     mappedKind: snapshot.kind,
     organizationIds: [snapshot.organizationId],
   })
+  if (isReservedContactPointDictionaryKind(snapshot.kind)) {
+    onTransactionLifetimeComplete(em, async (outcome) => {
+      if (outcome === 'committed') await invalidate()
+    })
+  } else {
+    await invalidate()
+  }
 }
 
-type CreateResult = {
+type CreateResult = DictionaryWriteAudit & {
   entryId: string
   tenantId: string
   organizationId: string
@@ -175,104 +253,146 @@ function activityTypeCreateConflict(entry: CustomerDictionaryEntry): CrudHttpErr
   return new CrudHttpError(409, buildOptimisticLockConflictBody(currentVersion, currentVersion))
 }
 
+function dictionaryReadOptions(kind: string) {
+  return isReservedContactPointDictionaryKind(kind) ? { refresh: true } : {}
+}
+
+function findSnapshotEntry(em: EntityManager, snapshot: CustomerDictionaryEntrySnapshot) {
+  const { id, tenantId, organizationId } = snapshot
+  return findOneWithDecryption(em, CustomerDictionaryEntry, { id, tenantId, organizationId }, { refresh: true }, { tenantId, organizationId })
+}
+
+function insertSnapshot(em: EntityManager, snapshot: CustomerDictionaryEntrySnapshot) {
+  const { id, tenantId, organizationId, kind, value, normalizedValue, label, color, icon, behavior } = snapshot
+  const entry = em.create(CustomerDictionaryEntry, {
+    id, tenantId, organizationId, kind, value, normalizedValue, label, color, icon, activityTypeBehavior: behavior,
+  })
+  em.persist(entry)
+  return entry
+}
+
+async function upsertSnapshot(em: EntityManager, snapshot: CustomerDictionaryEntrySnapshot, bumpVersion = false) {
+  let entry = await findSnapshotEntry(em, snapshot)
+  if (entry) {
+    applySnapshot(entry, snapshot)
+    if (bumpVersion) entry.updatedAt = new Date()
+  } else {
+    entry = insertSnapshot(em, snapshot)
+  }
+  await em.flush()
+  return entry
+}
+
+function restoreDictionaryEntry(ctx: CommandRuntimeContext, before: CustomerDictionaryEntrySnapshot) {
+  return withDictionaryWrite(ctx, before, async (em) => {
+    await upsertSnapshot(em, before)
+    await invalidateCache(em, ctx, before)
+  })
+}
+
+function contactTypeAudit(scope: DictionaryScope, snapshots: CustomerDictionaryEntryUndoPayload): DictionaryWriteAudit {
+  return isReservedContactPointDictionaryKind(scope.kind) ? { [auditSnapshots]: snapshots } : {}
+}
+
 const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreateInput, CreateResult> = {
   id: 'customers.dictionaryEntries.create',
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryCreateSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    return withDictionaryWrite<CreateResult>(ctx, parsed, async (em) => {
+      const value = normalizeValue(parsed.value)
+      const label = parsed.label?.trim() || value.value
+      const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
+      const icon = sanitizeIcon(parsed.icon)
+      const behavior = parsed.behavior
+      const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+      const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
+      const defaults = await materializeContactTypeDefaults(em, ctx, parsed)
+      const createdDefault = defaults.find((entry) => entry.normalizedValue === value.normalized)
+      const existing = createdDefault ?? await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, dictionaryReadOptions(parsed.kind), scope)
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const value = normalizeValue(parsed.value)
-    const label = parsed.label?.trim() || value.value
-    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
-    const icon = sanitizeIcon(parsed.icon)
-    const behavior = parsed.behavior
-    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
-    const existing = await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, {}, scope)
+      if (existing) {
+        if (parsed.createOnly) throw activityTypeCreateConflict(existing)
+        if (!createdDefault) {
+          await enforceCommandOptimisticLockWithGuards(ctx.container, {
+            resourceKind: dictionaryEntryResourceKind,
+            resourceId: existing.id,
+            current: existing.updatedAt,
+            request: ctx.request ?? null,
+          })
+        }
+        const before = toSnapshot(existing)
+        let changed = false
 
-    if (existing) {
-      if (parsed.createOnly) throw activityTypeCreateConflict(existing)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: dictionaryEntryResourceKind,
-        resourceId: existing.id,
-        current: existing.updatedAt,
-        request: ctx.request ?? null,
-      })
-      const before = toSnapshot(existing)
-      let changed = false
+        if (parsed.label !== undefined && existing.label !== label) {
+          existing.label = label
+          changed = true
+        }
+        if (color !== undefined && existing.color !== color) {
+          existing.color = color ?? null
+          changed = true
+        }
+        if (icon !== undefined && existing.icon !== icon) {
+          existing.icon = icon ?? null
+          changed = true
+        }
+        if (behavior !== undefined && !isDeepStrictEqual(existing.activityTypeBehavior ?? null, behavior)) {
+          existing.activityTypeBehavior = behavior
+          changed = true
+        }
 
-      if (parsed.label !== undefined && existing.label !== label) {
-        existing.label = label
-        changed = true
-      }
-      if (color !== undefined && existing.color !== color) {
-        existing.color = color ?? null
-        changed = true
-      }
-      if (icon !== undefined && existing.icon !== icon) {
-        existing.icon = icon ?? null
-        changed = true
-      }
-      if (behavior !== undefined && !isDeepStrictEqual(existing.activityTypeBehavior ?? null, behavior)) {
-        existing.activityTypeBehavior = behavior
-        changed = true
-      }
-
-      if (changed) {
-        existing.updatedAt = new Date()
-        await em.flush()
-        await invalidateCache(ctx, toSnapshot(existing))
+        if (changed) {
+          existing.updatedAt = new Date()
+          await em.flush()
+        }
+        const after = toSnapshot(existing)
+        if (createdDefault || changed) await invalidateCache(em, ctx, after)
+        if (createdDefault) {
+          const materializedDefaults = defaults.filter((row) => row.id !== existing.id).map(toSnapshot)
+          return {
+            entryId: existing.id, ...scope, mode: 'created',
+            ...contactTypeAudit(parsed, { after, materializedDefaults }),
+          }
+        }
         return {
-          entryId: existing.id,
-          tenantId: parsed.tenantId,
-          organizationId: parsed.organizationId,
-          mode: 'updated',
-          before,
+          entryId: existing.id, ...scope, mode: changed ? 'updated' : 'unchanged', before,
+          ...contactTypeAudit(parsed, { before, after }),
         }
       }
 
-      return {
-        entryId: existing.id,
+      const entry = em.create(CustomerDictionaryEntry, {
         tenantId: parsed.tenantId,
         organizationId: parsed.organizationId,
-        mode: 'unchanged',
-        before,
+        kind: parsed.kind,
+        value: value.value,
+        normalizedValue: value.normalized,
+        label,
+        color: color ?? null,
+        icon: icon ?? null,
+        activityTypeBehavior: behavior ?? null,
+      })
+      em.persist(entry)
+      try {
+        await em.flush()
+      } catch (error) {
+        if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+          const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
+          if (winner) throw activityTypeCreateConflict(winner)
+        }
+        throw error
       }
-    }
+      await invalidateCache(em, ctx, toSnapshot(entry))
 
-    const entry = em.create(CustomerDictionaryEntry, {
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      kind: parsed.kind,
-      value: value.value,
-      normalizedValue: value.normalized,
-      label,
-      color: color ?? null,
-      icon: icon ?? null,
-      activityTypeBehavior: behavior ?? null,
-    })
-    em.persist(entry)
-    try {
-      await em.flush()
-    } catch (error) {
-      if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
-        const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
-        if (winner) throw activityTypeCreateConflict(winner)
+      return {
+        entryId: entry.id,
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+        mode: 'created',
+        ...contactTypeAudit(parsed, { after: toSnapshot(entry), materializedDefaults: defaults.map(toSnapshot) }),
       }
-      throw error
-    }
-    await invalidateCache(ctx, toSnapshot(entry))
-
-    return {
-      entryId: entry.id,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      mode: 'created',
-    }
+    }, parsed)
   },
   captureAfter: async (_input, result, ctx) => {
+    if (result[auditSnapshots]) return result[auditSnapshots].after
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadSnapshot(em, result.entryId, {
       tenantId: result.tenantId,
@@ -293,7 +413,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
         organizationId: after.organizationId,
         snapshotAfter: after,
         payload: {
-          undo: { after } satisfies CustomerDictionaryEntryUndoPayload,
+          undo: result[auditSnapshots] ?? { after },
         },
       }
     }
@@ -327,117 +447,80 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<CustomerDictionaryEntryUndoPayload>(logEntry)
     if (!undo) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-
-    const after =
-      undo.after ??
-      (logEntry?.snapshotAfter as CustomerDictionaryEntrySnapshot | null | undefined) ??
-      null
-
-    if (after && !undo.before) {
-      ensureTenantScope(ctx, after.tenantId)
-      ensureOrganizationScope(ctx, after.organizationId)
-      const entry = await findOneWithDecryption(
-        em,
-        CustomerDictionaryEntry,
-        { id: after.id },
-        {},
-        { tenantId: after.tenantId, organizationId: after.organizationId },
-      )
-      if (entry) {
-        await em.remove(entry).flush()
-        await invalidateCache(ctx, after)
-        return
-      }
-      await em.nativeDelete(CustomerDictionaryEntry, { id: after.id })
-      await invalidateCache(ctx, after)
+    const after = undo.after ?? logEntry.snapshotAfter as CustomerDictionaryEntrySnapshot | undefined
+    if (undo.before || !after) {
+      const before = undo.before ?? logEntry.snapshotBefore as CustomerDictionaryEntrySnapshot | undefined
+      if (before) await restoreDictionaryEntry(ctx, before)
       return
     }
-
-    const before =
-      undo.before ??
-      (logEntry?.snapshotBefore as CustomerDictionaryEntrySnapshot | null | undefined) ??
-      null
-
-    if (before) {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      let entry = await findOneWithDecryption(
-        em,
-        CustomerDictionaryEntry,
-        { id: before.id },
-        {},
-        { tenantId: before.tenantId, organizationId: before.organizationId },
-      )
-      if (!entry) {
-        entry = em.create(CustomerDictionaryEntry, {
-          id: before.id,
-          tenantId: before.tenantId,
-          organizationId: before.organizationId,
-          kind: before.kind,
-          value: before.value,
-          normalizedValue: before.normalizedValue,
-          label: before.label,
-          color: before.color,
-          icon: before.icon,
-          activityTypeBehavior: before.behavior,
-        })
-        em.persist(entry)
+    await withDictionaryWrite(ctx, after, async (em) => {
+      const defaults = undo.materializedDefaults
+      if (defaults?.length) {
+        const { tenantId, organizationId, kind } = after
+        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
+        const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
+        const expected = new Map([after, ...defaults].map((row) => [row.id, row]))
+        const rows = await findWithDecryption(em, CustomerDictionaryEntry, {
+          tenantId, kind, organizationId: { $in: chain.organizationIds },
+        }, { refresh: true }, { tenantId, organizationId })
+        if (rows.length !== expected.size || rows.some((entry) => !isDeepStrictEqual(toSnapshot(entry), expected.get(entry.id)))) {
+          throw await contactTypeReplayConflict()
+        }
+        em.remove(rows)
+        await em.flush()
       } else {
-        applySnapshot(entry, before)
+        const entry = await findSnapshotEntry(em, after)
+        if (entry) {
+          em.remove(entry)
+          await em.flush()
+        } else {
+          await em.nativeDelete(CustomerDictionaryEntry, { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId })
+        }
       }
-      await em.flush()
-      await invalidateCache(ctx, before)
-    }
+      await invalidateCache(em, ctx, after)
+    })
   },
-  redo: async ({ logEntry, ctx }) => {
+  redo: async ({ input, logEntry, ctx }) => {
     const undo = extractUndoPayload<CustomerDictionaryEntryUndoPayload>(logEntry)
     const after = resolveRedoSnapshot<CustomerDictionaryEntrySnapshot>(logEntry)
     if (!after) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for dictionary entry create' })
     }
-    ensureTenantScope(ctx, after.tenantId)
-    ensureOrganizationScope(ctx, after.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let entry = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      { id: after.id },
-      {},
-      { tenantId: after.tenantId, organizationId: after.organizationId },
-    )
-    if (!entry) {
-      entry = em.create(CustomerDictionaryEntry, {
-        id: after.id,
-        tenantId: after.tenantId,
-        organizationId: after.organizationId,
-        kind: after.kind,
-        value: after.value,
-        normalizedValue: after.normalizedValue,
-        label: after.label,
-        color: after.color,
-        icon: after.icon,
-        activityTypeBehavior: after.behavior,
-      })
-      em.persist(entry)
-    } else {
-      applySnapshot(entry, after)
-      entry.updatedAt = new Date()
-    }
-    await em.flush()
-    await invalidateCache(ctx, after)
-
-    return {
-      entryId: after.id,
-      tenantId: after.tenantId,
-      organizationId: after.organizationId,
-      mode: undo?.before ? 'updated' : 'created',
-      ...(undo?.before ? { before: undo.before } : {}),
-    } satisfies CreateResult
+    return withDictionaryWrite<CreateResult>(ctx, after, async (em) => {
+      const { tenantId, organizationId, kind } = after
+      let entry: CustomerDictionaryEntry
+      let defaults: CustomerDictionaryEntry[] = []
+      if (undo?.materializedDefaults?.length) {
+        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
+        const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
+        if (chain.entries.length || undo.materializedDefaults.some((row) =>
+          row.tenantId !== tenantId || row.organizationId !== organizationId || row.kind !== kind)) {
+          throw await contactTypeReplayConflict()
+        }
+        entry = insertSnapshot(em, after)
+        defaults = undo.materializedDefaults.map((snapshot) => insertSnapshot(em, snapshot))
+        try {
+          await em.flush()
+        } catch (error) {
+          if (isUniqueViolation(error)) throw await contactTypeReplayConflict()
+          throw error
+        }
+      } else {
+        entry = await upsertSnapshot(em, after, true)
+      }
+      const current = toSnapshot(entry)
+      await invalidateCache(em, ctx, current)
+      return {
+        entryId: entry.id, tenantId, organizationId,
+        mode: undo?.before ? 'updated' : 'created',
+        ...(undo?.before ? { before: undo.before } : {}),
+        ...contactTypeAudit(after, { after: current, materializedDefaults: defaults.map(toSnapshot) }),
+      }
+    }, input)
   },
 }
 
-type UpdateResult = {
+type UpdateResult = DictionaryWriteAudit & {
   entryId: string
   tenantId: string
   organizationId: string
@@ -450,6 +533,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     const parsed = customerDictionaryEntryUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    if (isReservedContactPointDictionaryKind(parsed.kind)) return {}
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadSnapshot(em, parsed.id, {
       tenantId: parsed.tenantId,
@@ -459,132 +543,136 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
   },
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryUpdateSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    return withDictionaryWrite(ctx, parsed, async (em) => {
+      const entry = await findOneWithDecryption(
+        em,
+        CustomerDictionaryEntry,
+        { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        dictionaryReadOptions(parsed.kind),
+        {
+          tenantId: parsed.tenantId,
+          organizationId: parsed.organizationId,
+        },
+      )
+      if (!entry || entry.organizationId !== parsed.organizationId || entry.tenantId !== parsed.tenantId || entry.kind !== parsed.kind) {
+        throw notFound('Dictionary entry not found')
+      }
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entry = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      { id: parsed.id },
-      {},
-      {
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: entry.id,
+        current: entry.updatedAt,
+        request: ctx.request ?? null,
+      })
+
+      const before = toSnapshot(entry)
+      let changed = false
+
+      if (parsed.value !== undefined) {
+        const value = normalizeValue(parsed.value)
+        const normalizedChanged = value.normalized !== entry.normalizedValue
+        const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
+        if (normalizedChanged || dealTypeSpellingChanged) {
+          if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+            const { translate } = await resolveTranslations()
+            const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
+            throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
+          }
+          if (entry.kind === 'person_company_role') {
+            const usage = await loadRoleTypeUsage(em, {
+              tenantId: parsed.tenantId,
+              organizationId: entry.organizationId,
+              value: entry.value,
+            })
+            if (usage.total > 0) {
+              throw buildRoleTypeInUseError(
+                usage.total,
+                usage.ownerAssignments,
+                usage.relationshipAssignments,
+              )
+            }
+          }
+          const duplicate = normalizedChanged && await findOneWithDecryption(
+            em,
+            CustomerDictionaryEntry,
+            {
+              id: { $ne: entry.id },
+              tenantId: parsed.tenantId,
+              organizationId: parsed.organizationId,
+              kind: parsed.kind,
+              normalizedValue: value.normalized,
+            },
+            {},
+            {
+              tenantId: parsed.tenantId,
+              organizationId: parsed.organizationId,
+            },
+          )
+          if (duplicate) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate('customers.config.dictionaries.errors.duplicate', 'An entry with this value already exists.'),
+            })
+          }
+          entry.value = value.value
+          entry.normalizedValue = value.normalized
+          if (parsed.label === undefined && normalizedChanged) {
+            entry.label = value.value
+          }
+          changed = true
+        } else if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND && value.value !== entry.value) {
+          entry.value = value.value
+          changed = true
+        }
+      }
+
+      if (parsed.label !== undefined) {
+        const label = parsed.label.trim() || entry.value
+        if (entry.label !== label) {
+          entry.label = label
+          changed = true
+        }
+      }
+
+      const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
+      if (color !== undefined && entry.color !== color) {
+        entry.color = color
+        changed = true
+      }
+
+      if (parsed.icon !== undefined) {
+        const icon = sanitizeIcon(parsed.icon)
+        if (entry.icon !== (icon ?? null)) {
+          entry.icon = icon ?? null
+          changed = true
+        }
+      }
+
+      if (
+        parsed.behavior !== undefined &&
+        !isDeepStrictEqual(entry.activityTypeBehavior ?? null, parsed.behavior)
+      ) {
+        entry.activityTypeBehavior = parsed.behavior
+        changed = true
+      }
+
+      if (changed) {
+        entry.updatedAt = new Date()
+        await em.flush()
+        await invalidateCache(em, ctx, toSnapshot(entry))
+      }
+
+      return {
+        entryId: entry.id,
         tenantId: parsed.tenantId,
         organizationId: parsed.organizationId,
-      },
-    )
-    if (!entry || entry.organizationId !== parsed.organizationId || entry.tenantId !== parsed.tenantId || entry.kind !== parsed.kind) {
-      throw notFound('Dictionary entry not found')
-    }
-
-    await enforceCommandOptimisticLockWithGuards(ctx.container, {
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: entry.id,
-      current: entry.updatedAt,
-      request: ctx.request ?? null,
-    })
-
-    let changed = false
-
-    if (parsed.value !== undefined) {
-      const value = normalizeValue(parsed.value)
-      const normalizedChanged = value.normalized !== entry.normalizedValue
-      const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
-      if (normalizedChanged || dealTypeSpellingChanged) {
-        if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND) {
-          const { translate } = await resolveTranslations()
-          const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
-          throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
-        }
-        if (entry.kind === 'person_company_role') {
-          const usage = await loadRoleTypeUsage(em, {
-            tenantId: parsed.tenantId,
-            organizationId: entry.organizationId,
-            value: entry.value,
-          })
-          if (usage.total > 0) {
-            throw buildRoleTypeInUseError(
-              usage.total,
-              usage.ownerAssignments,
-              usage.relationshipAssignments,
-            )
-          }
-        }
-        const duplicate = normalizedChanged && await findOneWithDecryption(
-          em,
-          CustomerDictionaryEntry,
-          {
-            id: { $ne: entry.id },
-            tenantId: parsed.tenantId,
-            organizationId: parsed.organizationId,
-            kind: parsed.kind,
-            normalizedValue: value.normalized,
-          },
-          {},
-          {
-            tenantId: parsed.tenantId,
-            organizationId: parsed.organizationId,
-          },
-        )
-        if (duplicate) {
-          throw new CrudHttpError(409, { error: 'An entry with this value already exists' })
-        }
-        entry.value = value.value
-        entry.normalizedValue = value.normalized
-        if (parsed.label === undefined && normalizedChanged) {
-          entry.label = value.value
-        }
-        changed = true
-      } else if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND && value.value !== entry.value) {
-        entry.value = value.value
-        changed = true
+        changed,
+        ...contactTypeAudit(parsed, { before, after: toSnapshot(entry) }),
       }
-    }
-
-    if (parsed.label !== undefined) {
-      const label = parsed.label.trim() || entry.value
-      if (entry.label !== label) {
-        entry.label = label
-        changed = true
-      }
-    }
-
-    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
-    if (color !== undefined && entry.color !== color) {
-      entry.color = color
-      changed = true
-    }
-
-    if (parsed.icon !== undefined) {
-      const icon = sanitizeIcon(parsed.icon)
-      if (entry.icon !== (icon ?? null)) {
-        entry.icon = icon ?? null
-        changed = true
-      }
-    }
-
-    if (
-      parsed.behavior !== undefined &&
-      !isDeepStrictEqual(entry.activityTypeBehavior ?? null, parsed.behavior)
-    ) {
-      entry.activityTypeBehavior = parsed.behavior
-      changed = true
-    }
-
-    if (changed) {
-      entry.updatedAt = new Date()
-      await em.flush()
-      await invalidateCache(ctx, toSnapshot(entry))
-    }
-
-    return {
-      entryId: entry.id,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      changed,
-    }
+    }, parsed)
   },
   captureAfter: async (_input, result, ctx) => {
+    if (result[auditSnapshots]) return result[auditSnapshots].after
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadSnapshot(em, result.entryId, {
       tenantId: result.tenantId,
@@ -592,7 +680,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     })
   },
   buildLog: async ({ snapshots, result }) => {
-    const before = snapshots.before as CustomerDictionaryEntrySnapshot | undefined
+    const before = result[auditSnapshots]?.before ?? snapshots.before as CustomerDictionaryEntrySnapshot | undefined
     const after = snapshots.after as CustomerDictionaryEntrySnapshot | undefined
     if (!before || !after || !result.changed) return null
     const changes = buildDictionaryChanges(
@@ -622,45 +710,17 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
       undo?.before ??
       (logEntry?.snapshotBefore as CustomerDictionaryEntrySnapshot | null | undefined) ??
       null
-    if (!before) return
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let entry = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      { id: before.id },
-      {},
-      { tenantId: before.tenantId, organizationId: before.organizationId },
-    )
-    if (!entry) {
-      entry = em.create(CustomerDictionaryEntry, {
-        id: before.id,
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-        kind: before.kind,
-        value: before.value,
-        normalizedValue: before.normalizedValue,
-        label: before.label,
-        color: before.color,
-        icon: before.icon,
-        activityTypeBehavior: before.behavior,
-      })
-      em.persist(entry)
-    } else {
-      applySnapshot(entry, before)
-    }
-    await em.flush()
-    await invalidateCache(ctx, before)
+    if (before) await restoreDictionaryEntry(ctx, before)
   },
 }
 
-const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDeleteInput, { entryId: string }> = {
+const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDeleteInput, DictionaryWriteAudit & { entryId: string }> = {
   id: 'customers.dictionaryEntries.delete',
   async prepare(rawInput, ctx) {
     const parsed = customerDictionaryEntryDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    if (isReservedContactPointDictionaryKind(parsed.kind)) return {}
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadSnapshot(em, parsed.id, {
       tenantId: parsed.tenantId,
@@ -670,50 +730,49 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
   },
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryDeleteSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entry = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      { id: parsed.id },
-      {},
-      {
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-      },
-    )
-    if (!entry || entry.organizationId !== parsed.organizationId || entry.tenantId !== parsed.tenantId || entry.kind !== parsed.kind) {
-      throw notFound('Dictionary entry not found')
-    }
-    await enforceCommandOptimisticLockWithGuards(ctx.container, {
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: entry.id,
-      current: entry.updatedAt,
-      request: ctx.request ?? null,
-    })
-    if (entry.kind === 'person_company_role') {
-      const usage = await loadRoleTypeUsage(em, {
-        tenantId: entry.tenantId,
-        organizationId: entry.organizationId,
-        value: entry.value,
-      })
-      if (usage.total > 0) {
-        throw buildRoleTypeInUseError(
-          usage.total,
-          usage.ownerAssignments,
-          usage.relationshipAssignments,
-        )
+    return withDictionaryWrite(ctx, parsed, async (em) => {
+      const entry = await findOneWithDecryption(
+        em,
+        CustomerDictionaryEntry,
+        { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        dictionaryReadOptions(parsed.kind),
+        {
+          tenantId: parsed.tenantId,
+          organizationId: parsed.organizationId,
+        },
+      )
+      if (!entry || entry.organizationId !== parsed.organizationId || entry.tenantId !== parsed.tenantId || entry.kind !== parsed.kind) {
+        throw notFound('Dictionary entry not found')
       }
-    }
-    em.remove(entry)
-    await em.flush()
-    await invalidateCache(ctx, toSnapshot(entry))
-    return { entryId: entry.id }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: entry.id,
+        current: entry.updatedAt,
+        request: ctx.request ?? null,
+      })
+      if (entry.kind === 'person_company_role') {
+        const usage = await loadRoleTypeUsage(em, {
+          tenantId: entry.tenantId,
+          organizationId: entry.organizationId,
+          value: entry.value,
+        })
+        if (usage.total > 0) {
+          throw buildRoleTypeInUseError(
+            usage.total,
+            usage.ownerAssignments,
+            usage.relationshipAssignments,
+          )
+        }
+      }
+      const before = toSnapshot(entry)
+      em.remove(entry)
+      await em.flush()
+      await invalidateCache(em, ctx, before)
+      return { entryId: entry.id, ...contactTypeAudit(parsed, { before }) }
+    }, parsed)
   },
-  buildLog: async ({ snapshots }) => {
-    const before = snapshots.before as CustomerDictionaryEntrySnapshot | undefined
+  buildLog: async ({ snapshots, result }) => {
+    const before = result[auditSnapshots]?.before ?? snapshots.before as CustomerDictionaryEntrySnapshot | undefined
     if (!before) return null
     const { translate } = await resolveTranslations()
     return {
@@ -734,36 +793,7 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
       undo?.before ??
       (logEntry?.snapshotBefore as CustomerDictionaryEntrySnapshot | null | undefined) ??
       null
-    if (!before) return
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let entry = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      { id: before.id },
-      {},
-      { tenantId: before.tenantId, organizationId: before.organizationId },
-    )
-    if (!entry) {
-      entry = em.create(CustomerDictionaryEntry, {
-        id: before.id,
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-        kind: before.kind,
-        value: before.value,
-        normalizedValue: before.normalizedValue,
-        label: before.label,
-        color: before.color,
-        icon: before.icon,
-        activityTypeBehavior: before.behavior,
-      })
-      em.persist(entry)
-    } else {
-      applySnapshot(entry, before)
-    }
-    await em.flush()
-    await invalidateCache(ctx, before)
+    if (before) await restoreDictionaryEntry(ctx, before)
   },
 }
 

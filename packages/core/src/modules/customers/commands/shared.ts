@@ -13,6 +13,7 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import { z } from 'zod'
 import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
+import { CONTACT_POINT_RESERVED_DICTIONARY_KINDS } from '../lib/contactPoints/constants'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -318,6 +319,7 @@ export async function requireDealInScope(
 }
 
 const DICTIONARY_KINDS = new Set([
+  ...CONTACT_POINT_RESERVED_DICTIONARY_KINDS,
   'status',
   'source',
   'lifecycle_stage',

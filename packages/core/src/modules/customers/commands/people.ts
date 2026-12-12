@@ -62,7 +62,6 @@ import {
   ensureTenantScope,
   extractUndoPayload,
   CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
-  assertFound,
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
@@ -81,7 +80,37 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
+import { personCrudIndexer, personCrudEvents, customerEntityIndexEntry as personEntityIndexEntry } from './customerEntitySideEffects'
+import {
+  assertAbsentParentUpdateUndoable,
+  createParentContactPoints,
+  finishLegacyUpdate,
+  hasLegacyProjectionKeys,
+  parentContactLog,
+  prepareLegacyUpdate,
+  rememberParentContactLog,
+  resolveLegacyUpdateReplay,
+  stripUnchangedProjectionKeys,
+  undoLegacyUpdate,
+  writeLegacyUpdateProjections,
+  type LegacyNormalizer,
+  type LegacyUpdateLog,
+  type LegacyUpdateReplay,
+  type ParentContactLog,
+} from '../lib/contactPoints/bridge'
+import {
+  assertCreateUndoSafe,
+  assertDeleteRedoSafe,
+  assertParentRestorable,
+  authorizeAbsentParentRestore,
+  removeParentContactPoints,
+  restoreAbsentParentContactPoints,
+  rethrowParentContactRestoreError,
+  snapshotParentContactPoints,
+} from '../lib/contactPoints/parentSnapshots'
+import { emitContactPointEvents } from '../lib/contactPoints/events'
+import { assertContactProjectionReadable } from '../lib/contactPoints/reconcile'
+import type { ContactPointSnapshot } from '../lib/contactPoints/types'
 import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { deriveDisplayName, isDerivedDisplayName } from '../lib/displayName'
@@ -94,6 +123,14 @@ import { filterActivePersonCompanyLinks } from '../lib/personCompanyLinkTable'
 
 const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
 const EMPLOYMENT_CHANGED = 'customers.errors.person_company_employment_changed'
+
+async function personNotFound() {
+  return notFound((await resolveTranslations()).translate('customers.errors.person_not_found', 'Person not found'))
+}
+
+async function personProfileNotFound() {
+  return notFound((await resolveTranslations()).translate('customers.errors.person_profile_not_found', 'Person profile not found'))
+}
 
 type PersonAddressSnapshot = {
   id: string
@@ -246,37 +283,12 @@ type PersonSnapshot = {
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
 }
 
-type PersonUndoPayload = {
+type PersonUndoPayload<ContactLog extends ParentContactLog = ParentContactLog> = {
+  contactPoints?: ContactLog
   before?: PersonSnapshot | null
   after?: PersonSnapshot | null
   labelAssignments?: LabelAssignmentRestoreSnapshot[]
   dependencies?: CustomerDeleteDependenciesSnapshot
-}
-
-const personCrudIndexer: CrudIndexerConfig<CustomerEntity> = {
-  entityType: E.customers.customer_person_profile,
-}
-
-const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
-  module: 'customers',
-  entity: 'person',
-  persistent: true,
-  buildPayload: (ctx) => ({
-    id: ctx.identifiers.id,
-    entityId: ctx.entity?.id ?? ctx.identifiers.id,
-    organizationId: ctx.identifiers.organizationId,
-    tenantId: ctx.identifiers.tenantId,
-    ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-  }),
-}
-
-function personEntityIndexEntry(entity: CustomerEntity): QueryIndexEventEntry {
-  return {
-    entityType: E.customers.customer_entity,
-    recordId: entity.id,
-    tenantId: entity.tenantId,
-    organizationId: entity.organizationId,
-  }
 }
 
 function normalizeOptionalString(value: string | null | undefined): string | null {
@@ -295,6 +307,12 @@ function normalizeEmail(value: string | null | undefined): string | null {
   const normalized = normalizeOptionalString(value)
   return normalized ? normalized.toLowerCase() : null
 }
+
+const normalizePersonProjection: LegacyNormalizer = (kind, value) =>
+  kind === 'email' ? normalizeEmail(value) : normalizeOptionalString(value)
+
+type CreateContactLog = Extract<ParentContactLog, { created: ContactPointSnapshot[] }>
+type DeleteContactLog = Extract<ParentContactLog, { rows: ContactPointSnapshot[] }>
 
 type PersonDeleteBlockerCounts = {
   dealLinks: number
@@ -457,16 +475,6 @@ function serializePersonSnapshot(
     interactions,
     custom,
   }
-}
-
-async function lockPersonRow(em: EntityManager, entity: CustomerEntity): Promise<void> {
-  await findOneWithDecryption(
-    em,
-    CustomerEntity,
-    { id: entity.id, tenantId: entity.tenantId, organizationId: entity.organizationId },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
-    { tenantId: entity.tenantId, organizationId: entity.organizationId },
-  )
 }
 
 async function loadPersonSnapshot(
@@ -653,6 +661,7 @@ function resolvePersonCompanyUpdate(before: PersonSnapshot, after: PersonSnapsho
 }
 
 type PersonCompanyReplay = {
+  contactPoints?: LegacyUpdateReplay
   previousCompanyId?: string | null
   reactivation?: NonNullable<PersonSnapshot['companyEmploymentLinks']>[number]
   undoneAt?: number
@@ -666,12 +675,8 @@ async function guardPersonCompanyReplay(
 ): Promise<void> {
   const affectedIds = companyIds.filter((id): id is string => typeof id === 'string')
   if (!affectedIds.length) return
+  if (person.deletedAt) throw conflict(EMPLOYMENT_CHANGED)
   const scope = { tenantId: person.tenantId, organizationId: person.organizationId }
-  const lockedPerson = await findOneWithDecryption(em, CustomerEntity, {
-    ...scope, id: person.id, kind: 'person', deletedAt: null,
-  }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
-  if (!lockedPerson) throw conflict(EMPLOYMENT_CHANGED)
-
   const endedLinks = await findWithDecryption(em, CustomerPersonCompanyLink, {
     ...scope, person, company: { $in: affectedIds }, deletedAt: null, employmentStatus: 'ended',
   }, { refresh: true }, scope)
@@ -878,6 +883,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
 
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
+    let created: ContactPointSnapshot[] = []
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       () => {
@@ -911,6 +917,11 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         })
         entity = graph.entity
         profile = graph.profile
+      },
+      async () => {
+        const points = await createParentContactPoints(em, entity, { email: primaryEmail, phone: primaryPhone })
+        created = points.created
+        emitContactPointEvents(em, ctx, points.changes)
       },
       async () => {
         if (status) {
@@ -964,7 +975,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     })
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(entity)])
 
-    return { entityId: entity.id, personId: profile.id }
+    return rememberParentContactLog({ entityId: entity.id, personId: profile.id }, { version: 1, created })
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -983,23 +994,26 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       payload: {
         undo: {
           after: snapshot,
+          contactPoints: parentContactLog(result),
         },
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<PersonUndoPayload>(logEntry) ?? null
+    const payload = extractUndoPayload<PersonUndoPayload<CreateContactLog>>(logEntry) ?? null
     const entityId = logEntry?.resourceId ?? payload?.after?.entity.id ?? null
     if (!entityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let removed: { entity: CustomerEntity; profileId: string; indexDeletes: QueryIndexEventEntry[] } | undefined
     await withAtomicFlush(em, [async () => {
       const entity = await findScopedCustomerCommandRecord(
-        em, CustomerEntity, { id: entityId, kind: 'person' }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx,
+        em, CustomerEntity, { id: entityId, kind: 'person' }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, ctx,
       )
       if (!entity) return
       const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
       const companyLinks = { person: entity, ...scope }
+      const created = payload?.contactPoints?.created ?? []
+      await assertCreateUndoSafe(em, entity, created)
       await assertPersonHasNoBlockingDependents(em, entity, ctx)
       const indexDeletes = await loadEntityChildIndexEntries(em, entity)
       if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
@@ -1007,6 +1021,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         await requireEntityCleanupAccess(em, entity, ctx, 'customers.people.manage')
       }
       const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity, ...scope }, undefined, scope)
+      const changes = await removeParentContactPoints(em, entity, created)
+      emitContactPointEvents(em, ctx, changes)
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
       await em.nativeDelete(CustomerEmailConversationShare, { personEntity: entity, ...scope })
@@ -1042,107 +1058,72 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for person create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await redactRestoredNextInteractionName(em, after.entity)
-    let entity = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      { id: after.entity.id, tenantId: after.entity.tenantId, organizationId: after.entity.organizationId },
-      undefined,
-      { tenantId: after.entity.tenantId, organizationId: after.entity.organizationId },
-    )
+    const created = extractUndoPayload<PersonUndoPayload<CreateContactLog>>(logEntry)?.contactPoints?.created ?? []
+    const scope = { tenantId: after.entity.tenantId, organizationId: after.entity.organizationId }
+    let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
-    if (!entity) {
-      let newEntity!: CustomerEntity
-      let newProfile!: CustomerPersonProfile
-      await withAtomicFlush(em, [
-        () => {
+    await withAtomicFlush(em, [
+      async () => {
+        await authorizeAbsentParentRestore(em, ctx, { parentKind: 'person', ...scope, hasContactRows: created.length > 0 })
+        await redactRestoredNextInteractionName(em, after.entity)
+        const existing = await findOneWithDecryption(
+          em, CustomerEntity, { id: after.entity.id, kind: 'person', ...scope },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+        )
+        await assertParentRestorable(existing, created)
+        if (!existing) {
           const graph = buildPersonGraph(em, {
+            ...after.entity, ...after.profile,
             entityId: after.entity.id,
             profileId: after.profile.id,
-            organizationId: after.entity.organizationId,
-            tenantId: after.entity.tenantId,
-            displayName: after.entity.displayName,
-            description: after.entity.description,
-            ownerUserId: after.entity.ownerUserId,
             createdByUserId: after.entity.createdByUserId ?? null,
-            primaryEmail: after.entity.primaryEmail,
-            primaryPhone: after.entity.primaryPhone,
-            status: after.entity.status,
-            lifecycleStage: after.entity.lifecycleStage,
-            source: after.entity.source,
-            nextInteractionAt: after.entity.nextInteractionAt,
-            nextInteractionName: after.entity.nextInteractionName,
-            nextInteractionRefId: after.entity.nextInteractionRefId,
-            nextInteractionIcon: after.entity.nextInteractionIcon,
-            nextInteractionColor: after.entity.nextInteractionColor,
-            isActive: after.entity.isActive,
-            firstName: after.profile.firstName,
-            lastName: after.profile.lastName,
-            preferredName: after.profile.preferredName,
-            jobTitle: after.profile.jobTitle,
-            department: after.profile.department,
-            seniority: after.profile.seniority,
-            timezone: after.profile.timezone,
-            linkedInUrl: after.profile.linkedInUrl,
-            twitterUrl: after.profile.twitterUrl,
           })
-          newEntity = graph.entity
-          newProfile = graph.profile
-        },
-        () => syncLegacyPrimaryCompanyLink(em, newEntity, newProfile, after.profile.companyEntityId),
-        () => syncEntityTags(em, newEntity, after.tagIds, { ignoreMissing: true }),
-      ], { transaction: true })
-      entity = newEntity
-      profile = newProfile
-    } else {
-      const existingProfile = await findOneWithDecryption(
-        em,
-        CustomerPersonProfile,
-        { entity, tenantId: after.entity.tenantId, organizationId: after.entity.organizationId },
-        undefined,
-        { tenantId: after.entity.tenantId, organizationId: after.entity.organizationId },
-      )
-      if (!existingProfile) throw notFound('Person profile not found')
-      profile = existingProfile
-      const survivingEntity = entity
-      await withAtomicFlush(em, [
-        () => lockPersonRow(em, survivingEntity),
-        () => {
-          survivingEntity.deletedAt = null
-          survivingEntity.displayName = after.entity.displayName
-          survivingEntity.description = after.entity.description
-          survivingEntity.ownerUserId = after.entity.ownerUserId
-          survivingEntity.primaryEmail = after.entity.primaryEmail
-          survivingEntity.primaryPhone = after.entity.primaryPhone
-          survivingEntity.status = after.entity.status
-          survivingEntity.lifecycleStage = after.entity.lifecycleStage
-          survivingEntity.source = after.entity.source
-          survivingEntity.nextInteractionAt = after.entity.nextInteractionAt
-          survivingEntity.nextInteractionName = after.entity.nextInteractionName
-          survivingEntity.nextInteractionRefId = after.entity.nextInteractionRefId
-          survivingEntity.nextInteractionIcon = after.entity.nextInteractionIcon
-          survivingEntity.nextInteractionColor = after.entity.nextInteractionColor
-          survivingEntity.isActive = after.entity.isActive
-          profile.firstName = after.profile.firstName
-          profile.lastName = after.profile.lastName
-          profile.preferredName = after.profile.preferredName
-          profile.jobTitle = after.profile.jobTitle
-          profile.department = after.profile.department
-          profile.seniority = after.profile.seniority
-          profile.timezone = after.profile.timezone
-          profile.linkedInUrl = after.profile.linkedInUrl
-          profile.twitterUrl = after.profile.twitterUrl
-        },
-        () => syncLegacyPrimaryCompanyLink(em, survivingEntity, profile, after.profile.companyEntityId),
-        () => syncEntityTags(em, survivingEntity, after.tagIds, { ignoreMissing: true }),
-      ], { transaction: true })
-    }
+          entity = graph.entity
+          profile = graph.profile
+          return
+        }
+        entity = existing
+        const existingProfile = await findOneWithDecryption(em, CustomerPersonProfile, { entity, ...scope }, undefined, scope)
+        if (!existingProfile) throw await personProfileNotFound()
+        profile = existingProfile
+        entity.deletedAt = null
+        entity.displayName = after.entity.displayName
+        entity.description = after.entity.description
+        entity.ownerUserId = after.entity.ownerUserId
+        entity.primaryEmail = after.entity.primaryEmail
+        entity.primaryPhone = after.entity.primaryPhone
+        entity.status = after.entity.status
+        entity.lifecycleStage = after.entity.lifecycleStage
+        entity.source = after.entity.source
+        entity.nextInteractionAt = after.entity.nextInteractionAt
+        entity.nextInteractionName = after.entity.nextInteractionName
+        entity.nextInteractionRefId = after.entity.nextInteractionRefId
+        entity.nextInteractionIcon = after.entity.nextInteractionIcon
+        entity.nextInteractionColor = after.entity.nextInteractionColor
+        entity.isActive = after.entity.isActive
+        profile.firstName = after.profile.firstName
+        profile.lastName = after.profile.lastName
+        profile.preferredName = after.profile.preferredName
+        profile.jobTitle = after.profile.jobTitle
+        profile.department = after.profile.department
+        profile.seniority = after.profile.seniority
+        profile.timezone = after.profile.timezone
+        profile.linkedInUrl = after.profile.linkedInUrl
+        profile.twitterUrl = after.profile.twitterUrl
+      },
+      () => syncLegacyPrimaryCompanyLink(em, entity, profile, after.profile.companyEntityId),
+      () => syncEntityTags(em, entity, after.tagIds, { ignoreMissing: true }),
+      async () => {
+        const changes = await restoreAbsentParentContactPoints(em, created, entity)
+        emitContactPointEvents(em, ctx, changes)
+      },
+      () => setCustomFieldsForPerson(
+        ctx, entity.id, profile.id, entity.organizationId, entity.tenantId,
+        buildCustomFieldResetMap(after.custom, undefined), em,
+      ),
+    ], { transaction: true }).catch(error => rethrowParentContactRestoreError(error, created))
 
     const restoredEntity = entity
-    const restoreValues = buildCustomFieldResetMap(after.custom, undefined)
-    if (Object.keys(restoreValues).length) {
-      await setCustomFieldsForPerson(ctx, restoredEntity.id, profile.id, restoredEntity.organizationId, restoredEntity.tenantId, restoreValues)
-    }
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -1161,7 +1142,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     })
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(restoredEntity)])
 
-    return { entityId: restoredEntity.id, personId: profile.id }
+    return rememberParentContactLog({ entityId: restoredEntity.id, personId: profile.id }, { version: 1, created })
   },
 }
 
@@ -1180,50 +1161,60 @@ const updatePersonCommand = {
   ): Promise<{ entityId: string; updatedAt: Date }> {
     const { parsed, custom } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await findScopedCustomerCommandTarget(
-      em,
-      CustomerEntity,
-      { id: parsed.id, deletedAt: null },
-      undefined,
-      ctx,
-    )
-    const record = assertFound(entity, 'Person not found')
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
-    })
-    if (!profile) throw notFound('Person profile not found')
-
-    if (parsed.displayName !== undefined) {
-      const nextDisplayName = parsed.displayName.trim()
-      if (!nextDisplayName) {
-        throw new CrudHttpError(400, { error: 'Display name is required' })
-      }
-    }
-
-    if (
-      parsed.displayName === undefined
-      && (parsed.firstName !== undefined || parsed.lastName !== undefined)
-      && isDerivedDisplayName(record.displayName, profile.firstName, profile.lastName)
-    ) {
-      const nextFirst = parsed.firstName !== undefined ? parsed.firstName : profile.firstName
-      const nextLast = parsed.lastName !== undefined ? parsed.lastName : profile.lastName
-      const derived = deriveDisplayName(nextFirst, nextLast)
-      if (derived.length > 0) parsed.displayName = derived
-    }
-
+    const hasProjections = hasLegacyProjectionKeys(parsed)
+    let record!: CustomerEntity
+    let profile!: CustomerPersonProfile
+    let preparedContacts: Awaited<ReturnType<typeof prepareLegacyUpdate>> | undefined
+    let contactPoints: LegacyUpdateLog = { version: 1, kinds: {} }
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       async () => {
+        const entity = await findScopedCustomerCommandTarget(
+          em,
+          CustomerEntity,
+          { id: parsed.id, kind: 'person', deletedAt: null },
+          hasProjections || (replay && parsed.companyEntityId !== undefined)
+            ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
+          ctx,
+        )
+        if (!entity) throw await personNotFound()
+        record = entity
+        ensureTenantScope(ctx, record.tenantId)
+        ensureOrganizationScope(ctx, record.organizationId)
+        const loadedProfile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+        })
+        if (!loadedProfile) throw await personProfileNotFound()
+        profile = loadedProfile
+
+        if (parsed.displayName !== undefined) {
+          const nextDisplayName = parsed.displayName.trim()
+          if (!nextDisplayName) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(400, { error: translate('customers.people.form.displayName.error', 'Display name is required') })
+          }
+        }
+
+        if (
+          parsed.displayName === undefined
+          && (parsed.firstName !== undefined || parsed.lastName !== undefined)
+          && isDerivedDisplayName(record.displayName, profile.firstName, profile.lastName)
+        ) {
+          const nextFirst = parsed.firstName !== undefined ? parsed.firstName : profile.firstName
+          const nextLast = parsed.lastName !== undefined ? parsed.lastName : profile.lastName
+          const derived = deriveDisplayName(nextFirst, nextLast)
+          if (derived.length > 0) parsed.displayName = derived
+        }
         if (replay && parsed.companyEntityId !== undefined) {
           await guardPersonCompanyReplay(em, record, [replay.previousCompanyId, parsed.companyEntityId], replay)
         }
+        if (hasProjections) {
+          preparedContacts = await prepareLegacyUpdate(em, record, parsed, normalizePersonProjection, replay?.contactPoints)
+        }
         if (parsed.description !== undefined) record.description = normalizeOptionalString(parsed.description)
         if (parsed.ownerUserId !== undefined) record.ownerUserId = parsed.ownerUserId ?? null
-        if (parsed.primaryEmail !== undefined) record.primaryEmail = normalizeEmail(parsed.primaryEmail)
-        if (parsed.primaryPhone !== undefined) record.primaryPhone = normalizeOptionalString(parsed.primaryPhone)
+        if (preparedContacts) writeLegacyUpdateProjections(record, preparedContacts)
         if (parsed.status !== undefined) {
           record.status = normalizeOptionalString(parsed.status)
         }
@@ -1272,6 +1263,11 @@ const updatePersonCommand = {
         }
       },
       async () => {
+        if (preparedContacts) {
+          const finished = await finishLegacyUpdate(em, record, preparedContacts)
+          contactPoints = finished.log
+          emitContactPointEvents(em, ctx, finished.changes)
+        }
         if (parsed.status !== undefined) {
           const normalizedStatus = normalizeOptionalString(parsed.status)
           if (normalizedStatus) {
@@ -1335,18 +1331,20 @@ const updatePersonCommand = {
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(record)])
 
     // Expose the freshly-bumped updatedAt for inline-edit sequential-save lock refresh (#2055).
-    return { entityId: record.id, updatedAt: record.updatedAt }
+    return rememberParentContactLog({ entityId: record.id, updatedAt: record.updatedAt }, contactPoints)
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return await loadPersonSnapshot(em, result.entityId, ctx)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
     const before = snapshots.before as PersonSnapshot | undefined
     if (!before) return null
     const afterSnapshot = snapshots.after as PersonSnapshot | undefined
-    if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
+    const contactPoints = parentContactLog(result)
+    const hasContactChanges = contactPoints && 'kinds' in contactPoints && Object.keys(contactPoints.kinds).length > 0
+    if (!hasContactChanges && afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
     return {
@@ -1361,130 +1359,106 @@ const updatePersonCommand = {
         undo: {
           before,
           after: afterSnapshot ?? null,
+          contactPoints,
         } satisfies PersonUndoPayload,
       },
     }
   },
   undo: async ({ input, logEntry, ctx }) => {
-    const payload = extractUndoPayload<PersonUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<PersonUndoPayload<LegacyUpdateLog>>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
-    const companyChange = resolvePersonCompanyUpdate(before, payload.after, input ?? logEntry.commandPayload)
+    const originalInput = input ?? logEntry.commandPayload
+    const companyChange = resolvePersonCompanyUpdate(before, payload.after, originalInput)
+    const replay = resolveLegacyUpdateReplay(payload.contactPoints, before.entity, payload.after?.entity, originalInput, normalizePersonProjection)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await redactRestoredNextInteractionName(em, before.entity)
-    const entity = await findOneWithDecryption(em, CustomerEntity, { id: before.entity.id, tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }, undefined, {
-      tenantId: before.entity.tenantId,
-      organizationId: before.entity.organizationId,
-    })
-    if (!entity) {
-      let newEntity!: CustomerEntity
-      let newProfile!: CustomerPersonProfile
-      await withAtomicFlush(em, [
-        () => {
-          newEntity = em.create(CustomerEntity, {
-            id: before.entity.id,
-            organizationId: before.entity.organizationId,
-            tenantId: before.entity.tenantId,
-            kind: 'person',
-            displayName: before.entity.displayName,
-            description: before.entity.description,
-            ownerUserId: before.entity.ownerUserId,
+    const scope = { tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }
+    let entity: CustomerEntity | null = null
+    await withAtomicFlush(em, [
+      async () => {
+        entity = await findOneWithDecryption(
+          em, CustomerEntity, { id: before.entity.id, kind: 'person', ...scope },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+        )
+        if (!entity) {
+          await assertAbsentParentUpdateUndoable(replay)
+          const restored = buildPersonGraph(em, {
+            ...before.entity,
+            ...before.profile,
+            entityId: before.entity.id,
+            profileId: before.profile.id,
             createdByUserId: before.entity.createdByUserId ?? null,
-            primaryEmail: before.entity.primaryEmail,
-            primaryPhone: before.entity.primaryPhone,
-            status: before.entity.status,
-            lifecycleStage: before.entity.lifecycleStage,
-            source: before.entity.source,
-            nextInteractionAt: before.entity.nextInteractionAt,
-            nextInteractionName: before.entity.nextInteractionName,
-            nextInteractionRefId: before.entity.nextInteractionRefId,
-            nextInteractionIcon: before.entity.nextInteractionIcon,
-            nextInteractionColor: before.entity.nextInteractionColor,
-            isActive: before.entity.isActive,
           })
-          em.persist(newEntity)
-          newProfile = em.create(CustomerPersonProfile, {
-            id: before.profile.id,
-            organizationId: before.entity.organizationId,
-            tenantId: before.entity.tenantId,
-            entity: newEntity,
-            firstName: before.profile.firstName,
-            lastName: before.profile.lastName,
-            preferredName: before.profile.preferredName,
-            jobTitle: before.profile.jobTitle,
-            department: before.profile.department,
-            seniority: before.profile.seniority,
-            timezone: before.profile.timezone,
-            linkedInUrl: before.profile.linkedInUrl,
-            twitterUrl: before.profile.twitterUrl,
-          })
-          em.persist(newProfile)
-        },
-        () => syncLegacyPrimaryCompanyLink(em, newEntity, newProfile, before.profile.companyEntityId),
-        () => restoreEndedPersonCompanyLinks(em, newEntity, before.companyEmploymentLinks),
-        () => syncEntityTags(em, newEntity, before.tagIds, { ignoreMissing: true }),
-      ], { transaction: true })
-    } else {
-      await withAtomicFlush(em, [
-        async () => {
-          if (companyChange) {
-            await guardPersonCompanyReplay(em, entity, [companyChange.beforeId, companyChange.afterId])
-            const reactivated = payload.after?.companyEmploymentLinks?.find((link) =>
-              link.employmentStatus === 'active' && link.companyId === companyChange.afterId
-              && before.companyEmploymentLinks?.some((previous) => previous.id === link.id && previous.employmentStatus === 'ended'),
-            )
-            if (reactivated) {
-              const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
-              const link = await findOneWithDecryption(em, CustomerPersonCompanyLink, {
-                id: reactivated.id, person: entity, ...scope, deletedAt: null, employmentStatus: 'active',
-              }, { refresh: true }, scope)
-              if (link?.updatedAt.toISOString() !== reactivated.updatedAt) throw conflict(EMPLOYMENT_CHANGED)
-              link.employmentStatus = 'ended'
-              link.isPrimary = false
-            }
-          } else {
-            await lockPersonRow(em, entity)
-          }
-          entity.displayName = before.entity.displayName
-          entity.description = before.entity.description
-          entity.ownerUserId = before.entity.ownerUserId
-          entity.primaryEmail = before.entity.primaryEmail
-          entity.primaryPhone = before.entity.primaryPhone
-          entity.status = before.entity.status
-          entity.lifecycleStage = before.entity.lifecycleStage
-          entity.source = before.entity.source
-          entity.nextInteractionAt = before.entity.nextInteractionAt
-          entity.nextInteractionName = before.entity.nextInteractionName
-          entity.nextInteractionRefId = before.entity.nextInteractionRefId
-          entity.nextInteractionIcon = before.entity.nextInteractionIcon
-          entity.nextInteractionColor = before.entity.nextInteractionColor
-          entity.isActive = before.entity.isActive
-          entity.updatedAt = new Date()
-        },
-        async () => {
-          const profile = await findOneWithDecryption(
-            em,
-            CustomerPersonProfile,
-            { entity, tenantId: before.entity.tenantId, organizationId: before.entity.organizationId },
-            undefined,
-            { tenantId: before.entity.tenantId, organizationId: before.entity.organizationId },
+          await em.flush()
+          await withAtomicFlush(em, [
+            () => syncLegacyPrimaryCompanyLink(em, restored.entity, restored.profile, before.profile.companyEntityId),
+            () => restoreEndedPersonCompanyLinks(em, restored.entity, before.companyEmploymentLinks),
+            () => syncEntityTags(em, restored.entity, before.tagIds, { ignoreMissing: true }),
+          ])
+          return
+        }
+        if (companyChange) {
+          await guardPersonCompanyReplay(em, entity, [companyChange.beforeId, companyChange.afterId])
+          const reactivated = payload.after?.companyEmploymentLinks?.find((link) =>
+            link.employmentStatus === 'active' && link.companyId === companyChange.afterId
+            && before.companyEmploymentLinks?.some((previous) => previous.id === link.id && previous.employmentStatus === 'ended'),
           )
-          if (profile) {
-            profile.firstName = before.profile.firstName
-            profile.lastName = before.profile.lastName
-            profile.preferredName = before.profile.preferredName
-            profile.jobTitle = before.profile.jobTitle
-            profile.department = before.profile.department
-            profile.seniority = before.profile.seniority
-            profile.timezone = before.profile.timezone
-            profile.linkedInUrl = before.profile.linkedInUrl
-            profile.twitterUrl = before.profile.twitterUrl
-            if (companyChange) await syncLegacyPrimaryCompanyLink(em, entity, profile, companyChange.beforeId)
+          if (reactivated) {
+            const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
+            const link = await findOneWithDecryption(em, CustomerPersonCompanyLink, {
+              id: reactivated.id, person: entity, ...scope, deletedAt: null, employmentStatus: 'active',
+            }, { refresh: true }, scope)
+            if (link?.updatedAt.toISOString() !== reactivated.updatedAt) throw conflict(EMPLOYMENT_CHANGED)
+            link.employmentStatus = 'ended'
+            link.isPrimary = false
+            await em.flush()
           }
-        },
-        () => syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true }),
-      ], { transaction: true })
-    }
+        }
+        const changes = await undoLegacyUpdate(em, entity, replay)
+        emitContactPointEvents(em, ctx, changes)
+        entity.displayName = before.entity.displayName
+        entity.description = before.entity.description
+        entity.ownerUserId = before.entity.ownerUserId
+        entity.status = before.entity.status
+        entity.lifecycleStage = before.entity.lifecycleStage
+        entity.source = before.entity.source
+        entity.nextInteractionAt = before.entity.nextInteractionAt
+        entity.nextInteractionName = before.entity.nextInteractionName
+        entity.nextInteractionRefId = before.entity.nextInteractionRefId
+        entity.nextInteractionIcon = before.entity.nextInteractionIcon
+        entity.nextInteractionColor = before.entity.nextInteractionColor
+        entity.isActive = before.entity.isActive
+        entity.updatedAt = new Date()
+      },
+      async () => {
+        if (!entity) return
+        const profile = await findOneWithDecryption(
+          em,
+          CustomerPersonProfile,
+          { entity, tenantId: before.entity.tenantId, organizationId: before.entity.organizationId },
+          undefined,
+          { tenantId: before.entity.tenantId, organizationId: before.entity.organizationId },
+        )
+        if (profile) {
+          profile.firstName = before.profile.firstName
+          profile.lastName = before.profile.lastName
+          profile.preferredName = before.profile.preferredName
+          profile.jobTitle = before.profile.jobTitle
+          profile.department = before.profile.department
+          profile.seniority = before.profile.seniority
+          profile.timezone = before.profile.timezone
+          profile.linkedInUrl = before.profile.linkedInUrl
+          profile.twitterUrl = before.profile.twitterUrl
+          if (companyChange) await syncLegacyPrimaryCompanyLink(em, entity, profile, companyChange.beforeId)
+        }
+      },
+      () => entity ? syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true }) : undefined,
+      () => setCustomFieldsForPerson(
+        ctx, before.entity.id, before.profile.id, before.entity.organizationId, before.entity.tenantId,
+        buildCustomFieldResetMap(before.custom, payload?.after?.custom), em,
+      ),
+    ], { transaction: true })
 
     const indexedEntity = await findOneWithDecryption(em, CustomerEntity, { id: before.entity.id, tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }, undefined, {
       tenantId: before.entity.tenantId,
@@ -1508,22 +1482,22 @@ const updatePersonCommand = {
     if (indexedEntity) {
       await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(indexedEntity)])
     }
-
-    const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
-    if (Object.keys(resetValues).length) {
-      await setCustomFieldsForPerson(ctx, before.entity.id, before.profile.id, before.entity.organizationId, before.entity.tenantId, resetValues)
-    }
   },
   redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
-    const payload = extractUndoPayload<PersonUndoPayload>(logEntry)
+    const payload = extractUndoPayload<PersonUndoPayload<LegacyUpdateLog>>(logEntry)
     const before = payload?.before
+    const contactPoints = before
+      ? resolveLegacyUpdateReplay(payload.contactPoints, before.entity, payload.after?.entity, input, normalizePersonProjection)
+      : {}
+    const projectionInput = stripUnchangedProjectionKeys(input, contactPoints)
     const companyChange = before ? resolvePersonCompanyUpdate(before, payload.after, input) : null
-    const redoInput = before && !companyChange ? { ...input, companyEntityId: undefined } : input
+    const redoInput = before && !companyChange ? { ...projectionInput, companyEntityId: undefined } : projectionInput
     const reactivation = companyChange ? before?.companyEmploymentLinks?.find((link) =>
       link.companyId === companyChange.afterId && link.employmentStatus === 'ended'
       && payload?.after?.companyEmploymentLinks?.some((later) => later.id === link.id && later.employmentStatus === 'active'),
     ) : undefined
     return updatePersonCommand.execute(redoInput, ctx, {
+      contactPoints,
       previousCompanyId: companyChange?.beforeId,
       reactivation,
       undoneAt: logEntry.updatedAt === undefined ? undefined : new Date(logEntry.updatedAt).getTime(),
@@ -1537,16 +1511,15 @@ type PersonDeleteCompanyAssignments = ReturnType<typeof capturePersonCompanyAssi
 
 const peopleDeleteSnapshots = new WeakMap<EntityManager, PersonSnapshot>()
 
-const deletePersonCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  {
-    entityId: string
-    labelAssignments?: LabelAssignmentRestoreSnapshot[]
-    dependencies?: CustomerDeleteDependenciesSnapshot
-    companyAssignments?: PersonDeleteCompanyAssignments
-  }
-> =
-  {
+type PersonDeleteInput = { body?: Record<string, unknown>; query?: Record<string, unknown> }
+type PersonDeleteResult = {
+  entityId: string
+  labelAssignments?: LabelAssignmentRestoreSnapshot[]
+  dependencies?: CustomerDeleteDependenciesSnapshot
+  companyAssignments?: PersonDeleteCompanyAssignments
+}
+
+const deletePersonCommand = {
     id: 'customers.people.delete',
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
@@ -1574,7 +1547,7 @@ const deletePersonCommand: CommandHandler<
       if (ctx.transactionalEm) peopleDeleteSnapshots.set(ctx.transactionalEm, snapshot)
       return { before: snapshot }
     },
-    async execute(input, ctx) {
+    async execute(input: PersonDeleteInput, ctx: CommandRuntimeContext, replay?: DeleteContactLog): Promise<PersonDeleteResult> {
       const id = requireId(input, 'Person id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const deleted: { snapshot?: PersonSnapshot | null } = {}
@@ -1584,6 +1557,7 @@ const deletePersonCommand: CommandHandler<
       const labelAssignmentsHolder: { value: LabelAssignmentRestoreSnapshot[] } = { value: [] }
       let companyAssignments: PersonDeleteCompanyAssignments | undefined
       let dependencies: CustomerDeleteDependenciesSnapshot | undefined
+      let contactPoints!: DeleteContactLog
 
       await withAtomicFlush(em, [
         async () => {
@@ -1594,17 +1568,26 @@ const deletePersonCommand: CommandHandler<
           const entity = await findScopedCustomerCommandTarget(
             em,
             CustomerEntity,
-            { id, deletedAt: null },
-            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            { id, kind: 'person', deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
             ctx,
           )
-          record = assertFound(entity, 'Person not found')
+          if (!entity) throw await personNotFound()
+          record = entity
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
 
+          const verifiedRows = replay ? await assertDeleteRedoSafe(em, record, replay) : undefined
           await assertPersonHasNoBlockingDependents(em, record)
           await ctx.beforeTransactionalWrite?.(em, input)
           deleted.snapshot = peopleDeleteSnapshots.get(em) ?? await loadPersonSnapshot(em, id, ctx)
+          await assertContactProjectionReadable(record, 'email')
+          await assertContactProjectionReadable(record, 'phone')
+          const projection = { email: record.primaryEmail ?? null, phone: record.primaryPhone ?? null }
+          const rows = verifiedRows ?? await snapshotParentContactPoints(em, record)
+          contactPoints = { version: 1, rows, projection }
+          const changes = await removeParentContactPoints(em, record, rows)
+          emitContactPointEvents(em, ctx, changes)
 
           const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, { populate: ['company'], refresh: true }, {
             tenantId: record.tenantId,
@@ -1711,12 +1694,12 @@ const deletePersonCommand: CommandHandler<
       await emitQueryIndexDeleteEvents(ctx, indexDeletes)
       await emitQueryIndexDeleteEvents(ctx, labelAssignmentIndexEntries(record, labelAssignments))
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
-      return {
+      return rememberParentContactLog({
         entityId: record.id,
         labelAssignments,
         ...(companyAssignments ? { companyAssignments } : {}),
         ...(dependencies ? { dependencies } : {}),
-      }
+      }, contactPoints)
     },
     buildLog: async ({ result, snapshots }) => {
       const prepared = snapshots.before as PersonSnapshot | undefined
@@ -1741,6 +1724,7 @@ const deletePersonCommand: CommandHandler<
         payload: {
           undo: {
             before,
+            contactPoints: parentContactLog(result),
             labelAssignments: result?.labelAssignments,
             dependencies: result?.dependencies,
           } satisfies PersonUndoPayload,
@@ -1748,7 +1732,7 @@ const deletePersonCommand: CommandHandler<
       }
     },
     undo: async ({ logEntry, ctx }) => {
-      const payload = extractUndoPayload<PersonUndoPayload>(logEntry, {
+      const payload = extractUndoPayload<PersonUndoPayload<DeleteContactLog>>(logEntry, {
         ...CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
         datePaths: [
           ...CUSTOMER_ENTITY_UNDO_DATE_OPTIONS.datePaths,
@@ -1760,7 +1744,6 @@ const deletePersonCommand: CommandHandler<
       const before = payload?.before
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      await redactRestoredNextInteractionName(em, before.entity)
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const addressCustomValues = new Map(await Promise.all(before.addresses.map(async (address) => [
         address.id,
@@ -1771,21 +1754,23 @@ const deletePersonCommand: CommandHandler<
         tenantId: before.entity.tenantId ?? null,
         organizationId: before.entity.organizationId ?? null,
       }
-      // Bind the outer EntityManager to an explicit transaction so every
-      // `em.flush()` below participates in the same unit of work. Using
-      // `em.transactional(cb)` would pass a forked em into `cb` and the
-      // surrounding closures would mutate the unwrapped em, escaping the
-      // transaction (see SPEC-018 and H8 in the CRM details screens review).
-      await em.begin()
-      let txResult: {
+      const rows = payload.contactPoints?.rows ?? []
+      const projection = payload.contactPoints?.projection ?? {
+        email: before.entity.primaryEmail, phone: before.entity.primaryPhone,
+      }
+      let txResult!: {
         entity: CustomerEntity
         profile: CustomerPersonProfile
         beforeInteractions: PersonInteractionSnapshot[]
         beforeTodos: PersonTodoSnapshot[]
         restoredLabelAssignments: LabelAssignmentRestoreSnapshot[]
       }
-      try {
-        txResult = await (async () => {
+      await withAtomicFlush(em, [async () => {
+        await authorizeAbsentParentRestore(em, ctx, {
+          parentKind: 'person', tenantId: before.entity.tenantId, organizationId: before.entity.organizationId,
+          hasContactRows: rows.length > 0,
+        })
+        await redactRestoredNextInteractionName(em, before.entity)
         let entity = await findOneWithDecryption(
           em,
           CustomerEntity,
@@ -1794,9 +1779,10 @@ const deletePersonCommand: CommandHandler<
             tenantId: before.entity.tenantId,
             organizationId: before.entity.organizationId,
           },
-          { lockMode: LockMode.PESSIMISTIC_WRITE },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
           decryptionScope,
         )
+      await assertParentRestorable(entity, rows)
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1807,8 +1793,8 @@ const deletePersonCommand: CommandHandler<
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
           createdByUserId: before.entity.createdByUserId ?? null,
-          primaryEmail: before.entity.primaryEmail,
-          primaryPhone: before.entity.primaryPhone,
+          primaryEmail: projection.email,
+          primaryPhone: projection.phone,
           status: before.entity.status,
           lifecycleStage: before.entity.lifecycleStage,
           source: before.entity.source,
@@ -1825,8 +1811,8 @@ const deletePersonCommand: CommandHandler<
       entity.displayName = before.entity.displayName
       entity.description = before.entity.description
       entity.ownerUserId = before.entity.ownerUserId
-      entity.primaryEmail = before.entity.primaryEmail
-      entity.primaryPhone = before.entity.primaryPhone
+      entity.primaryEmail = projection.email
+      entity.primaryPhone = projection.phone
       entity.status = before.entity.status
       entity.lifecycleStage = before.entity.lifecycleStage
       entity.source = before.entity.source
@@ -2106,30 +2092,27 @@ const deletePersonCommand: CommandHandler<
         }, { updatedAt: null })
       }
 
-      return { entity, profile, beforeInteractions, beforeTodos, restoredLabelAssignments }
-        })()
-        await em.commit()
-      } catch (err) {
-        try {
-          await em.rollback()
-        } catch {
-          // rollback failure should not mask the original error
+      const changes = await restoreAbsentParentContactPoints(em, rows, entity)
+      emitContactPointEvents(em, ctx, changes)
+      txResult = { entity, profile, beforeInteractions, beforeTodos, restoredLabelAssignments }
+      }, async () => {
+        const { entity, profile } = txResult
+        for (const interaction of txResult.beforeInteractions) {
+          if (!interaction.custom || !Object.keys(interaction.custom).length) continue
+          await setCustomFieldsIfAny({
+            dataEngine: de,
+            entityId: INTERACTION_ENTITY_ID,
+            recordId: interaction.id,
+            organizationId: entity.organizationId,
+            tenantId: entity.tenantId,
+            values: interaction.custom,
+            transactionalEm: em,
+            notify: false,
+          })
         }
-        throw err
-      }
-
-      for (const interaction of txResult.beforeInteractions) {
-        if (!interaction.custom || !Object.keys(interaction.custom).length) continue
-        await setCustomFieldsIfAny({
-          dataEngine: de,
-          entityId: INTERACTION_ENTITY_ID,
-          recordId: interaction.id,
-          organizationId: txResult.entity.organizationId,
-          tenantId: txResult.entity.tenantId,
-          values: interaction.custom,
-          notify: false,
-        })
-      }
+        const resetValues = buildCustomFieldResetMap(before.custom, undefined)
+        await setCustomFieldsForPerson(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em)
+      }], { transaction: true }).catch(error => rethrowParentContactRestoreError(error, rows))
 
       const entity = txResult.entity
       const profile = txResult.profile
@@ -2201,16 +2184,20 @@ const deletePersonCommand: CommandHandler<
           })
         }
       }
-      const resetValues = buildCustomFieldResetMap(before.custom, undefined)
-      if (Object.keys(resetValues).length) {
-        await setCustomFieldsForPerson(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues)
-      }
       await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(entity)])
       await emitQueryIndexUpsertEvents(ctx, upsertEntries)
       await emitQueryIndexUpsertEvents(ctx, labelAssignmentIndexEntries(entity, txResult.restoredLabelAssignments))
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
     },
-  }
+    redo({ input, ctx, logEntry }): Promise<PersonDeleteResult> {
+      const payload = extractUndoPayload<PersonUndoPayload<DeleteContactLog>>(logEntry)
+      const before = payload?.before
+      if (!before) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for person delete' })
+      return deletePersonCommand.execute(input, ctx, payload.contactPoints ?? {
+        version: 1, rows: [], projection: { email: before.entity.primaryEmail ?? null, phone: before.entity.primaryPhone ?? null },
+      })
+    },
+  } satisfies CommandHandler<PersonDeleteInput, PersonDeleteResult>
 
 registerCommand(createPersonCommand)
 registerCommand(updatePersonCommand)

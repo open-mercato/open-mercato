@@ -8,6 +8,9 @@ import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarInstantToWallTime, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
 import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
 import {
+  CONTACT_POINT_KINDS, CONTACT_POINT_RESERVED_DICTIONARY_KINDS, CONTACT_POINT_TYPE_MAX_LENGTH, CONTACT_POINT_VALUE_INPUT_MAX_LENGTH,
+} from '../lib/contactPoints/constants'
+import {
   COMPANY_RELATIONSHIP_TYPE_KIND,
   COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT,
   COMPANY_RELATIONSHIP_TYPE_MAX_LENGTH,
@@ -386,6 +389,76 @@ export const addressUpdateSchema = z
   })
   .merge(addressCreateSchema.partial())
 
+export const contactPointKindSchema = z.enum(CONTACT_POINT_KINDS)
+export const contactPointTypeSchema = clearableStringSchema(CONTACT_POINT_TYPE_MAX_LENGTH)
+export const contactPointValueSchema = z.string().max(CONTACT_POINT_VALUE_INPUT_MAX_LENGTH)
+
+const entityUpdatedAt = z.string().min(1).optional()
+const contactPointKinds = z.array(contactPointKindSchema).max(2).refine((kinds) => new Set(kinds).size === kinds.length)
+const contactPointPage = z.coerce.number().int().min(1).default(1)
+const contactPointPageSize = z.coerce.number().int().min(1).max(100)
+
+export const contactPointCreateRequestSchema = z.object({
+  entityId: uuid(),
+  kind: contactPointKindSchema,
+  type: contactPointTypeSchema,
+  value: contactPointValueSchema,
+  isPrimary: z.boolean().optional(),
+  entityUpdatedAt,
+}).strict()
+
+export const contactPointUpdateRequestSchema = z.object({
+  id: uuid(),
+  type: contactPointTypeSchema,
+  value: contactPointValueSchema.optional(),
+  isPrimary: z.boolean().optional(),
+  entityUpdatedAt,
+}).strict()
+
+export const contactPointDeleteQuerySchema = z.object({ id: uuid(), entityUpdatedAt }).strict()
+
+export const contactPointReconcileRequestSchema = z.object({
+  entityId: uuid(),
+  kinds: contactPointKinds.min(1).optional(),
+}).strict()
+
+export const contactPointListQuerySchema = z.object({
+  entityId: uuid(),
+  id: uuid().optional(),
+  kind: contactPointKindSchema.optional(),
+  page: contactPointPage,
+  pageSize: contactPointPageSize.default(20),
+}).strict()
+
+export const contactPointTypeOptionsQuerySchema = z.object({
+  entityId: uuid(),
+  q: z.string().trim().max(CONTACT_POINT_TYPE_MAX_LENGTH).optional(),
+  page: contactPointPage,
+  pageSize: contactPointPageSize.default(50),
+}).strict()
+
+export const contactPointCreateSchema = contactPointCreateRequestSchema.extend(scopedSchema.shape)
+export const contactPointUpdateSchema = contactPointUpdateRequestSchema.extend(scopedSchema.shape)
+export const contactPointDeleteSchema = contactPointDeleteQuerySchema.extend(scopedSchema.shape)
+export const contactPointReconcileSchema = contactPointReconcileRequestSchema.extend({
+  ...scopedSchema.shape,
+  kinds: contactPointKinds,
+})
+
+export type ContactPointKindInput = z.infer<typeof contactPointKindSchema>
+export type ContactPointTypeInput = z.infer<typeof contactPointTypeSchema>
+export type ContactPointValueInput = z.infer<typeof contactPointValueSchema>
+export type ContactPointCreateRequest = z.infer<typeof contactPointCreateRequestSchema>
+export type ContactPointUpdateRequest = z.infer<typeof contactPointUpdateRequestSchema>
+export type ContactPointDeleteQuery = z.infer<typeof contactPointDeleteQuerySchema>
+export type ContactPointReconcileRequest = z.infer<typeof contactPointReconcileRequestSchema>
+export type ContactPointListQuery = z.infer<typeof contactPointListQuerySchema>
+export type ContactPointTypeOptionsQuery = z.infer<typeof contactPointTypeOptionsQuerySchema>
+export type ContactPointCreateInput = z.infer<typeof contactPointCreateSchema>
+export type ContactPointUpdateInput = z.infer<typeof contactPointUpdateSchema>
+export type ContactPointDeleteInput = z.infer<typeof contactPointDeleteSchema>
+export type ContactPointReconcileInput = z.infer<typeof contactPointReconcileSchema>
+
 export const tagCreateSchema = scopedSchema.extend({
   slug: z
     .string()
@@ -404,6 +477,7 @@ export const tagUpdateSchema = z
   .merge(tagCreateSchema.partial())
 
 const KNOWN_DICTIONARY_KINDS = [
+  ...CONTACT_POINT_RESERVED_DICTIONARY_KINDS,
   'status',
   'source',
   'lifecycle_stage',

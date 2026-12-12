@@ -51,6 +51,10 @@ const events = [
   { id: 'customers.address.updated', label: 'Address Updated', entity: 'address', category: 'crud' },
   { id: 'customers.address.deleted', label: 'Address Deleted', entity: 'address', category: 'crud' },
 
+  { id: 'customers.contact_point.created', label: 'Contact Point Created', entity: 'contact_point', category: 'crud' },
+  { id: 'customers.contact_point.updated', label: 'Contact Point Updated', entity: 'contact_point', category: 'crud' },
+  { id: 'customers.contact_point.deleted', label: 'Contact Point Deleted', entity: 'contact_point', category: 'crud' },
+
   // Activities
   { id: 'customers.activity.created', label: 'Activity Created', entity: 'activity', category: 'crud' },
   { id: 'customers.activity.updated', label: 'Activity Updated', entity: 'activity', category: 'crud' },

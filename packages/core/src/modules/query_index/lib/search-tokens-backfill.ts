@@ -436,10 +436,14 @@ async function getColumnTypes(db: Kysely<any>, tableName: string, schema?: strin
   return map
 }
 
-async function resolveTargetEntities(
+export async function resolveTargetEntities(
   em: EntityManager,
   options: { entityType?: string | null; tenantId?: string | null },
 ): Promise<SourceTarget[]> {
+  if (options.entityType && isTokenExcludedEntityType(options.entityType)) {
+    logger.warn('Refused search-token backfill for an excluded entity type', { entityType: options.entityType })
+    return []
+  }
   const db = getDb(em)
   const candidates = options.entityType
     ? [options.entityType]

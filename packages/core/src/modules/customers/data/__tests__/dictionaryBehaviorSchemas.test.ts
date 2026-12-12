@@ -2,6 +2,7 @@ import {
   customerDictionaryEntryCreateSchema,
   customerDictionaryEntryUpdateSchema,
 } from '../validators'
+import { COMPANY_CONTACT_TYPE_DICTIONARY_KIND, PERSON_CONTACT_TYPE_DICTIONARY_KIND } from '../../lib/contactPoints/constants'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -64,5 +65,19 @@ describe('customer dictionary activity type behavior', () => {
       kind: 'activity_type',
       behavior: null,
     }).behavior).toBeNull()
+  })
+})
+
+describe('customer dictionary create-only scope', () => {
+  test.each([PERSON_CONTACT_TYPE_DICTIONARY_KIND, COMPANY_CONTACT_TYPE_DICTIONARY_KIND])('rejects create-only for %s, so first-entry defaults never meet it', (kind) => {
+    const result = customerDictionaryEntryCreateSchema.safeParse({ tenantId, organizationId, kind, value: 'work', createOnly: true })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([['createOnly']])
+  })
+
+  test('keeps create-only for activity types', () => {
+    expect(customerDictionaryEntryCreateSchema.parse({
+      tenantId, organizationId, kind: 'activity_type', value: 'site-visit', createOnly: true,
+    }).createOnly).toBe(true)
   })
 })

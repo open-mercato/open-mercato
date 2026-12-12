@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { ContactPointParentChange } from '../../../../../components/detail/contactPointsFlow'
 import CompanyDetailV2Page from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
@@ -21,6 +22,7 @@ const companyDetailTabsPropsCapture: {
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
 let mockPeopleRefresh: (() => Promise<void> | void) | undefined
+let mockContactPointParentChange: ((change: ContactPointParentChange) => Promise<void>) | undefined
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
@@ -149,6 +151,13 @@ jest.mock('../../../../../components/detail/CompanyDetailHeader', () => ({
   CompanyDetailHeader: () => <div>header</div>,
 }))
 
+jest.mock('../../../../../components/detail/ContactPointsSection', () => ({
+  ContactPointsSection: ({ onParentVersionChanged }: { onParentVersionChanged: (change: ContactPointParentChange) => Promise<void> }) => {
+    mockContactPointParentChange = onParentVersionChanged
+    return <div>contact-points</div>
+  },
+}))
+
 jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
   CompanyKpiBar: () => <div>kpis</div>,
 }))
@@ -156,7 +165,7 @@ jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
 jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   COMPANY_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/CompanyDetailTabs')>('../../../../../components/detail/CompanyDetailTabs').COMPANY_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy') {
+    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy' || tab === 'contact-points') {
       return tab
     }
     return 'people'
@@ -529,6 +538,49 @@ describe('CompanyDetailV2Page', () => {
     })
     expect(screen.queryByText(/Invalid company id/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId('error-message')).not.toBeInTheDocument()
+  })
+
+  it.each<[string, ContactPointParentChange]>([
+    ['promotion', { source: 'write', entityUpdatedAt: '2026-12-08T00:00:01.000Z', projectionChanged: ['email'] }],
+    ['own reconciliation', {
+      source: 'reconcile', previousEntityUpdatedAt: '2026-12-08T00:00:00.000Z', entityUpdatedAt: '2026-12-08T00:00:01.000Z',
+      projection: { email: 'old@example.org', phone: null },
+    }],
+  ])('keeps the page and dirty draft on a failed contact-point reload and still applies the draft decision after a %s', async (scenario, change) => {
+    activeTabParam = 'contact-points'
+    crudFormPropsCapture.current = null
+    mockContactPointParentChange = undefined
+    readApiResultOrThrowMock.mockResolvedValueOnce({
+      company: { id: 'company-123', displayName: 'Acme Corp', updatedAt: '2026-12-08T00:00:00.000Z', primaryEmail: 'old@example.org' },
+      counts: { people: 0 }, interactionMode: 'legacy', tags: [], todos: [], people: [], deals: [], interactions: [],
+    })
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+    await waitFor(() => expect(mockContactPointParentChange).toBeDefined())
+    await waitFor(() => expect(crudFormPropsCapture.current?.onDirtyChange).toBeDefined())
+    const failure = Object.assign(new Error('Reload failed'), { status: 500 })
+    const reload = Promise.withResolvers<never>()
+    readApiResultOrThrowMock.mockReturnValueOnce(reload.promise)
+    let pending!: Promise<void>
+    act(() => {
+      pending = mockContactPointParentChange!(change)
+    })
+    act(() => {
+      (crudFormPropsCapture.current?.onDirtyChange as (dirty: boolean) => void)(true)
+    })
+    await act(async () => {
+      reload.reject(failure)
+      await pending
+    })
+    expect(await screen.findByText(/Could not refresh company details\./)).toBeInTheDocument()
+    expect(screen.getByText('contact-points')).toBeInTheDocument()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(failure, expect.objectContaining({ code: 'customers.company_overview_refresh_failed' }))
+    if (scenario === 'promotion') {
+      expect(screen.getByText('customers.contactPoints.projectionChanged')).toBeInTheDocument()
+      expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe('2026-12-08T00:00:00.000Z')
+    } else {
+      expect(screen.queryByText('customers.contactPoints.projectionChanged')).toBeNull()
+      expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe('2026-12-08T00:00:01.000Z')
+    }
   })
 
   describe('People tab overview refresh', () => {
