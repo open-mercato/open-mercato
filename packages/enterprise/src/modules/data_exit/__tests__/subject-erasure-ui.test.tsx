@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import GdprSubjectExportPage from '../backend/config/data-exit/subject/page'
 import DataExitRunPage from '../backend/config/data-exit/[id]/page'
 import { ErasureCertificateView } from '../components/ErasureCertificateView'
+import polishTranslations from '../i18n/pl.json'
 
 const mockPush = jest.fn()
 const mockTriggerEvent = jest.fn()
@@ -361,11 +362,14 @@ describe('GDPR Subject Erasure UI workspace and detail views', () => {
       return Promise.resolve({ ok: false, status: 404, result: null })
     })
 
-    renderWithProviders(<DataExitRunPage params={{ id: runId }} />)
+    renderWithProviders(<DataExitRunPage params={{ id: runId }} />, { locale: 'pl', dict: polishTranslations })
 
     expect(await screen.findByTestId('erasure-certificate-section')).toBeTruthy()
     expect(screen.getByTestId('erasure-download-certificate')).toBeTruthy()
     expect(screen.getByTestId('erasure-certificate-sha256').textContent).toContain('abc123cert')
+    expect(screen.getByText(polishTranslations['data_exit.erasure.reasons.dsr_art17_request'])).toBeTruthy()
+    expect(screen.getByText(polishTranslations['data_exit.erasure.policies.strict'])).toBeTruthy()
+    expect(screen.queryByText('dsr_art17_request')).toBeNull()
     expect(screen.queryByTestId('data-exit-parts')).toBeNull()
   })
 })

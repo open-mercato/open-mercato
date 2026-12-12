@@ -257,11 +257,17 @@ export function ErasureCertificateView({
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('data_exit.erasure.confirm.policy', 'Policy')}</dt>
-              <dd className="font-medium">{erasureReport.policy}</dd>
+              <dd className="font-medium">
+                {t(`data_exit.erasure.policies.${erasureReport.policy}`, erasureReport.policy)}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('data_exit.erasure.reasonLabel', 'Reason')}</dt>
-              <dd className="font-medium">{erasureReport.reasonCode ?? '—'}</dd>
+              <dd className="font-medium">
+                {erasureReport.reasonCode
+                  ? t(`data_exit.erasure.reasons.${erasureReport.reasonCode}`, erasureReport.reasonCode)
+                  : '—'}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">{t('data_exit.erasure.ticketRefLabel', 'Ticket ref')}</dt>
