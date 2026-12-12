@@ -1247,6 +1247,8 @@
   "wms.search.profile.productScoped": "Ámbito de producto",
   "wms.search.profile.variantScoped": "Ámbito de variante",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Creado desde el recibo de mercancías de compras {goodsReceiptId}",
+  "wms.validation.catalogProduct.deleteHasStock": "Una variante de este producto todavía tiene stock o reservas abiertas en un almacén. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de eliminar el producto.",
+  "wms.validation.catalogVariant.deleteHasStock": "Esta variante todavía tiene stock o reservas abiertas en un almacén. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de eliminarla.",
   "wms.validation.warehouse.deleteHasStock": "Este almacén todavía tiene inventario. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de archivarlo.",
   "wms.validation.warehouse.inactivePrimary": "Los almacenes inactivos no pueden marcarse como principal.",
   "wms.validation.warehouse.primaryConflict": "Otro almacén acaba de establecerse como principal para esta organización. Vuelve a intentarlo.",

@@ -1247,6 +1247,8 @@
   "wms.search.profile.productScoped": "Zakres produktu",
   "wms.search.profile.variantScoped": "Zakres wariantu",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Utworzono z przyjęcia towaru w zakupach {goodsReceiptId}",
+  "wms.validation.catalogProduct.deleteHasStock": "Wariant tego produktu nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed usunięciem produktu.",
+  "wms.validation.catalogVariant.deleteHasStock": "Ten wariant nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed jego usunięciem.",
   "wms.validation.warehouse.deleteHasStock": "Ten magazyn nadal zawiera zapasy. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed archiwizacją.",
   "wms.validation.warehouse.inactivePrimary": "Nieaktywne magazyny nie mogą być oznaczone jako główne.",
   "wms.validation.warehouse.primaryConflict": "Inny magazyn został właśnie oznaczony jako główny dla tej organizacji. Spróbuj ponownie.",
