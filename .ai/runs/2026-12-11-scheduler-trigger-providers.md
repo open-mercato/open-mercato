@@ -2,6 +2,8 @@
 
 Source doc: .ai/specs/2026-12-07-scheduler-trigger-providers.md
 Spec PR: #11892
+PR: #12305
+Status: complete
 Engine: om-auto-create-pr (steps: 13, --loop: no)
 
 ## Goal
