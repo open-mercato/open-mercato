@@ -136,11 +136,13 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
@@ -326,11 +328,13 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/

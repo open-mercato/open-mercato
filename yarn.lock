@@ -10103,6 +10103,145 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@node-rs/crc32-android-arm-eabi@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-android-arm-eabi@npm:1.10.8"
+  conditions: os=android & cpu=arm
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-android-arm64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-android-arm64@npm:1.10.8"
+  conditions: os=android & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-darwin-arm64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-darwin-arm64@npm:1.10.8"
+  conditions: os=darwin & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-darwin-x64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-darwin-x64@npm:1.10.8"
+  conditions: os=darwin & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-freebsd-x64@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-freebsd-x64@npm:1.10.8"
+  conditions: os=freebsd & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm-gnueabihf@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm-gnueabihf@npm:1.10.8"
+  conditions: os=linux & cpu=arm
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm64-gnu@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm64-gnu@npm:1.10.8"
+  conditions: os=linux & cpu=arm64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-arm64-musl@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-arm64-musl@npm:1.10.8"
+  conditions: os=linux & cpu=arm64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-x64-gnu@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-x64-gnu@npm:1.10.8"
+  conditions: os=linux & cpu=x64 & libc=glibc
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-linux-x64-musl@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-linux-x64-musl@npm:1.10.8"
+  conditions: os=linux & cpu=x64 & libc=musl
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-arm64-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-arm64-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=arm64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-ia32-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-ia32-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=ia32
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32-win32-x64-msvc@npm:1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32-win32-x64-msvc@npm:1.10.8"
+  conditions: os=win32 & cpu=x64
+  languageName: node
+  linkType: hard
+
+"@node-rs/crc32@npm:^1.10.8":
+  version: 1.10.8
+  resolution: "@node-rs/crc32@npm:1.10.8"
+  dependencies:
+    "@node-rs/crc32-android-arm-eabi": "npm:1.10.8"
+    "@node-rs/crc32-android-arm64": "npm:1.10.8"
+    "@node-rs/crc32-darwin-arm64": "npm:1.10.8"
+    "@node-rs/crc32-darwin-x64": "npm:1.10.8"
+    "@node-rs/crc32-freebsd-x64": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm-gnueabihf": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm64-gnu": "npm:1.10.8"
+    "@node-rs/crc32-linux-arm64-musl": "npm:1.10.8"
+    "@node-rs/crc32-linux-x64-gnu": "npm:1.10.8"
+    "@node-rs/crc32-linux-x64-musl": "npm:1.10.8"
+    "@node-rs/crc32-win32-arm64-msvc": "npm:1.10.8"
+    "@node-rs/crc32-win32-ia32-msvc": "npm:1.10.8"
+    "@node-rs/crc32-win32-x64-msvc": "npm:1.10.8"
+  dependenciesMeta:
+    "@node-rs/crc32-android-arm-eabi":
+      optional: true
+    "@node-rs/crc32-android-arm64":
+      optional: true
+    "@node-rs/crc32-darwin-arm64":
+      optional: true
+    "@node-rs/crc32-darwin-x64":
+      optional: true
+    "@node-rs/crc32-freebsd-x64":
+      optional: true
+    "@node-rs/crc32-linux-arm-gnueabihf":
+      optional: true
+    "@node-rs/crc32-linux-arm64-gnu":
+      optional: true
+    "@node-rs/crc32-linux-arm64-musl":
+      optional: true
+    "@node-rs/crc32-linux-x64-gnu":
+      optional: true
+    "@node-rs/crc32-linux-x64-musl":
+      optional: true
+    "@node-rs/crc32-win32-arm64-msvc":
+      optional: true
+    "@node-rs/crc32-win32-ia32-msvc":
+      optional: true
+    "@node-rs/crc32-win32-x64-msvc":
+      optional: true
+  checksum: 10/1eaf7312ba17922b9c78044e99698c91fb974bfe5efd9ae9b3074d93a35bbe91f456ce6efcef643465625c7812ff0537b01c9765ceac8a29e4dbf3f55e8503b0
+  languageName: node
+  linkType: hard
+
 "@node-rs/jieba-android-arm-eabi@npm:1.10.4":
   version: 1.10.4
   resolution: "@node-rs/jieba-android-arm-eabi@npm:1.10.4"
@@ -11610,6 +11749,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-kafka-kit@workspace:*, @open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.76"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@platformatic/kafka": "npm:2.20.0"
+    "@smithy/signature-v4": "npm:^5.6.12"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/queue": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws"
@@ -11793,6 +11952,25 @@ __metadata:
     "@types/node": "npm:^26.4.0"
     jest: "npm:^30.4.2"
     testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/queue": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-queue-kafka@workspace:packages/enterprise-queue-kafka":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-queue-kafka@workspace:packages/enterprise-queue-kafka"
+  dependencies:
+    "@open-mercato/enterprise-kafka-kit": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.4"
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"
@@ -14269,6 +14447,48 @@ __metadata:
   version: 0.2.9
   resolution: "@pkgr/core@npm:0.2.9"
   checksum: 10/bb2fb86977d63f836f8f5b09015d74e6af6488f7a411dcd2bfdca79d76b5a681a9112f41c45bdf88a9069f049718efc6f3900d7f1de66a2ec966068308ae517f
+  languageName: node
+  linkType: hard
+
+"@platformatic/dynamic-buffer@npm:^0.6.0":
+  version: 0.6.0
+  resolution: "@platformatic/dynamic-buffer@npm:0.6.0"
+  dependencies:
+    buffer: "npm:^6.0.3"
+  checksum: 10/085be192e51060f61f57c53be74e80a6a3d29c3386c003602dceb82cb0be8c03a172df0ee3c05ac58286ab999203c65b127c32a03c88801b5d3d4459e14f2cd0
+  languageName: node
+  linkType: hard
+
+"@platformatic/kafka@npm:2.20.0":
+  version: 2.20.0
+  resolution: "@platformatic/kafka@npm:2.20.0"
+  dependencies:
+    "@node-rs/crc32": "npm:^1.10.8"
+    "@platformatic/dynamic-buffer": "npm:^0.6.0"
+    "@platformatic/wasm-utils": "npm:^0.5.0"
+    ajv: "npm:^8.20.0"
+    ajv-draft-04: "npm:^1.0.0"
+    avsc: "npm:^5.7.9"
+    debug: "npm:^4.4.3"
+    fastq: "npm:^1.20.3"
+    mnemonist: "npm:^0.40.5"
+    protobufjs: "npm:^8.8.0"
+    scule: "npm:^1.3.0"
+  dependenciesMeta:
+    "@node-rs/crc32":
+      optional: true
+    protobufjs:
+      optional: true
+  checksum: 10/035c7341d6faafdad5e9edd188e2d5151d3ddcae3daa7c9c62a8d2d22c974c39d95b03dca624d09b691cf2eae194816415300bd184e864d4ab9641bbef195459
+  languageName: node
+  linkType: hard
+
+"@platformatic/wasm-utils@npm:^0.5.0":
+  version: 0.5.0
+  resolution: "@platformatic/wasm-utils@npm:0.5.0"
+  dependencies:
+    "@platformatic/dynamic-buffer": "npm:^0.6.0"
+  checksum: 10/ad733710a5aa34414bdd57d58b01d8c24d84699da28eb7863b9a57f194bcbfb5b4fc46b4668d7d1254fb95304f4d35b210fe2cb9fdf4f5f8ae4c55c6b780469a
   languageName: node
   linkType: hard
 
@@ -20387,6 +20607,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"ajv-draft-04@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "ajv-draft-04@npm:1.0.0"
+  peerDependencies:
+    ajv: ^8.5.0
+  peerDependenciesMeta:
+    ajv:
+      optional: true
+  checksum: 10/3f11fa0e7f7359bef6608657f02ab78e9cc62b1fb7bdd860db0d00351b3863a1189c1a23b72466d2d82726cab4eb20725c76f5e7c134a89865e2bfd0e6828137
+  languageName: node
+  linkType: hard
+
 "ajv-formats@npm:^2.1.1":
   version: 2.1.1
   resolution: "ajv-formats@npm:2.1.1"
@@ -20456,6 +20688,18 @@ __metadata:
     json-schema-traverse: "npm:^0.4.1"
     uri-js: "npm:^4.2.2"
   checksum: 10/c71f14dd2b6f2535d043f74019c8169f7aeb1106bafbb741af96f34fdbf932255c919ddd46344043d03b62ea0ccb319f83667ec5eedf612393f29054fe5ce4a5
+  languageName: node
+  linkType: hard
+
+"ajv@npm:^8.20.0":
+  version: 8.20.0
+  resolution: "ajv@npm:8.20.0"
+  dependencies:
+    fast-deep-equal: "npm:^3.1.3"
+    fast-uri: "npm:^3.0.1"
+    json-schema-traverse: "npm:^1.0.0"
+    require-from-string: "npm:^2.0.2"
+  checksum: 10/5ce59c0537f4c2aca9a758b412659ec70acb4d5dde971c10ecf21d2e3d799f99acdb4a08e1f5fb2e067c8542930398aae793bb996bb07d3feb81dae22fe2ada9
   languageName: node
   linkType: hard
 
@@ -21008,6 +21252,13 @@ __metadata:
   dependencies:
     possible-typed-array-names: "npm:^1.0.0"
   checksum: 10/6c9da3a66caddd83c875010a1ca8ef11eac02ba15fb592dc9418b2b5e7b77b645fa7729380a92d9835c2f05f2ca1b6251f39b993e0feb3f1517c74fa1af02cab
+  languageName: node
+  linkType: hard
+
+"avsc@npm:^5.7.9":
+  version: 5.7.9
+  resolution: "avsc@npm:5.7.9"
+  checksum: 10/7fc964f4f2ce017af9da004aaeab38464cf3a73ab17f68d5997e79544b2f1282e33763776203429efd8110268a78e7832833479dfa4d358c05e945c9ef8be0b2
   languageName: node
   linkType: hard
 
@@ -26178,6 +26429,15 @@ __metadata:
   dependencies:
     strictdom: "npm:^1.0.1"
   checksum: 10/e87d67aaed413de24680c9ec735231b6568b62e2b7740f320c3c9f0bc57ed8079ed16aaf8c83a1c27e14948f1a87a7dab98d83a375b85bf77f8bffc2ae55777f
+  languageName: node
+  linkType: hard
+
+"fastq@npm:^1.20.3":
+  version: 1.20.3
+  resolution: "fastq@npm:1.20.3"
+  dependencies:
+    reusify: "npm:^1.0.4"
+  checksum: 10/952dfa14c62d6a6825baad9c836de6550ece1de4d5d6836203b0851f2c6432ce0aa8cf5fc53dda4560b3b62ce12ef53eeef3d7b9d66efc9a8ea78e5dfc78baf4
   languageName: node
   linkType: hard
 
@@ -33248,6 +33508,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"mnemonist@npm:^0.40.5":
+  version: 0.40.8
+  resolution: "mnemonist@npm:0.40.8"
+  dependencies:
+    obliterator: "npm:^2.0.4"
+  checksum: 10/d7d6c0e2355d8fbae0a76ead3765c2d2aa4cf3da62ede1995ded2aa2443ee7bbd0bc99d8d30e0f0bffc87eb940aaa59afa4bb6c4e3f7610f12ba9d870166472e
+  languageName: node
+  linkType: hard
+
 "modern-tar@npm:^0.8.0":
   version: 0.8.4
   resolution: "modern-tar@npm:0.8.4"
@@ -34034,6 +34303,13 @@ __metadata:
     define-properties: "npm:^1.2.1"
     es-object-atoms: "npm:^1.0.0"
   checksum: 10/f5ec9eccdefeaaa834b089c525663436812a65ff13de7964a1c3a9110f32054f2d58aa476a645bb14f75a79f3fe1154fb3e7bfdae7ac1e80affe171b2ef74bce
+  languageName: node
+  linkType: hard
+
+"obliterator@npm:^2.0.4":
+  version: 2.0.5
+  resolution: "obliterator@npm:2.0.5"
+  checksum: 10/3f10254a97bc30702ed9cef19cd338efb5859e3f653d619265086d62f0af86b8894c67faf57e69deb3de18d52c1c08c5f9c753a4125762dbe148478c5560c59e
   languageName: node
   linkType: hard
 
@@ -38505,6 +38781,13 @@ __metadata:
     ajv-formats: "npm:^2.1.1"
     ajv-keywords: "npm:^5.1.0"
   checksum: 10/dba77a46ad7ff0c906f7f09a1a61109e6cb56388f15a68070b93c47a691f516c6a3eb454f81a8cceb0a0e55b87f8b05770a02bfb1f4e0a3143b5887488b2f900
+  languageName: node
+  linkType: hard
+
+"scule@npm:^1.3.0":
+  version: 1.3.0
+  resolution: "scule@npm:1.3.0"
+  checksum: 10/f2968b292e33c0eddca4a68b5c70f08dfc8479e492461c248f72873deaf77ae87c9f27dde7a342b3cb6394d2fae9665890b07a2243f79cff5cba65c9525ccf7e
   languageName: node
   linkType: hard
 

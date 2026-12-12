@@ -131,6 +131,7 @@ Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE
 ### Enterprise Scalability Toolkit
 
 - **Managed cloud cache providers** — Implemented as opt-in Enterprise adapters for Azure Managed Redis, Amazon ElastiCache (node-based Valkey) and Google Cloud Memorystore (Valkey cluster). All three passed container preflight. Live qualification and production support are pending for each profile. [Managed cache provider setup and profile matrix](https://docs.openmercato.com/architecture/cache-providers#enterprise-managed-cloud-cache-providers)
+- **Enterprise Apache Kafka queue provider** — Opt-in Enterprise queue driver ([`@open-mercato/enterprise-queue-kafka`](../enterprise-queue-kafka/LICENSE.md)) and shared Kafka runtime kit ([`@open-mercato/enterprise-kafka-kit`](../enterprise-kafka-kit/LICENSE.md)) implementing `@open-mercato/queue/driver` v1 with fixed-delay forward-only retry topics, guaranteed Dead-Letter Topics, verified broker cluster identity, partition-epoch revocation fencing, consumer lag telemetry, and fail-closed operator redrive. Requires a commercial Enterprise license and `OM_ENABLE_ENTERPRISE_MODULES=true`. [Specification](../../.ai/specs/enterprise/2026-12-11-enterprise-kafka-provider.md)
 
 See the [Enterprise roadmap](ROADMP.md) for the remaining Scalability Toolkit work and upcoming Compliance Bundle features.
 
