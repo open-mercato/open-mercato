@@ -9,6 +9,20 @@ import { clearScheduleSyncDeferred, markScheduleSyncDeferred } from '../lib/defe
 
 const logger = createLogger('scheduler')
 
+function executionSettings(schedule: ScheduledJob): string {
+  return JSON.stringify([
+    schedule.scheduleType,
+    schedule.scheduleValue,
+    schedule.timezone,
+    schedule.targetType,
+    schedule.targetQueue ?? null,
+    schedule.targetCommand ?? null,
+    schedule.targetPayload ?? null,
+    schedule.requireFeature ?? null,
+    schedule.isEnabled,
+  ])
+}
+
 export interface ScheduleRegistration {
   id: string
   name: string
@@ -267,6 +281,7 @@ export class SchedulerService {
     }
     
     await withTenantActiveScheduleSlot(em, schedule.tenantId, activatesSchedule, () => {
+      const previousExecutionSettings = executionSettings(schedule)
       // Apply changes
       if (changes.name !== undefined) schedule.name = changes.name
       if (changes.description !== undefined) schedule.description = changes.description || null
@@ -296,6 +311,10 @@ export class SchedulerService {
         // targetType not changing, but allow updating individual target fields
         if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
         if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
+      }
+
+      if (executionSettings(schedule) !== previousExecutionSettings) {
+        schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
       }
 
       if (nextRunAt) {

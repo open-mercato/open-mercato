@@ -1,6 +1,11 @@
 import { assertSchedulerTriggerProviderContract } from '@open-mercato/scheduler/trigger-provider'
 import { schedulerTriggerProvider } from '../index.js'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 const mockQueue = {
   client: Promise.resolve({ ping: jest.fn(async () => 'PONG') }),
   upsertJobScheduler: jest.fn(async () => ({})),
@@ -95,6 +100,10 @@ describe('@open-mercato/scheduler-trigger-bullmq', () => {
     expect(health.reasonCode).toBe('redis_unreachable')
     expect(JSON.stringify(health)).not.toContain('secret')
     expect(JSON.stringify(health)).not.toContain('10.0.0.1')
+    expect(mockReportError).toHaveBeenCalledWith(
+      new Error('[internal] BullMQ trigger provider health check failed'),
+      { module: 'scheduler', code: 'scheduler.bullmq_health_check_failed', attributes: { timedOut: false } },
+    )
     await provider.close()
   })
 })

@@ -109,14 +109,19 @@ async function runUnitQualification(provider: Provider): Promise<void> {
   }
 
   if (provider === 'bullmq') {
-    await waitForSuccess(
-      spawn('yarn', ['workspace', '@open-mercato/scheduler-trigger-bullmq', 'test'], {
-        cwd: root,
-        env: baseEnv,
-        stdio: 'inherit',
-      }),
-      'bullmq trigger provider tests',
-    )
+    const redis = await startDisposableRedis()
+    try {
+      await waitForSuccess(
+        spawn('yarn', ['workspace', '@open-mercato/scheduler-trigger-bullmq', 'test'], {
+          cwd: root,
+          env: { ...baseEnv, QUEUE_TEST_REDIS_URL: redis.url },
+          stdio: 'inherit',
+        }),
+        'bullmq trigger provider tests',
+      )
+    } finally {
+      await redis.container.stop()
+    }
     return
   }
 
@@ -136,6 +141,8 @@ async function runUnitQualification(provider: Provider): Promise<void> {
       spawn('yarn', [
         'workspace', '@open-mercato/scheduler', 'test',
         'src/modules/scheduler/lib/__tests__/postgresTriggerStore.pg.test.ts',
+        'src/modules/scheduler/lib/__tests__/databaseContext.test.ts',
+        'src/modules/scheduler/migrations/__tests__/Migration20261211120000.pg.test.ts',
         'src/modules/scheduler/workers/__tests__/execute-schedule.occurrence-fencing.test.ts',
       ], {
         cwd: root,

@@ -9,6 +9,11 @@ import {
   POSTGRES_TRIGGER_PROVIDER_ID,
 } from '../index'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 describe('@open-mercato/scheduler-trigger-postgres conformance', () => {
   it('satisfies the v1 scheduler trigger provider contract', async () => {
     const provider = createPostgresSchedulerTriggerProvider({
@@ -66,6 +71,36 @@ describe('@open-mercato/scheduler-trigger-postgres active-clock lifecycle', () =
       maxPendingAgeMs: 45_000,
     }))
     await resolved.close()
+  })
+
+  it('reports tick and heartbeat failures without their connection details', async () => {
+    const provider = createPostgresSchedulerTriggerProvider({ pollIntervalMs: 50 })
+    const controller = new AbortController()
+    const connectionError = new Error('Failed to connect to postgres://user:secret@db.example/app')
+    const callbacks: SchedulerActiveClockCallbacks = {
+      reserveDueOccurrences: jest.fn(async () => { throw connectionError }),
+      publishPendingOccurrences: jest.fn(),
+      reconcileStaleClaims: jest.fn(),
+      recordHeartbeat: jest.fn(async () => {
+        controller.abort()
+        throw connectionError
+      }),
+    }
+
+    try {
+      await provider.start!({ signal: controller.signal, callbacks })
+      expect(mockReportError).toHaveBeenCalledWith(
+        new Error('[internal] PostgreSQL scheduler controller tick failed'),
+        expect.objectContaining({ code: 'scheduler.postgres_tick_failed' }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        new Error('[internal] Failed to write PostgreSQL scheduler heartbeat'),
+        expect.objectContaining({ code: 'scheduler.postgres_heartbeat_failed' }),
+      )
+    } finally {
+      controller.abort()
+      await provider.close()
+    }
   })
 
   it('drives reserve, publish, reconcile, prune, and heartbeat callbacks and stops cleanly on abort', async () => {

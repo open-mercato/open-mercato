@@ -1,3 +1,4 @@
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -81,11 +82,11 @@ export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): 
     const bullmq = await import('bullmq')
     Queue = bullmq.Queue as unknown as new (name: string, opts: { connection: unknown }) => unknown
   } catch {
-    throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
+    throw new Error('[internal] BullMQ is required for async scheduler. Install it with: npm install bullmq')
   }
-  return new Queue(queueName, {
+  return new Queue(queueName, bullMQOptions({
     connection: resolveQueueRedisConnection(),
-  }) as unknown as CompatBullQueue
+  })) as unknown as CompatBullQueue
 }
 
 export async function readTriggerProviderNextRun(

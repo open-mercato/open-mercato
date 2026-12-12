@@ -1020,7 +1020,7 @@ describe('LocalSchedulerService', () => {
         await fn()
         return { acquired: true }
       })
-      mockQueue.enqueue.mockResolvedValue(undefined as any)
+      mockQueue.enqueue.mockResolvedValue('scheduler-job-id')
 
       await service.start()
 

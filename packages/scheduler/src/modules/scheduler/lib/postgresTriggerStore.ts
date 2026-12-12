@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import { createQueue, type Queue } from '@open-mercato/queue'
 import { getQueueRedisConnectionOptions } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
@@ -14,6 +15,11 @@ import { resolveScheduleDatabaseContext, withSchedulerMaintenance } from './data
 import { calculateNextRun } from './nextRunCalculator.js'
 
 const logger = createLogger('scheduler').child({ component: 'postgres-trigger-store' })
+const STALE_CLAIM_BATCH_SIZE = 100
+const attentionErrorCodes = {
+  publish_attempts_exhausted: 'scheduler.occurrence_publish_attempts_exhausted',
+  worker_claim_stale: 'scheduler.occurrence_worker_claim_stale',
+} as const
 
 export type PostgresExecutionEnvelope = {
   scheduleId: string
@@ -32,12 +38,14 @@ export type PostgresOccurrencePublisher = (
   options: { jobId: string },
 ) => Promise<string>
 
-type SqlExecutor = {
-  execute: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T>
-}
-
-function getSqlExecutor(em: EntityManager): SqlExecutor {
-  return em.getConnection() as unknown as SqlExecutor
+function getSqlExecutor(em: EntityManager) {
+  const connection = em.getConnection()
+  const transaction = em.getTransactionContext()
+  return {
+    execute<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T> {
+      return connection.execute(sql, params, 'all', transaction)
+    },
+  }
 }
 
 type DueScheduleRow = {
@@ -95,6 +103,20 @@ function toDateOrNull(value: Date | string | null | undefined): Date | null {
 function toInt(value: number | string | null | undefined): number {
   const num = typeof value === 'number' ? value : Number.parseInt(String(value ?? '0'), 10)
   return Number.isFinite(num) ? num : 0
+}
+
+function firstFutureSlot(row: DueScheduleRow, scheduledAt: Date, dbNow: Date): Date | null {
+  const timezone = row.timezone || 'UTC'
+  if (row.schedule_type === 'cron') {
+    return calculateNextRun('cron', row.schedule_value, timezone, dbNow)
+  }
+  const followingSlot = calculateNextRun('interval', row.schedule_value, timezone, scheduledAt)
+  if (!followingSlot) return null
+  const intervalMs = followingSlot.getTime() - scheduledAt.getTime()
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return null
+  const elapsedIntervals = Math.floor((dbNow.getTime() - scheduledAt.getTime()) / intervalMs)
+  const nextSlot = new Date(scheduledAt.getTime() + (elapsedIntervals + 1) * intervalMs)
+  return toDateOrNull(nextSlot)
 }
 
 export function buildOccurrenceQueueJobId(occurrenceId: string): string {
@@ -161,12 +183,7 @@ export async function reserveDueOccurrencesInEm(
         continue
       }
 
-      const nextFutureRun = calculateNextRun(
-        row.schedule_type,
-        row.schedule_value,
-        row.timezone || 'UTC',
-        dbNow,
-      )
+      const nextFutureRun = firstFutureSlot(row, scheduledAt, dbNow)
       if (!nextFutureRun) {
         skippedCount += 1
         logger.warn('Skipping schedule reservation because next future run could not be calculated', {
@@ -245,7 +262,13 @@ function createDefaultPublisher(emProvider?: () => EntityManager): {
           emProvider,
           'scheduler.postgres-publish-context',
           async (em) => {
-            const schedule = await em.findOne(ScheduledJob, { id: envelope.scheduleId, deletedAt: null })
+            const scope = { tenantId: envelope.tenantId, organizationId: envelope.organizationId }
+            const schedule = await findOneWithDecryption(em as Parameters<typeof findOneWithDecryption>[0], ScheduledJob, {
+              id: envelope.scheduleId,
+              scopeType: envelope.scopeType,
+              ...scope,
+              deletedAt: null,
+            }, undefined, scope)
             if (!schedule) {
               throw new Error('[internal] Schedule disappeared before publication')
             }
@@ -273,8 +296,7 @@ async function emitAttentionRequiredNotification(params: {
   occurrenceId: string
   tenantId: string | null
   organizationId: string | null
-  reason: string
-  error?: unknown
+  reason: keyof typeof attentionErrorCodes
 }): Promise<void> {
   logger.warn('Scheduler occurrence requires operator attention', {
     scheduleId: params.scheduleId,
@@ -283,10 +305,10 @@ async function emitAttentionRequiredNotification(params: {
   })
   try {
     getTelemetryRuntime()?.reportError(
-      params.error ?? new Error(`[internal] Scheduler occurrence entered attention_required (${params.reason})`),
+      new Error(`[internal] Scheduler occurrence entered attention_required (${params.reason})`),
       {
         module: 'scheduler',
-        code: `scheduler.occurrence.${params.reason}`,
+        code: attentionErrorCodes[params.reason],
         attributes: {
           scheduleId: params.scheduleId,
           occurrenceId: params.occurrenceId,
@@ -360,7 +382,7 @@ export async function publishPendingOccurrencesInEm(
     )
     if (rows.length === 0) return [] as ClaimedOccurrenceRow[]
 
-    const ids = rows.map((r) => r.id)
+    const ids = rows.map((row) => row.id)
     const placeholders = ids.map(() => '?').join(', ')
     await conn.execute(
       `update scheduled_job_occurrences
@@ -451,27 +473,26 @@ export async function publishPendingOccurrencesInEm(
 
     try {
       const queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
-      // Guarded update: only the current lease owner marks acceptance, and never overwrite
-      // an execution_state that a fast worker has already claimed/settled.
-      await conn.execute(
+      const accepted = await conn.execute<Array<{ id: string }>>(
         `update scheduled_job_occurrences
          set delivery_state = 'accepted',
              queue_job_id = ?,
              lease_owner = null,
              lease_expires_at = null,
-             updated_at = now()
+             updated_at = case when execution_state = 'pending' then now() else updated_at end
          where id = ?
            and lease_owner = ?
-           and execution_state = 'pending'`,
+           and delivery_state = 'pending'
+         returning id`,
         [queueJobId, occ.id, options.leaseOwner],
       )
-      publishedCount += 1
-    } catch (error) {
+      publishedCount += accepted.length
+    } catch {
       failedCount += 1
       lastErrorCode = 'publish_failed'
       const attempts = toInt(occ.attempt_count)
       if (attempts >= options.maxAttempts) {
-        await conn.execute(
+        const marked = await conn.execute<Array<{ id: string }>>(
           `update scheduled_job_occurrences
            set delivery_state = 'failed',
                execution_state = 'attention_required',
@@ -481,17 +502,19 @@ export async function publishPendingOccurrencesInEm(
                updated_at = now()
            where id = ?
              and lease_owner = ?
-             and execution_state = 'pending'`,
+             and execution_state = 'pending'
+           returning id`,
           [occ.id, options.leaseOwner],
         )
-        await emitAttentionRequiredNotification({
-          scheduleId: occ.scheduled_job_id,
-          occurrenceId: occ.id,
-          tenantId: occ.tenant_id ?? null,
-          organizationId: occ.organization_id ?? null,
-          reason: 'publish_attempts_exhausted',
-          error,
-        })
+        if (marked.length > 0) {
+          await emitAttentionRequiredNotification({
+            scheduleId: occ.scheduled_job_id,
+            occurrenceId: occ.id,
+            tenantId: occ.tenant_id ?? null,
+            organizationId: occ.organization_id ?? null,
+            reason: 'publish_attempts_exhausted',
+          })
+        }
       } else {
         const backoffMs = Math.min(60_000, 1_000 * (2 ** Math.max(0, attempts - 1)))
         const nextRetryAt = new Date(Date.now() + backoffMs)
@@ -542,15 +565,23 @@ export async function reconcileStaleClaimsInEm(
   const conn = getSqlExecutor(em)
 
   const staleRows = await conn.execute<StaleClaimRow[]>(
-    `update scheduled_job_occurrences
+    `with stale_claims as (
+       select id
+       from scheduled_job_occurrences
+       where execution_state = 'claimed'
+         and claimed_at <= statement_timestamp() - (? * interval '1 millisecond')
+         and updated_at <= statement_timestamp() - (? * interval '1 millisecond')
+       order by claimed_at asc, id asc
+       limit ?
+       for update skip locked
+     )
+     update scheduled_job_occurrences
      set execution_state = 'attention_required',
          attention_reason = 'worker_claim_stale',
-         updated_at = now()
-     where execution_state = 'claimed'
-       and claimed_at is not null
-       and claimed_at <= now() - (? * interval '1 millisecond')
+         updated_at = statement_timestamp()
+     where id in (select id from stale_claims)
      returning id, scheduled_job_id, tenant_id, organization_id, scope_type`,
-    [options.staleAfterMs],
+    [options.staleAfterMs, options.staleAfterMs, STALE_CLAIM_BATCH_SIZE],
   )
 
   for (const row of staleRows) {

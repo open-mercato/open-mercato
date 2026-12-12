@@ -1,5 +1,7 @@
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseCronExpression } from '@open-mercato/scheduler/modules/scheduler/lib/cronParser'
 import { resolveScheduleIntervalMs } from '@open-mercato/scheduler/modules/scheduler/lib/intervalParser'
 import {
@@ -17,6 +19,23 @@ import {
 import packageJson from '../package.json' with { type: 'json' }
 
 const logger = createLogger('scheduler').child({ component: 'trigger-bullmq' })
+
+const bullmqFailureMessages = {
+  'scheduler.bullmq_health_check_failed': '[internal] BullMQ trigger provider health check failed',
+  'scheduler.bullmq_close_failed': '[internal] Failed to close BullMQ trigger provider queue',
+} as const
+
+function reportBullmqFailure(code: keyof typeof bullmqFailureMessages, attributes?: { timedOut: boolean }): void {
+  try {
+    getTelemetryRuntime()?.reportError(new Error(bullmqFailureMessages[code]), {
+      module: 'scheduler',
+      code,
+      attributes,
+    })
+  } catch {
+    // A telemetry provider failure must not change provider health or shutdown.
+  }
+}
 
 export const BULLMQ_SCHEDULER_QUEUE_NAME = 'scheduler-execution'
 export const DEFAULT_BULLMQ_NEXT_RUN_TIMEOUT_MS = 2000
@@ -173,10 +192,10 @@ export function createBullmqTriggerProvider(
       const bullmq = await import('bullmq')
       Queue = bullmq.Queue as unknown as new (name: string, opts: { connection: unknown }) => unknown
     } catch {
-      throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
+      throw new Error('[internal] BullMQ is required for async scheduler. Install it with: npm install bullmq')
     }
     const connection = settings.connection ?? resolveQueueRedisConnection()
-    return new Queue(targetQueueName, { connection }) as unknown as BullQueueLike
+    return new Queue(targetQueueName, bullMQOptions({ connection })) as unknown as BullQueueLike
   }
 
   async function getSharedQueue(): Promise<BullQueueLike> {
@@ -302,7 +321,7 @@ export function createBullmqTriggerProvider(
         }
       }
 
-      const dbIds = new Set(schedules.map((s) => s.scheduleId))
+      const dbIds = new Set(schedules.map((schedule) => schedule.scheduleId))
       let registered = 0
       let removed = 0
 
@@ -355,10 +374,10 @@ export function createBullmqTriggerProvider(
           if (typeof queue.getJobScheduler !== 'function') return null
           return toProviderNextRun(await queue.getJobScheduler(getScheduleJobName(ref.scheduleId)))
         } finally {
-          await queue.close().catch((error: unknown) => {
+          await queue.close().catch(() => {
+            reportBullmqFailure('scheduler.bullmq_close_failed')
             logger.debug('Failed to close the BullMQ queue after reading the job scheduler', {
               scheduleId: ref.scheduleId,
-              err: error,
             })
           })
         }
@@ -414,8 +433,9 @@ export function createBullmqTriggerProvider(
         })
 
         return await Promise.race([probe, deadline])
-      } catch (error) {
-        logger.warn('BullMQ trigger provider health check failed', { err: error })
+      } catch {
+        logger.warn('BullMQ trigger provider health check failed', { timedOut })
+        reportBullmqFailure('scheduler.bullmq_health_check_failed', { timedOut })
         return {
           state: timedOut ? 'unknown' : 'degraded',
           observedAt: timedOut ? null : new Date().toISOString(),
@@ -425,10 +445,10 @@ export function createBullmqTriggerProvider(
         if (timer) clearTimeout(timer)
         if (probeQueue) {
           if (timedOut) {
-            probeQueue.close().catch(() => undefined)
+            probeQueue.close().catch(() => reportBullmqFailure('scheduler.bullmq_close_failed'))
             probeQueue.disconnect?.().catch(() => undefined)
           } else {
-            await probeQueue.close().catch(() => undefined)
+            await probeQueue.close().catch(() => reportBullmqFailure('scheduler.bullmq_close_failed'))
           }
         }
       }
@@ -550,8 +570,9 @@ export function createBullmqTriggerProvider(
         sharedQueue = null
         try {
           await toClose.close()
-        } catch (error) {
-          logger.error('Error closing BullMQ trigger provider queue', { err: error })
+        } catch {
+          logger.error('Error closing BullMQ trigger provider queue')
+          reportBullmqFailure('scheduler.bullmq_close_failed')
         }
       }
     },

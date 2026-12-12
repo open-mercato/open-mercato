@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION,
   SchedulerTriggerProviderError,
@@ -18,6 +19,23 @@ export const POSTGRES_TRIGGER_PROVIDER_ID = 'open-mercato/postgres' as const
 export const POSTGRES_TRIGGER_PACKAGE_VERSION = '0.11.0' as const
 
 const logger = createLogger('scheduler').child({ component: 'trigger-provider-postgres' })
+
+const postgresFailureMessages = {
+  'scheduler.postgres_tick_failed': '[internal] PostgreSQL scheduler controller tick failed',
+  'scheduler.postgres_heartbeat_failed': '[internal] Failed to write PostgreSQL scheduler heartbeat',
+} as const
+
+function reportPostgresFailure(code: keyof typeof postgresFailureMessages, errorCode?: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(new Error(postgresFailureMessages[code]), {
+      module: 'scheduler',
+      code,
+      attributes: { providerId: POSTGRES_TRIGGER_PROVIDER_ID, errorCode },
+    })
+  } catch {
+    // A telemetry provider failure must not interrupt the controller loop.
+  }
+}
 
 export interface PostgresSchedulerTriggerSettings {
   deploymentId?: string
@@ -114,12 +132,6 @@ function resolveSettings(
 
 function sanitizeTickErrorCode(error: unknown): string {
   if (error instanceof SchedulerTriggerProviderError) return error.code
-  const maybeCode = typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code?: unknown }).code)
-    : null
-  if (maybeCode && /^[a-z0-9_.-]{1,48}$/i.test(maybeCode)) {
-    return maybeCode.toLowerCase()
-  }
   return 'controller_tick_failed'
 }
 
@@ -209,8 +221,8 @@ export function createPostgresSchedulerTriggerProvider(
       logger.warn('PostgreSQL scheduler controller tick failed', {
         providerId: POSTGRES_TRIGGER_PROVIDER_ID,
         errorCode: lastErrorCode,
-        err: error,
       })
+      reportPostgresFailure('scheduler.postgres_tick_failed', lastErrorCode)
     }
 
     const now = Date.now()
@@ -233,11 +245,11 @@ export function createPostgresSchedulerTriggerProvider(
           signal,
         })
         lastHeartbeatAt = now
-      } catch (hbError) {
+      } catch {
         logger.warn('Failed to write PostgreSQL scheduler heartbeat', {
           providerId: POSTGRES_TRIGGER_PROVIDER_ID,
-          err: hbError,
         })
+        reportPostgresFailure('scheduler.postgres_heartbeat_failed')
       }
     }
   }

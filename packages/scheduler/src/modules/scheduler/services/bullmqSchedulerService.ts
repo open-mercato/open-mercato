@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
@@ -356,7 +357,7 @@ export class BullMQSchedulerService {
       let offset = 0
       let batch: ScheduledJob[]
       do {
-        batch = await em.find(ScheduledJob, {
+        batch = await findWithDecryption(em as Parameters<typeof findWithDecryption>[0], ScheduledJob, {
           isEnabled: true,
           deletedAt: null,
         }, { limit: BATCH_SIZE, offset })
