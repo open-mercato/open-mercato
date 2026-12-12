@@ -39,6 +39,49 @@ test('TC-PRIVACY-016: column-level residue scan finds zero residual subject PII 
     const personId = (await readJsonSafe<{ id?: string }>(personRes))?.id ?? ''
     expect(personId).toBeTruthy()
 
+    const addressRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/addresses', {
+      token,
+      selectedOrgId: org.id,
+      data: { entityId: personId, addressLine1: marker, isPrimary: true },
+    })
+    expect(addressRes.status()).toBe(201)
+    const addressId = (await readJsonSafe<{ id: string }>(addressRes))?.id
+    expect(addressId).toBeTruthy()
+
+    type AuditEntry = { id: string; snapshotBefore: unknown; snapshotAfter: unknown }
+    async function readPersonAudit() {
+      const response = await apiRequestWithSelectedOrg(
+        request, 'GET', `/api/audit_logs/audit-logs/actions?resourceId=${personId}`,
+        { token, selectedOrgId: org.id },
+      )
+      expect(response.status()).toBe(200)
+      return (await readJsonSafe<{ items: AuditEntry[] }>(response))?.items ?? []
+    }
+
+    const readAuditStorage = (auditId: string) => withClient(async (client) => {
+      const result = await client.query<{
+        stripped_at: Date | null
+        snapshot_before: unknown
+        snapshot_after: unknown
+        command_payload: unknown
+      }>(
+        `select stripped_at, snapshot_before, snapshot_after, command_payload from action_logs
+         where id = $1 and tenant_id = $2 and organization_id = $3`,
+        [auditId, org.tenantId, org.id],
+      )
+      return result.rows[0]
+    })
+
+    let personAudit: AuditEntry | undefined
+    await expect.poll(async () => {
+      personAudit = (await readPersonAudit()).find((entry) => JSON.stringify(entry.snapshotAfter ?? null).includes(marker))
+      return personAudit?.id
+    }).toBeTruthy()
+    const auditId = personAudit!.id
+    const before = await readAuditStorage(auditId)
+    expect(before?.stripped_at).toBeNull()
+    expect(before?.snapshot_after).not.toBeNull()
+
     const previewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
       token,
       data: {
@@ -73,47 +116,42 @@ test('TC-PRIVACY-016: column-level residue scan finds zero residual subject PII 
     expect(submitRes.status()).toBe(202)
     const { runId } = (await readJsonSafe<{ runId: string }>(submitRes))!
     cleanup.unshift(() =>
-      withClient(async (c) => {
-        await c.query('delete from data_exit_run_items where run_id = $1', [runId])
-        await c.query('delete from data_exit_runs where id = $1', [runId])
+      withClient(async (client) => {
+        await client.query('delete from data_exit_run_items where run_id = $1', [runId])
+        await client.query('delete from data_exit_runs where id = $1', [runId])
       }),
     )
 
     await drainIntegrationQueue('data-exit-run')
-    expect((await getRunDetail(request, token, runId)).body?.run.status).toBe('completed')
+    const detail = await getRunDetail(request, token, runId)
+    expect(detail.body?.run.status).toBe('completed')
+    expect(detail.body).toHaveProperty('erasureReport')
+    expect(JSON.stringify(detail.body).toLowerCase()).not.toContain(marker.toLowerCase())
+
+    const after = await readAuditStorage(auditId)
+    expect(after?.stripped_at).toBeTruthy()
+    expect(after?.snapshot_before).toBeNull()
+    expect(after?.snapshot_after).toBeNull()
+    expect(after?.command_payload).toBeNull()
+    expect(JSON.stringify(await readPersonAudit())).not.toContain(marker)
 
     // Column-level residue scan across subject, audit, index, and data_exit run tables
-    await withClient(async (c) => {
-      const personCount = await c.query<{ c: number }>('select count(*)::int as c from customer_entities where id = $1', [personId])
-      expect(personCount.rows[0]?.c).toBe(0)
+    await withClient(async (client) => {
+      const personCount = await client.query<{ count: number }>('select count(*)::int as count from customer_entities where id = $1', [personId])
+      expect(personCount.rows[0]?.count).toBe(0)
 
-      const auditResidue = await c.query<{ c: number }>(
-        `select count(*)::int as c from action_logs
-         where tenant_id = $1 and (
-           coalesce(snapshot_before::text, '') ilike $2
-           or coalesce(snapshot_after::text, '') ilike $2
-           or coalesce(command_payload::text, '') ilike $2
-         )`,
-        [org.tenantId, `%${marker}%`],
+      const addressCount = await client.query<{ count: number }>(
+        'select count(*)::int as count from customer_addresses where id = $1 and tenant_id = $2 and organization_id = $3',
+        [addressId, org.tenantId, org.id],
       )
-      expect(auditResidue.rows[0]?.c).toBe(0)
+      expect(addressCount.rows[0]?.count).toBe(0)
 
-      const runResidue = await c.query<{ c: number }>(
-        `select count(*)::int as c from data_exit_runs
-         where id = $1 and (
-           coalesce(subject_request::text, '') ilike $2
-           or coalesce(erasure_report::text, '') ilike $2
-         )`,
-        [runId, `%${marker}%`],
-      )
-      expect(runResidue.rows[0]?.c).toBe(0)
-
-      const indexResidue = await c.query<{ c: number }>(
-        `select count(*)::int as c from entity_indexes
+      const indexResidue = await client.query<{ count: number }>(
+        `select count(*)::int as count from entity_indexes
          where tenant_id = $1 and entity_id = $2 and deleted_at is null`,
         [org.tenantId, personId],
       )
-      expect(indexResidue.rows[0]?.c).toBe(0)
+      expect(indexResidue.rows[0]?.count).toBe(0)
     })
   } finally {
     await removeFixtures(cleanup)

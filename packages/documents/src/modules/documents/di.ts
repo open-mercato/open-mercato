@@ -16,6 +16,7 @@ import {
   DocumentWatcher,
 } from './data/entities'
 import { createDocumentsPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 export function register(container: AppContainer) {
   container.register({
@@ -30,6 +31,9 @@ export function register(container: AppContainer) {
     DocumentTemplate: asValue(DocumentTemplate),
     DocumentVersion: asValue(DocumentVersion),
     DocumentWatcher: asValue(DocumentWatcher),
+    documentsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     documentsPrivacyHandler: asScopedService((scope) =>
       createDocumentsPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

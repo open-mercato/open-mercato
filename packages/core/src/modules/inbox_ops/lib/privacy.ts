@@ -28,6 +28,13 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SCAN_BATCH_SIZE = 500
 const DEFAULT_SCAN_BUDGET_MS = 30_000
 
+function markScanIncomplete(opts?: PrivacyFindSubjectsOptions): void {
+  if (!opts?.markScanIncomplete) {
+    throw new Error('[internal] Inbox ops privacy scan did not complete')
+  }
+  opts.markScanIncomplete()
+}
+
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
   return value instanceof Date ? value.toISOString() : String(value)
@@ -51,15 +58,19 @@ function emailMatchesSet(value: string | null | undefined, emailSet: ReadonlySet
 function inboxEmailMatchesEmails(
   email: InboxEmail,
   emailSet: ReadonlySet<string>,
-  opts?: PrivacyFindSubjectsOptions,
+  markIncomplete: () => void,
 ): boolean {
   if (emailSet.size === 0) return false
   for (const candidate of [email.forwardedByAddress, email.toAddress, email.replyTo]) {
     if (candidate && looksLikeEncryptedPayload(candidate)) {
-      opts?.markScanIncomplete?.()
+      markIncomplete()
       continue
     }
     if (emailMatchesSet(candidate, emailSet)) return true
+  }
+  if (looksLikeEncryptedPayload(email.threadMessages)) {
+    markIncomplete()
+    return false
   }
   if (Array.isArray(email.threadMessages)) {
     for (const msg of email.threadMessages) {
@@ -79,7 +90,12 @@ function proposalMatchesSubject(
   proposal: InboxProposal,
   personIdSet: ReadonlySet<string>,
   emailSet: ReadonlySet<string>,
+  markIncomplete: () => void,
 ): boolean {
+  if (looksLikeEncryptedPayload(proposal.participants)) {
+    markIncomplete()
+    return false
+  }
   if (!Array.isArray(proposal.participants)) return false
   for (const participant of proposal.participants) {
     if (participant.matchedContactId && personIdSet.has(participant.matchedContactId)) {
@@ -138,6 +154,7 @@ export function createInboxOpsPrivacyHandler(
 
     const base = scopeWhere(request.scope)
     const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
+    const markIncomplete = () => markScanIncomplete(opts)
     const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
 
     const emailMap = new Map<string, InboxEmail>()
@@ -149,7 +166,7 @@ export function createInboxOpsPrivacyHandler(
       let lastId: string | null = null
       for (;;) {
         if (Date.now() >= deadline) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           break
         }
         const batch: InboxEmail[] = await findWithDecryption(
@@ -162,7 +179,7 @@ export function createInboxOpsPrivacyHandler(
         if (batch.length === 0) break
         for (const row of batch) {
           lastId = row.id
-          if (inboxEmailMatchesEmails(row, emailSet, opts)) {
+          if (inboxEmailMatchesEmails(row, emailSet, markIncomplete)) {
             emailMap.set(row.id, row)
           }
         }
@@ -174,7 +191,7 @@ export function createInboxOpsPrivacyHandler(
     let lastProposalId: string | null = null
     for (;;) {
       if (Date.now() >= deadline) {
-        opts?.markScanIncomplete?.()
+        markIncomplete()
         break
       }
       const batch: InboxProposal[] = await findWithDecryption(
@@ -187,7 +204,7 @@ export function createInboxOpsPrivacyHandler(
       if (batch.length === 0) break
       for (const proposal of batch) {
         lastProposalId = proposal.id
-        if (emailMap.has(proposal.inboxEmailId) || proposalMatchesSubject(proposal, personIds, emailSet)) {
+        if (emailMap.has(proposal.inboxEmailId) || proposalMatchesSubject(proposal, personIds, emailSet, markIncomplete)) {
           proposalMap.set(proposal.id, proposal)
         }
       }
@@ -284,7 +301,12 @@ export function createInboxOpsPrivacyHandler(
       }
 
       for (const proposal of records.proposals) {
-        for (const participant of proposal.participants ?? []) {
+        if (looksLikeEncryptedPayload(proposal.participants)) {
+          markScanIncomplete(opts)
+          continue
+        }
+        if (!Array.isArray(proposal.participants)) continue
+        for (const participant of proposal.participants) {
           if (participant.matchedContactId && (!participant.matchedContactType || participant.matchedContactType === 'person')) {
             addPerson(participant.matchedContactId)
           }

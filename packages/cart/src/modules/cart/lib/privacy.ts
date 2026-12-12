@@ -3,6 +3,7 @@ import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/a
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEraseBlocker,
   type PrivacyEraseOptions,
@@ -413,21 +414,62 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
           ),
         ])
 
-        // Carts referenced by merge logs or external proposals cannot be hard-deleted due to `deleteRule: 'restrict'`
-        const restrictedCartIds = new Set<string>()
+        const hardDelete = resolveEffectiveEraseMode(opts, 'delete') === 'hard_delete'
+        const restrictedCartIds = new Set(
+          externalProposals
+            .map((proposal) => proposal.proposedToCartId)
+            .filter((cartId): cartId is string => Boolean(cartId)),
+        )
+        const cartIdsForLog = (log: CartMergeLog) => [
+          log.sourceCartId, log.targetCartId, ...(log.proposalCartId ? [log.proposalCartId] : []),
+        ]
         for (const log of mergeLogs) {
-          if (cartIdSet.has(log.sourceCartId)) restrictedCartIds.add(log.sourceCartId)
-          if (cartIdSet.has(log.targetCartId)) restrictedCartIds.add(log.targetCartId)
-          if (log.proposalCartId && cartIdSet.has(log.proposalCartId)) restrictedCartIds.add(log.proposalCartId)
+          const linkedIds = cartIdsForLog(log)
+          if (linkedIds.some((cartId) => !cartIdSet.has(cartId))) {
+            for (const cartId of linkedIds) {
+              if (cartIdSet.has(cartId)) restrictedCartIds.add(cartId)
+            }
+          }
         }
-        for (const proposal of externalProposals) {
-          if (proposal.proposedToCartId && cartIdSet.has(proposal.proposedToCartId)) {
-            restrictedCartIds.add(proposal.proposedToCartId)
+        const cartsById = new Map(carts.map((cart) => [cart.id, cart]))
+        for (const cartId of restrictedCartIds) {
+          const proposedTo = cartsById.get(cartId)?.proposedToCartId
+          if (proposedTo && cartIdSet.has(proposedTo)) restrictedCartIds.add(proposedTo)
+        }
+        const restrictedCarts = carts.filter((cart) => restrictedCartIds.has(cart.id))
+        const retained: PrivacyEraseResult['retained'] = restrictedCarts.length > 0 ? [{
+          table: 'carts',
+          count: restrictedCarts.length,
+          reason: 'other_party',
+          retainedUntil: null,
+          ...(request.subject ? { subject: request.subject } : {}),
+        }] : []
+        if (hardDelete && !opts.fallbackToAnonymize && restrictedCarts.length > 0) {
+          return {
+            ...emptyEraseResult(),
+            retained,
+            blockers: [{
+              table: 'carts',
+              count: restrictedCarts.length,
+              reason: 'referential_integrity',
+              canFallbackAnonymize: true,
+              ...(request.subject ? { subject: request.subject } : {}),
+            }],
+            tableBreakdown: [{
+              table: 'carts',
+              action: 'blocked',
+              count: restrictedCarts.length,
+              reason: 'referential_integrity',
+            }],
           }
         }
 
-        const deletableCarts = carts.filter((cart) => !restrictedCartIds.has(cart.id))
-        const restrictedCarts = carts.filter((cart) => restrictedCartIds.has(cart.id))
+        const deletableCarts = hardDelete ? carts.filter((cart) => !restrictedCartIds.has(cart.id)) : []
+        const deletableIds = new Set(deletableCarts.map((cart) => cart.id))
+        const anonymizableCarts = carts.filter((cart) => !deletableIds.has(cart.id))
+        const deletedLogs = hardDelete ? mergeLogs.filter((log) => cartIdsForLog(log).every((id) => cartIdSet.has(id))) : []
+        const deletedLogIds = new Set(deletedLogs.map((log) => log.id))
+        const anonymizableLogs = mergeLogs.filter((log) => !deletedLogIds.has(log.id))
 
         const deletedRefs: PrivacyRecordRef[] = [
           ...lines.map((row) => ({
@@ -445,6 +487,11 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
             recordId: row.id,
             organizationId: row.organizationId ?? null,
           })),
+          ...deletedLogs.map((log) => ({
+            entityType: 'cart:cart_merge_log',
+            recordId: log.id,
+            organizationId: log.organizationId ?? null,
+          })),
           ...deletableCarts.map((cart) => ({
             entityType: 'cart:cart',
             recordId: cart.id,
@@ -453,12 +500,12 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
         ]
 
         const anonymizedRefs: PrivacyRecordRef[] = [
-          ...mergeLogs.map((log) => ({
+          ...anonymizableLogs.map((log) => ({
             entityType: 'cart:cart_merge_log',
             recordId: log.id,
             organizationId: log.organizationId ?? null,
           })),
-          ...restrictedCarts.map((cart) => ({
+          ...anonymizableCarts.map((cart) => ({
             entityType: 'cart:cart',
             recordId: cart.id,
             organizationId: cart.organizationId ?? null,
@@ -473,8 +520,8 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
           ...(deletableCarts.length > 0
             ? [{ table: 'carts', action: 'delete' as const, count: deletableCarts.length }]
             : []),
-          ...(restrictedCarts.length > 0
-            ? [{ table: 'carts', action: 'anonymize' as const, count: restrictedCarts.length }]
+          ...(anonymizableCarts.length > 0
+            ? [{ table: 'carts', action: 'anonymize' as const, count: anonymizableCarts.length }]
             : []),
           ...(lines.length > 0 ? [{ table: 'cart_lines', action: 'delete' as const, count: lines.length }] : []),
           ...(promotionApplications.length > 0
@@ -483,8 +530,11 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
           ...(idempotencyKeys.length > 0
             ? [{ table: 'cart_idempotency_keys', action: 'delete' as const, count: idempotencyKeys.length }]
             : []),
-          ...(mergeLogs.length > 0
-            ? [{ table: 'cart_merge_logs', action: 'anonymize' as const, count: mergeLogs.length }]
+          ...(deletedLogs.length > 0
+            ? [{ table: 'cart_merge_logs', action: 'delete' as const, count: deletedLogs.length }]
+            : []),
+          ...(anonymizableLogs.length > 0
+            ? [{ table: 'cart_merge_logs', action: 'anonymize' as const, count: anonymizableLogs.length }]
             : []),
         ]
 
@@ -492,7 +542,7 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
           return {
             deleted: deletedCount,
             anonymized: anonymizedCount,
-            retained: [],
+            retained,
             touched,
             filesToDelete: [],
             deletedRefs,
@@ -505,10 +555,13 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
         const subjectActorId = request.subject?.id ?? null
 
         const mutate = async (tx: EntityManager) => {
-          if (mergeLogs.length > 0) {
+          if (deletedLogs.length > 0) {
+            await tx.nativeDelete(CartMergeLog, { ...base, id: { $in: Array.from(deletedLogIds) } })
+          }
+          if (anonymizableLogs.length > 0) {
             const managedLogs = await tx.find(CartMergeLog, {
               ...base,
-              id: { $in: mergeLogs.map((log) => log.id) },
+              id: { $in: anonymizableLogs.map((log) => log.id) },
             })
             for (const log of managedLogs) {
               // `source_snapshot` is NOT NULL in schema; clear to empty array
@@ -529,12 +582,15 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
             await tx.nativeDelete(CartLine, { ...base, cartId: { $in: cartIds } })
           }
 
-          if (restrictedCarts.length > 0) {
-            const managedRestricted = await tx.find(Cart, {
-              ...base,
-              id: { $in: restrictedCarts.map((cart) => cart.id) },
-            })
-            for (const cart of managedRestricted) {
+          if (anonymizableCarts.length > 0) {
+            const managedCarts = await findWithDecryption(
+              tx,
+              Cart,
+              { ...base, id: { $in: anonymizableCarts.map((cart) => cart.id) } },
+              undefined,
+              { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId },
+            )
+            for (const cart of managedCarts) {
               cart.customerId = null
               cart.customerIds = null
               cart.customerUserId = null
@@ -573,7 +629,7 @@ export function createCartPrivacyHandler(em: EntityManager): PrivacyHandler {
         return {
           deleted: deletedCount,
           anonymized: anonymizedCount,
-          retained: [],
+          retained,
           touched,
           filesToDelete: [],
           deletedRefs,

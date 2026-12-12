@@ -54,6 +54,13 @@ export type CheckoutPrivacyHandlerDeps = {
   moduleConfigService?: CheckoutPrivacyModuleConfigServiceLike | null
 }
 
+function markScanIncomplete(opts?: PrivacyFindSubjectsOptions): void {
+  if (!opts?.markScanIncomplete) {
+    throw new Error('[internal] Checkout privacy scan did not complete')
+  }
+  opts.markScanIncomplete()
+}
+
 function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   if (!scope.organizationId) return { tenantId: scope.tenantId }
   return {
@@ -211,7 +218,7 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
 
     for (;;) {
       if (Date.now() >= deadline) {
-        opts?.markScanIncomplete?.()
+        markScanIncomplete(opts)
         break
       }
       const batch: CheckoutTransaction[] = await findWithDecryption(
@@ -232,7 +239,7 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
 
         if (emails.size > 0 && tx.email !== null && tx.email !== undefined) {
           if (looksLikeEncryptedPayload(tx.email)) {
-            opts?.markScanIncomplete?.()
+            markScanIncomplete(opts)
           } else {
             const normalized = typeof tx.email === 'string' ? tx.email.trim().toLowerCase() : ''
             if (normalized && emails.has(normalized)) {
@@ -243,7 +250,7 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
 
         if (!isMatch && personIds.size > 0 && tx.customerData !== null && tx.customerData !== undefined) {
           if (typeof tx.customerData === 'string' && looksLikeEncryptedPayload(tx.customerData)) {
-            opts?.markScanIncomplete?.()
+            markScanIncomplete(opts)
           } else {
             const linkedPersonId = extractCustomerPersonId(tx.customerData)
             if (linkedPersonId && personIds.has(linkedPersonId)) {
@@ -272,6 +279,10 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
       const transactions = await scanMatchingTransactions(em, scope, lookup, undefined, opts)
       const found = new Map<string, PrivacySubject>()
       for (const tx of transactions) {
+        if (looksLikeEncryptedPayload(tx.customerData)) {
+          markScanIncomplete(opts)
+          continue
+        }
         const personId = extractCustomerPersonId(tx.customerData)
         if (personId) {
           found.set(personId, { kind: 'customers:person', id: personId })
@@ -467,43 +478,48 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
         }
 
         const base = scopeWhere(request.scope)
+        const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
         let gatewayTouchedRefs: PrivacyRecordRef[] = []
 
         const mutate = async (txEm: EntityManager) => {
-          if (completedTxs.length > 0) {
-            const managedCompleted = await txEm.find(CheckoutTransaction, {
-              ...base,
-              id: { $in: completedTxs.map((tx) => tx.id) },
-            })
-            for (const tx of managedCompleted) {
-              tx.email = null
-              tx.phone = null
-              tx.customerData = null
-              tx.ipAddress = null
-              tx.userAgent = null
-            }
+          const completedIds = completedTxs.map((tx) => tx.id)
+          const terminalIds = terminalNonCompletedTxs.map((tx) => tx.id)
+          const managedCompleted = completedIds.length === 0 ? [] : await findWithDecryption(
+            txEm,
+            CheckoutTransaction,
+            { ...base, id: { $in: completedIds } },
+            undefined,
+            decryptScope,
+          )
+          const managedTerminal = deleteNonCompleted || terminalIds.length === 0 ? [] : await findWithDecryption(
+            txEm,
+            CheckoutTransaction,
+            { ...base, id: { $in: terminalIds } },
+            undefined,
+            decryptScope,
+          )
+
+          for (const tx of managedCompleted) {
+            tx.email = null
+            tx.phone = null
+            tx.customerData = null
+            tx.ipAddress = null
+            tx.userAgent = null
           }
 
-          if (terminalNonCompletedTxs.length > 0) {
-            const terminalIds = terminalNonCompletedTxs.map((tx) => tx.id)
-            if (deleteNonCompleted) {
-              await txEm.nativeDelete(CheckoutTransaction, { ...base, id: { $in: terminalIds } })
-            } else {
-              const managedTerminal = await txEm.find(CheckoutTransaction, {
-                ...base,
-                id: { $in: terminalIds },
-              })
-              for (const tx of managedTerminal) {
-                tx.firstName = null
-                tx.lastName = null
-                tx.email = null
-                tx.phone = null
-                tx.customerData = null
-                tx.acceptedLegalConsents = null
-                tx.ipAddress = null
-                tx.userAgent = null
-              }
-            }
+          for (const tx of managedTerminal) {
+            tx.firstName = null
+            tx.lastName = null
+            tx.email = null
+            tx.phone = null
+            tx.customerData = null
+            tx.acceptedLegalConsents = null
+            tx.ipAddress = null
+            tx.userAgent = null
+          }
+
+          if (deleteNonCompleted && terminalIds.length > 0) {
+            await txEm.nativeDelete(CheckoutTransaction, { ...base, id: { $in: terminalIds } })
           }
 
           if (paymentGatewayService && gatewayTxIds.length > 0) {
@@ -588,7 +604,13 @@ export function createCheckoutPrivacyHandler(deps: CheckoutPrivacyHandlerDeps): 
       )
 
       await em.fork().transactional(async (txEm) => {
-        const managed = await txEm.find(CheckoutTransaction, { ...base, id: { $in: txIds } })
+        const managed = await findWithDecryption(
+          txEm,
+          CheckoutTransaction,
+          { ...base, id: { $in: txIds } },
+          undefined,
+          decryptScope,
+        )
         for (const tx of managed) {
           tx.firstName = null
           tx.lastName = null

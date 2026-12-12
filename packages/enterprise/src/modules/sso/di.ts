@@ -14,6 +14,7 @@ import { SsoAuthService } from './services/ssoAuthService'
 import { SsoAuthorizationService } from './services/ssoAuthorizationService'
 import { createDefaultDnsTxtResolver } from './lib/domain-ownership'
 import { createSsoPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 export function register(container: AppContainer) {
 
@@ -32,6 +33,9 @@ export function register(container: AppContainer) {
     hrdService: asClass(HrdService).scoped(),
     scimTokenService: asClass(ScimTokenService).scoped(),
     scimService: asClass(ScimService).scoped(),
+    ssoActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     ssoPrivacyHandler: asScopedService((scope) =>
       createSsoPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

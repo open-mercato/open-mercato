@@ -1,7 +1,12 @@
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import snapshot from '../migrations/.snapshot-open-mercato.json'
 import privacy from '../privacy'
 import { CheckoutTransaction } from '../data/entities'
+import { defaultEncryptionMaps } from '../encryption'
 import { createCheckoutPrivacyHandler } from '../lib/privacy'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -48,6 +53,32 @@ describe('createCheckoutPrivacyHandler', () => {
     }
     return { em, flush, nativeDelete }
   }
+
+  it('reports an expired subject-resolution scan without claiming it completed', async () => {
+    const { em } = createMockEm([])
+    const handler = createCheckoutPrivacyHandler({ em: em as never })
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { emails: ['jan@example.com'] },
+      { deadlineMs: 0, markScanIncomplete },
+    )).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('fails closed on unreadable lookup ciphertext when dryRun is %s', async (dryRun) => {
+    const { em, flush, nativeDelete } = createMockEm([
+      { id: 'opaque-row', email: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1' },
+    ])
+    const handler = createCheckoutPrivacyHandler({ em: em as never })
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+
+    await expect(handler.eraseSubject!(request, { dryRun, mode: 'hard_delete' }))
+      .rejects.toThrow('Checkout privacy scan did not complete')
+    expect(flush).not.toHaveBeenCalled()
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
 
   it('blocks with open_case when a pending or processing transaction exists', async () => {
     const pendingTx = {
@@ -183,6 +214,13 @@ describe('createCheckoutPrivacyHandler', () => {
         retainedUntil: '2030-03-09',
       }),
     ])
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      CheckoutTransaction,
+      { tenantId: TENANT_ID, organizationId: ORG_ID, id: { $in: ['tx-completed'] } },
+      undefined,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
     expect(completedTx.firstName).toBe('Jan')
     expect(completedTx.lastName).toBe('Kowalski')
     expect(completedTx.acceptedLegalConsents).toEqual({ terms: true })
@@ -198,6 +236,72 @@ describe('createCheckoutPrivacyHandler', () => {
       ['gw-1', 'gw-2'],
       expect.objectContaining({ dryRun: false }),
     )
+  })
+
+  it('decrypts freshly loaded managed records before minimizing retained payments', async () => {
+    const actualFind = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/find')>(
+      '@open-mercato/shared/lib/encryption/find',
+    ).findWithDecryption
+    const tenantKey = Buffer.alloc(32, 7).toString('base64')
+    const entityId = 'checkout:checkout_transaction'
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    registerEntityIds({ checkout: { checkout_transaction: entityId } })
+    const stored = {
+      id: 'tx-encrypted',
+      ...scope,
+      status: 'completed',
+      email: encryptWithAesGcm('jan@example.com', tenantKey).value,
+      firstName: encryptWithAesGcm('Jan', tenantKey).value,
+      __meta: {
+        className: 'CheckoutTransaction',
+        properties: {
+          firstName: { name: 'firstName', fieldNames: ['first_name'] },
+          email: { name: 'email', fieldNames: ['email'] },
+        },
+      },
+    }
+    const managed = { ...stored }
+    const { em, flush } = createMockEm([])
+    const find = jest.fn(async (_entity: unknown, where: Record<string, unknown>) =>
+      where.id ? [managed] : [{ ...stored }],
+    )
+    em.find = find
+    em.execute = jest.fn(async () => [{
+      entity_id: entityId,
+      tenant_id: TENANT_ID,
+      organization_id: ORG_ID,
+      fields_json: defaultEncryptionMaps.find((entry) => entry.entityId === entityId)?.fields,
+    }])
+    const dek = { tenantId: TENANT_ID, key: tenantKey, fetchedAt: Date.now() }
+    const encryptionService = new TenantDataEncryptionService(em as never, {
+      kms: { getTenantDek: async () => dek, createTenantDek: async () => dek, isHealthy: () => true },
+      isolatedKeyCache: true,
+    })
+    const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    try {
+      await jest.mocked(findWithDecryption).withImplementation(
+        (manager, entityName, where, options, decryptScope) =>
+          actualFind(manager, entityName, where, options, { ...decryptScope, encryptionService }),
+        async () => {
+          const handler = createCheckoutPrivacyHandler({ em: em as never })
+          const result = await handler.eraseSubject!(
+            { scope, lookup: { emails: ['jan@example.com'] } },
+            { dryRun: false, mode: 'anonymize' },
+          )
+          expect(result.touched).toEqual([
+            { entityType: entityId, recordId: stored.id, organizationId: ORG_ID },
+          ])
+          expect(find).toHaveBeenCalledTimes(2)
+          expect(flush).toHaveBeenCalledTimes(1)
+          expect(managed.firstName).toBe('Jan')
+          expect(managed.email).toBeNull()
+        },
+      )
+    } finally {
+      if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    }
   })
 
   it('prunes expired completed payments and clears gateway data', async () => {

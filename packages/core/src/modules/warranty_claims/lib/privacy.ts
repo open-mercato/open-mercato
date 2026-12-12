@@ -3,6 +3,7 @@ import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/a
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEraseBlocker,
   type PrivacyEraseOptions,
@@ -159,11 +160,14 @@ export function createWarrantyClaimsPrivacyHandler(
     }
 
     if (emails.size > 0) {
+      const markIncomplete = opts?.markScanIncomplete ?? (() => {
+        throw new Error('[internal] Warranty claims privacy scan did not complete')
+      })
       const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
       let lastId: string | null = null
       for (;;) {
         if (Date.now() >= deadline) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           break
         }
         const batch: WarrantyClaim[] = await findWithDecryption(
@@ -182,7 +186,7 @@ export function createWarrantyClaimsPrivacyHandler(
           lastId = claim.id
           if (claim.contactEmail === null || claim.contactEmail === undefined) continue
           if (looksLikeEncryptedPayload(claim.contactEmail)) {
-            opts?.markScanIncomplete?.()
+            markIncomplete()
             continue
           }
           const normalized = typeof claim.contactEmail === 'string' ? claim.contactEmail.trim().toLowerCase() : ''
@@ -477,14 +481,86 @@ export function createWarrantyClaimsPrivacyHandler(
 
         const base = scopeWhere(request.scope)
         const claimIds = claims.map((claim) => claim.id)
-        const [lines, events] = await Promise.all([
+        const hardDelete = resolveEffectiveEraseMode(opts) === 'hard_delete'
+        const [lines, events, referencingClaims] = await Promise.all([
           claimIds.length > 0
-            ? ownerEm.find(WarrantyClaimLine, { ...base, claim: { $in: claimIds } }, { fields: ['id', 'organizationId'] })
+            ? ownerEm.find(WarrantyClaimLine, { ...base, claim: { $in: claimIds } }, { fields: ['id', 'organizationId', 'claim'] })
             : [],
           claimIds.length > 0
-            ? ownerEm.find(WarrantyClaimEvent, { ...base, claim: { $in: claimIds } }, { fields: ['id', 'organizationId'] })
+            ? ownerEm.find(WarrantyClaimEvent, { ...base, claim: { $in: claimIds } }, { fields: ['id', 'organizationId', 'claim', 'actorCustomerId'] })
+            : [],
+          hardDelete && claimIds.length > 0
+            ? ownerEm.find(WarrantyClaim, { ...base, sourceClaimId: { $in: claimIds } }, { fields: ['sourceClaimId'] })
             : [],
         ])
+
+        const subject = request.subject
+        const customerIds = new Set([
+          ...getLookupValuesByKind(request.lookup, 'person_id'),
+          ...getLookupValuesByKind(request.lookup, 'portal_user_id'),
+          ...(subject ? [subject.id] : []),
+        ])
+        const sharedClaimIds = new Set(
+          events
+            .filter((event) => event.actorCustomerId && !customerIds.has(event.actorCustomerId))
+            .map((event) => resolveClaimId(event.claim)),
+        )
+        const sharedClaims = claims.filter((claim) =>
+          sharedClaimIds.has(claim.id) || (claim.customerId && !customerIds.has(claim.customerId)),
+        )
+        const sharedIds = new Set(sharedClaims.map((claim) => claim.id))
+        const referencedClaimIds = new Set(referencingClaims.map((claim) => claim.sourceClaimId))
+        const commercialClaims = claims.filter((claim) =>
+          !sharedIds.has(claim.id) && (
+            referencedClaimIds.has(claim.id) ||
+            Boolean(claim.orderId || claim.salesReturnId || claim.replacementOrderId || claim.creditMemoId || claim.sourceClaimId)
+          ),
+        )
+        const retained: PrivacyEraseResult['retained'] = [
+          ...(sharedClaims.length > 0 ? [{
+            table: 'warranty_claims',
+            count: sharedClaims.length,
+            reason: 'other_party' as const,
+            retainedUntil: null,
+            ...(subject ? { subject, requiresRootRef: subject } : {}),
+          }] : []),
+          ...(hardDelete && commercialClaims.length > 0 ? [{
+            table: 'warranty_claims',
+            count: commercialClaims.length,
+            reason: 'other_party' as const,
+            retainedUntil: null,
+            ...(subject ? { subject } : {}),
+          }] : []),
+        ]
+        if (hardDelete && !opts.fallbackToAnonymize && retained.length > 0) {
+          return {
+            ...emptyEraseResult(),
+            retained,
+            blockers: retained.map(({ table, count, reason, requiresRootRef }) => ({
+              table, count, reason, canFallbackAnonymize: true,
+              ...(subject ? { subject } : {}),
+              ...(requiresRootRef ? { requiresRootRef } : {}),
+            })),
+            tableBreakdown: retained.map(({ table, count, reason }) => ({
+              table, count, reason, action: 'blocked',
+            })),
+          }
+        }
+
+        const editableClaims = claims.filter((claim) => !sharedIds.has(claim.id))
+        const commercialIds = new Set(commercialClaims.map((claim) => claim.id))
+        const deletableClaims = hardDelete ? editableClaims.filter((claim) => !commercialIds.has(claim.id)) : []
+        const deletableIds = new Set(deletableClaims.map((claim) => claim.id))
+        const anonymizableClaims = editableClaims.filter((claim) => !deletableIds.has(claim.id))
+        const anonymizableIds = new Set(anonymizableClaims.map((claim) => claim.id))
+        const editableIds = new Set(editableClaims.map((claim) => claim.id))
+        const editableLines = lines.filter((line) => editableIds.has(resolveClaimId(line.claim) ?? ''))
+        const editableEvents = events.filter((event) => editableIds.has(resolveClaimId(event.claim) ?? ''))
+        const claimGroups = [
+          { table: 'warranty_claims', entityType: 'warranty_claims:warranty_claim', rows: editableClaims },
+          { table: 'warranty_claim_lines', entityType: 'warranty_claims:warranty_claim_line', rows: editableLines },
+          { table: 'warranty_claim_events', entityType: 'warranty_claims:warranty_claim_event', rows: editableEvents },
+        ] as const
 
         const fileIdSet = new Set<string>()
         for (const reg of registrations) {
@@ -494,8 +570,8 @@ export function createWarrantyClaimsPrivacyHandler(
         }
         if (attachmentService?.listByRecordRefs) {
           const refs = [
-            ...claimIds.map((recordId) => ({ entityType: 'warranty_claims:warranty_claim', recordId })),
-            ...lines.map((line) => ({ entityType: 'warranty_claims:warranty_claim_line', recordId: line.id })),
+            ...editableClaims.map(({ id: recordId }) => ({ entityType: 'warranty_claims:warranty_claim', recordId })),
+            ...editableLines.map((line) => ({ entityType: 'warranty_claims:warranty_claim_line', recordId: line.id })),
             ...registrations.map((reg) => ({
               entityType: 'warranty_claims:warranty_claim_registration',
               recordId: reg.id,
@@ -516,45 +592,37 @@ export function createWarrantyClaimsPrivacyHandler(
           organizationId: reg.organizationId ?? null,
         }))
 
-        const anonymizedRefs: PrivacyRecordRef[] = [
-          ...claims.map((claim) => ({
-            entityType: 'warranty_claims:warranty_claim',
-            recordId: claim.id,
-            organizationId: claim.organizationId ?? null,
-          })),
-          ...lines.map((line) => ({
-            entityType: 'warranty_claims:warranty_claim_line',
-            recordId: line.id,
-            organizationId: line.organizationId ?? null,
-          })),
-          ...events.map((evt) => ({
-            entityType: 'warranty_claims:warranty_claim_event',
-            recordId: evt.id,
-            organizationId: evt.organizationId ?? null,
-          })),
-        ]
-
+        const anonymizedRefs: PrivacyRecordRef[] = []
+        const tableBreakdown: PrivacyEraseTableBreakdown[] = retained.map(({ table, count, reason }) => ({
+          table, count, reason, action: 'retain',
+        }))
+        for (const { table, entityType, rows } of claimGroups) {
+          let deletedCount = 0
+          let anonymizedCount = 0
+          for (const row of rows) {
+            const claimId = 'claim' in row ? resolveClaimId(row.claim) : row.id
+            const ref = { entityType, recordId: row.id, organizationId: row.organizationId ?? null }
+            if (claimId && deletableIds.has(claimId)) {
+              deletedRefs.push(ref)
+              deletedCount++
+            } else {
+              anonymizedRefs.push(ref)
+              anonymizedCount++
+            }
+          }
+          if (deletedCount > 0) tableBreakdown.push({ table, action: 'delete', count: deletedCount })
+          if (anonymizedCount > 0) tableBreakdown.push({ table, action: 'anonymize', count: anonymizedCount })
+        }
+        if (registrations.length > 0) {
+          tableBreakdown.push({ table: 'warranty_claim_registrations', action: 'delete', count: registrations.length })
+        }
         const touched = [...deletedRefs, ...anonymizedRefs]
-        const tableBreakdown: PrivacyEraseTableBreakdown[] = [
-          ...(claims.length > 0
-            ? [{ table: 'warranty_claims', action: 'anonymize' as const, count: claims.length }]
-            : []),
-          ...(lines.length > 0
-            ? [{ table: 'warranty_claim_lines', action: 'anonymize' as const, count: lines.length }]
-            : []),
-          ...(events.length > 0
-            ? [{ table: 'warranty_claim_events', action: 'anonymize' as const, count: events.length }]
-            : []),
-          ...(registrations.length > 0
-            ? [{ table: 'warranty_claim_registrations', action: 'delete' as const, count: registrations.length }]
-            : []),
-        ]
 
         if (opts.dryRun) {
           return {
             deleted: deletedRefs.length,
             anonymized: anonymizedRefs.length,
-            retained: [],
+            retained,
             touched,
             filesToDelete,
             deletedRefs,
@@ -565,11 +633,19 @@ export function createWarrantyClaimsPrivacyHandler(
         }
 
         const mutate = async (tx: EntityManager) => {
-          if (claimIds.length > 0) {
+          if (deletableClaims.length > 0) {
+            const claimFilter = { ...base, claim: { $in: Array.from(deletableIds) } }
+            await tx.nativeDelete(WarrantyClaimEvent, claimFilter)
+            await tx.nativeDelete(WarrantyClaimLine, claimFilter)
+            await tx.nativeDelete(WarrantyClaim, { ...base, id: { $in: Array.from(deletableIds) } })
+          }
+          if (anonymizableClaims.length > 0) {
+            const ids = Array.from(anonymizableIds)
+            const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
             const [managedClaims, managedLines, managedEvents] = await Promise.all([
-              tx.find(WarrantyClaim, { ...base, id: { $in: claimIds } }),
-              tx.find(WarrantyClaimLine, { ...base, claim: { $in: claimIds } }),
-              tx.find(WarrantyClaimEvent, { ...base, claim: { $in: claimIds } }),
+              findWithDecryption(tx, WarrantyClaim, { ...base, id: { $in: ids } }, undefined, decryptScope),
+              findWithDecryption(tx, WarrantyClaimLine, { ...base, claim: { $in: ids } }, undefined, decryptScope),
+              findWithDecryption(tx, WarrantyClaimEvent, { ...base, claim: { $in: ids } }, undefined, decryptScope),
             ])
 
             for (const claim of managedClaims) {
@@ -613,7 +689,7 @@ export function createWarrantyClaimsPrivacyHandler(
         return {
           deleted: deletedRefs.length,
           anonymized: anonymizedRefs.length,
-          retained: [],
+          retained,
           touched,
           filesToDelete,
           deletedRefs,

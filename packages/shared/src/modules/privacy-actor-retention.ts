@@ -11,10 +11,13 @@ type ActorStore = {
   count: (scope: PrivacyScope, actorId: string) => Promise<number>
 }
 
-export function createActorRetentionPrivacyHandler(stores: readonly ActorStore[]): PrivacyHandler {
+export function createActorRetentionPrivacyHandler(
+  stores: readonly ActorStore[],
+  { subjectKind = 'auth:user', identifierKind = 'user_id' } = {},
+) {
   const countMatches = async (request: PrivacyRequest) => {
     const { scope, subject } = request
-    if (!scope.tenantId || subject?.kind !== 'auth:user') return []
+    if (!scope.tenantId || subject?.kind !== subjectKind) return []
     const counts = await Promise.all(stores.map(async ({ table, count }) => ({
       table,
       count: await count(scope, subject.id),
@@ -25,9 +28,9 @@ export function createActorRetentionPrivacyHandler(stores: readonly ActorStore[]
   return {
     async findSubjects(scope, lookup) {
       if (!scope.tenantId) return []
-      const subjects = getLookupValuesByKind(lookup, 'user_id')
+      const subjects = getLookupValuesByKind(lookup, identifierKind)
         .filter((id) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id))
-        .map((id) => ({ kind: 'auth:user', id }))
+        .map((id) => ({ kind: subjectKind, id }))
       const counts = await Promise.all(subjects.map((subject) => countMatches({ scope, subject, lookup })))
       return subjects.filter((_, index) => counts[index].length > 0)
     },
@@ -72,5 +75,5 @@ export function createActorRetentionPrivacyHandler(stores: readonly ActorStore[]
         ],
       }
     },
-  }
+  } satisfies PrivacyHandler
 }

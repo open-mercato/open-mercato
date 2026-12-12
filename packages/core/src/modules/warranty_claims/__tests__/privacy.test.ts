@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import snapshot from '../migrations/.snapshot-open-mercato.json'
 import privacy from '../privacy'
@@ -74,6 +75,51 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
     ])
     expect(flush).not.toHaveBeenCalled()
     expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('fails closed on unreadable lookup ciphertext (dryRun=%s)', async (dryRun) => {
+    const nativeDelete = jest.fn()
+    const em = {
+      find: jest.fn(async () => [{
+        id: 'opaque-claim',
+        contactEmail: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1',
+      }]),
+      nativeDelete,
+    }
+    const handler = createWarrantyClaimsPrivacyHandler({ em: em as never })
+    await expect(handler.eraseSubject!({
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      lookup: { emails: ['jan@example.com'] },
+    }, { dryRun, mode: 'hard_delete' })).rejects.toThrow('privacy scan did not complete')
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('fails closed once the erasure scan budget is exhausted (dryRun=%s)', async (dryRun) => {
+    const em = { find: jest.fn(async () => []) }
+    const handler = createWarrantyClaimsPrivacyHandler({ em: em as never })
+    const clock = jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(31_000)
+    try {
+      await expect(handler.eraseSubject!({
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        lookup: { emails: ['jan@example.com'] },
+      }, { dryRun, mode: 'hard_delete' })).rejects.toThrow('privacy scan did not complete')
+      expect(em.find).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('reports an exhausted discovery budget', async () => {
+    const em = { find: jest.fn(async () => []) }
+    const handler = createWarrantyClaimsPrivacyHandler({ em: em as never })
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { emails: ['jan@example.com'] },
+      { deadlineMs: Date.now() - 1, markScanIncomplete },
+    )).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+    expect(em.find).not.toHaveBeenCalled()
   })
 
   it('anonymizes closed claims, lines, events, deletes registrations, and collects filesToDelete', async () => {
@@ -183,6 +229,16 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
     expect(res.deleted).toBe(1) // registration
     expect(res.anonymized).toBe(3) // claim + line + event
     expect(res.filesToDelete).toEqual(['att-proof-1', 'att-claim-photo'])
+    const decryptScope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    for (const entity of [WarrantyClaim, WarrantyClaimLine, WarrantyClaimEvent]) {
+      expect(findWithDecryption).toHaveBeenCalledWith(
+        em,
+        entity,
+        expect.objectContaining(decryptScope),
+        undefined,
+        decryptScope,
+      )
+    }
     expect(closedClaim.customerId).toBeNull()
     expect(closedClaim.customerName).toBeNull()
     expect(closedClaim.contactEmail).toBeNull()

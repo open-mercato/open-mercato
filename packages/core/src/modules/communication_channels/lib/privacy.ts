@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
@@ -141,11 +142,14 @@ export function createCommunicationChannelsPrivacyHandler(
     }
 
     if (emailSet.size > 0 || phoneNormalizedSet.size > 0 || phoneDigitsSet.size > 0) {
+      const markIncomplete = opts?.markScanIncomplete ?? (() => {
+        throw new Error('[internal] Communication channel privacy scan did not complete')
+      })
       const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
       let lastMsgId: string | null = null
       for (;;) {
         if (Date.now() >= deadline) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           break
         }
         const batch: ExternalMessage[] = await findWithDecryption(
@@ -162,6 +166,10 @@ export function createCommunicationChannelsPrivacyHandler(
         if (batch.length === 0) break
         for (const msg of batch) {
           lastMsgId = msg.id
+          if (looksLikeEncryptedPayload(msg.senderIdentifier)) {
+            markIncomplete()
+            continue
+          }
           if (identifierMatchesLookup(msg.senderIdentifier, emailSet, phoneNormalizedSet, phoneDigitsSet)) {
             messageMap.set(msg.id, msg)
           }
@@ -172,10 +180,11 @@ export function createCommunicationChannelsPrivacyHandler(
       let lastReactionId: string | null = null
       for (;;) {
         if (Date.now() >= deadline) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           break
         }
-        const batch: MessageReaction[] = await targetEm.find(
+        const batch: MessageReaction[] = await findWithDecryption(
+          targetEm,
           MessageReaction,
           {
             ...base,
@@ -183,10 +192,15 @@ export function createCommunicationChannelsPrivacyHandler(
             ...(lastReactionId ? { id: { $gt: lastReactionId } } : {}),
           },
           { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+          decryptScope,
         )
         if (batch.length === 0) break
         for (const reaction of batch) {
           lastReactionId = reaction.id
+          if (looksLikeEncryptedPayload(reaction.reactedByExternalId)) {
+            markIncomplete()
+            continue
+          }
           if (identifierMatchesLookup(reaction.reactedByExternalId, emailSet, phoneNormalizedSet, phoneDigitsSet)) {
             reactionMap.set(reaction.id, reaction)
           }

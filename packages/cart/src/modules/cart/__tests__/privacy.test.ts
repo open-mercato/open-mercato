@@ -197,15 +197,23 @@ describe('createCartPrivacyHandler', () => {
       ]),
     )
 
-    const res = await handler.eraseSubject!(
-      {
-        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
-        subject: { kind: 'customers:person', id: PERSON_ID },
-        lookup: {},
-      },
-      { dryRun: false, mode: 'hard_delete' },
-    )
+    const request = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      subject: { kind: 'customers:person', id: PERSON_ID },
+      lookup: {},
+    }
+    const strict = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
 
+    expect(strict).toMatchObject({
+      deleted: 0,
+      anonymized: 0,
+      blockers: [{ reason: 'referential_integrity', canFallbackAnonymize: true }],
+    })
+    expect(flush).not.toHaveBeenCalled()
+
+    const res = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true })
+
+    expect(res.retained).toEqual([expect.objectContaining({ table: 'carts', reason: 'other_party', count: 1 })])
     expect(res.blockers).toEqual([])
     expect(res.deleted).toBe(4) // line + promoApp + idemKey + deletableCart
     expect(res.anonymized).toBe(2) // mergeLog + restricted mergedCart

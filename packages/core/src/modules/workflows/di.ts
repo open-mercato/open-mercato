@@ -28,6 +28,7 @@ import { createWorkflowExampleAuthoring } from './lib/example-definition-authori
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
 import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader
@@ -77,6 +78,9 @@ export function register(container: AwilixContainer): void {
     // second executor for its simple case — see lib/owned-definition.ts.
     workflowDefinitionAuthoring: asScopedService((scope) => createWorkflowDefinitionAuthoring(scope)),
     workflowExampleAuthoring: asScopedService((scope) => createWorkflowExampleAuthoring(scope)),
+    workflowsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     workflowsPrivacyHandler: asScopedService((scope) =>
       createWorkflowsPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

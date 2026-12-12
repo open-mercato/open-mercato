@@ -21,6 +21,36 @@ const LINK_OUT_ID = '55555555-5555-4555-8555-555555555555'
 const REACT_ID = '55555555-5555-4555-8555-555555555556'
 
 describe('communication_channels privacy', () => {
+  it('reports an expired subject-resolution scan', async () => {
+    const em = { find: jest.fn(async () => []) }
+    const handler = createCommunicationChannelsPrivacyHandler(em as never)
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { emails: ['jan@example.com'] },
+      { deadlineMs: 0, markScanIncomplete },
+    )).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('fails closed on unreadable lookup ciphertext when dryRun is %s', async (dryRun) => {
+    const em = {
+      find: jest.fn(async (entity: unknown) => entity === ExternalMessage
+        ? [{ id: 'opaque-row', senderIdentifier: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1' }]
+        : []),
+      nativeDelete: jest.fn(),
+      flush: jest.fn(),
+    }
+    const handler = createCommunicationChannelsPrivacyHandler(em as never)
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+
+    await expect(handler.eraseSubject!(request, { dryRun, mode: 'hard_delete' }))
+      .rejects.toThrow('Communication channel privacy scan did not complete')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
   it('validates privacy declaration', () => {
     const validated = validatePrivacyDeclaration('communication_channels', privacy)
     expect(validated.dataClasses[0]?.id).toBe('communication_channels.conversations')

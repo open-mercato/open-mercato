@@ -84,6 +84,9 @@ async function findMatchingOnboardingRequests(
   }
 
   if (emails.length > 0) {
+    const markIncomplete = opts?.markScanIncomplete ?? (() => {
+      throw new Error('[internal] Onboarding privacy scan did not complete')
+    })
     const emailSet = new Set(emails)
     const hashCandidates = Array.from(new Set(emails.flatMap((email) => lookupHashCandidates(email))))
     const where: Record<string, unknown> = {
@@ -109,7 +112,7 @@ async function findMatchingOnboardingRequests(
     )
     for (const row of byEmail) {
       if (looksLikeEncryptedPayload(row.email)) {
-        opts?.markScanIncomplete?.()
+        markIncomplete()
         continue
       }
       const decryptedEmail = typeof row.email === 'string' ? row.email.trim().toLowerCase() : ''
@@ -122,7 +125,7 @@ async function findMatchingOnboardingRequests(
     let lastId: string | null = null
     for (;;) {
       if (Date.now() >= deadline) {
-        opts?.markScanIncomplete?.()
+        markIncomplete()
         break
       }
       const batch: OnboardingRequest[] = await findWithDecryption(
@@ -140,7 +143,7 @@ async function findMatchingOnboardingRequests(
       for (const row of batch) {
         lastId = row.id
         if (looksLikeEncryptedPayload(row.email)) {
-          opts?.markScanIncomplete?.()
+          markIncomplete()
           continue
         }
         const decryptedEmail = typeof row.email === 'string' ? row.email.trim().toLowerCase() : ''

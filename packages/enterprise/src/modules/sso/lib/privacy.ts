@@ -194,21 +194,21 @@ export function createSsoPrivacyHandler(em: EntityManager): PrivacyHandler {
         ...(data.scimLogs.length > 0 ? [{ table: 'scim_provisioning_log', action: 'delete' as const, count: data.scimLogs.length }] : []),
       ]
 
-      if (opts.dryRun || touched.length === 0) {
-        return {
-          deleted: touched.length,
-          anonymized: 0,
-          retained: [],
-          touched,
-          deletedRefs: touched,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+      const result: PrivacyEraseResult = {
+        deleted: touched.length,
+        anonymized: 0,
+        retained: [],
+        touched,
+        deletedRefs: touched,
+        anonymizedRefs: [],
+        filesToDelete: [],
+        blockers: [],
+        tableBreakdown,
       }
+      if (opts.dryRun) return result
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
+        if (touched.length === 0) return result
         if (data.scimLogs.length > 0) {
           await tx.nativeDelete(ScimProvisioningLog, { id: { $in: data.scimLogs.map((r) => r.id) } })
         }
@@ -221,22 +221,13 @@ export function createSsoPrivacyHandler(em: EntityManager): PrivacyHandler {
         if (data.identities.length > 0) {
           await tx.nativeDelete(SsoIdentity, { id: { $in: data.identities.map((r) => r.id) } })
         }
-        return {
-          deleted: touched.length,
-          anonymized: 0,
-          retained: [],
-          touched,
-          deletedRefs: touched,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+        return result
       }
 
       if (opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', mutate)
       }
+      if (touched.length === 0) return result
       return em.fork().transactional(mutate)
     },
   }

@@ -18,6 +18,36 @@ const DISCREPANCY_ID = '77777777-7777-4777-8777-777777777777'
 const ATT_ID = '88888888-8888-4888-8888-888888888888'
 
 describe('inbox_ops privacy', () => {
+  it('reports an expired subject-resolution scan', async () => {
+    const em = { find: jest.fn(async () => []) }
+    const handler = createInboxOpsPrivacyHandler(em as never)
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { emails: ['jan@example.com'] },
+      { deadlineMs: 0, markScanIncomplete },
+    )).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('fails closed on unreadable lookup ciphertext when dryRun is %s', async (dryRun) => {
+    const em = {
+      find: jest.fn(async (entity: unknown) => entity === InboxProposal
+        ? [{ id: 'opaque-row', participants: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1' }]
+        : []),
+      nativeDelete: jest.fn(),
+      flush: jest.fn(),
+    }
+    const handler = createInboxOpsPrivacyHandler(em as never)
+    const request = { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, lookup: { emails: ['jan@example.com'] } }
+
+    await expect(handler.eraseSubject!(request, { dryRun, mode: 'hard_delete' }))
+      .rejects.toThrow('Inbox ops privacy scan did not complete')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
   it('validates privacy declaration', () => {
     const validated = validatePrivacyDeclaration('inbox_ops', privacy)
     expect(validated.dataClasses[0]?.id).toBe('inbox_ops.emails')

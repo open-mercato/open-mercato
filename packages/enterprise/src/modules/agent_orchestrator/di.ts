@@ -210,7 +210,7 @@ function registerLegacy(container: AppContainer) {
           scope.resolve<WorkflowTerminalDeleter>('workflowPrivacyService', { allowUnregistered: true }) ?? null,
         artifactStorage: {
           async remove(artifactScope, storageKey) {
-            if (!artifactScope.organizationId) throw new Error('agent_artifact_storage_scope_missing')
+            if (!artifactScope.organizationId) throw new Error('[internal] agent_artifact_storage_scope_missing')
             await deleteArtifactBytes(scope, {
               tenantId: artifactScope.tenantId,
               organizationId: artifactScope.organizationId,

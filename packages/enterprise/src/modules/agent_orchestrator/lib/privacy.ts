@@ -38,7 +38,7 @@ const TERMINAL_PROCESS_STATUSES: ReadonlySet<string> = new Set(['completed', 'fa
 const TERMINAL_PROCESS_STATUS_LIST: ProcessInstanceStatus[] = ['completed', 'failed', 'cancelled']
 
 export type WorkflowTerminalDeleter = {
-  deleteTerminalInstance(scope: PrivacyScope, instanceId: string): Promise<boolean>
+  deleteTerminalInstance(scope: PrivacyScope, instanceId: string): Promise<{ touched: PrivacyRecordRef[] }>
 }
 
 export type ArtifactStorageRemover = {
@@ -100,7 +100,7 @@ export async function loadProcessTree(
   const wfIds = Array.from(
     new Set(
       processes
-        .map((p) => p.workflowInstanceId)
+        .map((process) => process.workflowInstanceId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0),
     ),
   )
@@ -138,7 +138,7 @@ export async function loadProcessTree(
   }
 
   const runs = Array.from(runsById.values())
-  const runIds = runs.map((r) => r.id)
+  const runIds = runs.map((row) => row.id)
 
   const [
     spans,
@@ -166,7 +166,7 @@ export async function loadProcessTree(
       ])
     : [[], [], [], [], [], [], [], [], [], []]
 
-  const sourceIds = [...runIds, ...corrections.map((c) => c.id)]
+  const sourceIds = [...runIds, ...corrections.map((correction) => correction.id)]
   const evalCases =
     sourceIds.length > 0
       ? await findWithDecryption(
@@ -202,11 +202,10 @@ export async function deleteProcessTree(
   deps?: {
     workflowPrivacyService?: WorkflowTerminalDeleter | null
   },
-): Promise<number> {
-  let deleted = 0
+): Promise<PrivacyRecordRef[]> {
   const removeIds = async <T extends { id: string }>(entity: new () => T, rows: T[]) => {
     if (rows.length === 0) return
-    deleted += await tx.nativeDelete(entity, { id: { $in: rows.map((r) => r.id) } })
+    await tx.nativeDelete(entity, { ...scopeWhere(scope), id: { $in: rows.map((row) => row.id) } })
   }
 
   await removeIds(AgentEvalResult, tree.evalResults)
@@ -223,18 +222,20 @@ export async function deleteProcessTree(
   await removeIds(AgentRun, tree.runs)
   await removeIds(ProcessInstance, tree.processes)
 
+  const workflowRefs: PrivacyRecordRef[] = []
   if (deps?.workflowPrivacyService) {
-    for (const proc of tree.processes) {
-      if (proc.workflowInstanceId) {
-        await deps.workflowPrivacyService.deleteTerminalInstance(
-          { tenantId: proc.tenantId, organizationId: proc.organizationId },
-          proc.workflowInstanceId,
+    for (const process of tree.processes) {
+      if (process.workflowInstanceId) {
+        const removal = await deps.workflowPrivacyService.deleteTerminalInstance(
+          { tenantId: process.tenantId, organizationId: process.organizationId },
+          process.workflowInstanceId,
         )
+        workflowRefs.push(...removal.touched)
       }
     }
   }
 
-  return deleted
+  return workflowRefs
 }
 
 async function prepareArtifactCleanup(
@@ -253,7 +254,7 @@ async function removeArtifactFiles(
   artifacts: AgentRunArtifact[],
   storage?: ArtifactStorageRemover | null,
 ): Promise<void> {
-  if (!storage?.remove) throw new Error('agent_artifact_storage_unavailable')
+  if (!storage?.remove) throw new Error('[internal] agent_artifact_storage_unavailable')
   for (const artifact of artifacts) {
     await storage.remove(
       { tenantId: artifact.tenantId, organizationId: artifact.organizationId ?? null },
@@ -389,8 +390,8 @@ export function createAgentOrchestratorPrivacyHandler(
           : emptyEraseResult()
       }
 
-      const activeProcesses = processes.filter((p) => !TERMINAL_PROCESS_STATUSES.has(p.status))
-      const terminalProcesses = processes.filter((p) => TERMINAL_PROCESS_STATUSES.has(p.status))
+      const activeProcesses = processes.filter((process) => !TERMINAL_PROCESS_STATUSES.has(process.status))
+      const terminalProcesses = processes.filter((process) => TERMINAL_PROCESS_STATUSES.has(process.status))
 
       const retained: PrivacyRetainedEntry[] = []
       const blockers: PrivacyEraseBlocker[] = []
@@ -414,23 +415,23 @@ export function createAgentOrchestratorPrivacyHandler(
 
       const tree = await loadProcessTree(em, request.scope, terminalProcesses)
       const deletedRefs: PrivacyRecordRef[] = [
-        ...tree.processes.map((r) => ({ entityType: 'agent_orchestrator:process_instance', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.runs.map((r) => ({ entityType: 'agent_orchestrator:agent_run', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.spans.map((r) => ({ entityType: 'agent_orchestrator:agent_span', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.toolCalls.map((r) => ({ entityType: 'agent_orchestrator:agent_tool_call', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.contextBundles.map((r) => ({ entityType: 'agent_orchestrator:agent_context_bundle', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.guardrailChecks.map((r) => ({ entityType: 'agent_orchestrator:agent_guardrail_check', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.proposals.map((r) => ({ entityType: 'agent_orchestrator:agent_proposal', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.corrections.map((r) => ({ entityType: 'agent_orchestrator:agent_correction', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.sessions.map((r) => ({ entityType: 'agent_orchestrator:agent_run_session', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.artifacts.map((r) => ({ entityType: 'agent_orchestrator:agent_run_artifact', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.evalCases.map((r) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.evalCaseRuns.map((r) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: r.id, organizationId: r.organizationId ?? null })),
-        ...tree.evalResults.map((r) => ({ entityType: 'agent_orchestrator:agent_eval_result', recordId: r.id, organizationId: r.organizationId ?? null })),
+        ...tree.processes.map((row) => ({ entityType: 'agent_orchestrator:process_instance', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.runs.map((row) => ({ entityType: 'agent_orchestrator:agent_run', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.spans.map((row) => ({ entityType: 'agent_orchestrator:agent_span', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.toolCalls.map((row) => ({ entityType: 'agent_orchestrator:agent_tool_call', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.contextBundles.map((row) => ({ entityType: 'agent_orchestrator:agent_context_bundle', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.guardrailChecks.map((row) => ({ entityType: 'agent_orchestrator:agent_guardrail_check', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.proposals.map((row) => ({ entityType: 'agent_orchestrator:agent_proposal', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.corrections.map((row) => ({ entityType: 'agent_orchestrator:agent_correction', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.sessions.map((row) => ({ entityType: 'agent_orchestrator:agent_run_session', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.artifacts.map((row) => ({ entityType: 'agent_orchestrator:agent_run_artifact', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalCaseRuns.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: row.id, organizationId: row.organizationId ?? null })),
+        ...tree.evalResults.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_result', recordId: row.id, organizationId: row.organizationId ?? null })),
       ]
 
       const filesToDelete = tree.artifacts
-        .map((a) => a.promotedAttachmentId)
+        .map((artifact) => artifact.promotedAttachmentId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
 
       const tableBreakdown: PrivacyEraseTableBreakdown[] = [
@@ -459,13 +460,14 @@ export function createAgentOrchestratorPrivacyHandler(
       }
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
-        await deleteProcessTree(tx, request.scope, tree, deps)
+        const workflowRefs = await deleteProcessTree(tx, request.scope, tree, deps)
+        const committedRefs = [...deletedRefs, ...workflowRefs]
         return {
-          deleted: deletedRefs.length,
+          deleted: committedRefs.length,
           anonymized: 0,
           retained,
-          touched: deletedRefs,
-          deletedRefs,
+          touched: committedRefs,
+          deletedRefs: committedRefs,
           anonymizedRefs: [],
           filesToDelete,
           blockers: [],
@@ -646,38 +648,32 @@ export function createAgentDelegationsPrivacyHandler(em: EntityManager): Privacy
           ? [{ table: 'agent_delegation_grants', action: 'delete', count: data.grants.length }]
           : []
 
-      if (opts.dryRun || deletedRefs.length === 0) {
-        return {
-          deleted: deletedRefs.length,
-          anonymized: 0,
-          retained: [],
-          touched: deletedRefs,
-          deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+      const result: PrivacyEraseResult = {
+        deleted: deletedRefs.length,
+        anonymized: 0,
+        retained: [],
+        touched: deletedRefs,
+        deletedRefs,
+        anonymizedRefs: [],
+        filesToDelete: [],
+        blockers: [],
+        tableBreakdown,
       }
+      if (opts.dryRun) return result
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
-        await tx.nativeDelete(AgentDelegationGrant, { id: { $in: data.grants.map((g) => g.id) } })
-        return {
-          deleted: deletedRefs.length,
-          anonymized: 0,
-          retained: [],
-          touched: deletedRefs,
-          deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+        if (deletedRefs.length === 0) return result
+        await tx.nativeDelete(AgentDelegationGrant, {
+          ...scopeWhere(request.scope),
+          id: { $in: data.grants.map((grant) => grant.id) },
+        })
+        return result
       }
 
       if (opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', mutate)
       }
+      if (deletedRefs.length === 0) return result
       return em.fork().transactional(mutate)
     },
   }

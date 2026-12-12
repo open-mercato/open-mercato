@@ -21,6 +21,32 @@ describe('onboardingPrivacyHandler', () => {
     findWithDecryptionMock.mockReset()
   })
 
+  it('reports an expired subject-resolution scan before running the fallback query', async () => {
+    findWithDecryptionMock.mockResolvedValue([])
+    const handler = createOnboardingPrivacyHandler({} as never)
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(
+      { tenantId, organizationId: orgId },
+      { emails: ['jane@example.com'] },
+      { deadlineMs: 0, markScanIncomplete },
+    )).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('fails closed on unreadable lookup ciphertext when dryRun is %s', async (dryRun) => {
+    findWithDecryptionMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'opaque-row', email: 'AAAAAAAAAAAAAAAA:AAAA:AAAAAAAAAAAAAAAAAAAAAA==:v1' }])
+    const em = { nativeDelete: jest.fn() }
+    const handler = createOnboardingPrivacyHandler(em as never)
+    const request = { scope: { tenantId, organizationId: orgId }, lookup: { emails: ['jane@example.com'] } }
+
+    await expect(handler.eraseSubject!(request, { dryRun, mode: 'hard_delete' }))
+      .rejects.toThrow('Onboarding privacy scan did not complete')
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
   it('declares a valid privacy module declaration', () => {
     const validated = validatePrivacyDeclaration('onboarding', privacy)
     expect(validated.dataClasses[0]?.id).toBe('onboarding.requests')

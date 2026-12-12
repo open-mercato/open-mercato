@@ -226,7 +226,7 @@ export async function deleteArtifactBytes(
 ): Promise<void> {
   const proxy = tryResolve<StorageProxyLike>(container, 'storageService')
   if (!proxy || typeof proxy._resolveService !== 'function') {
-    throw new Error('agent_artifact_storage_unavailable')
+    throw new Error('[internal] agent_artifact_storage_unavailable')
   }
   const service = await proxy._resolveService(scope)
   await service.delete({ key: storageKey, scope })

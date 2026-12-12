@@ -35,7 +35,8 @@ describe('agent_orchestrator privacy handlers', () => {
 
   it('blocks running processes with open_case and deletes terminal process trees with delegated child runs', async () => {
     const { em, nativeDelete } = createMockEm()
-    const workflowPrivacyService = { deleteTerminalInstance: jest.fn(async () => true) }
+    const workflowRef = { entityType: 'workflows:workflow_instance', recordId: 'wf-1', organizationId: 'org-1' }
+    const workflowPrivacyService = { deleteTerminalInstance: jest.fn(async () => ({ touched: [workflowRef] })) }
     const handler = createAgentOrchestratorPrivacyHandler(em, {
       workflowPrivacyService,
       artifactStorage: { remove: jest.fn(async () => undefined) },
@@ -75,7 +76,9 @@ describe('agent_orchestrator privacy handlers', () => {
       { scope: { tenantId: 't1' }, subject: { kind: 'customers:person', id: 'p1' }, lookup: {} },
       { dryRun: false, mode: 'hard_delete' },
     )
-    expect(result.deleted).toBe(6)
+    expect(result.deleted).toBe(7)
+    expect(result.touched).toContainEqual(workflowRef)
+    expect(result.deletedRefs).toContainEqual(workflowRef)
     expect(result.filesToDelete).toEqual(['att-1'])
     expect(workflowPrivacyService.deleteTerminalInstance).toHaveBeenCalledWith(
       { tenantId: 't1', organizationId: 'org-1' },

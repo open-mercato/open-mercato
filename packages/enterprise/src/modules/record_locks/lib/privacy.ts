@@ -192,43 +192,34 @@ export function createRecordLocksPrivacyHandler(em: EntityManager): PrivacyHandl
           : []),
       ]
 
-      if (opts.dryRun || blockers.length > 0 || deletedRefs.length === 0) {
-        return {
-          deleted: blockers.length > 0 ? 0 : deletedRefs.length,
-          anonymized: 0,
-          retained,
-          touched: blockers.length > 0 ? [] : deletedRefs,
-          deletedRefs: blockers.length > 0 ? [] : deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers,
-          tableBreakdown,
-        }
+      const result: PrivacyEraseResult = {
+        deleted: blockers.length > 0 ? 0 : deletedRefs.length,
+        anonymized: 0,
+        retained,
+        touched: blockers.length > 0 ? [] : deletedRefs,
+        deletedRefs: blockers.length > 0 ? [] : deletedRefs,
+        anonymizedRefs: [],
+        filesToDelete: [],
+        blockers,
+        tableBreakdown,
       }
+      if (opts.dryRun) return result
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
+        if (blockers.length > 0 || deletedRefs.length === 0) return result
         if (data.locks.length > 0) {
           await tx.nativeDelete(RecordLock, { id: { $in: data.locks.map((r) => r.id) } })
         }
         if (data.ownConflicts.length > 0) {
           await tx.nativeDelete(RecordLockConflict, { id: { $in: data.ownConflicts.map((r) => r.id) } })
         }
-        return {
-          deleted: deletedRefs.length,
-          anonymized: 0,
-          retained,
-          touched: deletedRefs,
-          deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+        return result
       }
 
       if (opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', mutate)
       }
+      if (blockers.length > 0 || deletedRefs.length === 0) return result
       return em.fork().transactional(mutate)
     },
   }

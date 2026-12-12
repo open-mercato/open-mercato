@@ -257,38 +257,29 @@ export function createSecurityPrivacyHandler(em: EntityManager): PrivacyHandler 
       ]
 
       const total = touched.length
-      if (opts.dryRun || total === 0) {
-        return {
-          deleted: total,
-          anonymized: 0,
-          retained: [],
-          touched,
-          deletedRefs: touched,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+      const result: PrivacyEraseResult = {
+        deleted: total,
+        anonymized: 0,
+        retained: [],
+        touched,
+        deletedRefs: touched,
+        anonymizedRefs: [],
+        filesToDelete: [],
+        blockers: [],
+        tableBreakdown,
       }
+      if (opts.dryRun) return result
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
+        if (total === 0) return result
         await deleteSecurityDataForUser(tx, request.scope, request.subject!.id, data.principalType)
-        return {
-          deleted: total,
-          anonymized: 0,
-          retained: [],
-          touched,
-          deletedRefs: touched,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+        return result
       }
 
       if (opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', mutate)
       }
+      if (total === 0) return result
       return em.fork().transactional(mutate)
     },
   }

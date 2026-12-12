@@ -6,6 +6,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { BaseCurrencyService } from '@open-mercato/core/modules/currencies/services/baseCurrencyService'
 import { createCustomerGroupsService } from './services/customerGroupsService'
 import { createCustomerGroupsPrivacyHandler } from './lib/privacy'
+import { createCreditPrivacyHandler } from './lib/actorPrivacy'
 import { CustomerGroup, CustomerGroupMembership } from './data/entities'
 
 type AppCradle = AppContainer['cradle'] & {
@@ -27,6 +28,9 @@ export function register(container: AppContainer) {
       .inject((scope) => ({
         optionalBaseCurrencyService: tryResolve<BaseCurrencyService>(scope, 'baseCurrencyService') ?? null,
       })),
+    customerCreditPrivacyHandler: asScopedService((scope) =>
+      createCreditPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     customerGroupsPrivacyHandler: asScopedService((scope) =>
       createCustomerGroupsPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

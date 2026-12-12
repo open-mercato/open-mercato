@@ -2,6 +2,8 @@ import { createActorPrivacyHandler as createCatalogHandler } from '../modules/ca
 import { createActorPrivacyHandler as createProgressHandler } from '../modules/progress/lib/actorPrivacy'
 import { createActorPrivacyHandler as createWmsHandler } from '../modules/wms/lib/actorPrivacy'
 
+import { createActorPrivacyHandler as createWorkflowsHandler } from '../modules/workflows/lib/actorPrivacy'
+
 const scope = {
   tenantId: '11111111-1111-4111-8111-111111111111',
   organizationId: '22222222-2222-4222-8222-222222222222',
@@ -12,6 +14,7 @@ describe('staff attribution privacy', () => {
   it.each([
     { createHandler: createCatalogHandler, selectors: [['requestedByUserId', 'reviewedByUserId']] },
     { createHandler: createProgressHandler, selectors: [['startedByUserId', 'cancelledByUserId']] },
+    { createHandler: createWorkflowsHandler, selectors: [['createdBy', 'updatedBy'], ['userId'], ['createdBy', 'updatedBy']] },
     { createHandler: createWmsHandler, selectors: [['performedBy'], ['assignedTo'], ['assignedBy']] },
   ])('reports scoped retained references and blocks strict deletion', async ({ createHandler, selectors }) => {
     const count = jest.fn(async () => 1)

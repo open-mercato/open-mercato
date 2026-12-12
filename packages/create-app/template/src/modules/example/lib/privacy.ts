@@ -126,43 +126,35 @@ export function createExamplePrivacyHandler(em: EntityManager): PrivacyHandler {
           : []),
       ]
 
-      if (opts.dryRun || deletedRefs.length === 0) {
-        return {
-          deleted: deletedRefs.length,
-          anonymized: 0,
-          retained: [],
-          touched: deletedRefs,
-          deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+      const result: PrivacyEraseResult = {
+        deleted: deletedRefs.length,
+        anonymized: 0,
+        retained: [],
+        touched: deletedRefs,
+        deletedRefs,
+        anonymizedRefs: [],
+        filesToDelete: [],
+        blockers: [],
+        tableBreakdown,
       }
+      if (opts.dryRun || !request.scope.tenantId ||
+        (request.subject?.kind !== 'customers:person' && request.subject?.kind !== 'auth:user')) return result
 
       const mutate = async (tx: EntityManager): Promise<PrivacyEraseResult> => {
+        if (deletedRefs.length === 0) return result
         if (priorities.length > 0) {
           await tx.nativeDelete(ExampleCustomerPriority, { id: { $in: priorities.map((r) => r.id) } })
         }
         if (bulkOps.length > 0) {
           await tx.nativeDelete(ExampleTodoBulkOperation, { id: { $in: bulkOps.map((r) => r.id) } })
         }
-        return {
-          deleted: deletedRefs.length,
-          anonymized: 0,
-          retained: [],
-          touched: deletedRefs,
-          deletedRefs,
-          anonymizedRefs: [],
-          filesToDelete: [],
-          blockers: [],
-          tableBreakdown,
-        }
+        return result
       }
 
       if (opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', mutate)
       }
+      if (deletedRefs.length === 0) return result
       return em.fork().transactional(mutate)
     },
   }
