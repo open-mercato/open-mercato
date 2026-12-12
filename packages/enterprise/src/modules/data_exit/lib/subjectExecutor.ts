@@ -305,6 +305,10 @@ export async function executeSubjectExport(
         const attachmentIdsToExport = new Map<string, string>()
         const classRelated = new Map<string, PrivacySubject>()
 
+        if (typeof handler.exportSubject !== 'function') {
+          state.status = 'skipped'
+          continue
+        }
         for (const subject of item.subjects) {
           const exported = await handler.exportSubject({
             scope: privacyScope,

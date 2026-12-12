@@ -90,7 +90,7 @@ describe('GDPR subject erasure API routes', () => {
       .mockRejectedValueOnce(new DataExitError('already_in_progress'))
       .mockRejectedValueOnce(
         new subjectServiceMod.ErasureBlockedError([
-          { reason: 'legal_retention', classId: 'sales.orders', moduleId: 'sales', count: 1, canFallbackAnonymize: true },
+          { table: 'sales_orders', reason: 'legal_retention', classId: 'sales.orders', moduleId: 'sales', count: 1, canFallbackAnonymize: true },
         ]),
       )
       .mockResolvedValueOnce({

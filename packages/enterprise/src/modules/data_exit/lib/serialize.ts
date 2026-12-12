@@ -1,4 +1,4 @@
-import type { DataExitErasureReportClass, DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
+import type { DataExitErasureReportClassEntry, DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
 import { isErasureRunKind } from './constants'
 import { isAbandonedRun, isResumable } from './runStore'
 import { ERASURE_BACKUP_RESTORE_NOTICE, ERASURE_KNOWN_LIMITS } from './subjectErasureExecutor'
@@ -15,7 +15,7 @@ export type InterimErasureSummary = {
   reportExpiresAt: string | null
   domainEffectsCommitted: boolean
   subjectsCount: number
-  classes: DataExitErasureReportClass[]
+  classes: DataExitErasureReportClassEntry[]
   totals: {
     deleted: number
     anonymized: number
@@ -37,10 +37,10 @@ export function buildInterimErasureSummary(
   if (!isErasureRunKind(run.kind) || run.status !== 'incomplete') return null
   if (run.reportExpiresAt && run.reportExpiresAt.getTime() <= now.getTime()) return null
 
-  const classes: DataExitErasureReportClass[] = items.map((item) => {
+  const classes: DataExitErasureReportClassEntry[] = items.map((item) => {
     const cp = item.erasureCheckpoint
     return {
-      classId: cp?.classId ?? item.strategyId.replace(/^privacy:/, ''),
+      classId: item.strategyId.replace(/^privacy:/, ''),
       moduleId: item.moduleId,
       erasePhase: cp?.erasePhase ?? 'dependant',
       status: item.status,
@@ -54,7 +54,7 @@ export function buildInterimErasureSummary(
   const deleted = classes.reduce((acc, c) => acc + c.deleted, 0)
   const anonymized = classes.reduce((acc, c) => acc + c.anonymized, 0)
   const retained = classes.reduce(
-    (acc, c) => acc + c.retained.reduce((rAcc, r) => rAcc + r.count, 0),
+    (acc, c) => acc + c.retained.reduce((rAcc: number, r) => rAcc + r.count, 0),
     0,
   )
   const incompleteClasses = classes.filter(

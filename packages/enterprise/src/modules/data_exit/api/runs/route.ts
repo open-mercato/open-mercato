@@ -97,17 +97,19 @@ export async function GET(req: Request) {
     visibilityClauses.push({ $or: kindOr })
   }
 
-  const [runs, total] = await findAndCountWithDecryption(
+  const listWhere = {
+    ...accessFilter,
+    deletedAt: null,
+    ...(status ? { status } : {}),
+    ...(kind ? { kind } : {}),
+    ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}),
+    ...(visibilityClauses.length > 0 ? { $and: visibilityClauses } : {}),
+  } as Record<string, unknown>
+
+  const [runs, total] = await findAndCountWithDecryption<DataExitRun>(
     ctx.em,
     DataExitRun,
-    {
-      ...accessFilter,
-      deletedAt: null,
-      ...(status ? { status } : {}),
-      ...(kind ? { kind } : {}),
-      ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}),
-      ...(visibilityClauses.length > 0 ? { $and: visibilityClauses } : {}),
-    },
+    listWhere,
     { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
     { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },
   )

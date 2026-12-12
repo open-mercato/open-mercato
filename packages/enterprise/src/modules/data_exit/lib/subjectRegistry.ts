@@ -209,14 +209,18 @@ export function resolveAnyPrivacyHandler(
   return candidate ?? null
 }
 
+export type ExportCapablePrivacyHandler = PrivacyHandler & {
+  exportSubject: NonNullable<PrivacyHandler['exportSubject']>
+}
+
 export function resolvePrivacyHandler(
   container: AwilixContainer,
   dataClass: Pick<RegisteredPrivacyClass, 'handler' | 'capabilities'>,
-): PrivacyHandler | null {
+): ExportCapablePrivacyHandler | null {
   if (!classDeclaresCapability(dataClass, 'export')) return null
   const candidate = tryResolve<PrivacyHandler>(container, dataClass.handler)
   if (!candidate || typeof candidate.exportSubject !== 'function') return null
-  return candidate
+  return candidate as ExportCapablePrivacyHandler
 }
 
 export function resolveErasureHandler(

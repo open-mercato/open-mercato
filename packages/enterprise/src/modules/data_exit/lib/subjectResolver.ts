@@ -188,7 +188,7 @@ export async function resolveSubjects(
     let maskedLabel = buildMaskedSubjectLabel({ fallbackId: entry.subject.id })
     const ownerClass = ownerClassBySubjectKind.get(entry.subject.kind)
     const ownerHandler = ownerClass ? getHandler(ownerClass) : null
-    if (ownerHandler) {
+    if (ownerHandler && typeof ownerHandler.exportSubject === 'function') {
       try {
         const exported = await ownerHandler.exportSubject({
           scope: input.scope,

@@ -15,6 +15,7 @@ import {
   type PrivacyIdentifierNormalizeMode,
   type PrivacyLookup,
   type PrivacyPostEraseContext,
+  type PrivacyRecordRef,
   type PrivacyRetainedEntry,
   type PrivacyScope,
   type PrivacySubject,
@@ -40,6 +41,11 @@ export type ErasureTargetInput = {
   verifiedIdentifiers?: PrivacyIdentifier[]
 }
 
+export type SubjectErasurePreviewBlocker = PrivacyEraseBlocker & {
+  classId: string
+  moduleId: string
+}
+
 export type SubjectErasurePreviewClassStatus = 'ready' | 'blocked' | 'zero_match' | 'unsupported'
 
 export type SubjectErasurePreviewClass = {
@@ -52,7 +58,7 @@ export type SubjectErasurePreviewClass = {
   anonymized: number
   retained: PrivacyRetainedEntry[]
   filesToDelete: number
-  blockers: PrivacyEraseBlocker[]
+  blockers: SubjectErasurePreviewBlocker[]
   tableBreakdown: PrivacyEraseTableBreakdown[]
   status: SubjectErasurePreviewClassStatus
 }
@@ -75,7 +81,7 @@ export type SubjectErasurePreviewResult = {
   canApply: boolean
   classes: SubjectErasurePreviewClass[]
   totals: SubjectErasurePreviewTotals
-  blockers: PrivacyEraseBlocker[]
+  blockers: SubjectErasurePreviewBlocker[]
   notCovered: NotCoveredModuleEntry[]
   subjectKeys: string[]
   confirmationPhrase: string
@@ -88,7 +94,7 @@ export type BatchSubjectErasurePreviewItem = {
   planHash: string
   planDigest: string
   totals: SubjectErasurePreviewTotals
-  blockers: PrivacyEraseBlocker[]
+  blockers: SubjectErasurePreviewBlocker[]
   classes: SubjectErasurePreviewClass[]
 }
 
@@ -220,7 +226,7 @@ export function computeCanonicalPlanDigest(input: {
     deleted: number
     anonymized: number
     retained: PrivacyRetainedEntry[]
-    blockers: PrivacyEraseBlocker[]
+    blockers: SubjectErasurePreviewBlocker[]
     filesToDelete: number
   }>
   notCovered: NotCoveredModuleEntry[]
@@ -240,7 +246,7 @@ export function computeCanonicalPlanDigest(input: {
           anonymized: entry.anonymized,
           retainedCount: entry.retained.reduce((acc, r) => acc + r.count, 0),
           filesToDelete: entry.filesToDelete,
-          blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.count}`).sort(),
+          blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.table}:${b.count}`).sort(),
         }))
         .sort((a, b) => a.classId.localeCompare(b.classId)),
       notCovered: input.notCovered.map((entry) => entry.moduleId).sort((a, b) => a.localeCompare(b)),
@@ -354,10 +360,22 @@ function buildLookupFromIdentifiers(identifiers: PrivacyIdentifier[]): PrivacyLo
   }
 }
 
+export function normalizeErasureRefs(
+  refs: readonly PrivacyRecordRef[] | undefined,
+  fallbackOrgId: string | null,
+): PrivacyErasureRecordRef[] {
+  if (!refs || refs.length === 0) return []
+  return refs.map((ref) => ({
+    entityType: ref.entityType,
+    recordId: ref.recordId,
+    organizationId: ref.organizationId !== undefined ? ref.organizationId : fallbackOrgId,
+  }))
+}
+
 function dedupeRefs(refs: PrivacyErasureRecordRef[]): PrivacyErasureRecordRef[] {
   const map = new Map<string, PrivacyErasureRecordRef>()
   for (const ref of refs) {
-    const key = `${ref.entityId}\0${ref.recordId}\0${ref.organizationId ?? ''}`
+    const key = `${ref.entityType}\0${ref.recordId}\0${ref.organizationId ?? ''}`
     if (!map.has(key)) map.set(key, ref)
   }
   return Array.from(map.values())
@@ -369,14 +387,12 @@ function mergeTableBreakdown(
 ): void {
   if (!entries) return
   for (const entry of entries) {
-    const existing = target.get(entry.table)
+    const key = `${entry.table}\0${entry.action}\0${entry.reason ?? ''}`
+    const existing = target.get(key)
     if (!existing) {
-      target.set(entry.table, { ...entry })
+      target.set(key, { ...entry })
     } else {
-      existing.deleted = (existing.deleted ?? 0) + (entry.deleted ?? 0)
-      existing.anonymized = (existing.anonymized ?? 0) + (entry.anonymized ?? 0)
-      existing.retained = (existing.retained ?? 0) + (entry.retained ?? 0)
-      existing.files = (existing.files ?? 0) + (entry.files ?? 0)
+      existing.count += entry.count
     }
   }
 }
@@ -412,6 +428,7 @@ export async function previewSubjectErasure(
 ): Promise<SubjectErasurePreviewResult> {
   const now = (deps.now ?? (() => new Date()))()
   const hardDeletePolicy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+  const fallbackOrgId = input.scope.organizationId ?? null
   const subjects = input.target.subjects ?? []
   const verifiedIdentifiers = normalizeTargetIdentifiers(deps.registry, input.target.verifiedIdentifiers)
   const lookup = buildLookupFromIdentifiers(verifiedIdentifiers)
@@ -425,7 +442,7 @@ export async function previewSubjectErasure(
       const h = deps.resolveHandler(dc)
       if (!h || typeof h.eraseSubject !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('erase')) return null
-      return h
+      return h as PrivacyHandler & { eraseSubject: NonNullable<PrivacyHandler['eraseSubject']> }
     }
     return resolveErasureHandler(deps.container, dc)
   }
@@ -434,7 +451,7 @@ export async function previewSubjectErasure(
       const h = deps.resolveHandler(dc)
       if (!h || typeof h.postErase !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('post_erase')) return null
-      return h
+      return h as PrivacyHandler & { postErase: NonNullable<PrivacyHandler['postErase']> }
     }
     return resolvePostEraseHandler(deps.container, dc)
   }
@@ -472,7 +489,7 @@ export async function previewSubjectErasure(
     let deleted = 0
     let anonymized = 0
     const retained: PrivacyRetainedEntry[] = []
-    const blockers: PrivacyEraseBlocker[] = []
+    const blockers: SubjectErasurePreviewBlocker[] = []
     const breakdownMap = new Map<string, PrivacyEraseTableBreakdown>()
     let filesCount = 0
 
@@ -507,12 +524,12 @@ export async function previewSubjectErasure(
 
       if (totalCount > 0 || countFailed) {
         blockers.push({
+          table: dataClass.tables[0] ?? dataClass.id,
           reason: 'handler_unsupported',
           classId: dataClass.id,
           moduleId: dataClass.moduleId,
           count: Math.max(1, totalCount),
           canFallbackAnonymize: false,
-          message: `Privacy class "${dataClass.id}" does not implement eraseSubject`,
         })
       }
 
@@ -572,20 +589,20 @@ export async function previewSubjectErasure(
           }
           if (affectedCount > 0 || countFailed) {
             blockers.push({
+              table: dataClass.tables[0] ?? dataClass.id,
               reason: 'handler_unsupported',
               classId: dataClass.id,
               moduleId: dataClass.moduleId,
               count: Math.max(1, affectedCount),
               canFallbackAnonymize: supportedModes.includes('anonymize'),
               ...(req.subject ? { subject: req.subject } : {}),
-              message: `Privacy class "${dataClass.id}" does not support mode "${effectiveMode}"`,
             })
           }
           continue
         }
       }
 
-      const result = await eraseHandler.eraseSubject!(
+      const result = await eraseHandler.eraseSubject(
         {
           scope: input.scope,
           subject: req.subject,
@@ -594,7 +611,7 @@ export async function previewSubjectErasure(
         {
           dryRun: true,
           mode: effectiveMode,
-          hardDeletePolicy,
+          fallbackToAnonymize: hardDeletePolicy === 'fallback_anonymize',
           classId: dataClass.id,
         },
       )
@@ -604,45 +621,50 @@ export async function previewSubjectErasure(
       if (result.retained?.length) {
         for (const entry of result.retained) {
           retained.push(entry)
-          if (phase === 'dependant' && entry.requiresSurvivingRoot) {
-            const targetSubject = entry.subject ?? req.subject
-            if (targetSubject) {
-              subjectsRequiringSurvivingRoot.add(`${targetSubject.kind}\0${targetSubject.id}`)
-              if (
-                input.mode === 'hard_delete' &&
-                hardDeletePolicy === 'strict' &&
-                !(result.blockers ?? []).some(
-                  (b) =>
-                    b.subject?.kind === targetSubject.kind && b.subject?.id === targetSubject.id,
-                )
-              ) {
-                blockers.push({
-                  reason: 'retained_dependency',
-                  classId: dataClass.id,
-                  moduleId: dataClass.moduleId,
-                  count: Math.max(1, entry.count),
-                  canFallbackAnonymize: true,
-                  subject: targetSubject,
-                  ...(entry.retainedUntil ? { retainedUntil: entry.retainedUntil } : {}),
-                })
-              }
+          const requiredRoot = entry.requiresRootRef
+          if (phase === 'dependant' && requiredRoot) {
+            subjectsRequiringSurvivingRoot.add(`${requiredRoot.kind}\0${requiredRoot.id}`)
+            if (
+              input.mode === 'hard_delete' &&
+              hardDeletePolicy === 'strict' &&
+              !(result.blockers ?? []).some(
+                (b) =>
+                  b.subject?.kind === requiredRoot.kind && b.subject?.id === requiredRoot.id,
+              )
+            ) {
+              blockers.push({
+                table: entry.table,
+                reason: 'referential_integrity',
+                classId: dataClass.id,
+                moduleId: dataClass.moduleId,
+                count: Math.max(1, entry.count),
+                canFallbackAnonymize: true,
+                subject: requiredRoot,
+                requiresRootRef: requiredRoot,
+                ...(entry.retainedUntil ? { retainedUntil: entry.retainedUntil } : {}),
+              })
             }
           }
         }
       }
       if (result.blockers?.length) {
         for (const blocker of result.blockers) {
+          if (phase === 'dependant' && blocker.requiresRootRef) {
+            subjectsRequiringSurvivingRoot.add(
+              `${blocker.requiresRootRef.kind}\0${blocker.requiresRootRef.id}`,
+            )
+          }
           blockers.push({
             ...blocker,
-            classId: blocker.classId || dataClass.id,
-            moduleId: blocker.moduleId || dataClass.moduleId,
+            classId: dataClass.id,
+            moduleId: dataClass.moduleId,
           })
         }
       }
       mergeTableBreakdown(breakdownMap, result.tableBreakdown)
-      if (result.touched?.length) allTouchedRefs.push(...result.touched)
-      if (result.deletedRefs?.length) allDeletedRefs.push(...result.deletedRefs)
-      if (result.anonymizedRefs?.length) allAnonymizedRefs.push(...result.anonymizedRefs)
+      allTouchedRefs.push(...normalizeErasureRefs(result.touched, fallbackOrgId))
+      allDeletedRefs.push(...normalizeErasureRefs(result.deletedRefs, fallbackOrgId))
+      allAnonymizedRefs.push(...normalizeErasureRefs(result.anonymizedRefs, fallbackOrgId))
       if (result.filesToDelete?.length) {
         filesCount += result.filesToDelete.length
         for (const fileId of result.filesToDelete) allFilesToDelete.add(fileId)
@@ -690,7 +712,7 @@ export async function previewSubjectErasure(
   const postContext: PrivacyPostEraseContext = {
     scope: input.scope,
     mode: input.mode,
-    hardDeletePolicy,
+    subjects,
     touchedRefs: dedupedTouched,
     deletedRefs: dedupedDeleted,
     anonymizedRefs: dedupedAnonymized,
@@ -702,15 +724,15 @@ export async function previewSubjectErasure(
     const supportedModes = getSupportedEraseModes(dataClass)
     if (!postHandler) {
       const hasWork = dedupedTouched.length > 0 || dedupedFiles.length > 0
-      const blockers: PrivacyEraseBlocker[] = hasWork
+      const blockers: SubjectErasurePreviewBlocker[] = hasWork
         ? [
             {
+              table: dataClass.tables[0] ?? dataClass.id,
               reason: 'handler_unsupported',
               classId: dataClass.id,
               moduleId: dataClass.moduleId,
               count: Math.max(1, dedupedTouched.length + dedupedFiles.length),
               canFallbackAnonymize: false,
-              message: `Post-erase class "${dataClass.id}" does not implement postErase`,
             },
           ]
         : []
@@ -734,14 +756,14 @@ export async function previewSubjectErasure(
     const result = await postHandler.postErase(postContext, {
       dryRun: true,
       mode: input.mode,
-      hardDeletePolicy,
+      fallbackToAnonymize: hardDeletePolicy === 'fallback_anonymize',
       classId: dataClass.id,
     })
 
-    const blockers = (result.blockers ?? []).map((b) => ({
+    const blockers: SubjectErasurePreviewBlocker[] = (result.blockers ?? []).map((b) => ({
       ...b,
-      classId: b.classId || dataClass.id,
-      moduleId: b.moduleId || dataClass.moduleId,
+      classId: dataClass.id,
+      moduleId: dataClass.moduleId,
     }))
     const retained = result.retained ?? []
     const totalAffected = result.deleted + result.anonymized + retained.reduce((acc, r) => acc + r.count, 0)

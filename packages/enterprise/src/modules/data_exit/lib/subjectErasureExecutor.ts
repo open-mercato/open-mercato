@@ -3,7 +3,6 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   normalizePrivacyIdentifier,
-  type PrivacyEraseBlocker,
   type PrivacyEraseMode,
   type PrivacyErasePhase,
   type PrivacyEraseTableBreakdown,
@@ -20,7 +19,7 @@ import {
 import type {
   DataExitErasureCheckpoint,
   DataExitErasureReport,
-  DataExitErasureReportClass,
+  DataExitErasureReportClassEntry,
   DataExitRun,
   DataExitRunItem,
   DataExitRunItemErasureCheckpoint,
@@ -30,8 +29,10 @@ import { erasureReportExpiry, resolveDataExitConfig, type DataExitRuntimeConfig 
 import type { DataExitItemStatus } from './constants'
 import {
   canonicalJson,
+  normalizeErasureRefs,
   previewSubjectErasure,
   sha256Hex,
+  type SubjectErasurePreviewBlocker,
 } from './subjectErasurePlanner'
 import {
   getEffectiveErasePhase,
@@ -76,7 +77,7 @@ export type ErasureExecutionResult = {
   scrubbedSubjectRequest: DataExitSubjectRequest | null
   report: DataExitErasureReport | null
   reportExpiresAt: Date | null
-  blockers: PrivacyEraseBlocker[]
+  blockers: SubjectErasurePreviewBlocker[]
   errorCode: string | null
   totals: {
     deleted: number
@@ -140,13 +141,15 @@ export function computeCertificateSha256(
 
 function sanitizeRetainedEntries(entries: readonly PrivacyRetainedEntry[]): PrivacyRetainedEntry[] {
   return entries.map((entry) => ({
+    table: entry.table,
     reason: entry.reason,
     count: entry.count,
-    ...(entry.retainedUntil !== undefined ? { retainedUntil: entry.retainedUntil } : {}),
-    ...(entry.requiresSurvivingRoot !== undefined
-      ? { requiresSurvivingRoot: entry.requiresSurvivingRoot }
-      : {}),
+    retainedUntil: entry.retainedUntil ?? null,
+    ...(entry.disposition ? { disposition: entry.disposition } : {}),
     ...(entry.subject ? { subject: { kind: entry.subject.kind, id: entry.subject.id } } : {}),
+    ...(entry.requiresRootRef
+      ? { requiresRootRef: { kind: entry.requiresRootRef.kind, id: entry.requiresRootRef.id } }
+      : {}),
   }))
 }
 
@@ -168,13 +171,15 @@ export function buildMinimizedErasureReport(input: {
   via: 'ui' | 'api' | 'cli'
   finishedAt: Date
   subjects: PrivacySubject[]
+  escalatedSubjects: PrivacySubject[]
   identifierKinds: string[]
   items: readonly ErasureItemExecutionState[]
+  filesDeleted: number
   notCovered: NotCoveredModuleEntry[]
 }): DataExitErasureReport {
   const mode: PrivacyEraseMode = input.run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
   const policy: PrivacyHardDeletePolicy = input.run.erasurePolicy ?? 'strict'
-  const classes: DataExitErasureReportClass[] = input.items.map((item) => ({
+  const classes: DataExitErasureReportClassEntry[] = input.items.map((item) => ({
     classId: item.classId,
     moduleId: item.moduleId,
     erasePhase: item.erasePhase,
@@ -183,7 +188,15 @@ export function buildMinimizedErasureReport(input: {
     anonymized: item.erasureCheckpoint.anonymized,
     retained: sanitizeRetainedEntries(item.erasureCheckpoint.retained),
     tableBreakdown: item.erasureCheckpoint.tableBreakdown,
+    errorCode: item.errorCode,
   }))
+
+  const deleted = classes.reduce((acc, c) => acc + c.deleted, 0)
+  const anonymized = classes.reduce((acc, c) => acc + c.anonymized, 0)
+  const retained = classes.reduce(
+    (acc, c) => acc + c.retained.reduce((rAcc, r) => rAcc + r.count, 0),
+    0,
+  )
 
   const base: Omit<DataExitErasureReport, 'certificateSha256'> = {
     schemaVersion: 1,
@@ -200,11 +213,18 @@ export function buildMinimizedErasureReport(input: {
     startedAt: (input.run.startedAt ?? input.run.createdAt).toISOString(),
     finishedAt: input.finishedAt.toISOString(),
     subjects: input.subjects.map((s) => ({ kind: s.kind, id: s.id })),
+    escalatedSubjects: input.escalatedSubjects.map((s) => ({ kind: s.kind, id: s.id })),
     identifierKinds: [...input.identifierKinds].sort((a, b) => a.localeCompare(b)),
     classes,
     notCovered: input.notCovered,
     knownLimits: [...ERASURE_KNOWN_LIMITS],
     backupRestoreNotice: ERASURE_BACKUP_RESTORE_NOTICE,
+    totals: {
+      deleted,
+      anonymized,
+      retained,
+      filesDeleted: input.filesDeleted,
+    },
   }
 
   return {
@@ -213,25 +233,25 @@ export function buildMinimizedErasureReport(input: {
   }
 }
 
-function defaultCheckpoint(): DataExitErasureCheckpoint {
+function defaultCheckpoint(via: 'ui' | 'api' | 'cli'): DataExitErasureCheckpoint {
   return {
     version: 1,
+    via,
     domainEffectsCommitted: false,
     lockedSubjects: [],
+    escalatedSubjects: [],
     touchedRefs: [],
     deletedRefs: [],
     anonymizedRefs: [],
     filesToDelete: [],
     receiptWatermark: 0,
-    postEraseWatermark: 0,
-    subjectsRequiringSurvivingRoot: [],
+    cleanupWatermark: 0,
   }
 }
 
 function defaultItemCheckpoint(dataClass: RegisteredPrivacyClass): DataExitRunItemErasureCheckpoint {
   return {
     version: 1,
-    classId: dataClass.id,
     erasePhase: getEffectiveErasePhase(dataClass),
     deleted: 0,
     anonymized: 0,
@@ -245,7 +265,7 @@ function defaultItemCheckpoint(dataClass: RegisteredPrivacyClass): DataExitRunIt
 function dedupeRefs(refs: PrivacyErasureRecordRef[]): PrivacyErasureRecordRef[] {
   const seen = new Map<string, PrivacyErasureRecordRef>()
   for (const ref of refs) {
-    const key = `${ref.entityId}\0${ref.recordId}\0${ref.organizationId ?? ''}`
+    const key = `${ref.entityType}\0${ref.recordId}\0${ref.organizationId ?? ''}`
     if (!seen.has(key)) seen.set(key, ref)
   }
   return Array.from(seen.values())
@@ -256,16 +276,16 @@ function mergeBreakdown(
   incoming: PrivacyEraseTableBreakdown[] | undefined,
 ): PrivacyEraseTableBreakdown[] {
   if (!incoming || incoming.length === 0) return existing
-  const map = new Map<string, PrivacyEraseTableBreakdown>(existing.map((e) => [e.table, { ...e }]))
+  const map = new Map<string, PrivacyEraseTableBreakdown>(
+    existing.map((e) => [`${e.table}\0${e.action}\0${e.reason ?? ''}`, { ...e }]),
+  )
   for (const entry of incoming) {
-    const prev = map.get(entry.table)
+    const key = `${entry.table}\0${entry.action}\0${entry.reason ?? ''}`
+    const prev = map.get(key)
     if (!prev) {
-      map.set(entry.table, { ...entry })
+      map.set(key, { ...entry })
     } else {
-      prev.deleted = (prev.deleted ?? 0) + (entry.deleted ?? 0)
-      prev.anonymized = (prev.anonymized ?? 0) + (entry.anonymized ?? 0)
-      prev.retained = (prev.retained ?? 0) + (entry.retained ?? 0)
-      prev.files = (prev.files ?? 0) + (entry.files ?? 0)
+      prev.count += entry.count
     }
   }
   return Array.from(map.values())
@@ -281,6 +301,10 @@ function buildLookup(identifiers: PrivacyIdentifier[]): PrivacyLookup {
   }
 }
 
+function hasSubject(list: readonly PrivacySubject[], target: PrivacySubject): boolean {
+  return list.some((s) => s.kind === target.kind && s.id === target.id)
+}
+
 export async function executeSubjectErasure(
   input: {
     run: DataExitRun
@@ -294,11 +318,13 @@ export async function executeSubjectErasure(
 ): Promise<ErasureExecutionResult> {
   const nowFn = deps.now ?? (() => new Date())
   const config = deps.config ?? resolveDataExitConfig()
+  const via = input.via ?? input.existingCheckpoint?.via ?? 'api'
   const mode: PrivacyEraseMode = input.run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
   const policy: PrivacyHardDeletePolicy = input.run.erasurePolicy ?? 'strict'
+  const fallbackOrgId = input.run.organizationId ?? null
   const scope: PrivacyScope = {
     tenantId: input.run.tenantId,
-    organizationId: input.run.organizationId ?? null,
+    ...(input.run.organizationId ? { organizationId: input.run.organizationId } : {}),
   }
 
   const subjects: PrivacySubject[] = (input.subjectRequest?.subjects ?? []).map((s) => ({
@@ -319,16 +345,16 @@ export async function executeSubjectErasure(
 
   const checkpoint: DataExitErasureCheckpoint = input.existingCheckpoint
     ? {
-        ...defaultCheckpoint(),
+        ...defaultCheckpoint(via),
         ...input.existingCheckpoint,
         lockedSubjects: [...(input.existingCheckpoint.lockedSubjects ?? [])],
+        escalatedSubjects: [...(input.existingCheckpoint.escalatedSubjects ?? [])],
         touchedRefs: [...(input.existingCheckpoint.touchedRefs ?? [])],
         deletedRefs: [...(input.existingCheckpoint.deletedRefs ?? [])],
         anonymizedRefs: [...(input.existingCheckpoint.anonymizedRefs ?? [])],
         filesToDelete: [...(input.existingCheckpoint.filesToDelete ?? [])],
-        subjectsRequiringSurvivingRoot: [...(input.existingCheckpoint.subjectsRequiringSurvivingRoot ?? [])],
       }
-    : defaultCheckpoint()
+    : defaultCheckpoint(via)
 
   const existingByStrategy = new Map((input.existingItems ?? []).map((item) => [item.strategyId, item]))
   const itemStates = new Map<string, ErasureItemExecutionState>()
@@ -369,7 +395,7 @@ export async function executeSubjectErasure(
       const h = deps.resolveHandler(dc)
       if (!h || typeof h.eraseSubject !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('erase')) return null
-      return h
+      return h as PrivacyHandler & { eraseSubject: NonNullable<PrivacyHandler['eraseSubject']> }
     }
     return resolveErasureHandler(deps.container, dc)
   }
@@ -378,7 +404,7 @@ export async function executeSubjectErasure(
       const h = deps.resolveHandler(dc)
       if (!h || typeof h.postErase !== 'function') return null
       if (dc.capabilities && !dc.capabilities.includes('post_erase')) return null
-      return h
+      return h as PrivacyHandler & { postErase: NonNullable<PrivacyHandler['postErase']> }
     }
     return resolvePostEraseHandler(deps.container, dc)
   }
@@ -421,6 +447,7 @@ export async function executeSubjectErasure(
 
   let completedClasses = 0
   const totalClasses = allOrdered.length
+  const leaseToken = input.run.leaseId ?? input.run.id
 
   const persistProgress = async (currentClass: string) => {
     await deps.onCheckpoint?.({
@@ -436,23 +463,17 @@ export async function executeSubjectErasure(
     if (!handler || typeof handler.lockSubject !== 'function') continue
     const matching = subjects.filter((s) => dataClass.subjectKinds.includes(s.kind))
     for (const subject of matching) {
-      const lockKey = `${subject.kind}:${subject.id}`
-      if (checkpoint.lockedSubjects.includes(lockKey)) continue
+      if (hasSubject(checkpoint.lockedSubjects, subject)) continue
       try {
         await handler.lockSubject(
           { scope, subject, lookup },
           {
-            dryRun: false,
-            mode,
-            hardDeletePolicy: policy,
-            classId: dataClass.id,
-            execution: {
-              runId: input.run.id,
-              receiptId: `${input.run.id}:lock:${dataClass.id}:${lockKey}`,
-            },
+            runId: input.run.id,
+            receiptId: `${input.run.id}:lock:${dataClass.id}:${subject.kind}:${subject.id}`,
+            leaseToken,
           },
         )
-        checkpoint.lockedSubjects.push(lockKey)
+        checkpoint.lockedSubjects.push({ kind: subject.kind, id: subject.id })
       } catch (error) {
         logger.error('Failed to lock subject before erasure', { err: error, runId: input.run.id, classId: dataClass.id })
         getTelemetryRuntime()?.reportError(error, {
@@ -504,7 +525,6 @@ export async function executeSubjectErasure(
 
     const eraseHandler = getEraseHandler(dataClass)
     if (!eraseHandler) {
-      // Verified zero match during preflight
       item.status = 'done'
       completedClasses += 1
       return { failed: false }
@@ -518,6 +538,7 @@ export async function executeSubjectErasure(
 
     item.status = 'running'
     item.errorCode = null
+    item.erasureCheckpoint.completedSubjects ??= []
     let hadPending = false
 
     for (const unit of workUnits) {
@@ -531,47 +552,47 @@ export async function executeSubjectErasure(
         mode === 'hard_delete' &&
         policy === 'fallback_anonymize' &&
         unit.subject &&
-        checkpoint.subjectsRequiringSurvivingRoot.includes(unit.key)
+        hasSubject(checkpoint.escalatedSubjects, unit.subject)
       ) {
         effectiveMode = 'anonymize'
       } else if (!supportedModes.includes(effectiveMode)) {
         if (effectiveMode === 'hard_delete' && policy === 'fallback_anonymize' && supportedModes.includes('anonymize')) {
           effectiveMode = 'anonymize'
         } else {
-          // Pre-flight already confirmed zero rows for this unsupported class
           item.erasureCheckpoint.completedSubjects.push(unit.key)
           continue
         }
       }
 
       try {
-        const result = await eraseHandler.eraseSubject!(
+        const result = await eraseHandler.eraseSubject(
           { scope, subject: unit.subject, lookup },
           {
             dryRun: false,
             mode: effectiveMode,
-            hardDeletePolicy: policy,
+            fallbackToAnonymize: policy === 'fallback_anonymize',
             classId: dataClass.id,
             execution: {
               runId: input.run.id,
               receiptId: `${input.run.id}:${dataClass.id}:${unit.key}`,
-              pending: item.erasureCheckpoint.pending ?? null,
+              leaseToken,
             },
+            previousPending: item.erasureCheckpoint.pending ?? null,
           },
         )
 
         item.erasureCheckpoint.deleted += result.deleted
         item.erasureCheckpoint.anonymized += result.anonymized
         if (result.retained?.length) {
-          item.erasureCheckpoint.retained.push(...sanitizeRetainedEntries(result.retained))
-          for (const entry of result.retained) {
-            if (phase === 'dependant' && entry.requiresSurvivingRoot) {
-              const target = entry.subject ?? unit.subject
-              if (target) {
-                const targetKey = `${target.kind}:${target.id}`
-                if (!checkpoint.subjectsRequiringSurvivingRoot.includes(targetKey)) {
-                  checkpoint.subjectsRequiringSurvivingRoot.push(targetKey)
-                }
+          const sanitized = sanitizeRetainedEntries(result.retained)
+          item.erasureCheckpoint.retained.push(...sanitized)
+          for (const entry of sanitized) {
+            if (phase === 'dependant' && entry.requiresRootRef) {
+              if (!hasSubject(checkpoint.escalatedSubjects, entry.requiresRootRef)) {
+                checkpoint.escalatedSubjects.push({
+                  kind: entry.requiresRootRef.kind,
+                  id: entry.requiresRootRef.id,
+                })
               }
             }
           }
@@ -581,13 +602,22 @@ export async function executeSubjectErasure(
           result.tableBreakdown,
         )
         if (result.touched?.length) {
-          checkpoint.touchedRefs = dedupeRefs([...checkpoint.touchedRefs, ...result.touched])
+          checkpoint.touchedRefs = dedupeRefs([
+            ...checkpoint.touchedRefs,
+            ...normalizeErasureRefs(result.touched, fallbackOrgId),
+          ])
         }
         if (result.deletedRefs?.length) {
-          checkpoint.deletedRefs = dedupeRefs([...checkpoint.deletedRefs, ...result.deletedRefs])
+          checkpoint.deletedRefs = dedupeRefs([
+            ...checkpoint.deletedRefs,
+            ...normalizeErasureRefs(result.deletedRefs, fallbackOrgId),
+          ])
         }
         if (result.anonymizedRefs?.length) {
-          checkpoint.anonymizedRefs = dedupeRefs([...checkpoint.anonymizedRefs, ...result.anonymizedRefs])
+          checkpoint.anonymizedRefs = dedupeRefs([
+            ...checkpoint.anonymizedRefs,
+            ...normalizeErasureRefs(result.anonymizedRefs, fallbackOrgId),
+          ])
         }
         if (result.filesToDelete?.length) {
           const mergedFiles = new Set([...checkpoint.filesToDelete, ...result.filesToDelete])
@@ -659,7 +689,7 @@ export async function executeSubjectErasure(
   const postContext: PrivacyPostEraseContext = {
     scope,
     mode,
-    hardDeletePolicy: policy,
+    subjects,
     touchedRefs: checkpoint.touchedRefs,
     deletedRefs: checkpoint.deletedRefs,
     anonymizedRefs: checkpoint.anonymizedRefs,
@@ -672,7 +702,7 @@ export async function executeSubjectErasure(
     const needsRun =
       item.status !== 'done' ||
       Boolean(item.erasureCheckpoint.pending) ||
-      checkpoint.postEraseWatermark < checkpoint.receiptWatermark
+      checkpoint.cleanupWatermark < checkpoint.receiptWatermark
 
     if (!needsRun) {
       completedClasses += 1
@@ -692,13 +722,14 @@ export async function executeSubjectErasure(
       const result = await postHandler.postErase(postContext, {
         dryRun: false,
         mode,
-        hardDeletePolicy: policy,
+        fallbackToAnonymize: policy === 'fallback_anonymize',
         classId: dataClass.id,
         execution: {
           runId: input.run.id,
           receiptId: `${input.run.id}:post:${dataClass.id}:w${checkpoint.receiptWatermark}`,
-          pending: item.erasureCheckpoint.pending ?? null,
+          leaseToken,
         },
+        previousPending: item.erasureCheckpoint.pending ?? null,
       })
 
       item.erasureCheckpoint.deleted += result.deleted
@@ -735,7 +766,7 @@ export async function executeSubjectErasure(
   }
 
   if (allPostEraseDone) {
-    checkpoint.postEraseWatermark = checkpoint.receiptWatermark
+    checkpoint.cleanupWatermark = checkpoint.receiptWatermark
   }
 
   // Step 6: Terminal decision + minimized Erasure Certificate
@@ -763,11 +794,13 @@ export async function executeSubjectErasure(
 
   const report = buildMinimizedErasureReport({
     run: input.run,
-    via: input.via ?? 'api',
+    via,
     finishedAt,
     subjects,
+    escalatedSubjects: checkpoint.escalatedSubjects,
     identifierKinds,
     items,
+    filesDeleted: checkpoint.filesToDelete.length,
     notCovered: input.registry.notCovered,
   })
 

@@ -113,11 +113,12 @@ describe('subjectErasureExecutor and worker dispatch', () => {
             deleted: 0,
             anonymized: 0,
             retained: [],
+            touched: [],
+            filesToDelete: [],
             blockers: [
               {
+                table: 'sales_orders',
                 reason: 'open_case',
-                classId: 'sales.orders',
-                moduleId: 'sales',
                 count: 1,
                 canFallbackAnonymize: false,
               },
@@ -130,12 +131,12 @@ describe('subjectErasureExecutor and worker dispatch', () => {
         lockSubject: lockMock,
         eraseSubject: async (_req, opts) => {
           if (!opts.dryRun) applyMock()
-          return { deleted: 1, anonymized: 0, retained: [], blockers: [] }
+          return { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }
         },
       },
       searchPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }),
       },
     }
 
@@ -175,24 +176,35 @@ describe('subjectErasureExecutor and worker dispatch', () => {
             return {
               deleted: 0,
               anonymized: 1,
-              retained: [{ reason: 'legal_retention', count: 1, requiresSurvivingRoot: true, subject: personA }],
+              retained: [
+                {
+                  table: 'sales_orders',
+                  reason: 'legal_retention',
+                  count: 1,
+                  retainedUntil: null,
+                  requiresRootRef: personA,
+                  subject: personA,
+                },
+              ],
               blockers: [],
-              touched: [{ entityId: 'sales:sales_order', recordId: 'ord-1', organizationId: orgId }],
-              anonymizedRefs: [{ entityId: 'sales:sales_order', recordId: 'ord-1', organizationId: orgId }],
+              touched: [{ entityType: 'sales:sales_order', recordId: 'ord-1', organizationId: orgId }],
+              anonymizedRefs: [{ entityType: 'sales:sales_order', recordId: 'ord-1', organizationId: orgId }],
+              filesToDelete: [],
             }
           }
-          return { deleted: 0, anonymized: 0, retained: [], blockers: [] }
+          return { deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }
         },
       },
       customersPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         lockSubject: async (req) => {
           callLog.push(`lock:${req.subject?.id}`)
+          return { locked: true }
         },
         eraseSubject: async (req, opts) => {
           if (!opts.dryRun) callLog.push(`root:${req.subject?.id}:${opts.mode}`)
           const isAnon = opts.mode === 'anonymize'
-          const ref = { entityId: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
+          const ref = { entityType: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
           return {
             deleted: isAnon ? 0 : 1,
             anonymized: isAnon ? 1 : 0,
@@ -201,6 +213,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
             touched: [ref],
             deletedRefs: isAnon ? [] : [ref],
             anonymizedRefs: isAnon ? [ref] : [],
+            filesToDelete: [],
           }
         },
       },
@@ -208,7 +221,14 @@ describe('subjectErasureExecutor and worker dispatch', () => {
         exportSubject: async () => ({ sections: [] }),
         postErase: async (ctx, opts) => {
           if (!opts.dryRun) callLog.push(`post:search:${ctx.deletedRefs.length}:${ctx.anonymizedRefs.length}`)
-          return { deleted: ctx.deletedRefs.length, anonymized: ctx.anonymizedRefs.length, retained: [], blockers: [] }
+          return {
+            deleted: ctx.deletedRefs.length,
+            anonymized: ctx.anonymizedRefs.length,
+            retained: [],
+            touched: [],
+            filesToDelete: [],
+            blockers: [],
+          }
         },
       },
     }
@@ -257,12 +277,12 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     const handlers: Record<string, PrivacyHandler> = {
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }),
       },
       customersPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         eraseSubject: async (req) => {
-          const ref = { entityId: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
+          const ref = { entityType: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
           return {
             deleted: 1,
             anonymized: 0,
@@ -270,25 +290,38 @@ describe('subjectErasureExecutor and worker dispatch', () => {
             blockers: [],
             touched: [ref],
             deletedRefs: [ref],
+            filesToDelete: [],
           }
         },
       },
       searchPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         postErase: async (ctx, opts) => {
-          if (opts.dryRun) return { deleted: ctx.deletedRefs.length, anonymized: 0, retained: [], blockers: [] }
-          searchPendingSeen.push(opts.execution?.pending ?? null)
+          if (opts.dryRun) {
+            return { deleted: ctx.deletedRefs.length, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }
+          }
+          searchPendingSeen.push(opts.previousPending ?? null)
           if (failSearchOnce) {
             failSearchOnce = false
             return {
               deleted: 0,
               anonymized: 0,
               retained: [],
+              touched: [],
+              filesToDelete: [],
               blockers: [],
-              pending: { refs: ctx.touchedRefs, reason: 'meilisearch_unreachable' },
+              pending: { refs: ctx.touchedRefs, cursor: 'meilisearch_unreachable' },
             }
           }
-          return { deleted: ctx.deletedRefs.length, anonymized: 0, retained: [], blockers: [], pending: null }
+          return {
+            deleted: ctx.deletedRefs.length,
+            anonymized: 0,
+            retained: [],
+            touched: [],
+            filesToDelete: [],
+            blockers: [],
+            pending: null,
+          }
         },
       },
     }
@@ -341,7 +374,7 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     expect(retry.report).not.toBeNull()
     expect(searchPendingSeen[0]).toBeNull()
     expect(searchPendingSeen[1]).toEqual(
-      expect.objectContaining({ reason: 'meilisearch_unreachable' }),
+      expect.objectContaining({ cursor: 'meilisearch_unreachable' }),
     )
   })
 

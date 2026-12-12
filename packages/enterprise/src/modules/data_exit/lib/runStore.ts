@@ -128,11 +128,12 @@ export async function ensureRunItems(
 
 function toItemState(item: DataExitRunItem): ExecutorItemState {
   const stored = isStoredItemCursor(item.cursor) ? item.cursor : null
+  const status: ExecutorItemState['status'] = item.status === 'incomplete' ? 'failed' : item.status
   return {
     moduleId: item.moduleId,
     strategyId: item.strategyId,
     format: item.format,
-    status: item.status,
+    status,
     cursor: stored ? stored.value : null,
     recordsDone: Number(item.recordsDone),
     bytesDone: Number(item.bytesDone),

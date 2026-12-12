@@ -148,30 +148,33 @@ describe('subject erasure planner and registry', () => {
               anonymized: 1,
               retained: [
                 {
+                  table: 'sales_orders',
                   reason: 'legal_retention',
                   count: 1,
-                  requiresSurvivingRoot: true,
+                  retainedUntil: null,
+                  requiresRootRef: personA,
                   subject: personA,
                 },
               ],
               blockers:
-                opts.mode === 'hard_delete' && opts.hardDeletePolicy === 'strict'
+                opts.mode === 'hard_delete' && !opts.fallbackToAnonymize
                   ? [
                       {
+                        table: 'sales_orders',
                         reason: 'legal_retention',
-                        classId: 'sales.orders',
-                        moduleId: 'sales',
                         count: 1,
                         canFallbackAnonymize: true,
                         subject: personA,
+                        requiresRootRef: personA,
                       },
                     ]
                   : [],
-              touched: [{ entityId: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
-              anonymizedRefs: [{ entityId: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
+              touched: [{ entityType: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
+              anonymizedRefs: [{ entityType: 'sales:sales_order', recordId: 'order-1', organizationId: orgId }],
+              filesToDelete: [],
             }
           }
-          return { deleted: 0, anonymized: 0, retained: [], blockers: [] }
+          return { deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }
         },
       },
       exportOnlyHandler: {
@@ -184,7 +187,7 @@ describe('subject erasure planner and registry', () => {
           callOrder.push(`root:${req.subject?.id}:${opts.mode}`)
           rootModes[req.subject!.id] = opts.mode!
           const isAnon = opts.mode === 'anonymize'
-          const ref = { entityId: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
+          const ref = { entityType: 'customers:customer_entity', recordId: req.subject!.id, organizationId: orgId }
           return {
             deleted: isAnon ? 0 : 1,
             anonymized: isAnon ? 1 : 0,
@@ -193,6 +196,7 @@ describe('subject erasure planner and registry', () => {
             touched: [ref],
             deletedRefs: isAnon ? [] : [ref],
             anonymizedRefs: isAnon ? [ref] : [],
+            filesToDelete: [],
           }
         },
       },
@@ -200,14 +204,21 @@ describe('subject erasure planner and registry', () => {
         exportSubject: async () => ({ sections: [] }),
         postErase: async (ctx) => {
           callOrder.push(`post:audit:${ctx.touchedRefs.length}`)
-          return { deleted: 0, anonymized: ctx.touchedRefs.length, retained: [], blockers: [] }
+          return { deleted: 0, anonymized: ctx.touchedRefs.length, retained: [], touched: [], filesToDelete: [], blockers: [] }
         },
       },
       searchPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
         postErase: async (ctx) => {
           callOrder.push(`post:search:${ctx.deletedRefs.length}:${ctx.anonymizedRefs.length}`)
-          return { deleted: ctx.deletedRefs.length, anonymized: ctx.anonymizedRefs.length, retained: [], blockers: [] }
+          return {
+            deleted: ctx.deletedRefs.length,
+            anonymized: ctx.anonymizedRefs.length,
+            retained: [],
+            touched: [],
+            filesToDelete: [],
+            blockers: [],
+          }
         },
       },
     }
@@ -290,19 +301,19 @@ describe('subject erasure planner and registry', () => {
       },
       salesPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
       customersPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        eraseSubject: async () => ({ deleted: 0, anonymized: 1, retained: [], blockers: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 1, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
       auditLogsPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
       searchPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
     }
 
@@ -375,13 +386,14 @@ describe('subject erasure planner and registry', () => {
           deleted: 0,
           anonymized: 0,
           retained: [],
+          touched: [],
+          filesToDelete: [],
           blockers:
             req.subject?.id === personA.id
               ? [
                   {
+                    table: 'sales_orders',
                     reason: 'open_case',
-                    classId: 'sales.orders',
-                    moduleId: 'sales',
                     count: 1,
                     canFallbackAnonymize: false,
                   },
@@ -395,15 +407,15 @@ describe('subject erasure planner and registry', () => {
       },
       customersPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        eraseSubject: async () => ({ deleted: 1, anonymized: 0, retained: [], blockers: [] }),
+        eraseSubject: async () => ({ deleted: 1, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
       auditLogsPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
       searchPrivacyHandler: {
         exportSubject: async () => ({ sections: [] }),
-        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [] }),
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
       },
     }
 

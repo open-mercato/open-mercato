@@ -267,7 +267,7 @@ export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
         tenantId: operator.tenantId,
         organizationId: operator.organizationId,
         actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        runId: run.id,
+        resourceId: run.id,
         mode: input.mode,
         policy,
         via: operator.via,
@@ -543,10 +543,11 @@ export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        runId: run.id,
+        resourceId: run.id,
         mode,
         policy,
         via: operator.via,
+        identifierKinds: [],
         subjectCount: freshPreview.subjectKeys.length,
       })
 
@@ -576,10 +577,12 @@ export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         actorUserId: operator.isApiKey ? null : operator.actorUserId,
-        runId: run.id,
+        resourceId: run.id,
         mode: run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
         policy: run.erasurePolicy ?? 'strict',
         via: operator.via,
+        identifierKinds: [],
+        subjectCount: Array.isArray(run.subjectKeys) ? run.subjectKeys.length : 0,
       })
 
       return { runId: updated.id, status: 'cancelled' }

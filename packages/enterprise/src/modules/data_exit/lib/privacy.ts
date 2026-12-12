@@ -139,7 +139,15 @@ export function createDataExitPrivacyHandler(
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       if (!request.subject || !request.scope.tenantId) {
-        return { deleted: 0, anonymized: 0, retained: [], blockers: [], tableBreakdown: [] }
+        return {
+          deleted: 0,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          blockers: [],
+          tableBreakdown: [],
+        }
       }
 
       const matchingRuns = await findPriorSubjectExportRuns(request)
@@ -148,6 +156,8 @@ export function createDataExitPrivacyHandler(
           deleted: 0,
           anonymized: 0,
           retained: [],
+          touched: [],
+          filesToDelete: [],
           blockers: [],
           tableBreakdown: [],
         }
@@ -172,12 +182,13 @@ export function createDataExitPrivacyHandler(
           anonymized: needsScrubCount,
           retained: [],
           blockers: [],
+          filesToDelete: [],
           tableBreakdown: [
-            ...(needsScrubCount > 0 ? [{ table: 'data_exit_runs', anonymized: needsScrubCount }] : []),
-            ...(liveParts.length > 0 ? [{ table: 'data_exit_parts', deleted: liveParts.length }] : []),
+            ...(needsScrubCount > 0 ? [{ table: 'data_exit_runs', action: 'anonymize' as const, count: needsScrubCount }] : []),
+            ...(liveParts.length > 0 ? [{ table: 'data_exit_parts', action: 'delete' as const, count: liveParts.length }] : []),
           ],
           touched: matchingRuns.map((run) => ({
-            entityId: 'data_exit:data_exit_run',
+            entityType: 'data_exit:data_exit_run',
             recordId: run.id,
             organizationId: run.organizationId ?? null,
           })),
@@ -225,7 +236,7 @@ export function createDataExitPrivacyHandler(
         const isActive = run.status === 'scheduled' || run.status === 'queued' || run.status === 'running'
         if (isActive) {
           run.status = 'cancelled'
-          run.cancelRequestedAt = now
+          run.cancelRequested = true
           run.finishedAt = now
           run.resumable = false
         } else if (!runPartFailure && runParts.length > 0 && run.status !== 'expired') {
@@ -234,8 +245,12 @@ export function createDataExitPrivacyHandler(
         }
 
         if (!runPartFailure && runParts.length > 0) {
-          run.partsCount = 0
-          run.bytesWritten = '0'
+          run.totals = {
+            records: run.totals?.records ?? 0,
+            files: 0,
+            bytes: 0,
+            parts: 0,
+          }
         }
 
         if (run.subjectRequest) {
@@ -254,7 +269,7 @@ export function createDataExitPrivacyHandler(
         scrubbedRuns += 1
 
         const ref: PrivacyErasureRecordRef = {
-          entityId: 'data_exit:data_exit_run',
+          entityType: 'data_exit:data_exit_run',
           recordId: run.id,
           organizationId: run.organizationId ?? null,
         }
@@ -273,13 +288,12 @@ export function createDataExitPrivacyHandler(
         blockers: [],
         touched,
         anonymizedRefs,
+        filesToDelete: [],
         tableBreakdown: [
-          ...(scrubbedRuns > 0 ? [{ table: 'data_exit_runs', anonymized: scrubbedRuns }] : []),
-          ...(deletedParts > 0 ? [{ table: 'data_exit_parts', deleted: deletedParts }] : []),
+          ...(scrubbedRuns > 0 ? [{ table: 'data_exit_runs', action: 'anonymize' as const, count: scrubbedRuns }] : []),
+          ...(deletedParts > 0 ? [{ table: 'data_exit_parts', action: 'delete' as const, count: deletedParts }] : []),
         ],
-        pending: failedPartIds.length > 0
-          ? { ids: failedPartIds, reason: 'storage_delete_failed' }
-          : null,
+        pending: failedPartIds.length > 0 ? { fileIds: failedPartIds } : null,
       }
     },
   }
