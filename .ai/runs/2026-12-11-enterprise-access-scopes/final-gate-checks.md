@@ -63,6 +63,34 @@ No test answers 503 `visit_availability_unavailable` any more. The remaining TC-
 | `710e10f7aa` | `customers/search.ts` `loadRecord` (todo link → interaction) and `loadCustomerEntityBundle` (customer entity) | system, `customers-search` | Building a search document or presenter is system work; result visibility stays with the search access plan and presenter projection |
 | `5706c949e1` | `entities/api/relations/options.ts` | principal, `resolveRouteAccessSubject` (route features, scoped auth, effective org) | User-facing lookup. Tenant/org scope unchanged; the owner-policy path keeps `omitAutomaticTenantOrgScope` with explicit tenant/org filters, so a provider governing attachments/staff time targets would fail closed there |
 | `d473eb7dc0` | `search/ai-tools.ts` `search_get`, `search_aggregate` | principal, `buildAiToolAccessSubject` (`search.view`) | User-invoked tools. Without a derivable subject they answer like an out-of-scope caller instead of reading as system |
+| `ff05d0d273` | `example/lib/visitAvailabilityGuard.ts` + `visitBookingSerialization.ts` tenant resolution | n/a (scope fix) | Follow-up found by the re-verify below: with the sync on a system actor (no `auth`), the visit guard read the tenant from `auth.tenantId` only and blocked every inbound status/schedule update with 403 `visitAvailability.missingScope` (TC-CRM-028 "propagates inbound field clears", failing with access_scopes on **and** off). Both now use the trusted `organizationScope` tenant when there is no actor; an authless context without a trusted scope is still rejected. A system-actor Visit write still fails closed (no actor for the availability permission checks) |
+
+### Re-verify after 8.2-seam-fix-2 (2026-12-12, merge `18c0fe3149`)
+
+Env as above, `yarn generate` (exit 0), then:
+
+| Check | Result |
+|---|---|
+| enterprise `tsc --noEmit -p .` | ✅ exit 0 |
+| enterprise jest `access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls` | ✅ 101 suites, 1342 tests passed |
+| #12151 (seams-defer) jest: app `example` + `example_customers_sync` | ✅ 80 suites, 610 tests |
+| #12151 jest: `search` package | ✅ 82 suites passed (5 skipped), 1037 tests passed, 35 skipped |
+| #12151 jest: core `src/__tests__` + `customers` + `entities` | ✅ 677 suites, 7068 passed, 159 skipped (one earlier run lost a suite to a jest worker crash; reruns clean) |
+| #12151 `tsc` core / search / app, `escapeLikePattern` guard, eslint on changed files | ✅ |
+
+`yarn test:integration:ephemeral --force-rebuild --no-reuse-env 'TC-(ACCESS-SCOPES|CAL-013|CRM-028|CRM-090|CRM-6068|CRM-7531|CRM-7853|CRM-8469|CRM-8500|CRM-EMAIL-VISIBILITY-005|CRM-WRITE-GUARD-001|SEARCH|ENTITIES-9106)[-.]'`: **135 tests — 125 passed, 0 failed, 10 skipped (5.7m)**.
+
+| Spec | Result |
+|---|---|
+| TC-ACCESS-SCOPES | 34 passed, 1 skipped (rate-limit case, gated) |
+| TC-CRM-028 (Group D) | 10 passed, 1 skipped (standalone smoke, gated); `routes inbound todo completion…` and `…propagates inbound field clears` pass |
+| Group A (TC-CAL-013, TC-CRM-090, -6068, -7531, -7853, -8469, -8500, -EMAIL-VISIBILITY-005, -WRITE-GUARD-001) | 52 passed |
+| TC-SEARCH-* | 25 passed, 8 skipped (env-gated) |
+| TC-ENTITIES-9106 (relation options) | 4 passed |
+
+An intermediate run at `39bcef2b6f` (before `ff05d0d273`) had 122 passed, 1 failed (TC-CRM-028 field clears), 2 did not run; the failure reproduced with access_scopes off, which led to `ff05d0d273`.
+
+`.ai/qa/email-capture.jsonl` changes discarded.
 
 ## Design system
 
