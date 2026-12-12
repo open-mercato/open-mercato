@@ -8,6 +8,8 @@ import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -38,7 +40,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('customers.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
@@ -48,6 +50,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     em,
     tenantId,
     organizationIds,
+    auth,
     limit: parsed.data.limit,
     includePast: parseBooleanToken(parsed.data.includePast) === true,
   }
@@ -56,7 +59,8 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
 export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const { em, tenantId, organizationIds, limit, includePast } = await resolveContext(req, translate)
+    const { container, em, tenantId, organizationIds, auth, limit, includePast } = await resolveContext(req, translate)
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
     const organizationFilter =
       Array.isArray(organizationIds)
         ? organizationIds.length === 1
@@ -73,12 +77,16 @@ export async function GET(req: Request) {
     }
     if (organizationFilter) filters.organizationId = organizationFilter
 
-    const entities = await em.find(CustomerEntity, filters, {
-      limit,
-      orderBy: { nextInteractionAt: 'asc' as const },
-    })
+    const entities = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      await em.find(CustomerEntity, filters, {
+        limit,
+        orderBy: { nextInteractionAt: 'asc' as const },
+      }),
+      (entity) => entity.id,
+    )
 
-    const items = entities.map((entity) => ({
+    const items = await recordAccess.projectRows(E.customers.customer_entity, entities.map((entity) => ({
       id: entity.id,
       displayName: entity.displayName,
       kind: entity.kind,
@@ -88,7 +96,7 @@ export async function GET(req: Request) {
       nextInteractionIcon: entity.nextInteractionIcon ?? null,
       nextInteractionColor: entity.nextInteractionColor ?? null,
       ownerUserId: entity.ownerUserId ?? null,
-    }))
+    })))
 
     return NextResponse.json({ items, now: now.toISOString() })
   } catch (err) {

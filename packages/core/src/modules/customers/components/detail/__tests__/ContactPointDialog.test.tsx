@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerCoreInjectionTables, registerCoreInjectionWidgets } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { apiCall, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -36,6 +37,8 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof ContactPoin
 
 describe('contact point dialog', () => {
   beforeAll(() => {
+    registerCoreInjectionWidgets([])
+    registerCoreInjectionTables([], [])
     if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = jest.fn()
   })
 

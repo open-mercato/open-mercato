@@ -18,11 +18,10 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    // 26 since the email conversation-share feature added
-    // `CustomerEmailConversationShare` (the read grant backing owner-controlled
-    // conversation sharing). Bump deliberately: this guard exists to make an
-    // entity-surface change visible, not to be silenced.
-    expect(facts.entities).toHaveLength(27)
+    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities.map((entity) => entity.class)).toEqual(expect.arrayContaining([
+      'CustomerCompanyRelationshipType', 'CustomerContactPoint',
+    ]))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {

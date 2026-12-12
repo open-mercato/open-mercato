@@ -21,6 +21,7 @@ import {
   type CustomerDictionaryKind,
 } from '../lib/dictionaries'
 import { COMPANY_CONTACT_TYPES_ROUTE_KIND, PERSON_CONTACT_TYPES_ROUTE_KIND } from '../lib/contactPoints/constants'
+import { COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from '../lib/companyRelationshipTypeConstants'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import {
   DictionaryForm,
@@ -110,6 +111,11 @@ export default function DictionarySettings() {
       kind: 'industries',
       title: t('customers.config.dictionaries.sections.industries.title', 'Industries'),
       description: t('customers.config.dictionaries.sections.industries.description', 'Manage the industries used by companies.'),
+    },
+    {
+      kind: COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
+      title: t('customers.config.dictionaries.sections.relationshipTypes.title'),
+      description: t('customers.config.dictionaries.sections.relationshipTypes.description'),
     },
     {
       kind: 'lifecycle-stages',

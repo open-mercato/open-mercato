@@ -58,6 +58,7 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
@@ -75,8 +76,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const locale = useLocale()
   const { payload: chrome } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures
+  const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
   const canManageContactPoints = hasFeature(grantedFeatures, 'customers.companies.view')
-    && hasFeature(grantedFeatures, 'customers.companies.manage')
+    && canManageCompany
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -85,6 +87,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
+  const recordAccess = useRecordAccess(data?.company)
+  const canEditCompany = recordAccess.canEdit
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -132,12 +136,21 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
-  const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
+  const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
+  const companyFormOptions = React.useMemo(
+    () => ({
+      includeParentCompany: true,
+      includeRelationshipTypes: relationshipTypesLoaded,
+      readOnlyRelationshipTypes: !canManageCompany,
+    }),
+    [relationshipTypesLoaded, canManageCompany],
+  )
+  const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
   const initialValues = React.useMemo(
-    () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
-    [data],
+    () => (data ? withRecordAccessMeta(mapCompanyOverviewToFormValues(data, locale), data.company) : undefined),
+    [data, locale],
   )
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },
@@ -427,7 +440,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // Delete handler (shared between header and form)
   const handleDelete = React.useCallback(async () => {
     const companyId = data?.company?.id ?? ''
-    if (!companyId) return
+    if (!companyId || !canEditCompany) return
     const approved = await confirm({
       title: t('customers.companies.detail.deleteConfirmTitle', 'Delete company?'),
       description: t('customers.companies.detail.deleteConfirmDescription', 'This action cannot be undone.'),
@@ -460,17 +473,22 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canEditCompany, confirm, data?.company?.id, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
     async (values: CompanyEditFormValues) => {
+      if (!canEditCompany) return
       setIsSaving(true)
       try {
         let payload: Record<string, unknown>
         try {
           payload = buildCompanyEditPayload(values, organizationId, locale, {
             initialParentCompanyId: initialValues?.parentCompanyId,
+            ...(companyFormOptions.includeRelationshipTypes && {
+              includeRelationshipTypes: true,
+              initialRelationshipType: initialValues?.relationshipType ?? [],
+            }),
           })
         } catch (err) {
           if (err instanceof Error) {
@@ -496,7 +514,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
         setIsSaving(false)
       }
     },
-    [initialValues, loadData, locale, organizationId, t],
+    [canEditCompany, companyFormOptions, initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -571,6 +589,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             onDelete={handleDelete}
             isDirty={isDirty}
             isSaving={isSaving}
+            canEdit={canEditCompany}
             onDataReload={refreshCompany}
           />
 

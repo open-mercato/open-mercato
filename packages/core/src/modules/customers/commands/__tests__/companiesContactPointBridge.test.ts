@@ -193,7 +193,8 @@ it('creates primary email and phone with private replay data and value-free even
     expect.objectContaining({ kind: 'email', isPrimary: true, value: original }),
     expect.objectContaining({ kind: 'phone', isPrimary: true, value: '+48600100200' }),
   ]))
-  expect(Object.keys(created.result).sort()).toEqual(['companyId', 'entityId'])
+  expect(Object.keys(created.result).sort()).toEqual(['companyId', 'entityId', 'relationshipTypes'])
+  expect(created.result).toMatchObject({ relationshipTypes: { before: [], after: [], changed: false } })
   expect(created.logEntry.snapshotAfter).not.toHaveProperty('contactPoints')
   expect(extractUndoPayload<{ contactPoints: ParentContactLog }>(created.logEntry)?.contactPoints)
     .toMatchObject({ version: 1, created: expect.any(Array) })

@@ -17,6 +17,7 @@ import {
   PERSON_CONTACT_TYPE_DICTIONARY_KIND,
   isReservedContactPointDictionaryKind,
 } from '../lib/contactPoints/constants'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../lib/companyRelationshipTypeConstants'
 import { loadRoleTypeUsage } from '../lib/roleTypeUsage'
 import {
   customerDictionaryEntryCreateSchema,
@@ -572,6 +573,11 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
         const normalizedChanged = value.normalized !== entry.normalizedValue
         const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
         if (normalizedChanged || dealTypeSpellingChanged) {
+          if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+            const { translate } = await resolveTranslations()
+            const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
+            throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
+          }
           if (entry.kind === 'person_company_role') {
             const usage = await loadRoleTypeUsage(em, {
               tenantId: parsed.tenantId,
@@ -613,6 +619,9 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
           if (parsed.label === undefined && normalizedChanged) {
             entry.label = value.value
           }
+          changed = true
+        } else if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND && value.value !== entry.value) {
+          entry.value = value.value
           changed = true
         }
       }

@@ -1,6 +1,6 @@
 'use strict'
 
-const SOURCE_PROVIDER_PACKAGE = /^@open-mercato\/(?:cache-provider-(?:jsonfile|memory|redis-legacy|sqlite|kit(?:\/[a-zA-Z]+)?)|queue-provider-(?:local|bullmq|kit(?:\/[a-zA-Z-]+)?)|kms-driver-vault(?:\/client)?|search-token-provider-postgres)$/
+const SOURCE_PROVIDER_PACKAGE = /^@open-mercato\/(?:cache-provider-(?:jsonfile|memory|redis-legacy|sqlite|kit(?:\/[a-zA-Z]+)?)|queue-provider-(?:local|bullmq|kit(?:\/[a-zA-Z-]+)?)|kms-driver-vault(?:\/client)?|search-token-provider-postgres|scheduler-trigger-(?:bullmq|postgres))$/
 
 // TEMPORARY (TypeScript 7 migration): redirect test-code `import ts from
 // 'typescript'` to the JS-based TypeScript installed under the `typescript-js`
