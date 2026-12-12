@@ -133,16 +133,16 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             const profile = survivor.profile as CustomerCompanyProfile
             const sourceProfile = source.profile as CustomerCompanyProfile
             if (profile.parentCompanyId?.toLowerCase() === source.entity.id.toLowerCase()) profile.parentCompanyId = sourceProfile.parentCompanyId ?? null
-            const children = await em.execute<Array<{ id: string }>>(
+            const children = await em.execute<Array<{ id: string; entity_id: string }>>(
               `update customer_companies set parent_company_id = ?, updated_at = now()
-               where parent_company_id = ? and tenant_id = ? and organization_id = ? and entity_id <> ? returning id`,
+               where parent_company_id = ? and tenant_id = ? and organization_id = ? and entity_id <> ? returning id, entity_id`,
               [survivor.entity.id, source.entity.id, tenantId, organizationId, survivor.entity.id],
             )
             childIndexChanges = children.map(({ id }) => ({ entityType: profileEntityId, recordId: id, ...scope }))
             if (children.length) {
               await em.execute(
-                `update customer_entities set updated_at = now() where tenant_id = ? and organization_id = ? and id in (select entity_id from customer_companies where id = any(?::uuid[]))`,
-                [tenantId, organizationId, children.map(({ id }) => id)],
+                `update customer_entities set updated_at = now() where tenant_id = ? and organization_id = ? and id in (${children.map(() => '?').join(', ')})`,
+                [tenantId, organizationId, ...children.map(({ entity_id: entityId }) => entityId)],
               )
             }
             for (const key of ['legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'taxId'] as const) Object.assign(profile, { [key]: company[key] ?? null })
