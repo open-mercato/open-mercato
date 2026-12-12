@@ -1266,7 +1266,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             git diff --name-only HEAD^1 HEAD > /tmp/kafka-qualification-paths
-            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka|event-transport-kafka)|queue|queue-provider-kit|events|scheduler|scheduler-trigger-postgres|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
+            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka|event-transport-kafka)|queue|queue-provider-kit|events|scheduler|scheduler-provider-postgres|scheduler-trigger-postgres|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
               echo "Kafka providers and host routing seams unchanged; qualification is out of scope."
               exit 0
             fi

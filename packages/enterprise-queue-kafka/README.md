@@ -59,4 +59,10 @@ Select the provider with `QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-kafk
 
 TLS defaults to `true`; `tls: false` is accepted only when every broker in `brokers` is strict loopback (`localhost`, `127.0.0.1`, or `[::1]`). Supply distinct credential environment variable references for `operatorAuth` before running DLT redrive.
 
+### Supported Built-in Queues (Phases 2–3)
+
+- **Persistent events (`events`)**: Opt `'events'` into `QUEUE_ROUTES.queues` to route persistent module events (`persistent: true`) onto Kafka while preserving `OM_EVENTS_SINGLE_DELIVERY`, wildcard subscribers, trusted scope forwarding, and graceful shutdown producer flushing (`bus.clearQueue()` fails closed with `unsupported_operation` while externally routed).
+- **Redis-free scheduler execution (`scheduler-execution`)**: Pair `OM_SCHEDULER_TRIGGER_PROVIDER=open-mercato/postgres` (`@open-mercato/scheduler-trigger-postgres`) with `'scheduler-execution'` (and any opted-in target queues) in `QUEUE_ROUTES.queues` so both recurring and manual HTTP/CLI triggers reserve occurrences in PostgreSQL, publish onto Kafka, fence duplicates atomically, and serve `GET /api/scheduler/jobs/[id]/executions` without Redis or BullMQ.
+- **Live browser SSE fan-out**: Pair with [`@open-mercato/enterprise-event-transport-kafka`](../enterprise-event-transport-kafka/README.md) (`OM_BROWSER_EVENT_TRANSPORT`) to fan out `clientBroadcast` and `portalBroadcast` events across web replicas without consumer groups while keeping private coordination on PostgreSQL.
+
 See the [runbook](RUNBOOK.md) for provisioning, ACL matrix, cutover, incident response, and qualification commands.

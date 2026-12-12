@@ -1,0 +1,136 @@
+import { mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import { expect, test } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  createScheduleJob,
+  deleteScheduleJob,
+  uniqueScheduleName,
+} from './helpers/scheduler'
+
+const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
+const EVENTS_STREAM_PATH = '/api/events/stream'
+const SCHEDULED_JOBS_PAGE = '/backend/config/scheduled-jobs'
+
+async function maybeCaptureScreenshot(
+  page: import('@playwright/test').Page,
+  filename: string,
+): Promise<void> {
+  const dir = process.env.OM_SCHEDULER_QA_SCREENSHOT_DIR?.trim()
+  if (!dir) return
+  await mkdir(dir, { recursive: true })
+  await page.screenshot({ path: path.join(dir, filename), fullPage: true })
+}
+
+type ExecutionsResponse = {
+  items?: Array<{
+    id?: string
+    scheduleId?: string
+    status?: string
+    triggerType?: string
+    queueName?: string
+  }>
+  total?: number
+  page?: number
+  pageSize?: number
+  totalPages?: number
+}
+
+test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff SSE bridge', () => {
+  test('serves scoped scheduler execution history DTO and clean queue-job inspection without 500s', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin')
+    let scheduleId: string | null = null
+
+    try {
+      scheduleId = await createScheduleJob(request, token, {
+        name: uniqueScheduleName('Execution History DTO'),
+        scopeType: 'tenant',
+        scheduleType: 'interval',
+        scheduleValue: '30m',
+      })
+
+      const unauthExec = await request.get(`/api/scheduler/jobs/${scheduleId}/executions`)
+      expect(unauthExec.status()).toBe(401)
+
+      const execRes = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?page=1&pageSize=10`, {
+        token,
+      })
+      expect(execRes.status()).toBe(200)
+      const execBody = await readJsonSafe<ExecutionsResponse>(execRes)
+      expect(Array.isArray(execBody?.items)).toBe(true)
+      expect(typeof execBody?.total).toBe('number')
+      expect(execBody?.page).toBe(1)
+      expect(execBody?.pageSize).toBe(10)
+      expect(typeof execBody?.totalPages).toBe('number')
+
+      const queueJobRes = await apiRequest(
+        request,
+        'GET',
+        '/api/scheduler/queue-jobs/nonexistent-job-id?queue=scheduler-execution',
+        { token },
+      )
+      expect([400, 404]).toContain(queueJobRes.status())
+    } finally {
+      await deleteScheduleJob(request, token, scheduleId)
+    }
+  })
+
+  test('enforces auth on staff SSE stream and establishes live event bridge on scheduled jobs page', async ({ page, request }) => {
+    test.setTimeout(120_000)
+
+    const unauthStream = await request.get(EVENTS_STREAM_PATH)
+    expect(unauthStream.status()).toBe(401)
+
+    const token = await getAuthToken(request, 'superadmin')
+    const streamController = new AbortController()
+    const streamTimer = setTimeout(() => streamController.abort(), 10_000)
+    try {
+      const liveRes = await fetch(`${BASE_URL}${EVENTS_STREAM_PATH}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'text/event-stream',
+        },
+        signal: streamController.signal,
+      })
+      expect(liveRes.status).toBe(200)
+      expect(liveRes.headers.get('content-type') ?? '').toContain('text/event-stream')
+      const reader = liveRes.body!.getReader()
+      const firstChunk = await reader.read()
+      expect(firstChunk.done).toBe(false)
+      expect(new TextDecoder().decode(firstChunk.value)).toContain(': connected')
+      await reader.cancel().catch(() => undefined)
+    } finally {
+      clearTimeout(streamTimer)
+      streamController.abort()
+    }
+
+    let scheduleId: string | null = null
+    const pageErrors: string[] = []
+    page.on('pageerror', (err) => pageErrors.push(err.message))
+
+    try {
+      const scheduleName = uniqueScheduleName('SSE Bridge Scheduled Job')
+      scheduleId = await createScheduleJob(request, token, {
+        name: scheduleName,
+        scopeType: 'tenant',
+        scheduleType: 'interval',
+        scheduleValue: '30m',
+      })
+
+      await login(page, 'superadmin')
+      await page.goto(`${SCHEDULED_JOBS_PAGE}/${scheduleId}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText(scheduleName)).toBeVisible()
+      await expect
+        .poll(async () => page.evaluate(() => Boolean((window as { __omEventBridgeReady?: boolean }).__omEventBridgeReady)), {
+          timeout: 15_000,
+        })
+        .toBe(true)
+      await maybeCaptureScreenshot(page, 'schedule-detail-sse-ready.png')
+      expect(pageErrors).toEqual([])
+    } finally {
+      await deleteScheduleJob(request, token, scheduleId)
+    }
+  })
+})
