@@ -776,6 +776,32 @@ async function ensureProfileUniqueness(
   }
 }
 
+async function ensureVariantBelongsToProduct(
+  em: EntityManager,
+  input: {
+    tenantId: string
+    organizationId: string
+    catalogProductId: string
+    catalogVariantId?: string | null
+  },
+) {
+  if (!input.catalogVariantId) return
+  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
+    `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [input.catalogVariantId, input.organizationId, input.tenantId],
+  )
+  const variantProductId = rows[0]?.product_id
+  if (variantProductId && variantProductId.toLowerCase() === input.catalogProductId.toLowerCase()) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.inventoryProfile.variantProductMismatch',
+    'The selected variant does not belong to the selected product.',
+  )
+  throw new CrudHttpError(422, { error: message, fieldErrors: { catalogVariantId: message } })
+}
+
 async function ensureLotUniqueness(
   em: EntityManager,
   input: { tenantId: string; organizationId: string; catalogVariantId: string; lotNumber: string },
@@ -1679,6 +1705,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = resolveEm(ctx)
+    await ensureVariantBelongsToProduct(em, parsed)
     await ensureProfileUniqueness(em, parsed)
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
@@ -1750,6 +1777,12 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
       parsed.catalogProductId !== undefined ||
       parsed.catalogVariantId !== undefined
     ) {
+      if (
+        next.catalogProductId.toLowerCase() !== profile.catalogProductId.toLowerCase() ||
+        (next.catalogVariantId?.toLowerCase() ?? null) !== (profile.catalogVariantId?.toLowerCase() ?? null)
+      ) {
+        await ensureVariantBelongsToProduct(em, next)
+      }
       await ensureProfileUniqueness(em, next, profile.id)
     }
     if (parsed.catalogProductId !== undefined) profile.catalogProductId = parsed.catalogProductId
