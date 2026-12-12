@@ -55,6 +55,7 @@ const RECORD_LOCKS_DECISIONS: Record<string, RecordLockDecision> = {
   // --- customer_groups ---
   'customer_groups:CustomerGroup': { status: 'enabled', resourceKind: 'customer.groups.group', reason: 'enabled — CRUD decorator (floor + record_locks); resourceKind derived from the route events config (`customer_groups.group`). Terms sub-resource is a hand-written route (see optimistic-lock-command-coverage); memberships are a junction table.' },
   'customer_groups:CustomerGroupTerms': { status: 'exempt', resourceKind: '', reason: 'OSS-floor-only — terms are written by the hand-written `customer-groups/[id]/terms` PUT route (no makeCrudRoute decorator surface), which enforces the synchronous OSS `enforceCommandOptimisticLock` updated_at floor and surfaces the conflict on the shared banner; allowlisted in optimistic-lock-command-coverage. Enterprise record_locks migration deferred.' },
+  'customer_groups:CustomerCreditAccount': { status: 'exempt', resourceKind: '', reason: 'OSS-floor-only — no write route yet; limit and hold changes go through the `customer_groups.credit_account.update` command (CG3a), which enforces the synchronous OSS `enforceCommandOptimisticLock` updated_at floor like CustomerGroupTerms. The append-only CustomerCreditLedgerEntry is not editable and not audited. Enterprise record_locks decision revisited with the CG3a route.' },
 
   // --- catalog ---
   'catalog:CatalogProduct': { status: 'enabled', resourceKind: 'catalog.product', reason: 'enabled — presence mount + CRUD decorator (floor + record_locks).' },
