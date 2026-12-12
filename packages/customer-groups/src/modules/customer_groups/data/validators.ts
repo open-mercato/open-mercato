@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, isNegativeDecimal, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema as sharedMoneyInputSchema } from '@open-mercato/shared/lib/money'
 
 const uuid = () => z.string().uuid()
 
@@ -62,6 +63,15 @@ export const customerGroupMembershipSourceSchema = z.enum(customerGroupMembershi
 // Release 5 (D-R5-1): no `either` value — see `CustomerGroupTerms.approvalPolicy`.
 export const customerGroupApprovalPolicyValues = ['buyer', 'merchant', 'both'] as const
 export const customerGroupApprovalPolicySchema = z.enum(customerGroupApprovalPolicyValues)
+
+export const customerCreditLedgerEntryTypeValues = ['reserve', 'release', 'settle', 'adjust'] as const
+export const customerCreditLedgerEntryTypeSchema = z.enum(customerCreditLedgerEntryTypeValues)
+
+export const customerCreditLedgerSourceTypeValues = ['checkout', 'order', 'invoice', 'payment', 'manual'] as const
+export const customerCreditLedgerSourceTypeSchema = z.enum(customerCreditLedgerSourceTypeValues)
+
+export const customerCreditLedgerActorTypeValues = ['staff_user', 'system'] as const
+export const customerCreditLedgerActorTypeSchema = z.enum(customerCreditLedgerActorTypeValues)
 
 // Default-free field set shared by the create and update schemas. Zod v4's `.partial()`
 // keeps an inner `.default()`, so deriving the update schema from the create schema
@@ -262,3 +272,81 @@ export const customerGroupTermsDeleteSchema = z.object({
 })
 
 export type CustomerGroupTermsDeleteInput = z.infer<typeof customerGroupTermsDeleteSchema>
+
+// Entity-shape validators for `CustomerCreditAccount` (spec §5.4). The credit limit is a
+// `MoneyInput` (decimal-string amount, never a JSON number) and the account currency is
+// an ISO 4217 code that the limit's currency must match.
+const creditAccountCurrencyCodeSchema = z.string().regex(/^[A-Z]{3}$/)
+
+const nonNegativeCreditLimitSchema = sharedMoneyInputSchema.refine(
+  (value) => !isDecimalInput(value.amount) || !isNegativeDecimal(value.amount),
+  { message: 'creditLimit must not be negative', path: ['amount'] },
+)
+
+export const creditAccountHoldReasonRequiredWhenOnHold = (payload: {
+  isOnHold?: boolean
+  holdReason?: string | null
+}) => !payload.isOnHold || !!payload.holdReason
+
+const creditAccountLimitMatchesCurrency = (payload: {
+  currencyCode?: string
+  creditLimit?: { currencyCode: string }
+}) => !payload.currencyCode || !payload.creditLimit || payload.creditLimit.currencyCode === payload.currencyCode
+
+export const customerCreditAccountCreateBaseSchema = z.object({
+  organizationId: uuid(),
+  tenantId: uuid(),
+  customerId: uuid(),
+  currencyCode: creditAccountCurrencyCodeSchema,
+  creditLimit: nonNegativeCreditLimitSchema,
+  isOnHold: z.boolean().optional().default(false),
+  holdReason: clearableStringSchema(2000),
+  updatedByUserId: clearableUuidSchema,
+})
+
+export const customerCreditAccountCreateSchema = customerCreditAccountCreateBaseSchema
+  .refine(creditAccountHoldReasonRequiredWhenOnHold, {
+    message: 'holdReason is required when isOnHold is true',
+    path: ['holdReason'],
+  })
+  .refine(creditAccountLimitMatchesCurrency, {
+    message: 'creditLimit currency must match the account currency',
+    path: ['creditLimit', 'currencyCode'],
+  })
+
+export type CustomerCreditAccountCreateInput = z.infer<typeof customerCreditAccountCreateSchema>
+
+export const customerCreditAccountUpdateBaseSchema = z
+  .object({
+    id: uuid(),
+  })
+  .merge(
+    z.object({
+      organizationId: uuid().optional(),
+      tenantId: uuid().optional(),
+      customerId: uuid().optional(),
+      currencyCode: creditAccountCurrencyCodeSchema.optional(),
+      creditLimit: nonNegativeCreditLimitSchema.optional(),
+      isOnHold: z.boolean().optional(),
+      holdReason: clearableStringSchema(2000),
+      updatedByUserId: clearableUuidSchema,
+    }),
+  )
+
+export const customerCreditAccountUpdateSchema = customerCreditAccountUpdateBaseSchema
+  .refine(creditAccountHoldReasonRequiredWhenOnHold, {
+    message: 'holdReason is required when isOnHold is true',
+    path: ['holdReason'],
+  })
+  .refine(creditAccountLimitMatchesCurrency, {
+    message: 'creditLimit currency must match the account currency',
+    path: ['creditLimit', 'currencyCode'],
+  })
+
+export type CustomerCreditAccountUpdateInput = z.infer<typeof customerCreditAccountUpdateSchema>
+
+export const customerCreditAccountDeleteSchema = z.object({
+  id: uuid(),
+})
+
+export type CustomerCreditAccountDeleteInput = z.infer<typeof customerCreditAccountDeleteSchema>

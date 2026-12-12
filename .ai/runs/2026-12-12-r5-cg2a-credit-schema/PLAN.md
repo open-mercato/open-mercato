@@ -16,8 +16,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Credit account and ledger entities with MoneyColumns, schema migration and snapshot | inline | done | 31e131faab |
 | 1 | 1.2 | Encryption maps and their two backfill migrations | inline | done | 92ef28ef4a |
-| 1 | 1.3 | Privacy declaration exempting the two credit tables | inline | done | pending |
-| 1 | 1.4 | Entity-shape credit validators with Money input | inline | todo | — |
+| 1 | 1.3 | Privacy declaration exempting the two credit tables | inline | done | af6a1667cf |
+| 1 | 1.4 | Entity-shape credit validators with Money input | inline | done | pending |
 | 1 | 1.5 | Optimistic-lock and record-locks guard rows for CustomerCreditAccount | inline | todo | — |
 | 2 | 2.1 | Real-Postgres migration and backfill integration tests | inline | todo | — |
 | 2 | 2.2 | Spec changelog: CG2a implemented | inline | todo | — |
