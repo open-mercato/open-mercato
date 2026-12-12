@@ -3,12 +3,13 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { settingsUpdateSchema } from '../../data/validators'
 import {
   SETTINGS_RESOURCE_KIND,
+  assertConfigsEnabled,
   readSettingsSnapshot,
   saveSettings,
+  type ModuleConfigCacheInvalidator,
   type SalesInvoiceGlPostingSettings,
 } from '../../lib/moduleConfig'
 import { resolveScopedRouteContext, routeErrorResponse, type ScopedRouteContext } from '../../lib/routeContext'
@@ -39,9 +40,9 @@ const SETTINGS_ERRORS = {
   failureCode: 'sales_invoices_gl_posting.settings_route_failed',
 }
 
-function tryResolveConfigService(container: ScopedRouteContext['container']): ModuleConfigService | null {
+function tryResolveConfigService(container: ScopedRouteContext['container']): ModuleConfigCacheInvalidator | null {
   try {
-    return container.resolve('moduleConfigService') as ModuleConfigService
+    return container.resolve('moduleConfigService') as ModuleConfigCacheInvalidator
   } catch {
     return null
   }
@@ -64,6 +65,7 @@ function errorResponse(err: unknown, method: string) {
 async function GET(req: Request) {
   try {
     const context = await resolveScopedRouteContext(req)
+    assertConfigsEnabled(context.translate)
     const em = context.container.resolve('em') as EntityManager
     const settings = await readSettingsSnapshot(em, context.scope)
     return NextResponse.json(serialize(settings))
@@ -75,6 +77,7 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveScopedRouteContext(req)
+    assertConfigsEnabled(context.translate)
     const body = settingsUpdateSchema.parse(await readJsonBody(req, context.translate))
     const { updatedAt, ...requested } = body
     const guarded = await runRouteMutationGuards({
@@ -124,6 +127,7 @@ const getDoc: OpenApiMethodDoc = {
   errors: [
     { status: 403, description: 'Organization outside the caller scope' },
     { status: 422, description: 'No organization selected (ORGANIZATION_REQUIRED)' },
+    { status: 503, description: 'The configs module is disabled (SETTINGS_STORAGE_UNAVAILABLE)' },
   ],
 }
 
@@ -137,7 +141,7 @@ const putDoc: OpenApiMethodDoc = {
     { status: 403, description: 'Organization outside the caller scope' },
     { status: 409, description: 'The settings changed since they were read (optimistic lock conflict)' },
     { status: 422, description: 'No organization selected (ORGANIZATION_REQUIRED) or an account outside the organization (ACCOUNT_OUT_OF_SCOPE)' },
-    { status: 503, description: 'The settings lock could not be acquired in time' },
+    { status: 503, description: 'The settings lock could not be acquired in time, or the configs module is disabled (SETTINGS_STORAGE_UNAVAILABLE)' },
   ],
 }
 

@@ -770,7 +770,8 @@ export const metadata: ModuleInfo = {
     'Posts finalized sales invoices to the General Ledger as balanced journal entries.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['ledger', 'sales', 'currencies', 'configs'],
+  requires: ['ledger', 'sales', 'currencies'],
+  optionalRequires: ['configs'],
   ejectable: true,
 }
 ```
@@ -962,13 +963,18 @@ retry delivery. The Phase 2 payment bridge adds a separate subscriber.
   this module's authority. The Phase 2 payment bridge is the one planned
   write, through `commandBus.execute('sales.payments.create', ...)`, not a
   direct entity write.
-- **`configs` (hard dependency).** The four settings rows live in
+- **`configs` (optional peer).** The four settings rows live in
   `module_configs` and are read and written through the `ModuleConfig`
   entity (`lib/moduleConfig.ts`), one `insert … on conflict` per save in
-  the lock transaction (Module Config). Without these rows an organization
-  cannot post, so the dependency is declared in `requires`, as
-  `upgrade_actions` does (it imports `configs` code and the `ModuleConfig`
-  entity and declares `requires: ['configs', 'directory']`).
+  the lock transaction (Module Config). The default app also runs with the
+  `configs` module omitted (`scripts/ci/test-configs-omitted.sh`), so the
+  dependency is declared in `optionalRequires` with the English capability
+  label `sales_invoices_gl_posting.optionalRequires.configs`, not in
+  `requires`. `assertConfigsEnabled` (`isModuleEnabled('configs')`) guards the
+  settings routes: without `configs` both answer a translated 503
+  `SETTINGS_STORAGE_UNAVAILABLE`, as the `entities` settings route does. Any
+  later reader of the settings (the posting engine) applies the same guard
+  and treats the settings as absent, so posting stays off.
 - **`ledger` (hard dependency).** Writes exclusively through
   `commandBus.execute('ledger.postJournalEntry', { input, ctx })` —
   the real, two-argument `execute(commandId, options)` signature.
@@ -2414,3 +2420,7 @@ Not yet re-reviewed after these edits.
 ### 2026-12-08 — `configs` declared as a hard dependency (PR 11389)
 
 - Module Dependency: `requires` gains `configs`. `lib/moduleConfig.ts` reads and writes the settings through the `configs` entity `ModuleConfig`, which `check:module-coupling` reported as `R1:sales_invoices_gl_posting:configs`. The dependency is hard: without the settings rows the module cannot post. Cross-module integration lists `configs`.
+
+### 2026-12-10 — `configs` is an optional dependency (PR 11389)
+
+- Module Dependency: `configs` moves from `requires` to `optionalRequires`. A hard `requires: ['configs']` fails `yarn generate` with the `configs` module omitted ("Module dependency check failed"), which the CI step "Verify Entities settings with Configs omitted" exercises. `assertConfigsEnabled` guards the settings `GET`/`PUT`, which answer a translated 503 `SETTINGS_STORAGE_UNAVAILABLE` when `configs` is disabled; the guard satisfies `check:module-coupling` rule R2. Cross-module integration lists `configs` as an optional peer.

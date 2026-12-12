@@ -4,6 +4,7 @@ import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { assertAccountsInScope } from './accounts'
 
 export const SETTINGS_MODULE_ID = 'sales_invoices_gl_posting'
@@ -39,6 +40,19 @@ export type SalesInvoiceGlPostingSettingsInput = {
 }
 
 export type ModuleConfigInvalidator = (moduleId: string, name: string, scope: SettingsScope) => Promise<void>
+
+export type ModuleConfigCacheInvalidator = { invalidate: ModuleConfigInvalidator }
+
+export function assertConfigsEnabled(translate: (key: string, fallback: string) => string): void {
+  if (isModuleEnabled('configs')) return
+  throw new CrudHttpError(503, {
+    error: translate(
+      'sales_invoices_gl_posting.errors.settingsStorageUnavailable',
+      'Posting settings cannot be stored because the configs module is disabled.',
+    ),
+    code: 'SETTINGS_STORAGE_UNAVAILABLE',
+  })
+}
 
 export type SaveSettingsOptions = {
   translate: (key: string, fallback: string) => string
