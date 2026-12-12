@@ -12,25 +12,54 @@
     "channel_ses.credentials.region.placeholder": "eu-west-2",
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+    "design_system.gallery.screens.recordDetail.fields.addressValue": "18 Quarry Lane, Riverton",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
-    "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"
+    "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
+    "ui.blocks.entityHeader.moreBadges": "+{count}",
+    "ui.blocks.recordList.actionFor": "{action}: {title}",
+    "ui.blocks.wizard.stepErrorWithMessage": "{title}: {message}"
   },
   "locales": {
     "de": {
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
       "data_exit.list.columns.status": "Status",
+      "design_system.foundations.spacing.sample.name": "Name",
+      "design_system.foundations.typeset.status": "Status",
+      "design_system.gallery.samples.beam.gradient.indigo": "Indigo",
+      "design_system.gallery.samples.dataTable.budget": "Budget",
+      "design_system.gallery.samples.dataTable.phase": "Phase",
+      "design_system.gallery.samples.dataTable.region": "Region",
+      "design_system.gallery.samples.dataTable.regionWest": "West",
+      "design_system.gallery.samples.dataTable.teamSize": "Team",
+      "design_system.gallery.samples.menu.team": "Team",
+      "design_system.gallery.samples.menu.workspaces": "Workspaces",
+      "design_system.gallery.samples.tiles.regionWest": "West",
+      "design_system.gallery.screens.board.views.board": "Board",
+      "design_system.gallery.screens.recordDetail.detailsTitle": "Details",
+      "design_system.gallery.screens.recordDetail.meta.segment": "Segment",
+      "design_system.gallery.screens.recordForm.fields.website": "Website",
+      "design_system.gallery.screens.recordList.columns.status": "Status",
+      "design_system.gallery.screens.recordList.views.board": "Board",
+      "design_system.gallery.screens.setupWizard.fields.region": "Region",
+      "design_system.gallery.screens.setupWizard.steps.team": "Team",
+      "design_system.gallery.variantTitles.Minimal": "Minimal",
+      "example.portal.dashboard.quickLinks.support.label": "Support",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
-      "security.portal.methods.passkey": "Passkey"
+      "security.portal.methods.passkey": "Passkey",
+      "ui.blocks.decisionPanel.commentOptional": "(optional)"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
-      "data_exit.common.no": "No"
+      "data_exit.common.no": "No",
+      "design_system.foundations.typeset.total": "Total",
+      "design_system.gallery.variantTitles.Editable": "Editable",
+      "ui.blocks.entityHeader.count": "Total: {count}"
     },
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
@@ -38,6 +67,13 @@
       "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
       "data_exit.form.tenant": "Tenant",
       "data_exit.list.columns.status": "Status",
+      "design_system.foundations.typeset.status": "Status",
+      "design_system.gallery.samples.beam.gradient.ocean": "Ocean",
+      "design_system.gallery.samples.dataTable.region": "Region",
+      "design_system.gallery.samples.dataTable.startDate": "Start",
+      "design_system.gallery.screens.recordDetail.meta.segment": "Segment",
+      "design_system.gallery.screens.recordList.columns.status": "Status",
+      "design_system.gallery.screens.setupWizard.fields.region": "Region",
       "security.admin.portalMfa.fields.status": "Status"
     }
   }
