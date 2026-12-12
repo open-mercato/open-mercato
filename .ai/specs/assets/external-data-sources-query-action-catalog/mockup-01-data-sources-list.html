@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Open Mercato — External Data Sources &amp; Schema Explorer (Proposal Mockup)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --muted: #f5f5f5;
+    --border: #e5e5e5;
+    --ink: #0a0a0a;
+    --ink-muted: #707070;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --indigo: #6366f1;
+    --success-bg: #f0fdf4; --success-fg: #14532d; --success-bd: #bbf7d0; --success-dot: #16a34a;
+    --info-bg: #eef2ff; --info-fg: #312e81; --info-bd: #c7d2fe; --info-dot: #4f46e5;
+    --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
+    --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5; --neutral-dot: #737373;
+    --purple-bg: #efebff; --purple-fg: #351a75; --purple-bd: #d8ccff;
+    --teal-bg: #e4fbf8; --teal-fg: #0b463e; --teal-bd: #99f6e4;
+    --pink-bg: #fdf2f8; --pink-fg: #9d174d; --pink-bd: #fbcfe8;
+    --ai-bg: rgba(188, 154, 255, 0.16); --ai-bd: rgba(188, 154, 255, 0.55);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
+  .shell { display: flex; min-height: 900px; }
+  .sidebar { width: 240px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; flex-shrink: 0; display: flex; flex-direction: column; gap: 20px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .brand-mark { width: 24px; height: 24px; border-radius: 6px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); padding: 0 8px 6px; }
+  .nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; color: var(--ink-muted); text-decoration: none; font-size: 14px; font-weight: 500; }
+  .nav-item.active { background: #eef2ff; color: #312e81; font-weight: 600; }
+  .nav-count { font-size: 12px; font-family: var(--font-mono); color: var(--ink-muted); }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 56px; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; background: rgba(255,255,255,0.95); }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-muted); }
+  .breadcrumbs strong { color: var(--ink); font-weight: 600; }
+  .proposal-tag { font-size: 12px; padding: 2px 10px; border-radius: 9999px; background: var(--info-bg); color: var(--info-fg); border: 1px solid var(--info-bd); font-weight: 500; }
+  .content { padding: 24px; display: flex; flex-direction: column; gap: 20px; }
+  .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .page-sub { font-size: 14px; color: var(--ink-muted); margin-top: 4px; }
+  .btn-row { display: flex; gap: 8px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); cursor: pointer; box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); white-space: nowrap; }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 348px; gap: 16px; align-items: start; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
+  .card-header { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .search-input { border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 14px; width: 240px; color: var(--ink); background: var(--bg); }
+  .table { width: 100%; border-collapse: collapse; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .url-mono { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); max-width: 215px; overflow-wrap: anywhere; margin-top: 4px; }
+  .action-stack { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .table tr:last-child td { border-bottom: none; }
+  .table tr.selected { background: rgba(99, 102, 241, 0.05); }
+  .source-name { font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; }
+  .badge-success { background: var(--success-bg); color: var(--success-fg); border-color: var(--success-bd); }
+  .badge-success .dot { background: var(--success-dot); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+  .badge-warn .dot { background: var(--warn-dot); }
+  .badge-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+  .badge-info .dot { background: var(--info-dot); }
+  .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
+  .badge-neutral .dot { background: var(--neutral-dot); }
+  .badge-purple { background: var(--purple-bg); color: var(--purple-fg); border-color: var(--purple-bd); }
+  .badge-teal { background: var(--teal-bg); color: var(--teal-fg); border-color: var(--teal-bd); }
+  .badge-pink { background: var(--pink-bg); color: var(--pink-fg); border-color: var(--pink-bd); }
+  .btn-ai { background: var(--ai-bg); color: #0c0c0c; border-color: var(--ai-bd); font-weight: 600; }
+  .meta-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+  .drawer-section { padding: 16px; border-bottom: 1px solid var(--border); }
+  .drawer-section:last-child { border-bottom: none; }
+  .section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); margin-bottom: 10px; }
+  .kv-grid { display: grid; grid-template-columns: 102px minmax(0, 1fr); gap: 8px 10px; font-size: 12px; }
+  .kv-grid > * { min-width: 0; overflow-wrap: anywhere; }
+  .kv-key { color: var(--ink-muted); }
+  .tree { display: flex; flex-direction: column; gap: 8px; }
+  .tree-table { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .tree-table-head { background: var(--muted); padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+  .tree-cols { padding: 6px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--bg); }
+  .tree-col { display: flex; align-items: center; justify-content: space-between; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #f0f0f0; }
+  .tree-col:last-child { border-bottom: none; }
+  .col-type { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .pk-chip { font-size: 11px; font-family: var(--font-mono); padding: 1px 6px; border-radius: 4px; background: var(--info-bg); color: var(--info-fg); margin-left: 6px; }
+  .alert { padding: 12px 14px; border-radius: 8px; border: 1px solid var(--info-bd); background: var(--info-bg); color: var(--info-fg); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+  .alert-title { font-weight: 600; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">OM</div>
+      <span>Open Mercato</span>
+    </div>
+    <div>
+      <div class="nav-group-label">Integrations &amp; Data</div>
+      <a class="nav-item" href="#"><span>Integrations Hub</span><span class="nav-count">12</span></a>
+      <a class="nav-item" href="#"><span>Data Sync</span><span class="nav-count">4</span></a>
+      <a class="nav-item active" href="#"><span>External Data Sources</span><span class="nav-count">4</span></a>
+      <a class="nav-item" href="#"><span>Query &amp; Action Catalog</span><span class="nav-count">20</span></a>
+      <a class="nav-item" href="#"><span>Execution History</span></a>
+    </div>
+    <div>
+      <div class="nav-group-label">Consumers</div>
+      <a class="nav-item" href="#"><span>Dashboards</span></a>
+      <a class="nav-item" href="#"><span>Workflows</span></a>
+      <a class="nav-item" href="#"><span>AI Assistant Tools</span></a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>Settings</span><span>/</span><strong>External Data Sources</strong>
+      </div>
+      <span class="proposal-tag">Proposal Mockup — Spec 2026-12-07</span>
+    </header>
+
+    <div class="content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">External Data Sources</h1>
+          <p class="page-sub">Connect PostgreSQL, REST/OpenAPI, GraphQL, and remote MCP services on demand without importing rows into Open Mercato entities.</p>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-ai">Guided Setup with AI</button>
+          <button class="btn btn-primary">+ Add Data Source</button>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Configured Connections (4)</span>
+            <input class="search-input" value="Filter by name, slug, or protocol..." readonly />
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Data Source</th>
+                <th>Connector</th>
+                <th>Health</th>
+                <th>Schema &amp; Operations</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="selected">
+                <td>
+                  <div class="source-name">ERP Production Replica</div>
+                  <div class="mono">erp-prod-replica</div>
+                  <div class="url-mono">erp-ro.acme-internal.example:5432/erp_prod</div>
+                  <div class="meta-line">
+                    <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
+                    <span class="badge badge-info"><span class="dot"></span>TLS Required</span>
+                  </div>
+                </td>
+                <td><span class="badge badge-purple">PostgreSQL</span></td>
+                <td>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">18 ms — 2m ago</div>
+                </td>
+                <td>
+                  <div><strong>64 tables</strong> introspected</div>
+                  <div class="mono" style="margin-top:4px;">9 saved queries</div>
+                </td>
+                <td>
+                  <div class="action-stack">
+                    <button class="btn btn-sm">Test</button>
+                    <button class="btn btn-sm">Credentials</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="source-name">DHL Parcel Express API</div>
+                  <div class="mono">dhl-parcel-api</div>
+                  <div class="url-mono">https://api.dhl.example/parcel/v2</div>
+                  <div class="meta-line">
+                    <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
+                    <span class="badge badge-neutral">API Key Header</span>
+                  </div>
+                </td>
+                <td><span class="badge badge-info">REST / OpenAPI 3.1</span></td>
+                <td>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">142 ms — 5m ago</div>
+                </td>
+                <td>
+                  <div><strong>19 endpoints</strong> parsed</div>
+                  <div class="mono" style="margin-top:4px;">5 saved queries</div>
+                </td>
+                <td>
+                  <div class="action-stack">
+                    <button class="btn btn-sm">Test</button>
+                    <button class="btn btn-sm">Credentials</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="source-name">Shopify Admin GraphQL</div>
+                  <div class="mono">shopify-admin-gql</div>
+                  <div class="url-mono">https://acme.myshopify.com/admin/api/2026-07/graphql.json</div>
+                  <div class="meta-line">
+                    <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
+                    <span class="badge badge-neutral">AST Depth &le; 8</span>
+                  </div>
+                </td>
+                <td><span class="badge badge-pink">GraphQL</span></td>
+                <td>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">96 ms — 3m ago</div>
+                </td>
+                <td>
+                  <div><strong>48 queries</strong> introspected</div>
+                  <div class="mono" style="margin-top:4px;">4 saved queries</div>
+                </td>
+                <td>
+                  <div class="action-stack">
+                    <button class="btn btn-sm">Test</button>
+                    <button class="btn btn-sm">Credentials</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="source-name">Linear &amp; Ops Remote MCP</div>
+                  <div class="mono">linear-ops-mcp</div>
+                  <div class="url-mono">https://mcp.linear.example/v1/mcp</div>
+                  <div class="meta-line">
+                    <span class="badge badge-warn"><span class="dot"></span>Writes Enabled</span>
+                    <span class="badge badge-neutral">Streamable HTTP</span>
+                  </div>
+                </td>
+                <td><span class="badge badge-teal">Remote MCP</span></td>
+                <td>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">118 ms — 1m ago</div>
+                </td>
+                <td>
+                  <div><strong>14 tools / 4 resources</strong></div>
+                  <div class="mono" style="margin-top:4px;">2 queries / 2 actions</div>
+                </td>
+                <td>
+                  <div class="action-stack">
+                    <button class="btn btn-sm">Test</button>
+                    <button class="btn btn-sm">Credentials</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Schema Explorer — ERP Production Replica</div>
+              <div class="mono">Introspected today at 14:42</div>
+            </div>
+            <button class="btn btn-sm">Re-introspect</button>
+          </div>
+
+          <div class="drawer-section">
+            <div class="section-label">Connection &amp; Security Guardrails</div>
+            <div class="kv-grid">
+              <span class="kv-key">Credential Store</span><span class="mono">integrationCredentialsService (KMS)</span>
+              <span class="kv-key">Credential Ref</span><span class="mono">data_source:9b34...c81e</span>
+              <span class="kv-key">Write Policy</span><span>Disabled (SET TRANSACTION READ ONLY)</span>
+              <span class="kv-key">SSRF Network</span><span>Pinned DNS — Allowlisted VPC Host</span>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <div class="section-label">Introspected Tables (public)</div>
+            <div class="tree">
+              <div class="tree-table">
+                <div class="tree-table-head">
+                  <span class="mono" style="color:var(--ink);">public.erp_orders</span>
+                  <button class="btn btn-sm btn-primary">New Query</button>
+                </div>
+                <div class="tree-cols">
+                  <div class="tree-col"><span>order_id <span class="pk-chip">PK</span></span><span class="col-type">uuid</span></div>
+                  <div class="tree-col"><span>order_number</span><span class="col-type">varchar(40)</span></div>
+                  <div class="tree-col"><span>customer_code</span><span class="col-type">varchar(64)</span></div>
+                  <div class="tree-col"><span>status</span><span class="col-type">varchar(24)</span></div>
+                  <div class="tree-col"><span>total_gross</span><span class="col-type">numeric(12,2)</span></div>
+                  <div class="tree-col"><span>currency</span><span class="col-type">char(3)</span></div>
+                  <div class="tree-col"><span>created_at</span><span class="col-type">timestamptz</span></div>
+                </div>
+              </div>
+
+              <div class="tree-table">
+                <div class="tree-table-head">
+                  <span class="mono" style="color:var(--ink);">public.erp_shipments</span>
+                  <span class="mono">9 columns</span>
+                </div>
+                <div class="tree-cols">
+                  <div class="tree-col"><span>shipment_id <span class="pk-chip">PK</span></span><span class="col-type">uuid</span></div>
+                  <div class="tree-col"><span>order_id</span><span class="col-type">uuid</span></div>
+                  <div class="tree-col"><span>tracking_number</span><span class="col-type">varchar(80)</span></div>
+                  <div class="tree-col"><span>carrier_code</span><span class="col-type">varchar(32)</span></div>
+                </div>
+              </div>
+
+              <div class="tree-table">
+                <div class="tree-table-head">
+                  <span class="mono" style="color:var(--ink);">public.erp_inventory_levels</span>
+                  <span class="mono">7 columns</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <div class="alert">
+              <div class="alert-title">Destination-Change Protection Active</div>
+              <div>Changing host, port, or base URL requires re-entering masked secrets (HTTP 422 on stale placeholders).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

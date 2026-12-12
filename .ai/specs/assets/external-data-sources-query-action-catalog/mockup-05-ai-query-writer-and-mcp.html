@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Open Mercato — AI Query Writer &amp; Guided Setup for GraphQL, MCP &amp; SQL (Proposal Mockup)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --muted: #f5f5f5;
+    --border: #e5e5e5;
+    --ink: #0a0a0a;
+    --ink-muted: #707070;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --indigo: #6366f1;
+    --brand-violet: #bc9aff;
+    --ai-bg: rgba(188, 154, 255, 0.14);
+    --ai-bd: rgba(188, 154, 255, 0.55);
+    --success-bg: #f0fdf4; --success-fg: #14532d; --success-bd: #bbf7d0; --success-dot: #16a34a;
+    --info-bg: #eef2ff; --info-fg: #312e81; --info-bd: #c7d2fe; --info-dot: #4f46e5;
+    --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
+    --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5;
+    --pink-bg: #fdf2f8; --pink-fg: #9d174d; --pink-bd: #fbcfe8;
+    --teal-bg: #e4fbf8; --teal-fg: #0b463e; --teal-bd: #99f6e4;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
+  .shell { display: flex; min-height: 920px; }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 56px; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
+  .breadcrumbs strong { color: var(--ink); }
+  .btn-row { display: flex; gap: 8px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 9999px; font-size: 12px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; }
+  .badge-success { background: var(--success-bg); color: var(--success-fg); border-color: var(--success-bd); }
+  .badge-success .dot { background: var(--success-dot); }
+  .badge-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+  .badge-info .dot { background: var(--info-dot); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+  .badge-warn .dot { background: var(--warn-dot); }
+  .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
+  .badge-pink { background: var(--pink-bg); color: var(--pink-fg); border-color: var(--pink-bd); }
+  .badge-teal { background: var(--teal-bg); color: var(--teal-fg); border-color: var(--teal-bd); }
+  .badge-ai { background: var(--ai-bg); color: #0c0c0c; border-color: var(--ai-bd); font-weight: 600; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .split-shell { flex: 1; display: grid; grid-template-columns: 1fr 480px; min-height: 864px; }
+  .editor-pane { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; border-right: 1px solid var(--border); min-width: 0; }
+  .ai-pane { background: var(--sidebar); display: flex; flex-direction: column; min-width: 0; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
+  .card-header { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .code-box { background: #fafafa; padding: 14px 16px; font-family: var(--font-mono); font-size: 12px; line-height: 1.65; border-bottom: 1px solid var(--border); white-space: pre; overflow-x: auto; }
+  .kw { color: #9d174d; font-weight: 600; }
+  .var { background: #eef2ff; color: #4f46e5; padding: 1px 4px; border-radius: 4px; font-weight: 600; }
+  .guard-bar { padding: 9px 14px; background: var(--success-bg); color: var(--success-fg); border-bottom: 1px solid var(--success-bd); font-size: 12px; display: flex; justify-content: space-between; }
+  .schema-chips { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 2px 8px; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 12px; color: var(--ink); }
+  .table { width: 100%; border-collapse: collapse; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+  .table tr:last-child td { border-bottom: none; }
+  .ai-header { padding: 14px 16px; border-bottom: 1px solid var(--border); background: var(--bg); display: flex; align-items: center; justify-content: space-between; }
+  .ai-context-bar { padding: 10px 16px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px; background: rgba(188, 154, 255, 0.08); }
+  .ai-messages { padding: 16px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+  .msg-user { align-self: flex-end; max-width: 90%; background: var(--primary); color: var(--primary-fg); padding: 10px 14px; border-radius: 12px 12px 2px 12px; font-size: 13px; }
+  .msg-ai { background: var(--bg); border: 1px solid var(--border); border-radius: 12px 12px 12px 2px; padding: 12px 14px; font-size: 13px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .tool-trace { font-size: 12px; font-family: var(--font-mono); color: var(--ink-muted); background: var(--muted); padding: 6px 10px; border-radius: 6px; }
+  .draft-card { border: 1px solid var(--ai-bd); background: rgba(188, 154, 255, 0.07); border-radius: 10px; overflow: hidden; }
+  .draft-card-head { padding: 10px 12px; border-bottom: 1px solid var(--ai-bd); display: flex; align-items: center; justify-content: space-between; background: rgba(188, 154, 255, 0.14); }
+  .draft-card-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  .draft-card-foot { padding: 8px 12px; border-top: 1px solid var(--ai-bd); display: flex; justify-content: flex-end; gap: 8px; background: var(--bg); }
+  .secret-notice { padding: 8px 10px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-bd); color: var(--warn-fg); font-size: 12px; }
+  .ai-composer { padding: 12px 16px; border-top: 1px solid var(--border); background: var(--bg); display: flex; gap: 8px; }
+  .composer-input { flex: 1; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 13px; color: var(--ink-muted); background: var(--sidebar); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>Data Sources</span><span>/</span><span>Playground</span><span>/</span><strong>Shopify Customer Orders</strong>
+        <span class="badge badge-pink">GraphQL</span>
+      </div>
+      <div class="btn-row">
+        <span class="badge badge-teal">OM MCP Server: On</span>
+        <button class="btn">Run Preview (⌘↵)</button>
+        <button class="btn btn-primary">Publish v1</button>
+      </div>
+    </header>
+
+    <div class="split-shell">
+      <div class="editor-pane">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">GraphQL Operation (Generated by AI Query Writer)</span>
+            <span class="mono">Variables validated by ajv — AST Depth 4 / 8</span>
+          </div>
+          <div class="code-box"><span class="kw">query</span> CustomerOpenOrders(<span class="var">$customerEmail</span>: String!, <span class="var">$first</span>: Int = 10) {
+  orders(first: <span class="var">$first</span>, query: <span class="var">$customerEmail</span>, sortKey: CREATED_AT, reverse: true) {
+    nodes {
+      id
+      name
+      displayFulfillmentStatus
+      totalPriceSet { shopMoney { amount currencyCode } }
+      createdAt
+    }
+  }
+}</div>
+          <div class="guard-bar">
+            <span>GraphQL AST guard passed — operation: query (mutations blocked) — aliases: 0 / 20</span>
+            <span class="mono" style="color:var(--success-fg);">responsePath: data.orders.nodes</span>
+          </div>
+          <div class="schema-chips">
+            <span class="mono" style="align-self:center;margin-right:4px;">Inferred Inputs:</span>
+            <span class="chip">customerEmail: string (required)</span>
+            <span class="chip">first: integer (default 10, max 50)</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Live Preview Result (3 rows — 84 ms)</span>
+            <span class="badge badge-success"><span class="dot"></span>Output Schema Matched</span>
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>name</th>
+                <th>displayFulfillmentStatus</th>
+                <th>amount</th>
+                <th>currencyCode</th>
+                <th>createdAt</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">#SH-10482</td>
+                <td><span class="badge badge-warn"><span class="dot"></span>UNFULFILLED</span></td>
+                <td class="mono" style="color:var(--ink);">1,290.00</td>
+                <td class="mono">EUR</td>
+                <td class="mono">2026-12-07T08:15Z</td>
+              </tr>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">#SH-10441</td>
+                <td><span class="badge badge-info"><span class="dot"></span>IN_PROGRESS</span></td>
+                <td class="mono" style="color:var(--ink);">480.50</td>
+                <td class="mono">EUR</td>
+                <td class="mono">2026-12-05T13:20Z</td>
+              </tr>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">#SH-10398</td>
+                <td><span class="badge badge-success"><span class="dot"></span>FULFILLED</span></td>
+                <td class="mono" style="color:var(--ink);">2,150.00</td>
+                <td class="mono">EUR</td>
+                <td class="mono">2026-12-01T17:04Z</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Remote MCP Source Example — Linear &amp; Ops MCP (tools/list)</span>
+            <span class="badge badge-teal">Streamable HTTP + SSRF Pinned</span>
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Introspected MCP Tool</th>
+                <th>MCP Annotations</th>
+                <th>OM Catalog Classification</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">search_issues</td>
+                <td class="mono">readOnlyHint: true</td>
+                <td><span class="badge badge-info"><span class="dot"></span>Allowed as Read Query</span></td>
+              </tr>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">create_issue</td>
+                <td class="mono">readOnlyHint omitted</td>
+                <td><span class="badge badge-warn"><span class="dot"></span>Action Only (Confirmation Required)</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside class="ai-pane">
+        <div class="ai-header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong style="font-size:14px;">AI Query &amp; Setup Assistant</strong>
+            <span class="badge badge-ai">AiChat</span>
+          </div>
+          <span class="mono">data_sources.query_assistant</span>
+        </div>
+
+        <div class="ai-context-bar">
+          <span class="badge badge-neutral">Page Context: Shopify Admin GraphQL</span>
+          <span class="badge badge-neutral">Schema: 48 queries</span>
+          <span class="badge badge-neutral">ACL Verified</span>
+        </div>
+
+        <div class="ai-messages">
+          <div class="msg-user">
+            I don't know GraphQL — fetch the last 10 open orders for a customer email with total price, and infer the input and output schemas.
+          </div>
+
+          <div class="msg-ai">
+            <div class="tool-trace">
+              Checked schema (data_sources.get_schema_snapshot) — Verified read-only preview (3 rows in 84 ms)
+            </div>
+            <div>
+              I generated a read-only parameterized GraphQL query against <strong>Shopify Admin GraphQL</strong> and verified the output shape against live sample rows.
+            </div>
+            <div class="draft-card">
+              <div class="draft-card-head">
+                <strong style="font-size:12px;">Operation Draft — shopify-customer-orders</strong>
+                <span class="badge badge-pink">GraphQL Query</span>
+              </div>
+              <div class="draft-card-body">
+                <div><strong>Inputs:</strong> <span class="mono">customerEmail (string*), first (int=10)</span></div>
+                <div><strong>Output:</strong> <span class="mono">id, name, displayFulfillmentStatus, totalPriceSet, createdAt</span></div>
+                <div style="color:var(--success-fg);">Verified with live read-only preview — 0 AST warnings</div>
+              </div>
+              <div class="draft-card-foot">
+                <button class="btn btn-sm">Run Preview</button>
+                <button class="btn btn-sm btn-primary">Apply to Editor</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg-ai">
+            <div style="font-size:12px;font-weight:600;">Guided Source Setup (Zero Secrets in Chat)</div>
+            <div class="draft-card">
+              <div class="draft-card-head">
+                <strong style="font-size:12px;">Source Config — Linear &amp; Ops Remote MCP</strong>
+                <span class="badge badge-teal">Remote MCP</span>
+              </div>
+              <div class="draft-card-body">
+                <div><strong>Transport:</strong> <span class="mono">streamable_http</span> — <span class="mono">https://mcp.linear.example/v1/mcp</span></div>
+                <div><strong>Auth Scheme:</strong> <span class="mono">bearer_token</span></div>
+                <div class="secret-notice">
+                  Secrets never enter AI chat or AiPendingAction — click Apply, then paste your Bearer token directly into the masked OM Credentials form.
+                </div>
+              </div>
+              <div class="draft-card-foot">
+                <button class="btn btn-sm btn-primary">Apply to Setup Form</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ai-composer">
+          <input class="composer-input" value="Ask AI to refine filters, explain errors, or connect a new source..." readonly />
+          <button class="btn btn-primary btn-sm">Send</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+</body>
+</html>

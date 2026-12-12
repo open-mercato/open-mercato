@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Open Mercato — Query &amp; Action Catalog + Execution History (Proposal Mockup)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --muted: #f5f5f5;
+    --border: #e5e5e5;
+    --ink: #0a0a0a;
+    --ink-muted: #707070;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --indigo: #6366f1;
+    --success-bg: #f0fdf4; --success-fg: #14532d; --success-bd: #bbf7d0; --success-dot: #16a34a;
+    --info-bg: #eef2ff; --info-fg: #312e81; --info-bd: #c7d2fe; --info-dot: #4f46e5;
+    --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
+    --err-bg: #fef2f2; --err-fg: #7f1d1d; --err-bd: #fecaca; --err-dot: #dc2626;
+    --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5; --neutral-dot: #737373;
+    --purple-bg: #efebff; --purple-fg: #351a75; --purple-bd: #d8ccff;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
+  .shell { display: flex; min-height: 920px; }
+  .sidebar { width: 224px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; flex-shrink: 0; display: flex; flex-direction: column; gap: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-weight: 700; font-size: 16px; }
+  .brand-mark { width: 24px; height: 24px; border-radius: 6px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); padding: 0 8px 6px; }
+  .nav-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; color: var(--ink-muted); text-decoration: none; font-size: 14px; font-weight: 500; }
+  .nav-item.active { background: #eef2ff; color: #312e81; font-weight: 600; }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 56px; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
+  .breadcrumbs strong { color: var(--ink); }
+  .content { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; }
+  .page-header { display: flex; align-items: flex-start; justify-content: space-between; }
+  .page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .page-sub { color: var(--ink-muted); margin-top: 2px; }
+  .btn-row { display: flex; gap: 8px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .kpi-card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--bg); box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .kpi-label { font-size: 12px; color: var(--ink-muted); font-weight: 500; }
+  .kpi-val { font-size: 24px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
+  .card-header { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .pill-tabs { display: flex; gap: 6px; }
+  .pill-tab { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink-muted); }
+  .pill-tab.active { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); font-weight: 600; }
+  .table { width: 100%; border-collapse: collapse; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 9px 14px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; font-size: 13px; }
+  .table tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 9999px; font-size: 12px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; }
+  .badge-success { background: var(--success-bg); color: var(--success-fg); border-color: var(--success-bd); }
+  .badge-success .dot { background: var(--success-dot); }
+  .badge-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+  .badge-info .dot { background: var(--info-dot); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+  .badge-warn .dot { background: var(--warn-dot); }
+  .badge-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+  .badge-err .dot { background: var(--err-dot); }
+  .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
+  .badge-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.5); }
+  .badge-purple { background: var(--purple-bg); color: var(--purple-fg); border-color: var(--purple-bd); }
+  .badge-teal { background: #e4fbf8; color: #0b463e; border-color: #99f6e4; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+    <div>
+      <div class="nav-group-label">Integrations &amp; Data</div>
+      <a class="nav-item" href="#"><span>Integrations Hub</span></a>
+      <a class="nav-item" href="#"><span>External Data Sources</span></a>
+      <a class="nav-item active" href="#"><span>Query &amp; Action Catalog</span></a>
+      <a class="nav-item" href="#"><span>Execution History</span></a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="breadcrumbs"><span>Data Sources</span><span>/</span><strong>Query &amp; Action Catalog</strong></div>
+      <div class="btn-row">
+        <button class="btn">New Business Action</button>
+        <button class="btn btn-primary">+ New Read Query</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="kpi-row">
+        <div class="kpi-card"><div class="kpi-label">Saved Read Queries</div><div class="kpi-val">14</div></div>
+        <div class="kpi-card"><div class="kpi-label">Approved Business Actions</div><div class="kpi-val">6</div></div>
+        <div class="kpi-card"><div class="kpi-label">Executions (Last 24h)</div><div class="kpi-val">1,284</div></div>
+        <div class="kpi-card"><div class="kpi-label">Success Rate</div><div class="kpi-val" style="color:#14532d;">99.2%</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Published Catalog Operations</div>
+          <div class="pill-tabs">
+            <span class="pill-tab active">All (20)</span>
+            <span class="pill-tab">Queries (14)</span>
+            <span class="pill-tab">Approved Actions (6)</span>
+          </div>
+        </div>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Operation</th>
+              <th>Kind &amp; Target</th>
+              <th>Version</th>
+              <th>Enabled Consumers</th>
+              <th>Access Policy</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Open Customer Orders</div>
+                <div class="mono">open-customer-orders</div>
+              </td>
+              <td>
+                <span class="badge badge-info"><span class="dot"></span>Query</span>
+                <div class="mono" style="margin-top:4px;">ERP Production Replica (PostgreSQL)</div>
+              </td>
+              <td><span class="badge badge-success">v2</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-neutral">Workflow</span>
+                  <span class="badge badge-ai">AI Agent</span>
+                  <span class="badge badge-teal">OM MCP</span>
+                </div>
+              </td>
+              <td class="mono">Support, Sales Ops</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Shopify Customer Orders</div>
+                <div class="mono">shopify-customer-orders</div>
+              </td>
+              <td>
+                <span class="badge badge-info"><span class="dot"></span>Query</span>
+                <div class="mono" style="margin-top:4px;">Shopify Admin GraphQL (AST query)</div>
+              </td>
+              <td><span class="badge badge-success">v1</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-ai">AI Agent</span>
+                  <span class="badge badge-teal">OM MCP</span>
+                </div>
+              </td>
+              <td class="mono">data_sources.queries.execute</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Linear Customer Issues</div>
+                <div class="mono">linear-customer-issues</div>
+              </td>
+              <td>
+                <span class="badge badge-info"><span class="dot"></span>Query</span>
+                <div class="mono" style="margin-top:4px;">Linear Remote MCP (search_issues — readOnlyHint)</div>
+              </td>
+              <td><span class="badge badge-success">v2</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-ai">AI Agent</span>
+                </div>
+              </td>
+              <td class="mono">Support Agent (roleId)</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Retry Order Export</div>
+                <div class="mono">retry-order-export</div>
+              </td>
+              <td>
+                <span class="badge badge-warn"><span class="dot"></span>Action — Confirm</span>
+                <div class="mono" style="margin-top:4px;">OM Command: data_sync.run (Undoable)</div>
+              </td>
+              <td><span class="badge badge-success">v1</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-neutral">Workflow</span>
+                  <span class="badge badge-ai">AI (Approval)</span>
+                  <span class="badge badge-teal">OM MCP (Queue)</span>
+                </div>
+              </td>
+              <td class="mono">Support Lead + sales.orders.view</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Release ERP Credit Hold</div>
+                <div class="mono">release-erp-credit-hold</div>
+              </td>
+              <td>
+                <span class="badge badge-err"><span class="dot"></span>Action — Destructive</span>
+                <div class="mono" style="margin-top:4px;">Legacy WMS API (POST /holds/release)</div>
+              </td>
+              <td><span class="badge badge-success">v2</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-neutral">Workflow</span>
+                </div>
+              </td>
+              <td class="mono">Finance Ops (roleId)</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Recent Execution History (Immutable Audit Log — Keyset Paginated)</div>
+          <span class="mono">Retention: 90 days — PII inputs KMS encrypted</span>
+        </div>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Operation</th>
+              <th>Channel</th>
+              <th>Actor</th>
+              <th>Status</th>
+              <th>Metrics &amp; Audit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">14:51:08 UTC</td>
+              <td><strong>Retry Order Export</strong> <span class="mono">v1</span></td>
+              <td><span class="badge badge-neutral">UI Screen</span></td>
+              <td>anna.kowalska@acme.io</td>
+              <td><span class="badge badge-success"><span class="dot"></span>Success</span></td>
+              <td class="mono">214 ms — ActionLog #al_9f21</td>
+            </tr>
+            <tr>
+              <td class="mono">14:49:32 UTC</td>
+              <td><strong>Open Customer Orders</strong> <span class="mono">v2</span></td>
+              <td><span class="badge badge-ai">AI Agent</span></td>
+              <td>support-copilot (on behalf of anna.k)</td>
+              <td><span class="badge badge-success"><span class="dot"></span>Success</span></td>
+              <td class="mono">38 ms — 3 rows — Cache miss</td>
+            </tr>
+            <tr>
+              <td class="mono">14:44:10 UTC</td>
+              <td><strong>Retry Order Export</strong> <span class="mono">v1</span></td>
+              <td><span class="badge badge-teal">OM MCP Server</span></td>
+              <td>claude-desktop-key (via MCP)</td>
+              <td><span class="badge badge-warn"><span class="dot"></span>Pending Approval</span></td>
+              <td class="mono">Queued AiPendingAction #pa_401</td>
+            </tr>
+            <tr>
+              <td class="mono">14:37:55 UTC</td>
+              <td><strong>Release ERP Credit Hold</strong> <span class="mono">v2</span></td>
+              <td><span class="badge badge-neutral">API</span></td>
+              <td>junior.agent@acme.io</td>
+              <td><span class="badge badge-err"><span class="dot"></span>Denied (403)</span></td>
+              <td class="mono">4 ms — Missing allowedRoleId</td>
+            </tr>
+            <tr>
+              <td class="mono">14:21:19 UTC</td>
+              <td><strong>Open Customer Orders</strong> <span class="mono">v2</span></td>
+              <td><span class="badge badge-neutral">Playground</span></td>
+              <td>marek.dev@acme.io</td>
+              <td><span class="badge badge-warn"><span class="dot"></span>Timeout (504)</span></td>
+              <td class="mono">10,002 ms — statement_timeout</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

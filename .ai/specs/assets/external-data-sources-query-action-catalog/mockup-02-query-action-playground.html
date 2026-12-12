@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Open Mercato — Query &amp; Action Playground (Proposal Mockup)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --muted: #f5f5f5;
+    --border: #e5e5e5;
+    --ink: #0a0a0a;
+    --ink-muted: #707070;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --indigo: #6366f1;
+    --brand-violet: #bc9aff;
+    --success-bg: #f0fdf4; --success-fg: #14532d; --success-bd: #bbf7d0; --success-dot: #16a34a;
+    --info-bg: #eef2ff; --info-fg: #312e81; --info-bd: #c7d2fe; --info-dot: #4f46e5;
+    --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
+    --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5; --neutral-dot: #737373;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
+  .shell { display: flex; min-height: 920px; }
+  .sidebar { width: 224px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; flex-shrink: 0; display: flex; flex-direction: column; gap: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-weight: 700; font-size: 16px; }
+  .brand-mark { width: 24px; height: 24px; border-radius: 6px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); padding: 0 8px 6px; }
+  .nav-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; color: var(--ink-muted); text-decoration: none; font-size: 14px; font-weight: 500; }
+  .nav-item.active { background: #eef2ff; color: #312e81; font-weight: 600; }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 56px; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
+  .breadcrumbs strong { color: var(--ink); }
+  .btn-row { display: flex; gap: 8px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; }
+  .badge-success { background: var(--success-bg); color: var(--success-fg); border-color: var(--success-bd); }
+  .badge-success .dot { background: var(--success-dot); }
+  .badge-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+  .badge-info .dot { background: var(--info-dot); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+  .badge-warn .dot { background: var(--warn-dot); }
+  .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
+  .badge-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.5); }
+  .badge-teal { background: #e4fbf8; color: #0b463e; border-color: #99f6e4; }
+  .btn-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.55); font-weight: 600; }
+  .content { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+  .op-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--sidebar); }
+  .op-title-wrap { display: flex; flex-direction: column; gap: 4px; }
+  .op-title { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .consumer-strip { display: flex; align-items: center; gap: 8px; }
+  .split { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
+  .card-header { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .sql-box { background: #fafafa; padding: 14px 16px; font-family: var(--font-mono); font-size: 13px; line-height: 1.7; border-bottom: 1px solid var(--border); }
+  .sql-line { display: flex; gap: 14px; }
+  .ln { width: 22px; text-align: right; color: #a3a3a3; user-select: none; }
+  .kw { color: #312e81; font-weight: 600; }
+  .param { background: #eef2ff; color: #4f46e5; padding: 1px 5px; border-radius: 4px; font-weight: 600; }
+  .guard-bar { padding: 10px 16px; background: var(--success-bg); color: var(--success-fg); border-bottom: 1px solid var(--success-bd); font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
+  .meta-footer { padding: 12px 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; font-size: 12px; }
+  .meta-item-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-muted); font-weight: 600; }
+  .meta-item-val { margin-top: 2px; font-weight: 500; color: var(--ink); }
+  .param-list { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .param-row { display: grid; grid-template-columns: 1fr 90px 1fr; gap: 8px; align-items: center; }
+  .input-field { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; font-family: var(--font-mono); background: var(--bg); width: 100%; }
+  .schema-pill { display: inline-flex; padding: 2px 8px; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 12px; color: var(--ink); }
+  .tabs { display: flex; gap: 16px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+  .tab { padding: 10px 0; font-size: 13px; font-weight: 500; color: var(--ink-muted); border-bottom: 2px solid transparent; }
+  .tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--indigo); }
+  .result-meta { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--ink-muted); }
+  .table { width: 100%; border-collapse: collapse; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 9px 14px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .table tr:last-child td { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+    <div>
+      <div class="nav-group-label">Integrations &amp; Data</div>
+      <a class="nav-item" href="#"><span>Integrations Hub</span></a>
+      <a class="nav-item" href="#"><span>External Data Sources</span></a>
+      <a class="nav-item active" href="#"><span>Query &amp; Action Catalog</span></a>
+      <a class="nav-item" href="#"><span>Execution History</span></a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>Data Sources</span><span>/</span><span>Catalog</span><span>/</span><strong>Open Customer Orders</strong>
+      </div>
+      <div class="btn-row">
+        <span class="badge badge-success"><span class="dot"></span>Published v2</span>
+        <span class="badge badge-warn"><span class="dot"></span>Unsaved draft</span>
+        <button class="btn btn-ai">Ask AI Query Writer</button>
+        <button class="btn">Run Preview (⌘↵)</button>
+        <button class="btn btn-primary">Publish v3</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="op-bar">
+        <div class="op-title-wrap">
+          <div class="op-title">
+            <span>Open Customer Orders</span>
+            <span class="badge badge-info"><span class="dot"></span>Read Query</span>
+          </div>
+          <div class="mono">slug: open-customer-orders — source: ERP Production Replica (PostgreSQL)</div>
+        </div>
+        <div class="consumer-strip">
+          <span class="mono">Enabled in:</span>
+          <span class="badge badge-info">OM Screens</span>
+          <span class="badge badge-info">Workflows</span>
+          <span class="badge badge-ai">AI Agent</span>
+          <span class="badge badge-teal">OM MCP Server</span>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Parameterized SQL Definition</span>
+            <div class="btn-row">
+              <span class="mono">Compiled binds: $1, $2, $3</span>
+              <button class="btn btn-sm">Schema Browser</button>
+            </div>
+          </div>
+          <div class="sql-box">
+            <div class="sql-line"><span class="ln">1</span><span><span class="kw">SELECT</span> o.order_id, o.order_number, o.status,</span></div>
+            <div class="sql-line"><span class="ln">2</span><span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;o.total_gross, o.currency, s.tracking_number, o.created_at</span></div>
+            <div class="sql-line"><span class="ln">3</span><span><span class="kw">FROM</span> public.erp_orders o</span></div>
+            <div class="sql-line"><span class="ln">4</span><span><span class="kw">LEFT JOIN</span> public.erp_shipments s <span class="kw">ON</span> s.order_id = o.order_id</span></div>
+            <div class="sql-line"><span class="ln">5</span><span><span class="kw">WHERE</span> o.customer_code = <span class="param">:customerCode</span></span></div>
+            <div class="sql-line"><span class="ln">6</span><span>&nbsp;&nbsp;<span class="kw">AND</span> o.status = <span class="kw">ANY</span>(<span class="param">:statuses</span>)</span></div>
+            <div class="sql-line"><span class="ln">7</span><span><span class="kw">ORDER BY</span> o.created_at <span class="kw">DESC</span></span></div>
+            <div class="sql-line"><span class="ln">8</span><span><span class="kw">LIMIT</span> <span class="param">:limit</span></span></div>
+          </div>
+          <div class="guard-bar">
+            <span>Read-only SQL guard passed — executes in SET TRANSACTION READ ONLY with positional bind parameters</span>
+            <span class="mono" style="color:var(--success-fg);">Single statement</span>
+          </div>
+          <div class="meta-footer">
+            <div>
+              <div class="meta-item-label">Permissions (RBAC)</div>
+              <div class="meta-item-val">Support Agent, Sales Ops (roleIds)</div>
+            </div>
+            <div>
+              <div class="meta-item-label">Execution Guardrails</div>
+              <div class="meta-item-val">Timeout 10s — Max 500 rows</div>
+            </div>
+            <div>
+              <div class="meta-item-label">Read Cache (DI Cache)</div>
+              <div class="meta-item-val">TTL 60s — Tenant/Org scoped</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Input &amp; Output Schema (JSON Schema)</span>
+            <button class="btn btn-sm">View Raw JSON Schema</button>
+          </div>
+          <div class="param-list">
+            <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--ink-muted);">Declared Inputs &amp; Test Values</div>
+            <div class="param-row">
+              <div><div class="mono" style="color:var(--ink);font-weight:600;">customerCode *</div><div style="font-size:12px;color:var(--ink-muted);">ERP customer key</div></div>
+              <span class="schema-pill">string</span>
+              <input class="input-field" value="ACME-PL-0412" readonly />
+            </div>
+            <div class="param-row">
+              <div><div class="mono" style="color:var(--ink);font-weight:600;">statuses</div><div style="font-size:12px;color:var(--ink-muted);">Order states filter</div></div>
+              <span class="schema-pill">string[]</span>
+              <input class="input-field" value='["OPEN","PARTIAL"]' readonly />
+            </div>
+            <div class="param-row">
+              <div><div class="mono" style="color:var(--ink);font-weight:600;">limit</div><div style="font-size:12px;color:var(--ink-muted);">Max 500</div></div>
+              <span class="schema-pill">integer</span>
+              <input class="input-field" value="25" readonly />
+            </div>
+
+            <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+              <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;color:var(--ink-muted);margin-bottom:8px;">Declared Output Columns (for UI Tables &amp; Workflows)</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                <span class="schema-pill">order_number: string</span>
+                <span class="schema-pill">status: enum</span>
+                <span class="schema-pill">total_gross: number</span>
+                <span class="schema-pill">currency: string</span>
+                <span class="schema-pill">tracking_number: string?</span>
+                <span class="schema-pill">created_at: date-time</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="padding-bottom:0;border-bottom:none;">
+          <div class="tabs" style="padding:0;border-bottom:none;">
+            <div class="tab active">Preview Result (3 rows)</div>
+            <div class="tab">Raw JSON</div>
+            <div class="tab">Output Schema Check — Passed</div>
+          </div>
+          <div class="result-meta">
+            <span class="badge badge-success"><span class="dot"></span>200 OK</span>
+            <span class="mono">42 ms</span>
+            <span class="mono">1.4 KiB</span>
+            <span class="mono">Read-Only Tx</span>
+          </div>
+        </div>
+        <div style="border-top:1px solid var(--border);">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>order_number</th>
+                <th>status</th>
+                <th>total_gross</th>
+                <th>currency</th>
+                <th>tracking_number</th>
+                <th>created_at</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88412</td>
+                <td><span class="badge badge-warn"><span class="dot"></span>PARTIAL</span></td>
+                <td class="mono" style="color:var(--ink);">14,820.00</td>
+                <td class="mono">EUR</td>
+                <td class="mono">JD01460000849120</td>
+                <td class="mono">2026-12-07 09:14 UTC</td>
+              </tr>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88390</td>
+                <td><span class="badge badge-info"><span class="dot"></span>OPEN</span></td>
+                <td class="mono" style="color:var(--ink);">6,340.50</td>
+                <td class="mono">EUR</td>
+                <td class="mono">null</td>
+                <td class="mono">2026-12-06 16:40 UTC</td>
+              </tr>
+              <tr>
+                <td class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88105</td>
+                <td><span class="badge badge-info"><span class="dot"></span>OPEN</span></td>
+                <td class="mono" style="color:var(--ink);">2,190.00</td>
+                <td class="mono">EUR</td>
+                <td class="mono">JD01460000841004</td>
+                <td class="mono">2026-12-04 11:05 UTC</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
