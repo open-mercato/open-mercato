@@ -1,15 +1,16 @@
 # Sales Invoice GL Posting
 
-**Dependencies and delivery (2026-11-23).** The [General Ledger design](https://github.com/open-mercato/open-mercato/pull/5663)
-and its [implementation](https://github.com/open-mercato/open-mercato/pull/9860)
-are open. Posting requires the deployed ledger command and event contract.
+**Dependencies and delivery (2026-11-28).** The General Ledger
+[implementation](https://github.com/open-mercato/open-mercato/pull/9860)
+merged on 2026-11-27; its [design](https://github.com/open-mercato/open-mercato/pull/5663)
+merged on 2026-12-01. Posting uses the merged ledger command and event contract.
 [Accounts Payable](https://github.com/open-mercato/open-mercato/pull/5962) is a
 design precedent. The [Contractor Registry proposal](https://github.com/open-mercato/open-mercato/pull/5955)
 closed unmerged on 2026-11-15. Main has no `contractors` module. Phase 1 can
 ship and post invoices without it. An explicitly supplied contractor requires
 a live, scoped registry lookup (Design Decisions).
-[Multi-Currency](https://github.com/open-mercato/open-mercato/pull/6190) is
-open. Phase 1 initially posts base-currency invoices only. The planned FX
+[Multi-Currency](https://github.com/open-mercato/open-mercato/pull/6190)
+merged on 2026-11-27. Phase 1 initially posts base-currency invoices only. The planned FX
 path activates when Sales ships the stored invoice exchange rate.
 
 > **Second-round review (2026-10-09, `@adeptofvoltron`, head `40badbe9`).**
@@ -239,6 +240,19 @@ for equality at the stored invoice precision. For example, `'1.2'` and
 `'1.2000'` compare equal. Do all arithmetic on decimal inputs and serialize
 at the ledger boundary with `decimalToString`.
 
+**Precision rule.** The command reads the exact amounts and never the
+floating-point copies. Since #7324 the `SalesInvoice`/`SalesInvoiceLine`
+amount columns are `numeric`, mapped by `ExactDecimalType` to decimal
+strings on the entity; the `sales` HTTP API exposes the same values as
+`<field>Exact` next to a JavaScript `number` copy, which is a double and can
+lose precision. The command reads the entity's string values (the
+`<field>Exact` values), passes them straight to the decimal toolkit and never
+converts them with `Number()` or `parseFloat`. The sales maintainers confirmed
+`<field>Exact` as the stored form on 2026-11-30
+([PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693)).
+The `Money` value object ([#9978](https://github.com/open-mercato/open-mercato/pull/9978),
+not merged) is not required here.
+
 The check rejects
 with a readable error on any mismatch. This replaces, and is
 strictly stronger than, an earlier `discountTotalAmount === 0` guard:
@@ -393,7 +407,10 @@ omits it — this document cannot assume every invoice in the database
 went through that exact path. `postSalesInvoiceToLedger` rejects with
 a readable error if `issueDate` is null, rather than substituting
 `postedAt` or any other date on the invoice's behalf (see Testing
-Strategy).
+Strategy). Which calendar day a non-null `issueDate` stands for is decided
+in Edge Cases & Failure Scenarios, "Operation date of an issue date with a
+time of day": the posting accepts an explicit `operationDate` and requires
+it whenever the stored issue moment is not exactly midnight UTC.
 
 **Aggregating every line's tax into one output-VAT credit loses the
 per-rate breakdown — a named Phase 1 limitation, not a solved
@@ -520,12 +537,13 @@ review.
 
 **`documentType: 'external_own'` — a sales invoice is a dowód
 wystawiony przez naszą firmę, the opposite case from Accounts
-Payable's `external_foreign`.** #5663's art. 20 ust. 2–3 enum already
-covers this distinction generically
-(`external_foreign`/`external_own`/`internal`/`collective`/
-`corrective`/`substitute`) — no new enum value needed, this document
-simply uses the other branch of an enum AP already exercises the first
-half of.
+Payable's `external_foreign`.** #5663 lists the art. 20 ust. 2–3
+document types (`external_foreign`/`external_own`/`internal`/`collective`/
+`corrective`/`substitute`), and this document uses `external_own`, the
+counterpart of the value AP uses. The merged ledger does not enforce that
+list: `documentType` is free text of at most 100 characters
+(`ledger/data/validators.ts`), so the value is a convention this module
+must send exactly, not one the ledger validates.
 
 **Standalone invoices (no `order`) have no customer identity at all in
 `sales`'s own schema — named, not solved.** `SalesInvoice.order` is
@@ -594,8 +612,10 @@ this document's scope can fix.
    Posting Rules Engine (which reclassifies through a *second*,
    separate `postJournalEntry` call and therefore needs its own
    period-close guard), this module posts once, directly — #5663's own
-   `postJournalEntry` period-lock check is the only guard needed, with
-   nothing further to design here.
+   `postJournalEntry` period-lock check is the only guard needed. The
+   merged ledger currently answers a posting into a locked period with 422
+   and a translated message but no error code, so this module's command
+   cannot rely on a code from the ledger for that case.
 5. **`contractorSnapshot` reflects the contractor at posting time, not
    retroactively.** A later change to the underlying `Contractor` row
    (name, NIP) never rewrites an already-posted line's snapshot — the
@@ -606,7 +626,7 @@ this document's scope can fix.
 | Alternative | Why Rejected |
 |-------------|---------------|
 | Duplicate `sales.SalesInvoice`/`SalesInvoiceLine` into a module-owned entity, mirroring Accounts Payable exactly | Rejected: unlike AP (no purchasing module to source from), `sales.SalesInvoice` already exists as real, shipped data — duplicating it creates two drifting copies of the same invoice for no benefit (see Design decisions) |
-| An automatic subscriber on `sales.invoice.created`, mirroring Posting Rules Engine | Rejected: `sales.SalesInvoice.status` is a free-form, tenant-configurable dictionary value with no generic "this means finalized" signal — the same problem space as Accounts Payable's explicit-command choice, not Posting Rules Engine's structural-fact one (see Design decisions) |
+| An automatic subscriber on `sales.invoice.created`, mirroring Posting Rules Engine | Rejected: `sales.SalesInvoice.status` is a free-form, tenant-configurable dictionary value with no generic "this means finalized" signal — the same problem space as Accounts Payable's explicit-command choice, not Posting Rules Engine's structural-fact one (see Design decisions). Any later automatic trigger on `sales.invoice.*` must also skip invoices that mirror an external ledger (Edge Cases & Failure Scenarios, "Invoices imported from an external ledger"), because those events carry no provenance. |
 | Add `accountId` directly to `sales.SalesInvoiceLine`, mirroring `VendorInvoiceLine.accountId` | Not this module's table to alter — `sales` owns that entity and its migrations; a thin, additive `SalesInvoiceLineRevenueAccount` table achieves the same per-line assignment without touching `sales`'s schema |
 | Build the `customers.CustomerEntity` ↔ `contractors.Contractor` bridge as part of this document | Rejected as premature: no confirmed need for *automatic* resolution exists anywhere in this codebase yet (Contractor Registry itself only names this document as an undesigned, indirect consumer); an explicit, optional `contractorId` argument covers the one real, confirmed need (contractor snapshotting) without speculatively designing a mapping nobody has asked for |
 | A new subsidiary-ledger table for per-customer receivable balances | Deferred, not rejected: `sales` does not maintain invoice balances (payments update orders only), so neither `sales` nor this module can supply per-customer balances today. It needs receipt posting (#6055) and invoice-balance maintenance in `sales` first (see Design decisions, "No subsidiary ledger in Phase 1", and Out of scope) |
@@ -625,9 +645,10 @@ silently absorbed into the expense account" (quoted exactly);
 Accounts Payable's Alternatives table entry "No precedent whatsoever in
 the repo for this kind of mapping (verified — nothing similar exists);
 building AP's own rules engine would duplicate the future Posting Rules
-Engine" (quoted exactly); and #5663's `documentType` enum
+Engine" (quoted exactly); and #5663's `documentType` list
 (`external_foreign`/`external_own`/`internal`/`collective`/`corrective`/
-`substitute`, art. 20 ust. 2–3) (confirmed exactly). This is now the
+`substitute`, art. 20 ust. 2–3) (confirmed exactly in the spec; the merged
+ledger stores the field as free text). This is now the
 third spec in the family with a clean re-check on its own citations.
 
 **Literature grounding (Step 2) — a real citation gap, now closed.**
@@ -700,7 +721,10 @@ Compare amounts numerically with the shared decimal toolkit.
 [Ledger OQ-3](https://github.com/open-mercato/open-mercato/pull/5663)
 records the Phase 1 Money exception. The [Money follow-up](https://github.com/open-mercato/open-mercato/issues/10431)
 adds `Money` alongside the stable fields. This module introduces no competing
-amount type and requires no rewrite of posted entries.
+amount type and requires no rewrite of posted entries. It does not wait for
+the `Money` value object ([#9978](https://github.com/open-mercato/open-mercato/pull/9978),
+not merged); it reads the exact decimal strings (Design decisions, "Precision
+rule").
 
 ### Entities (`data/entities.ts`)
 
@@ -747,6 +771,7 @@ export const metadata: ModuleInfo = {
   author: 'Open Mercato Team',
   license: 'MIT',
   requires: ['ledger', 'sales', 'currencies'],
+  optionalRequires: ['configs'],
   ejectable: true,
 }
 ```
@@ -779,39 +804,71 @@ No seed data — unlike Posting Rules Engine's zespół 4→5 template,
 there is no natural default revenue/receivable/VAT account mapping to
 seed (every tenant's chart of accounts and revenue-account structure
 differs); Module Config values start unset and must be configured
-before the first posting (see Migration & Deployment).
+before the first posting, and `postingEnabled` starts `false`, so no
+organization posts until an admin turns it on (see Migration & Deployment).
 
 ### Commands (Command Pattern, `commands/`)
 
-- `postSalesInvoiceToLedger` — the only mutating command. Input:
-  `{ salesInvoiceId: string, lineAccounts: { salesInvoiceLineId: string, accountId: string }[], contractorId?: string }`.
+- `postSalesInvoiceToLedger` — the only mutating command, registered as
+  `sales_invoices_gl_posting.postSalesInvoiceToLedger` and not undoable (a
+  correction is a credit memo or, later, a reversal). Input:
+  `{ salesInvoiceId: string, lineAccounts: { salesInvoiceLineId: string, accountId: string }[], contractorId?: string, operationDate?: string }`
+  (`operationDate` is a calendar day `YYYY-MM-DD`; a value that is not a real
+  calendar day is invalid input). The result carries the posting day as
+  `operationDate`.
+  The tenant comes from the authenticated context and the organization from
+  the selected organization (else the caller's own); without one the command
+  answers 422 `ORGANIZATION_REQUIRED`.
   Input shape is validated against a zod schema (`data/validators.ts`)
-  before any business-rule check below runs. Rejects if a
+  before any business-rule check below runs. Everything below runs in one
+  transaction opened by `withAdvisoryXactLock` with the per-invoice key
+  `sales_invoices_gl_posting:invoice:<salesInvoiceId>` (`lib/postingLock.ts`;
+  the posted-invoice guard takes the same key, and an invoice id is a UUID, so
+  the key needs no tenant or organization):
+  a second post of the same invoice waits and then fails the pre-check with
+  409 instead of building a second entry, and a lock that cannot be acquired
+  in time answers 503. The unique index stays the guarantee. It first reads the active
+  organization's settings snapshot (Module Config) and rejects with 422
+  `POSTING_DISABLED` unless `postingEnabled` is `true`, before any other
+  business-rule check and before any write; with either required account
+  unset it answers 422 `ACCOUNTS_NOT_CONFIGURED`. Rejects with 409
+  `ALREADY_POSTED` if a
   `SalesInvoiceGlPosting` already exists for
-  `salesInvoiceId` (idempotency — see Invariants). Loads the
-  `SalesInvoice` and its lines directly via `entityManager`
-  (`sales.SalesInvoice`/`SalesInvoiceLine`, scoped by
-  `tenantId`/`organizationId`, excluding soft-deleted rows —
-  `deletedAt: null` on both). Validates, in order, rejecting with a
-  readable error on the first failure: `issueDate` is not null (see
+  `salesInvoiceId` (idempotency — see Invariants). Reads the invoice and its
+  lines through the query engine by entity id (`sales:sales_invoice`,
+  `sales:sales_invoice_line`, resolved with `getEntityIds()`; 503
+  `SALES_MODULE_UNAVAILABLE` without `sales`), scoped to exactly one
+  `tenantId`/`organizationId`; this module imports no `sales` ORM entity. The
+  read happens while the per-invoice lock is held, but not on the posting
+  transaction's connection and without a row lock (no `for share`). The invoice
+  must have `deletedAt: null` (else 404 `INVOICE_NOT_FOUND`); invoice lines have no
+  `deleted_at` column, so they are read by invoice and scope only, ordered by
+  `lineNumber`. Validates, in order, rejecting with a
+  readable error on the first failure: `issueDate` is not null (422
+  `ISSUE_DATE_MISSING`; see
   Design decisions, "`operationDate` requires a non-null `issueDate`");
+  the posting day resolves (an explicit `operationDate`, else the UTC day of
+  an issue date that is exactly midnight UTC, else 422
+  `OPERATION_DATE_REQUIRED`; see Edge Cases & Failure Scenarios, "Operation
+  date of an issue date with a time of day");
   `grandTotalGrossAmount === Σ(line.totalNetAmount) + Σ(line.taxAmount)`,
   compared using the shared decimal toolkit at the invoice's stored precision
-  (see Design decisions, "Header-level discounts are out of scope");
+  (422 `INVOICE_TOTALS_MISMATCH`; see Design decisions, "Header-level discounts are out of scope");
   every `SalesInvoiceLine.kind` is `'product'`, `'service'`, or
-  `'shipping'` (see Design decisions, "Line-kind scope");
+  `'shipping'` (422 `UNSUPPORTED_LINE_KIND`; see Design decisions, "Line-kind scope");
   `lineAccounts` contains exactly one assignment per invoice line. Reject
   duplicate line IDs, missing assignments and IDs outside the invoice with
   422 `INVALID_LINE_ACCOUNTS` before any writes. Resolves
   `receivableAccountId`/`vatOutputAccountId` (and, on demand,
-  `roundingAccountId`) from one scoped settings snapshot through `lib/moduleConfig.ts`
+  `roundingAccountId`) from the same scoped settings snapshot through `lib/moduleConfig.ts`
   using the **organization-qualified keys** Module Config defines (rejects
   with a readable configuration error if either required value is unset for
   the active organization, mirroring Accounts Payable's own
   configuration-error handling), and resolves `currencyId` by querying
   `currencies.Currency` for `{ code: invoice.currencyCode, organizationId,
-  tenantId }` (rejects if no match — see Design decisions, "Currency
-  resolution"). It then applies the FX step: a base-currency invoice posts
+  tenantId }` (422 `CURRENCY_UNRESOLVED` if no match — see Design decisions, "Currency
+  resolution"; 422 `BASE_CURRENCY_UNRESOLVED` when the organization has no base
+  currency). It then applies the FX step: a base-currency invoice posts
   its own amounts. Until Sales ships the invoice rate, reject a foreign
   currency with 422 `EXCHANGE_RATE_MISSING`. Once available, read the
   stored rate, require it to be positive, convert each
@@ -821,14 +878,21 @@ before the first posting (see Migration & Deployment).
   revenue credits for positive line totals on their assigned accounts, an
   aggregated VAT credit only when the sum of line taxes is positive, and a
   receivable debit for `grandTotalGrossAmount`. Reject nonpositive
-  receivable totals, negative revenue or aggregate VAT, or a final journal
+  receivable totals, negative revenue or aggregate VAT, an amount with a
+  non-zero digit beyond the ledger's four decimal places (never rounded
+  silently), or a final journal
   with fewer than two nonzero lines with 422 `UNPOSTABLE_INVOICE_AMOUNTS`,
   before calling ledger. Omit zero-value lines, including amounts rounded
   to zero in base currency, and calculate any FX rounding remainder from
   the lines actually booked. Persist one account assignment per invoice
   line even when its revenue credit is omitted. Send the
-  resolved `currencyId`, `operationDate: invoice.issueDate`,
-  `documentType: 'external_own'`, `referenceType: 'sales:sales_invoice'`,
+  resolved `currencyId`, `operationDate` = the resolved posting day (UTC
+  midnight of that calendar day),
+  `documentType: 'external_own'`, `documentNumber: invoice.invoiceNumber`,
+  `documentDate` = the same posting day, the translated
+  `description` "Sales invoice {number}" (the ledger requires a description;
+  type, number and description of the document belong to the entry, art. 23
+  ust. 2 pkt 2–3 UoR), `type: 'NORMAL'`, `referenceType: 'sales:sales_invoice'`,
   `referenceId: invoice.id`. For a foreign-currency invoice those three
   groups carry `amountCurrency` plus the converted `debit`/`credit`, and the
   rounding line is appended when a remainder exists. Every account id
@@ -843,7 +907,10 @@ before the first posting (see Migration & Deployment).
   assumption (see Design decisions). An explicit `contractorId` must resolve
   to a live, active contractor in the authenticated tenant and organization
   before snapshotting (422 `CONTRACTOR_OUT_OF_SCOPE`). Omission leaves the
-  link null and the snapshot absent.
+  link null and the snapshot absent. Main has no contractor registry, so the
+  first implementation posts without a contractor and answers an explicit
+  `contractorId` with 422 `CONTRACTOR_OUT_OF_SCOPE`; the registry lookup and the
+  receivable-line snapshot arrive with the `contractors` module.
 
   Persists `SalesInvoiceGlPosting` and every `SalesInvoiceLineRevenueAccount`
   row in the same transaction as the `postJournalEntry` call, by this
@@ -862,7 +929,10 @@ before the first posting (see Migration & Deployment).
   concurrent requests can both pass the pre-check, and the second one's
   insert violates the index, which rolls back its whole transaction
   *including its journal entry* and is mapped to `409 ALREADY_POSTED`,
-  never a 500. Requires
+  never a 500. A ledger rejection (for example 422 for a locked or missing
+  fiscal period, which carries no code) is passed through unchanged after the
+  rollback. The composed ledger call writes its own audit log through the same
+  transaction, so a rollback removes it too. Requires
   `sales_invoices_gl_posting.invoices.post`.
 
 ### Events (`events.ts`)
@@ -872,7 +942,7 @@ existing `ledger.journal_entry.posted` for its composed posting. Take
 `journalEntryId`, `sequenceNumber` and the complete serialized `lines` from
 the nested command's `PostJournalEntryResult` (the `result` of
 `commandBus.execute`). Use the same validated input for `type` (`NORMAL`),
-`operationDate` (ISO YYYY-MM-DD), `tenantId`, `organizationId`,
+`operationDate` (the resolved posting day, YYYY-MM-DD), `tenantId`, `organizationId`,
 `referenceType` and `referenceId`. Build the existing
 `LedgerJournalEntryPostedPayload` and call
 `emitLedgerEvent('ledger.journal_entry.posted', payload, { persistent: true })`
@@ -898,6 +968,18 @@ retry delivery. The Phase 2 payment bridge adds a separate subscriber.
   this module's authority. The Phase 2 payment bridge is the one planned
   write, through `commandBus.execute('sales.payments.create', ...)`, not a
   direct entity write.
+- **`configs` (optional peer).** The four settings rows live in
+  `module_configs` and are read and written through the `ModuleConfig`
+  entity (`lib/moduleConfig.ts`), one `insert … on conflict` per save in
+  the lock transaction (Module Config). The default app also runs with the
+  `configs` module omitted (`scripts/ci/test-configs-omitted.sh`), so the
+  dependency is declared in `optionalRequires` with the English capability
+  label `sales_invoices_gl_posting.optionalRequires.configs`, not in
+  `requires`. `assertConfigsEnabled` (`isModuleEnabled('configs')`) guards the
+  settings routes: without `configs` both answer a translated 503
+  `SETTINGS_STORAGE_UNAVAILABLE`, as the `entities` settings route does. Any
+  later reader of the settings (the posting engine) applies the same guard
+  and treats the settings as absent, so posting stays off.
 - **`ledger` (hard dependency).** Writes exclusively through
   `commandBus.execute('ledger.postJournalEntry', { input, ctx })` —
   the real, two-argument `execute(commandId, options)` signature.
@@ -938,11 +1020,15 @@ the `GET` route; both are ordinary authenticated, feature-gated routes.
   Phase 1 deliverable. **Decided (2026-10-09, author):** Phase 1 ships API-only, because the
   posting action and its tests do not depend on a UI, and the invoice
   surface is a `sales` deliverable that would otherwise gate this module.
-- **The module-config settings page** (`backend/settings/page.tsx`,
+- **The module-config settings page** (`backend/sales_invoices_gl_posting/settings/page.tsx`,
   File Manifest) is a minimal `<CrudForm>` (from
   `@open-mercato/ui/backend/CrudForm`) with three `<FormField>`-wrapped
   `LedgerAccount` pickers (`receivableAccountId`, `vatOutputAccountId`,
-  optional `roundingAccountId`) for the **active organization**. It loads
+  optional `roundingAccountId`) and a `postingEnabled` checkbox, off by
+  default, for the **active organization**. The pickers load their options
+  from `GET /api/sales_invoices_gl_posting/settings/accounts` (API
+  Contracts), not from the ledger account list, so they offer only accounts
+  of the active organization and need no ledger feature. It loads
   `GET /api/sales_invoices_gl_posting/settings` into `initialValues`
   (including `updatedAt`) and saves through
   `PUT /api/sales_invoices_gl_posting/settings`; `CrudForm` derives the
@@ -987,14 +1073,17 @@ constraint elsewhere in the repo (e.g.
 
 ### Module Config
 
-Three configuration values in `ModuleConfig`, organized
+Four configuration values in `ModuleConfig`, organized
 **per organization** because the accounts they name are organization-scoped:
 `receivableAccountId` (FK-id to `ledger.LedgerAccount`),
-`vatOutputAccountId` (FK-id to `ledger.LedgerAccount`) and
+`vatOutputAccountId` (FK-id to `ledger.LedgerAccount`),
 `roundingAccountId` (FK-id to `ledger.LedgerAccount`, required only before the
-first foreign-currency invoice that produces a rounding difference). Both of
-the first two are required before the first posting (see Migration &
-Deployment).
+first foreign-currency invoice that produces a rounding difference) and
+`postingEnabled` (boolean, `false` when unset). Both of the first two are
+required before the first posting (see Migration & Deployment), and
+`postingEnabled` must be `true`, independently of the accounts: it is the
+organization's explicit switch for posting (Edge Cases & Failure Scenarios,
+"Invoices imported from an external ledger").
 
 `ModuleConfigService` keys a row by `(moduleId, name, tenantId)` and records
 `organizationId` as metadata only (`configs/lib/module-config-service.ts`:
@@ -1005,8 +1094,9 @@ organization-qualified names** and does not change the shared service's
 contract:
 
 - `lib/moduleConfig.ts` owns the key builder:
-  `accountConfigKey(name, organizationId)` → `"<name>:<organizationId>"` for
-  `name` in `receivableAccountId` / `vatOutputAccountId` / `roundingAccountId`,
+  `organizationConfigKey(name, organizationId)` → `"<name>:<organizationId>"` for
+  `name` in `receivableAccountId` / `vatOutputAccountId` / `roundingAccountId` /
+  `postingEnabled`,
   and passes `scope: { tenantId, organizationId }` on every read and write so
   the row's metadata matches its key.
 - Every read and write requires a resolved `organizationId`; a posting or a
@@ -1017,11 +1107,12 @@ contract:
   posting's `tenantId`/`organizationId` scope is rejected (422
   `ACCOUNT_OUT_OF_SCOPE`), never silently used.
 - Provisioning (`setup.ts` defaults) does not seed values: an organization's
-  chart of accounts differs, so both required keys start unset for every
-  organization until an admin saves them (Migration & Deployment).
+  chart of accounts differs, so both required account keys start unset, and
+  `postingEnabled` reads as `false`, for every organization until an admin
+  saves them (Migration & Deployment).
 
 **Atomic settings read and save.** The module-owned `lib/moduleConfig.ts`
-reads the three qualified rows in **one scoped database query** for GET and
+reads the four qualified rows in **one scoped database query** for GET and
 for posting. This gives each reader one committed configuration snapshot.
 The generic `ModuleConfigService` reads keys individually, supports an
 instance fallback, and its `setValue` flushes one row and updates its cache
@@ -1031,17 +1122,17 @@ For PUT, open one database transaction and acquire a PostgreSQL
 transaction-scoped advisory lock keyed by this module, tenant and
 organization **before reading the version**. Use that transaction's
 `EntityManager` throughout. The lock exists even on the first save when
-there are no rows to lock. Read all three qualified rows directly from the
+there are no rows to lock. Read all four qualified rows directly from the
 database, compare their newest `updatedAt` to the request (null requires
 zero rows), and return 409 `CONFLICT` on mismatch. Validate the selected
-accounts and write all three values, including a null rounding account,
-through the same transaction. Assign all three a common millisecond
+accounts and write all four values, including a null rounding account and
+`postingEnabled`, through the same transaction. Assign all four a common millisecond
 timestamp strictly greater than the previous version, including consecutive
-saves in the same millisecond. Set this timestamp explicitly in all three
+saves in the same millisecond. Set this timestamp explicitly in all four
 row updates so ORM timestamp hooks cannot collapse successive versions.
 Return that version only upon commit. Any
 failure rolls back the complete write. These private keys use the aggregate
-accessor for GET, PUT and invoice posting. Invalidate the three qualified
+accessor for GET, PUT and invoice posting. Invalidate the four qualified
 keys through the existing service after commit for any other config-service
 readers. No cache operation publishes uncommitted values.
 
@@ -1055,34 +1146,47 @@ readers. No cache operation publishes uncommitted values.
   `POST /api/accounts_payable/invoices/:id/post` uses. Dispatches
   `postSalesInvoiceToLedger` via `commandBus.execute`; never called
   directly from the browser. **Body**:
-  `{ lineAccounts: { salesInvoiceLineId, accountId }[], contractorId?: string }`.
+  `{ lineAccounts: { salesInvoiceLineId, accountId }[], contractorId?: string, operationDate?: string }`,
+  where `operationDate` is a calendar day `YYYY-MM-DD` that becomes both the
+  operation date and the document date of the entry (Edge Cases & Failure
+  Scenarios, "Operation date of an issue date with a time of day"); a value
+  that is not a real calendar day answers 400.
   The route file exports `metadata` with `POST: { requireAuth: true,
   requireFeatures: ['sales_invoices_gl_posting.invoices.post'] }` (no
   top-level `export const requireAuth`), and is `openApi`-documented
   per File Manifest and Implementation Plan step 5. **Response 200**:
-  `{ salesInvoiceId, journalEntryId, postedAt }`. **Response 409**
+  `{ salesInvoiceId, journalEntryId, postedAt, operationDate }`. **Response 404**
+  `INVOICE_NOT_FOUND`: no live invoice with that id in the selected
+  organization. **Response 503**: another request holds the invoice's posting
+  lock. **Response 409**
   `ALREADY_POSTED`: a `SalesInvoiceGlPosting` already exists for this
   invoice (idempotency, Invariant 1) — whether found by the pre-check or
   raised by the unique index under a concurrent duplicate (Commands). **Response 422**: the balance-identity
-  check fails, any line's `kind` is `'discount'`/`'adjustment'`,
-  `issueDate` is null, `lineAccounts` does not assign each invoice line exactly
+  check fails (`INVOICE_TOTALS_MISMATCH`), any line's `kind` is `'discount'`/`'adjustment'`
+  (`UNSUPPORTED_LINE_KIND`),
+  `issueDate` is null (`ISSUE_DATE_MISSING`), no `operationDate` was sent while the
+  issue date is not exactly midnight UTC (`OPERATION_DATE_REQUIRED`), `lineAccounts` does not assign each invoice line exactly
   once (`INVALID_LINE_ACCOUNTS`), the invoice amounts cannot produce a
   supported journal (`UNPOSTABLE_INVOICE_AMOUNTS`), `receivableAccountId`/
-  `vatOutputAccountId`/`currencyId` cannot be resolved for the active
-  organization, no live base currency exists (`BASE_CURRENCY_UNRESOLVED`),
+  `vatOutputAccountId` are not configured (`ACCOUNTS_NOT_CONFIGURED`), the
+  invoice currency is not configured (`CURRENCY_UNRESOLVED`), no live base
+  currency exists (`BASE_CURRENCY_UNRESOLVED`), the ledger refuses the entry
+  (for example a locked fiscal period; passed through without a code),
   a foreign-currency invoice lacks a shipped, positive stored rate (`EXCHANGE_RATE_MISSING`),
   an explicit contractor ID cannot be verified in scope (`CONTRACTOR_OUT_OF_SCOPE`),
   a rounding difference exists without `roundingAccountId`
   (`ROUNDING_ACCOUNT_UNSET`) or exceeds the tolerance
   (`ROUNDING_DIFFERENCE_TOO_LARGE`), an account id is outside the posting's
-  organization (`ACCOUNT_OUT_OF_SCOPE`), or the request has no resolved
+  organization (`ACCOUNT_OUT_OF_SCOPE`), posting is not enabled for the active
+  organization (`POSTING_DISABLED`), or the request has no resolved
   organization (`ORGANIZATION_REQUIRED`) (see Design decisions, Commands,
   Module Config) — one discriminated error code per cause, the same typed-error
   precedent Accounts Payable sets with `FISCAL_PERIOD_LOCKED`. In Phase 1 it is called
   by API clients only (Backend Pages); the Phase 2 widget will call it via
   `useGuardedMutation(...).runMutation(...)`, never raw `fetch`.
 - `GET /api/sales_invoices_gl_posting/postings/:salesInvoiceId` — thin
-  read route returning the `SalesInvoiceGlPosting` row (or 404) for a
+  read route returning `{ salesInvoiceId, journalEntryId, contractorId, postedAt }`
+  from the `SalesInvoiceGlPosting` row (or 404 `POSTING_NOT_FOUND`) for a
   given invoice, so a caller can show "posted on {postedAt}" and link the journal entry
   by `journalEntryId` without a second command. The route file exports
   `metadata` with `GET: { requireAuth: true, requireFeatures:
@@ -1100,22 +1204,38 @@ readers. No cache operation publishes uncommitted values.
   the settings surface is one permission and an admin cannot write a
   configuration they are not allowed to read back. Returns
   `{ receivableAccountId: string | null, vatOutputAccountId: string | null,
-  roundingAccountId: string | null, updatedAt: string | null }` for the
+  roundingAccountId: string | null, updatedAt: string | null }`, plus
+  `postingEnabled: boolean` (`false` when unset), for the
   active organization, read through `lib/moduleConfig.ts`; `updatedAt` is the
-  newest `ModuleConfig.updatedAt` among the three rows (`null` when none is
+  newest `ModuleConfig.updatedAt` among the four rows (`null` when none is
   set) and is the version the PUT compares against.
+- `GET /api/sales_invoices_gl_posting/settings/accounts` — the account
+  options of the settings pickers. `metadata` with `GET: { requireAuth: true,
+  requireFeatures: ['sales_invoices_gl_posting.settings.manage'] }`, the same
+  feature as the settings page and routes, so a settings manager needs no
+  `ledger.accounts.view`. **Query**: optional `search` (matches the account
+  number or description). **Response 200**: `{ items: [{ id, number,
+  description }] }`, at most 50, ordered by number: the active (not deleted)
+  `LedgerAccount`s of exactly the selected organization and tenant, the rule
+  the save enforces with `ACCOUNT_OUT_OF_SCOPE`. It resolves the organization
+  like the settings routes (`resolveOrganizationScopeForRequest().selectedId`,
+  403 outside the caller's filter, 422 `ORGANIZATION_REQUIRED`). The ledger's
+  own list (`GET /api/ledger/accounts`) searches every organization in the
+  caller's scope and requires `ledger.accounts.view`, so it does not fit.
 - `PUT /api/sales_invoices_gl_posting/settings` — the settings write route.
   `metadata` with `PUT: { requireAuth: true, requireFeatures:
   ['sales_invoices_gl_posting.settings.manage'] }`. **Body** (zod,
   `data/validators.ts`): `{ receivableAccountId: uuid, vatOutputAccountId:
-  uuid, roundingAccountId: uuid | null, updatedAt: string | null }`. It
+  uuid, roundingAccountId: uuid | null, updatedAt: string | null }`, plus
+  `postingEnabled: boolean`. It
   resolves the route context (`createRequestContainer` +
   `getAuthFromRequest`, `tenantId`, `organizationId`, actor id — the
   `catalog/api/settings/route.ts` precedent), rejects 422
   `ORGANIZATION_REQUIRED` without an active organization, validates every
   supplied account id is a live `LedgerAccount` in the same
   tenant/organization scope (422 `ACCOUNT_OUT_OF_SCOPE`), and runs
-  `validateCrudMutationGuard`/`runCrudMutationGuardAfterSuccess` with
+  the route mutation guards (`runRouteMutationGuards`, which runs the
+  registered guards and the bridged legacy service) with
   `resourceKind: 'sales_invoices_gl_posting.settings'`,
   `resourceId: '<organizationId>'`, `operation: 'update'`. Writes go through
   `lib/moduleConfig.ts` so the organization-qualified keys stay in one place.
@@ -1137,7 +1257,7 @@ readers. No cache operation publishes uncommitted values.
 **Caching:** neither Phase 1 read route requires caching. The posting status route is a point lookup
 keyed by the same unique index (`organization_id, tenant_id,
 sales_invoice_id`) that backs the idempotency check in the command.
-The settings route reads one organization's three keys in one query.
+The settings route reads one organization's four keys in one query.
 
 ## Migration & Deployment
 
@@ -1147,7 +1267,11 @@ Module Setup) — `receivableAccountId`/`vatOutputAccountId` must be
 configured by an admin **for each organization** before its first
 `postSalesInvoiceToLedger` call; the command rejects with a readable error
 until both are set for the posting's organization, the same UX Accounts
-Payable already provides for its own unset configuration. No backfill: invoices created before this module is
+Payable already provides for its own unset configuration. An admin must
+also turn on `postingEnabled` for that organization; until then the command
+rejects with 422 `POSTING_DISABLED`. An organization whose invoices are
+imported from an external ledger leaves it off (Edge Cases & Failure
+Scenarios). No backfill: invoices created before this module is
 enabled are never automatically posted — an operator posts them
 individually (or a future bulk-posting tool, out of scope here) once
 configuration is in place.
@@ -1158,7 +1282,7 @@ configuration is in place.
    migration.
 2. `data/validators.ts` for `postSalesInvoiceToLedger`'s input.
 3. Implement the transaction-scoped settings accessor for `receivableAccountId`/
-   `vatOutputAccountId`/`roundingAccountId` through `lib/moduleConfig.ts`'s
+   `vatOutputAccountId`/`roundingAccountId`/`postingEnabled` through `lib/moduleConfig.ts`'s
    organization-qualified keys, plus the `GET`/`PUT`
    `/api/sales_invoices_gl_posting/settings` routes and the settings page
    (API Contracts, Backend Pages).
@@ -1173,9 +1297,13 @@ configuration is in place.
    mapped to `update` in the mutation guard registry) — both with
    `openApi`, per `packages/core/AGENTS.md`, plus the settings routes
    from step 3.
-6. *(Phase 2, not part of the first implementation PR.)* Posting widget,
+6. Command interceptor in `commands/interceptors.ts` on `sales.invoices.*`
+   that refuses changes to a posted invoice (Edge Cases & Failure Scenarios,
+   "Changes to a posted invoice"), shipped no later than the first release
+   that can post an invoice.
+7. *(Phase 2, not part of the first implementation PR.)* Posting widget,
    once `sales` provides an invoice surface to host it (Backend Pages).
-7. Integration test: post a real `SalesInvoice` fixture, assert the
+8. Integration test: post a real `SalesInvoice` fixture, assert the
    `JournalEntry`, `SalesInvoiceGlPosting`, and
    `SalesInvoiceLineRevenueAccount` rows all exist and balance.
 
@@ -1191,14 +1319,24 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `data/entities.ts` | Create | `SalesInvoiceGlPosting`, `SalesInvoiceLineRevenueAccount` |
 | `data/validators.ts` | Create | Zod schema for `postSalesInvoiceToLedger` |
 | `commands/postSalesInvoiceToLedger.ts` | Create | The only mutating command |
-| `lib/moduleConfig.ts` | Create | Reads one settings snapshot and atomically saves the three organization-scoped account IDs |
+| `commands/interceptors.ts` | Create | Command interceptor on `sales.invoices.*` refusing changes to a posted invoice (`beforeExecute`, `beforeUndo`) |
+| `lib/moduleConfig.ts` | Create | Reads one settings snapshot and atomically saves the four organization-scoped values (three account IDs and `postingEnabled`) |
+| `lib/accounts.ts` | Create | Shared check that account ids are live `LedgerAccount`s of the organization (422 `ACCOUNT_OUT_OF_SCOPE`), used by settings and posting |
+| `lib/routeContext.ts` | Create | Shared route context (tenant, selected organization, 401/403/422) and error mapping (CrudHttpError, 400, interceptor rejection, 503, 500 reported to telemetry under a stable code) |
+| `lib/postingAmounts.ts` | Create | Pure functions: balance identity, ledger scale check and journal lines built from the exact decimal strings |
+| `lib/postingDates.ts` | Create | Pure, time-zone-independent resolution of the posting day (explicit `operationDate`, UTC-midnight issue date, else `OPERATION_DATE_REQUIRED`) |
 | `acl.ts` | Create | Invoice posting and settings management features |
 | `setup.ts` | Create | `defaultRoleFeatures`, no seed data |
 | `index.ts` | Create | `requires: ['ledger', 'sales', 'currencies']` |
 | `api/postings/[salesInvoiceId]/route.ts` | Create | `openApi`-documented read route, served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId` |
 | `api/postings/[salesInvoiceId]/post/route.ts` | Create | Custom write route (served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`), dispatches `postSalesInvoiceToLedger` via `commandBus`, mapped to `update` |
 | `api/settings/route.ts` | Create | `GET`/`PUT` module settings (served at `/api/sales_invoices_gl_posting/settings`), organization-qualified keys via `lib/moduleConfig.ts`, mutation guard on `PUT`, `openApi`-documented |
-| `backend/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId` config UI |
+| `api/settings/accounts/route.ts` | Create | `GET` account options of the settings pickers (served at `/api/sales_invoices_gl_posting/settings/accounts`), active accounts of the selected organization only, `settings.manage`, `openApi`-documented |
+| `lib/settingsAccounts.ts` | Create | Account options query for the settings pickers |
+| `lib/routeRequest.ts` | Create | JSON body reading (400 `INVALID_JSON`) and reporting of unexpected route failures to telemetry |
+| `backend/sales_invoices_gl_posting/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId`/`postingEnabled` config UI, served at `/backend/sales_invoices_gl_posting/settings` |
+| `i18n/{en,pl,de,es,ko}.json` | Create | Settings page labels, settings and posting error messages, the journal entry description and the audit label |
+| `__integration__/TC-SIGP-003-posting.spec.ts`, `__integration__/TC-SIGP-004-posted-invoice-guard.spec.ts` | Create | Posting route and posted-invoice guard integration coverage |
 
 ## Testing Strategy
 
@@ -1282,14 +1420,19 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   one, and 403 for a caller without
   `sales_invoices_gl_posting.invoices.post`.
 - Assert `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`
-  returns 200 with `{ salesInvoiceId, journalEntryId, postedAt }` on a
+  returns 200 with `{ salesInvoiceId, journalEntryId, postedAt, operationDate }` on a
   valid first call, 409 on a second call against the same invoice
   (Invariant 1), and 422 with a discriminated error code for each of
   the rejection causes above (balance mismatch, null `issueDate`,
   incomplete `lineAccounts`, unresolved config/currency).
+- Assert the command rejects with 422 `POSTING_DISABLED` while
+  `postingEnabled` is unset or `false` for the organization, even with both
+  accounts configured, and creates no posting, journal entry or event; the
+  same invoice posts once the setting is `true`.
 
 - Assert `GET /api/sales_invoices_gl_posting/settings` returns the active
-  organization's three account ids and `updatedAt`, `403` without
+  organization's three account ids, `postingEnabled` (`false` when unset) and
+  `updatedAt`, `403` without
   `sales_invoices_gl_posting.settings.manage`, and never another organization's
   values in a two-organization tenant.
 - Assert `PUT /api/sales_invoices_gl_posting/settings` requires
@@ -1326,10 +1469,201 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   the sum of the booked base-currency receivable debits, not a raw sum of
   invoice-currency `grandTotalGrossAmount`.
 
+## Edge Cases & Failure Scenarios
+
+### Invoices imported from an external ledger
+
+[PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) (open; it
+implements `.ai/specs/2026-11-06-sales-invoice-import-write-path.md`) lets an
+accounting integration, first `@open-mercato/sync-xero`, store invoices that
+another system issued and has already booked in its own ledger. The cases
+below were checked against that PR at head `ab7f5320c8`.
+
+- **Double posting.** An imported invoice mirrors an entry that already exists
+  in the source ledger. Posting it here books the same revenue, VAT and
+  receivable a second time. Nothing in `sales` marks an invoice as imported.
+  That spec defers a provenance column, and an invoice without an order is
+  already accepted.
+- **Negative lines.** PR 9641 allows negative amounts on five line fields of
+  any `kind`, and on `taxTotalAmount`, `subtotalNetAmount` and
+  `grandTotalNetAmount`. The gross totals stay at or above zero. This command
+  refuses such an invoice before any write:
+  - `discount` and `adjustment` lines are rejected (Design decisions,
+    "Line-kind scope");
+  - a negative line total on any other `kind` is negative revenue, rejected
+    with 422 `UNPOSTABLE_INVOICE_AMOUNTS` (Commands);
+  - the ledger itself accepts only nonnegative amounts, with exactly one
+    positive side per line.
+- **Header totals not derived from the lines.** Invoices already store the
+  header totals the caller sends. An import sends the source system's totals,
+  which can differ from the sum of the lines when the source rounds at another
+  level. The balance-identity check (Design decisions, "Header-level discounts
+  are out of scope") rejects any difference with 422 and posts nothing. Phase 1
+  books no rounding difference in the base currency: the rounding line exists
+  only for a foreign-currency conversion.
+- **Lines replaced after posting.** `PUT /api/sales/invoices` with
+  `replaceLines: true` deletes every line and inserts new lines with new ids,
+  also on an invoice that has payment allocations. Undo restores the old ids.
+  After a posting, the journal entry keeps the old amounts, and the
+  `SalesInvoiceLineRevenueAccount` rows keep line ids that no longer exist
+  (they hold FK-ids only, by design).
+- **Invoice removed after posting.** Undo of `sales.invoices.create` deletes
+  the invoice row when no payment allocation, credit memo or note references
+  it. A posting from this module does not count as a reference, because
+  `sales` cannot depend on this module.
+- **No re-validation or reversal.** Neither of the two cases above re-validates
+  or reverses the entry. This is the gap named in Risks & Impact Review ("`sales`
+  can edit a `SalesInvoice`'s lines/amounts…"), now reachable through a
+  documented API. The import spec states that nothing computes from invoice
+  lines today. Once this module ships, the posting does. This module closes the
+  gap by refusing those writes on a posted invoice ("Changes to a posted
+  invoice" below).
+- **Foreign-currency imports.** They are rejected with 422
+  `EXCHANGE_RATE_MISSING` until Sales stores the invoice rate (Design
+  decisions, "Foreign-currency invoice delivery"). In Phase 1 the cases above
+  therefore concern base-currency imports only.
+
+**Phase 1 rule: invoices that mirror an external ledger are not posted.**
+
+Resolved by the sales maintainers on 2026-11-30 in
+[PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693),
+in answer to the general-ledger note
+[7139757213](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7139757213):
+an invoice that mirrors an external ledger does not reach the Open Mercato
+ledger, and no `sales` field is required to mark it.
+
+- **One system of record per instance.** One Open Mercato instance keeps its
+  books in one system. A tenant on Xero keeps its books in Xero and does not
+  enable sales invoice posting; a tenant whose invoices Open Mercato issues
+  keeps its books in Open Mercato. Several systems of record in one instance
+  are out of scope.
+- **The organization setting enforces it.** `postingEnabled` (Module Config) is
+  `false` by default and independent of the account settings. While it is off,
+  the command rejects with 422 `POSTING_DISABLED` before any write. An admin
+  turns it on only where Open Mercato issues the invoices. The module is
+  enabled per application in `modules.ts`, not per organization, so this
+  setting is the per-organization switch.
+- **A provenance column is an optional follow-up, not a condition.** `sales`
+  already stores `SalesAmountsMode` (`computed` / `external`) on orders
+  (`totals_mode`) and order lines (`amounts_mode`). An `amounts_mode` column on
+  `SalesInvoice` would follow the same pattern and belongs to `sales`. If it is
+  added, the command can also reject an `external` invoice with 422 before any
+  write, without relying on configuration; until then the setting alone is the
+  gate.
+- **Not used as the predicate:** a `SyncExternalIdMapping` row. The entity has
+  no field that records which system issued a record. The Xero App Spec treats
+  a `sync_xero` row on `sales.invoice` as the signal of a Xero-sourced invoice,
+  but that is one integration's convention, and the import spec writes the row
+  only after the invoice commits.
+- **Not chosen:** posting imported invoices as a second copy of the source
+  ledger. That counts revenue and VAT twice whenever both ledgers feed the same
+  reports.
+
+### Operation date of an issue date with a time of day
+
+`sales_invoices.issue_date` is a `timestamptz`. The sales API takes
+`issueDate` through `z.coerce.date()`: a date-only value (`'2034-01-20'`) is
+stored as midnight UTC, a value with an offset keeps its moment, a value with
+a time and no offset is read in the server's time zone, and a missing value
+becomes the current moment. OM has no tenant or organization time zone (the
+`timezone` columns that exist belong to customers, planner, staff, warehouses,
+sync schedules and sales delivery windows). The ledger stores
+`operation_date`/`document_date` as `date` and compares fiscal periods on the
+UTC day of the instant it receives.
+
+Rule (resolved in `lib/postingDates.ts`, a pure function that uses UTC
+accessors only, so its result does not depend on the server's time zone):
+
+- **An explicit `operationDate`** (`YYYY-MM-DD`, a real calendar day) is the
+  posting day. It is sent to the ledger as UTC midnight of that day and used
+  as both the operation date and the document date.
+- **Without one, an issue date that is exactly midnight UTC** posts on that
+  UTC day (date-only values from the sales API keep working unchanged).
+- **Any other issue moment** answers 422 `OPERATION_DATE_REQUIRED` before any
+  write: its calendar day depends on a time zone this module does not know, so
+  it is never derived silently.
+
+The posting day is returned by the command and the route as
+`operationDate` and published in `ledger.journal_entry.posted`.
+
+> ⚠ NEEDS HUMAN CONFIRMATION (domain): whether the operation date
+> (art. 20 UoR) is the invoice issue date or the date of sale or delivery,
+> and whether one explicit day may serve as both the operation date and the
+> document date. Working decision: the issue date's day, or the explicit day,
+> fills both.
+
+### Changes to a posted invoice
+
+The same comment settles who stops a change to a posted invoice. The case
+arises only where Open Mercato both issues and posts invoices.
+
+- **This module blocks the change, and `sales` adds no code for it.** A
+  correction of a posted invoice is a separate credit memo
+  (`sales.SalesCreditMemo`), not an edit. Posting credit memos stays out of
+  scope in Phase 1 (Out of scope).
+- **Mechanism: a command interceptor** in this module's
+  `commands/interceptors.ts`. `sales` writes invoices through the commands
+  `sales.invoices.create`, `sales.invoices.update` and `sales.invoices.delete`,
+  and `PUT /api/sales/invoices` dispatches them. The command bus runs every
+  matching interceptor's `beforeExecute` before a command and `beforeUndo`
+  before an undo; either hook can refuse. The interceptor declares no
+  `features`, because an interceptor with `features` runs only for callers
+  holding them.
+- **Payment allocations stay with `sales`.** The 409 that PR 9641 returns for
+  `replaceLines: true` while a payment allocation references the invoice
+  (`invoice_lines_held_by_payment`), and for the undo of such a replacement, is
+  a `sales` rule that holds until
+  [#7202](https://github.com/open-mercato/open-mercato/issues/7202) sets how
+  allocations maintain paid and outstanding amounts. This module neither
+  depends on it nor replaces it.
+- **With posting disabled there is nothing to block.** On an instance whose
+  books are in Xero, `postingEnabled` stays off and nothing is posted. How Xero
+  corrections arrive (line edits or credit notes) is decided by the `sync_xero`
+  mapping, not by this module.
+
+**What the interceptor refuses** (checked against `sales` on main,
+2026-11-30). `sales.invoices.update` takes a partial body: its schema accepts
+`lines`, but the command applies only the header (`invoiceNumber`, status,
+`issueDate`, `dueDate`, `currencyCode`, the eight header amounts through their
+`<field>Exact` values, `metadata`) and ignores `lines`; changing only the due
+date sends `{ id, dueDate }`. `replaceLines` exists only with PR 9641. The
+undo of an update restores the whole header from its `before` snapshot. The
+interceptor therefore refuses real changes, not the presence of a field. On an
+invoice that has a `SalesInvoiceGlPosting` row it answers 409 `INVOICE_POSTED`
+(with the changed `fields`) for:
+
+- `replaceLines: true`, always: it gives every line a new id, and the posting
+  rows point at the old ones;
+- a value that differs from the stored one in `invoiceNumber`, `currencyCode`,
+  `issueDate`, `orderId`, or one of the amounts the entry is built from
+  (`subtotalNetAmount`, `subtotalGrossAmount`, `discountTotalAmount`,
+  `taxTotalAmount`, `grandTotalNetAmount`, `grandTotalGrossAmount`, compared as
+  exact decimals);
+- `sales.invoices.delete`;
+- the undo of `sales.invoices.create`, and the undo of an update whose
+  restored values differ in the fields above.
+
+It lets through `dueDate`, status, `metadata`, custom fields, `lines` without
+`replaceLines` (no effect on main), and `paidTotalAmount`/`outstandingAmount`,
+which are settlement amounts the entry does not use and payment maintenance
+changes (#7202).
+
+> ⚠ NEEDS HUMAN CONFIRMATION (domain): which fields of a posted sales
+> invoice may change without a correcting document. UoR art. 22 ust. 1 forbids
+> alterations of accounting documents and art. 22 ust. 2 requires a correcting
+> document sent to the counterparty for errors in an external own document, but
+> the Act does not say whether the due date, status or metadata of the system
+> record are part of the document. Working decision: as listed above.
+
+- Unknown: whether any write path changes invoices outside the command bus
+  (for example a direct ORM write from an integration). Such a path would not
+  pass the interceptor.
+
 ## Risks & Impact Review
 
 - **Delivery dependencies.** Posting depends on the ledger contract in #5663
-  and deployed implementation in #9860. Both PRs are open. #5962 is a
+  (merged 2026-12-01) and the implementation in #9860 (merged
+  2026-11-27). #5962 is a
   precedent. The registry proposal #5955 closed unmerged on 2026-11-15 and
   main has no `contractors` module. No Phase 1 deployment depends on the
   registry. Without it, omit the optional contractor ID.
@@ -1364,8 +1698,13 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   same is true of a soft-delete.** This
   module never writes to `sales`, and `sales`'s own `sales.invoice.updated`
   event (confirmed in that module's generated docs) implies an edit
-  path exists after creation. Nothing here locks the invoice, checks
-  for a later edit, or re-validates the posting once made — the
+  path exists after creation. Mitigation (2026-11-30): this module
+  refuses changes to a posted invoice through a command interceptor on
+  `sales.invoices.*` (Edge Cases & Failure Scenarios, "Changes to a
+  posted invoice"), and a correction is a separate credit memo. Until
+  that interceptor ships, and for any write that bypasses the command
+  bus, nothing here checks for a later edit or re-validates the posting
+  once made — the
   `JournalEntry` reflects the invoice's state at posting time only,
   with no re-sync mechanism if `sales` amounts change afterward.
   Reads exclude `deletedAt` rows going forward (see Commands), but an
@@ -1375,6 +1714,70 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   unresolved question, named here rather than designed around. A
   real, unresolved audit-integrity gap this document does not fix,
   named rather than silently assumed away.
+- **The posted-invoice interceptor can race a posting.** The interceptor
+  checks for a posting record in `beforeExecute`, outside the `sales`
+  transaction. A `sales.invoices.update` that passes the check just before a
+  posting commits, and writes just after it, changes an invoice that is
+  already posted. The guard takes the posting lock (`postingLockKey`) before
+  it checks, so an edit that arrives while a posting is in flight waits for it
+  and is then refused, and an edit that cannot get the lock in time answers
+  503 instead of passing (TC-SIGP-006, first two cases). The posting reads the
+  invoice through the query engine without a row lock, so the remaining window
+  is an edit checked before the posting starts and written after it commits
+  (TC-SIGP-006, third case, kept as `test.fail`). Severity: medium (the
+  ledger and the invoice disagree); likelihood: low (two actions on the same
+  invoice within milliseconds). Residual risk: the posted amounts stay intact
+  in the journal entry and in the append-only posting rows, so the disagreement
+  is detectable by comparing the invoice with its entry.
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): working decision for the
+  > first implementation: accepted risk, documented here and pinned by the
+  > `test.fail` case, so a fix shows up as a test that starts passing. Target:
+  > an extension point in `sales` called inside the `sales` write transaction.
+  > Other options considered: a
+  > check inside the `sales` transaction (needs a `sales` hook, which the sales
+  > maintainers declined to require), a re-read of the invoice after posting,
+  > or a lock that the interceptor cannot hold past `beforeExecute`.
+- **A composed posting call is refused.** `postSalesInvoiceToLedger` always
+  owns its transaction: the per-invoice advisory lock opens a transaction of its
+  own and `ledger.journal_entry.posted` is published after that commit. A call
+  that passes a caller transaction (`ctx.transactionalEm`) is refused with an
+  internal error before any read or write, instead of running outside the
+  caller's transaction and publishing the event before the caller commits. No
+  module composes this command today.
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): revisit when a module needs to
+  > post a sales invoice inside its own transaction (the advisory lock would
+  > then have to be taken on the caller's transaction).
+- **The posting day of an invoice issued with a time of day.**
+  `sales_invoices.issue_date` is a `timestamptz`, while the ledger stores the
+  operation and document dates as `date` and takes the UTC day of the instant
+  it receives. Deriving the day silently would shift invoices whose issue
+  moment is not UTC midnight (local midnight in Warsaw, `2034-01-15 00:00+01`,
+  is `2034-01-14T23:00Z`; sales also defaults a missing `issueDate` to the
+  current moment), and near a month end that picks the wrong, possibly locked,
+  fiscal period. Mitigation: the posting never derives a day from such a
+  moment; it requires an explicit `operationDate` (422
+  `OPERATION_DATE_REQUIRED`) and posts a UTC-midnight issue date on its own day
+  (Edge Cases & Failure Scenarios, "Operation date of an issue date with a time
+  of day"). Residual risk: a caller can send a wrong explicit day; the entry
+  then carries that day as both operation and document date, as entered. OM
+  has no organization time zone, so the module cannot check the day itself.
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): whether an
+  > organization time zone should later replace the explicit day for
+  > ambiguous issue moments. Working decision: explicit day, no time zone.
+- **An invoice imported from an external ledger can be booked twice:
+  once at its source and once here.** The write path in
+  [PR 9641](https://github.com/open-mercato/open-mercato/pull/9641) makes
+  imported invoices a supported `sales` use, and nothing on the invoice
+  marks them. The mitigation, confirmed by the sales maintainers on
+  2026-11-30, is one system of record per instance, enforced by the
+  organization setting `postingEnabled`, off by default and turned on
+  only where Open Mercato issues the invoices (Edge Cases & Failure
+  Scenarios, "Invoices imported from an external ledger"). If `sales`
+  adds the optional `amounts_mode` column, the command also rejects an
+  `external` invoice with 422. Negative lines, and header totals that differ from the lines,
+  are refused before any write. Lines replaced after posting, or an
+  invoice removed by create undo, are refused by this module's command
+  interceptor, as in the previous item.
 - **Output VAT loses its per-rate breakdown at the GL-posting level**
   (see Design decisions, "Aggregating every line's tax") — any
   process needing a JPK_V7-style rate breakdown (23%/8%/5%/0%/zw.)
@@ -1439,7 +1842,10 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   need for automatic resolution exists anywhere in this codebase yet.
 - Credit memos (`sales.SalesCreditMemo`) — a future, separate posting
   path (the natural mirror of a vendor credit note, itself undesigned
-  in Accounts Payable); Phase 1 covers invoices only.
+  in Accounts Payable); Phase 1 covers invoices only. A credit memo is
+  also how a posted invoice is corrected (Edge Cases & Failure
+  Scenarios, "Changes to a posted invoice"), so until this path exists
+  a correction reaches `sales` but not the ledger.
 - Cost of goods sold / inventory reduction on a sale — a WMS/inventory
   concern, not a revenue-recognition one; this document posts only the
   revenue/receivable/VAT side of a sale.
@@ -1535,7 +1941,7 @@ review above hasn't already covered.
 |-------------|------|--------|-------|
 | root AGENTS.md | No direct ORM relationships between modules | Compliant | `SalesInvoiceGlPosting.salesInvoiceId`/`journalEntryId`/`contractorId` and `SalesInvoiceLineRevenueAccount.salesInvoiceLineId`/`accountId` are all plain FK-ids, explicitly "no ORM relation" (Architecture → Entities) |
 | root AGENTS.md | Filter by `organization_id` | Compliant | Both new entities are tenant/org-scoped (Data Models); the command scopes every `sales`/`ledger`/`currencies` read by `tenantId`/`organizationId`, and the module config uses organization-qualified keys so one organization's accounts never configure another's (Module Config, Commands) |
-| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All four routes — `GET`/`POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId[/post]` and `GET`/`PUT /api/sales_invoices_gl_posting/settings` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
+| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All routes — `GET`/`POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId[/post]`, `GET`/`PUT /api/sales_invoices_gl_posting/settings` and `GET /api/sales_invoices_gl_posting/settings/accounts` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
 | packages/core/AGENTS.md → API Routes | `metadata` export with per-method `requireAuth`/`requireFeatures` | Compliant | Each route exports `metadata` with `requireAuth: true` and a feature on its method: `invoices.post` for the two posting routes, `settings.manage` for both settings routes; no top-level `export const requireAuth` |
 | packages/core/AGENTS.md → CRUD Factory | CRUD APIs use `makeCrudRoute` | N/A | No CRUD collection in Phase 1 — the mutation is a custom write route (`POST .../post`, mapped to `update` in the mutation guard registry, mirroring Accounts Payable's own `.../post` route) dispatching `postSalesInvoiceToLedger` via `commandBus`, not a `makeCrudRoute` list/detail surface; the other route is a bespoke single-record GET |
 | packages/core/AGENTS.md | All user input validated with zod before persistence | Compliant | `postSalesInvoiceToLedger`'s input shape and the settings `PUT` body are validated via `data/validators.ts` before any business-rule check or write (Commands, API Contracts) |
@@ -1543,7 +1949,7 @@ review above hasn't already covered.
 | packages/core/AGENTS.md | Optimistic locking (`updatedAt`) on user-editable entities | N/A for the two entities; Compliant for the settings write | Both new posting entities are write-once/append-only — no `updatedAt`, matching `JournalEntry`'s immutable-posting precedent. The one user-editable surface is the module configuration, and the settings `PUT` compares the supplied `ModuleConfig.updatedAt` and returns 409 `CONFLICT` on a stale save (API Contracts, Backend Pages), which `CrudForm` surfaces as the standard conflict bar |
 | packages/core/AGENTS.md | Cross-module touchpoints name mechanism, owner, and module-absent behavior | Compliant | `sales`/`ledger` (hard `requires`, direct-entity-read / `commandBus`) and `contractors` (optional peer, `tryResolve`, omitted ID works without a registry, explicit ID requires a scoped live match) are all named explicitly in Cross-module integration |
 | packages/events/AGENTS.md | No direct cross-module calls; events for side effects | Compliant | No direct cross-module *service* calls; writes into `ledger` go through `commandBus.execute('ledger.postJournalEntry', ...)`; reads of `sales.SalesInvoice`/`SalesInvoiceLine` and `ledger.LedgerAccount` are the sanctioned hard-dependency direct-entity-read pattern (see Cross-module integration), not a rule violation; Phase 1 declares no AR event and publishes the existing persistent ledger event after commit |
-| packages/cache/AGENTS.md | Cache resolved via DI; tenant-scoped tags; invalidation declared per write path | N/A | Both GETs read the database. The status route uses the unique posting index and the settings route fetches three qualified keys in one snapshot. |
+| packages/cache/AGENTS.md | Cache resolved via DI; tenant-scoped tags; invalidation declared per write path | N/A | Both GETs read the database. The status route uses the unique posting index and the settings route fetches four qualified keys in one snapshot. |
 | packages/ui/AGENTS.md | Backend forms use `<CrudForm>`; non-`CrudForm` writes use `useGuardedMutation` | Compliant | Backend Pages: the settings page uses `<CrudForm>`/`<FormField>`; the posting widget (`useGuardedMutation(...).runMutation(...)`) is Phase 2, so Phase 1 has no non-`CrudForm` UI write |
 | packages/ui/src/backend/AGENTS.md | All HTTP goes through `apiCall`/`apiCallOrThrow` (never raw `fetch`) | Compliant | The settings page is a `<CrudForm>` loading `GET /api/sales_invoices_gl_posting/settings` and saving through the `PUT`, with its submit path on `apiCall` (the Phase 2 widget's reads and trigger will too) — no raw `fetch` |
 | root AGENTS.md (Design System Rules) | Semantic status tokens, Tailwind text scale, shared primitives, `aria-label` on icon-only buttons | N/A in Phase 1 (applies to the Phase 2 widget) | `<StatusBadge>` for posted/not-posted status (semantic tokens only, e.g. `bg-status-success-bg`, never `bg-green-*`); neither new control is icon-only, so no `aria-label` gap applies |
@@ -1969,3 +2375,81 @@ Not yet re-reviewed after these edits.
   for invalid assignments.
 - Aligned journal line construction with ledger's positive-side rule and added
   coverage for VAT-exempt, free-line and all-zero invoices.
+
+### 2026-11-24 — Invoices imported from an external ledger (PR 9641)
+
+- Added Edge Cases & Failure Scenarios for invoices stored through the import
+  write path of PR 9641: double posting, negative lines, header totals that
+  differ from the lines, and line replacement or create undo after posting.
+  States that a negative line total counts as negative revenue.
+- Added the Phase 1 rule that invoices mirroring an external ledger are not
+  posted, enforced by a new organization setting `postingEnabled` (default
+  `false`; 422 `POSTING_DISABLED`), and after `sales` records provenance also
+  by a 422 for an imported invoice. The open question for OM Core carries a
+  working decision.
+- Module Config, the settings `GET`/`PUT`, the settings page, Migration &
+  Deployment, Implementation Plan step 3 and Testing Strategy carry the new
+  setting.
+- Alternatives Considered: any later automatic trigger on `sales.invoice.*`
+  must skip invoices that mirror an external ledger.
+- Added a Risks entry. No change to the data model; the command and the
+  settings API gain the `postingEnabled` check and field.
+
+### 2026-11-28 — Settings implemented (AR-2); ledger status aligned
+
+- Module Config: the key builder is `organizationConfigKey(name, organizationId)`, because it also covers the non-account key `postingEnabled`. The stored key format `"<name>:<organizationId>"` is unchanged.
+- Settings API: `PUT` runs the route mutation guards (`runRouteMutationGuards`) instead of the deprecated `validateCrudMutationGuard`/`runCrudMutationGuardAfterSuccess`.
+- File Manifest: the settings page lives at `backend/sales_invoices_gl_posting/settings/page.tsx` (served at `/backend/sales_invoices_gl_posting/settings`; `backend/settings/page.tsx` would map to the shared `/backend/settings` route), `lib/moduleConfig.ts` saves four values, and the module gains `i18n/`.
+- Ledger alignment: the ledger implementation (#9860) merged on 2026-11-27 and the ledger spec (#5663) merged on 2026-12-01; Multi-Currency (#6190) merged on 2026-11-27. The merged ledger stores `documentType` as free text of at most 100 characters, so `external_own` is a convention this module must send, not an enum the ledger validates. A posting into a locked fiscal period answers 422 without an error code, so the command cannot rely on a ledger code for that case.
+
+### 2026-11-30 — Sales maintainers' answer on imported and posted invoices (PR 9641)
+
+- Source: [PR 9641, comment 7273347693](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7273347693) (2026-11-30), answering [7139757213](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7139757213).
+- Edge Cases: the OM Core question on invoices that mirror an external ledger is resolved and its ⚠ NEEDS HUMAN CONFIRMATION marker removed. One system of record per instance; several systems in one instance are out of scope; the organization setting `postingEnabled` enforces it. An `amounts_mode` column on `SalesInvoice` (the `SalesAmountsMode` pattern of orders) is an optional `sales` follow-up, not a condition.
+- Edge Cases: new subsection "Changes to a posted invoice". This module refuses changes to a posted invoice through a command interceptor on `sales.invoices.*`; a correction is a separate credit memo. The 409 for line replacement on invoices with payment allocations stays in `sales` until #7202. With posting disabled (Xero) the ledger blocks nothing. The set of refused writes and the status code are an open question with a working decision.
+- Design decisions: precision rule. The command reads the exact decimal strings (`<field>Exact` in the `sales` API, the entity's `numeric` values), never the double copies; `Money` (#9978) is not required.
+- Implementation Plan and File Manifest gain `commands/interceptors.ts`. Risks and Out of scope (credit memos) updated to match.
+
+### 2026-11-30 — Posting command and posted-invoice guard implemented (AR-3)
+
+- Commands: the command is registered as `sales_invoices_gl_posting.postSalesInvoiceToLedger` and is not undoable. It runs under a per-invoice advisory lock (503 when unavailable) next to the unique index. Invoice lines have no `deleted_at` column, so only the invoice is filtered on `deletedAt`. The ledger input now names `documentNumber` (invoice number), `documentDate` (issue date) and the required `description` ("Sales invoice {number}"). Amounts beyond four decimal places answer 422 `UNPOSTABLE_INVOICE_AMOUNTS` instead of being rounded. A ledger rejection is passed through unchanged. An explicit `contractorId` answers 422 `CONTRACTOR_OUT_OF_SCOPE` until a contractor registry exists; posting without one works.
+- API Contracts: error codes `ACCOUNTS_NOT_CONFIGURED`, `ISSUE_DATE_MISSING`, `INVOICE_TOTALS_MISMATCH`, `UNSUPPORTED_LINE_KIND`, `CURRENCY_UNRESOLVED`, 404 `INVOICE_NOT_FOUND`, 503, and `POSTING_NOT_FOUND` on the read route.
+- Edge Cases ("Changes to a posted invoice"): the interceptor refuses real changes checked against `sales` on main (line replacement always; number, currency, issue date, order and posting amounts when they differ; delete; undo of create and of updates restoring other values) and lets settlement amounts, due date, status, metadata and custom fields through. The field list stays ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
+- Risks: the interceptor/posting race, accepted for the first implementation and marked ⚠ NEEDS HUMAN CONFIRMATION for architecture.
+- File Manifest: `lib/accounts.ts`, `lib/routeContext.ts`, `lib/postingAmounts.ts` and the two integration tests.
+- Risks: the operation date is the UTC day of the issue instant (found on a real database); time-zone handling marked ⚠ NEEDS HUMAN CONFIRMATION.
+
+### 2026-11-30 — Explicit operation date for ambiguous issue dates (AR-3)
+
+- Commands and API Contracts: the posting input and body take an optional `operationDate` (`YYYY-MM-DD`, a real calendar day, else 400). It becomes both the operation date and the document date of the entry. Without it, an issue date that is exactly midnight UTC posts on that day and any other issue moment answers 422 `OPERATION_DATE_REQUIRED` before any write. The command, the route response and `ledger.journal_entry.posted` carry the posting day.
+- Edge Cases: new subsection "Operation date of an issue date with a time of day" with the sales, ledger and time-zone facts and the rule; the art. 20 UoR question (issue date or date of sale, one day for both dates) is ⚠ NEEDS HUMAN CONFIRMATION for the domain expert.
+- Risks: the UTC-day risk is replaced by the explicit-day mitigation; whether an organization time zone should replace it later stays ⚠ NEEDS HUMAN CONFIRMATION for architecture.
+- File Manifest: `lib/postingDates.ts`.
+
+### 2026-12-01 — PR 11389 review fixes (settings)
+
+- Settings pickers: a new route `GET /api/sales_invoices_gl_posting/settings/accounts` (feature `sales_invoices_gl_posting.settings.manage`) lists only the active accounts of the selected organization. The pickers no longer use `GET /api/ledger/accounts`, which searches every organization in the caller's scope and requires `ledger.accounts.view`. The route context and error mapping come from `lib/routeContext.ts`.
+- Settings `PUT`: a body that is not JSON answers a translated 400 `INVALID_JSON` (`errors.invalidJson`) before the schema runs.
+- Settings routes: an unexpected failure is reported to telemetry with the stable code `sales_invoices_gl_posting.settings_route_failed` before the translated 500.
+- Module Config: the four settings rows are written by one `insert … on conflict` statement through the lock transaction, on the partial unique index `module_configs_scoped_unique`; the version check, the common version and the error codes are unchanged.
+
+### 2026-12-01 — PR 11389 review fixes carried into the posting routes (AR-3)
+
+- The settings routes and the account options route share `lib/routeContext.ts` (`resolveScopedRouteContext`, `routeErrorResponse`) with the posting routes; the AR-2 `lib/settingsContext.ts` is removed.
+- `routeErrorResponse` takes a stable `failureCode` and reports an unexpected failure to telemetry before the translated 500: `sales_invoices_gl_posting.settings_route_failed` for the settings and account options routes, `sales_invoices_gl_posting.posting_route_failed` for the posting routes.
+- `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post` reads its body with `readJsonBody`: a body that is not JSON answers a translated 400 `INVALID_JSON` before the schema and the mutation guards run.
+
+### 2026-12-08 — `configs` declared as a hard dependency (PR 11389)
+
+- Module Dependency: `requires` gains `configs`. `lib/moduleConfig.ts` reads and writes the settings through the `configs` entity `ModuleConfig`, which `check:module-coupling` reported as `R1:sales_invoices_gl_posting:configs`. The dependency is hard: without the settings rows the module cannot post. Cross-module integration lists `configs`.
+
+### 2026-12-10 — `configs` is an optional dependency (PR 11389)
+
+- Module Dependency: `configs` moves from `requires` to `optionalRequires`. A hard `requires: ['configs']` fails `yarn generate` with the `configs` module omitted ("Module dependency check failed"), which the CI step "Verify Entities settings with Configs omitted" exercises. `assertConfigsEnabled` guards the settings `GET`/`PUT`, which answer a translated 503 `SETTINGS_STORAGE_UNAVAILABLE` when `configs` is disabled; the guard satisfies `check:module-coupling` rule R2. Cross-module integration lists `configs` as an optional peer.
+
+### 2026-12-12 — Read path, lock key, composed calls
+
+- Commands: the invoice and its lines are read through the query engine by entity id while the per-invoice lock is held, without a row lock; the lock key is `sales_invoices_gl_posting:invoice:<salesInvoiceId>`, shared with the posted-invoice guard.
+- Risks: the interceptor/posting race now names the remaining check-before, write-after window as the accepted first-implementation risk (TC-SIGP-006 third case, `test.fail`), with an extension point in `sales` as the target.
+- Risks: new entry, a composed posting call (`ctx.transactionalEm`) is refused before any read or write.
+- Confirmation flags name the area (domain, architecture) only.
