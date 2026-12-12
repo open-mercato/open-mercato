@@ -5,6 +5,11 @@ export const OM_SYNC_SHOPIFY_FAKE_API = 'OM_SYNC_SHOPIFY_FAKE_API'
 export const FAKE_SHOPIFY_SHOP_DOMAIN = 'qa-import.myshopify.com'
 export const FAKE_SHOPIFY_CLIENT_ID = 'qa-sync-shopify-client'
 export const FAKE_SHOPIFY_CLIENT_SECRET = 'qa-sync-shopify-secret'
+export const FAKE_SHOPIFY_LOCATION_ID = 'gid://shopify/Location/9001'
+export const FAKE_SHOPIFY_LOCATION_NAME = 'QA Shopify Warehouse'
+export const FAKE_SHOPIFY_IMPORTED_VARIANT_ID = 'gid://shopify/ProductVariant/9100'
+export const FAKE_SHOPIFY_UNMAPPED_VARIANT_ID = 'gid://shopify/ProductVariant/999999'
+export const FAKE_SHOPIFY_ON_HAND = 12
 
 type Money = { shopMoney: { amount: string; currencyCode: string } }
 
@@ -78,6 +83,33 @@ const productNode = {
   productType: 'Coffee',
   tags: ['qa', 'sync_shopify'],
 }
+
+const locations = [{
+  id: FAKE_SHOPIFY_LOCATION_ID,
+  name: FAKE_SHOPIFY_LOCATION_NAME,
+  isActive: true,
+}]
+
+const inventoryItems = [
+  {
+    id: 'gid://shopify/InventoryItem/9001',
+    variant: { id: FAKE_SHOPIFY_IMPORTED_VARIANT_ID },
+    levels: [{
+      id: 'gid://shopify/InventoryLevel/9001',
+      location: { id: FAKE_SHOPIFY_LOCATION_ID },
+      quantities: [{ name: 'on_hand', quantity: FAKE_SHOPIFY_ON_HAND }],
+    }],
+  },
+  {
+    id: 'gid://shopify/InventoryItem/9002',
+    variant: { id: FAKE_SHOPIFY_UNMAPPED_VARIANT_ID },
+    levels: [{
+      id: 'gid://shopify/InventoryLevel/9002',
+      location: { id: FAKE_SHOPIFY_LOCATION_ID },
+      quantities: [{ name: 'on_hand', quantity: 4 }],
+    }],
+  },
+]
 
 const customerNode = {
   id: CUSTOMER_ID,
@@ -284,9 +316,11 @@ function handleGraphql(query: string, variables: Record<string, unknown>): unkno
   const after = typeof variables.after === 'string' ? variables.after : null
   const nestedFirst = typeof variables.variantFirst === 'number'
     ? variables.variantFirst
-    : typeof variables.lineFirst === 'number'
-      ? variables.lineFirst
-      : first
+    : typeof variables.levelFirst === 'number'
+      ? variables.levelFirst
+      : typeof variables.lineFirst === 'number'
+        ? variables.lineFirst
+        : first
 
   if (name === 'ShopifyShop') {
     return { shop: { name: 'QA Shopify Import', currencyCode: 'USD' } }
@@ -359,6 +393,32 @@ function handleGraphql(query: string, variables: Record<string, unknown>): unkno
     }
   }
 
+  if (name === 'ShopifyLocations') {
+    return { locations: pageSlice(locations, first, after) }
+  }
+
+  if (name === 'ShopifyInventoryItems') {
+    return {
+      inventoryItems: {
+        ...pageSlice(inventoryItems, first, after),
+        nodes: pageSlice(inventoryItems, first, after).nodes.map((item) => ({
+          id: item.id,
+          variant: item.variant,
+        })),
+      },
+    }
+  }
+
+  if (name === 'ShopifyInventoryLevels') {
+    const inventoryItemId = typeof variables.id === 'string' ? variables.id : inventoryItems[0]?.id
+    const item = inventoryItems.find((candidate) => candidate.id === inventoryItemId) ?? inventoryItems[0]
+    return {
+      inventoryItem: {
+        inventoryLevels: pageSlice(item?.levels ?? [], first, after),
+      },
+    }
+  }
+
   if (name === 'ShopifyOrderLineItems') {
     const orderId = typeof variables.id === 'string' ? variables.id : ORDER_ID
     const source: unknown[] = orderId === ORDER_ID
@@ -406,7 +466,7 @@ export function createFakeShopifyFetch(realFetch: typeof fetch = fetch): typeof 
       return jsonResponse({
         access_token: 'shpat_fake_qa_token',
         expires_in: 86_399,
-        scope: 'read_products,read_customers,read_orders',
+        scope: 'read_products,read_customers,read_orders,read_inventory,read_locations',
       })
     }
 

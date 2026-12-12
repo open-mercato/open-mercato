@@ -1,3 +1,7 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { randomUUID } from 'node:crypto'
+import type { InventoryMovement as WmsInventoryMovement } from '@open-mercato/core/modules/wms/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -28,7 +32,26 @@ import {
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ownsShopifyLocation,
+  clearMissingShopifyInventoryLevel,
+  type InventoryReconciliationCandidate,
+  importShopifyInventoryItem,
+  importShopifyLocation,
+  isUuid,
+  SHOPIFY_SYNC_ACTOR_ID,
+  STOCK_LOCATION_CODE,
+  type InventoryRecordLookup,
+} from './inventory'
+import {
+  SHOPIFY_INTEGRATION_ID,
+  type ShopifyCustomerNode,
+  type ShopifyInventoryItemNode,
+  type ShopifyLocationNode,
+  type ShopifyOrderNode,
+  type ShopifyProductNode,
+} from './types'
 
 const PRODUCT_ENTITY = 'catalog_product'
 const VARIANT_ENTITY = 'catalog_product_variant'
@@ -44,6 +67,14 @@ export type ShopifyImporter = {
   upsertProduct(product: ShopifyProductNode, currencyCode: string): Promise<ImportItem>
   upsertCustomer(customer: ShopifyCustomerNode): Promise<ImportItem>
   upsertOrder(order: ShopifyOrderNode): Promise<ImportItem>
+  upsertLocation(location: ShopifyLocationNode): Promise<ImportItem>
+  upsertInventoryItem(item: ShopifyInventoryItemNode, options?: { signal?: AbortSignal }): Promise<ImportItem[]>
+  listPreviouslyImportedInventory?(): Promise<InventoryReconciliationCandidate[]>
+  clearMissingInventoryLevel?(candidate: InventoryReconciliationCandidate): Promise<ImportItem>
+}
+
+type SyncRunLookup = {
+  getRun(runId: string, scope: TenantScope): Promise<{ triggeredBy?: string | null } | null>
 }
 
 function failedItem(externalId: string, error: unknown): ImportItem {
@@ -75,12 +106,38 @@ function readResultId(result: unknown, key: string): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-export async function createShopifyImporter(scope: TenantScope): Promise<ShopifyImporter> {
+export async function createShopifyImporter(
+  scope: TenantScope,
+  options: { runId?: string } = {},
+): Promise<ShopifyImporter> {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
   const mapping = container.resolve('externalIdMappingService') as ExternalIdMappingService
   const commandBus = container.resolve('commandBus') as CommandExecutor
   const ctx = commandContext(container, scope)
+  const inventoryRunId = options.runId ?? randomUUID()
+  let performedBy: string | undefined
+
+  async function resolvePerformedBy(): Promise<string> {
+    if (performedBy) return performedBy
+    const runId = options.runId
+    if (runId) {
+      try {
+        const runs = container.resolve('dataSyncRunService') as SyncRunLookup
+        const run = await runs.getRun(runId, scope)
+        const triggeredBy = run?.triggeredBy
+        if (isUuid(triggeredBy)) {
+          performedBy = triggeredBy
+          return performedBy
+        }
+      } catch {
+        performedBy = SHOPIFY_SYNC_ACTOR_ID
+        return performedBy
+      }
+    }
+    performedBy = SHOPIFY_SYNC_ACTOR_ID
+    return performedBy
+  }
   let priceKind: CatalogPriceKind | null | undefined
   const paymentStatusEntryCache = new Map<string, string | null>()
 
@@ -506,6 +563,144 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
       } catch (error) {
         return failedItem(order.id, error)
       }
+    },
+    async upsertLocation(location) {
+      return importShopifyLocation({
+        location,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        records: await inventoryRecords(em),
+      })
+    },
+    async listPreviouslyImportedInventory() {
+      return previouslyImportedInventory(em, scope)
+    },
+    async clearMissingInventoryLevel(candidate) {
+      return clearMissingShopifyInventoryLevel({
+        candidate,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        performedBy: await resolvePerformedBy(),
+        runId: inventoryRunId,
+        isOwnedBucket: (bucket) => isOwnedInventoryBucket(em, scope, bucket),
+      })
+    },
+    async upsertInventoryItem(item, options) {
+      return importShopifyInventoryItem({
+        item,
+        scope,
+        ctx,
+        mapping,
+        commandBus,
+        performedBy: await resolvePerformedBy(),
+        runId: inventoryRunId,
+        signal: options?.signal,
+      })
+    },
+  }
+}
+
+async function previouslyImportedInventory(em: EntityManager, scope: TenantScope): Promise<InventoryReconciliationCandidate[]> {
+  if (!isModuleEnabled('wms')) return []
+  const { InventoryMovement } = await import('@open-mercato/core/modules/wms/data/entities')
+  const candidates = new Map<string, InventoryReconciliationCandidate>()
+  let after: { id: string; performedAt: Date } | null = null
+  while (true) {
+    const movements: WmsInventoryMovement[] = await findWithDecryption<WmsInventoryMovement>(em, InventoryMovement, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+      type: 'cycle_count',
+      lot: null,
+      serialNumber: null,
+      metadata: { source: SHOPIFY_INTEGRATION_ID },
+      ...(after ? { $or: [
+        { performedAt: { $gt: after.performedAt } },
+        { performedAt: after.performedAt, id: { $gt: after.id } },
+      ] } : {}),
+    }, { limit: 100, orderBy: { performedAt: 'asc', id: 'asc' } }, scope)
+    for (const movement of movements) {
+      const metadata = movement.metadata
+      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) continue
+      const shopifyInventoryItemId = metadata.shopifyInventoryItemId
+      const shopifyLocationGid = metadata.shopifyLocationGid
+      if (typeof shopifyInventoryItemId !== 'string' || typeof shopifyLocationGid !== 'string') continue
+      const warehouseId = movement.warehouse.id
+      const locationId = movement.locationTo?.id ?? movement.locationFrom?.id
+      if (!locationId) continue
+      const candidate = { shopifyInventoryItemId, shopifyLocationGid, warehouseId, locationId, catalogVariantId: movement.catalogVariantId }
+      candidates.set(`${warehouseId}:${locationId}:${movement.catalogVariantId}`, candidate)
+    }
+    if (movements.length < 100) return [...candidates.values()]
+    const last = movements[movements.length - 1]!
+    after = { id: last.id, performedAt: last.performedAt }
+  }
+}
+
+async function isOwnedInventoryBucket(
+  em: EntityManager,
+  scope: TenantScope,
+  candidate: InventoryReconciliationCandidate,
+): Promise<boolean> {
+  if (!isModuleEnabled('wms')) return false
+  const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
+  const warehouse = await findOneWithDecryption(em, Warehouse, {
+    id: candidate.warehouseId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  }, undefined, scope)
+  if (!warehouse || !ownsShopifyLocation(warehouse.metadata, candidate.shopifyLocationGid)) return false
+  const location = await findOneWithDecryption(em, WarehouseLocation, {
+    id: candidate.locationId,
+    warehouse: candidate.warehouseId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  }, undefined, scope)
+  return Boolean(location && ownsShopifyLocation(location.metadata, candidate.shopifyLocationGid))
+}
+
+async function inventoryRecords(em: EntityManager): Promise<InventoryRecordLookup> {
+  const { translate } = await resolveTranslations()
+  if (!isModuleEnabled('wms')) throw new Error(translate('sync_shopify.inventory.wms_required'))
+  const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
+  return {
+    async findWarehouseIdByCode(code, recordScope, locationGid) {
+      const record = await findOneWithDecryption(
+        em,
+        Warehouse,
+        { tenantId: recordScope.tenantId, organizationId: recordScope.organizationId, code, deletedAt: null },
+        undefined,
+        recordScope,
+      )
+      if (record && !ownsShopifyLocation(record.metadata, locationGid)) {
+        throw new CrudHttpError(409, { error: translate('sync_shopify.inventory.location_not_owned') })
+      }
+      return record?.id ?? null
+    },
+    async findStockLocationId(warehouseId, recordScope, locationGid) {
+      const record = await findOneWithDecryption(
+        em,
+        WarehouseLocation,
+        {
+          warehouse: warehouseId,
+          tenantId: recordScope.tenantId,
+          organizationId: recordScope.organizationId,
+          code: STOCK_LOCATION_CODE,
+          deletedAt: null,
+        },
+        undefined,
+        recordScope,
+      )
+      if (record && !ownsShopifyLocation(record.metadata, locationGid)) {
+        throw new CrudHttpError(409, { error: translate('sync_shopify.inventory.location_not_owned') })
+      }
+      return record?.id ?? null
     },
   }
 }

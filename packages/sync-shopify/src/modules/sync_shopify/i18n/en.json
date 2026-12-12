@@ -2,7 +2,7 @@
   "sync_shopify.credentials.apiVersion.defaultOption": "{version} (default)",
   "sync_shopify.credentials.apiVersion.help": "Shopify Admin API version used for GraphQL. Defaults to 2026-07.",
   "sync_shopify.credentials.apiVersion.label": "API version",
-  "sync_shopify.credentials.clientId.help": "Client ID from the Dev Dashboard app settings. Release read_products, read_customers, and read_orders, then install the app on this shop.",
+  "sync_shopify.credentials.clientId.help": "Client ID from the Dev Dashboard app settings. Release read_products, read_customers, read_orders, read_inventory, and read_locations, then install the app on this shop.",
   "sync_shopify.credentials.clientId.label": "Client ID",
   "sync_shopify.credentials.clientSecret.help": "Client secret from the same settings page. Open Mercato exchanges it for a short-lived Admin API token.",
   "sync_shopify.credentials.clientSecret.label": "Client secret",
@@ -12,7 +12,10 @@
   "sync_shopify.health.connected": "Connected to {shopName}",
   "sync_shopify.health.failed": "Shopify connection failed: {message}",
   "sync_shopify.health.unknownError": "Unknown Shopify error",
-  "sync_shopify.integration.description": "Import Shopify products, customers, and orders into Open Mercato.",
+  "sync_shopify.integration.description": "Import Shopify products, customers, orders, and inventory into Open Mercato.",
   "sync_shopify.integration.title": "Shopify",
+  "sync_shopify.inventory.location_not_owned": "The existing warehouse or bin is not owned by this Shopify location.",
+  "sync_shopify.inventory.wms_required": "Inventory import requires the WMS module.",
+  "sync_shopify.optionalRequires.wms": "Inventory import into warehouses and stock levels",
   "sync_shopify.validation.failed": "Shopify validation failed"
 }

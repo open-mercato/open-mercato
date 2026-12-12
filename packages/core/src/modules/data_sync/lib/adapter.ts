@@ -59,9 +59,12 @@ export interface StreamImportInput {
    * return: the generator's own `finally` runs, which is where a lock or a connection is released.
    * Adapters that ignore it behave exactly as they do today.
    *
-   * The `return` MUST sit ABOVE the `yield` for the page you abandoned, never below it. The engine
+   * Unless yielding a safe `writesCommitted` batch as described below, `return` MUST sit
+   * ABOVE the `yield` for the page you abandoned, never below it. The engine
    * commits `batch.cursor` for every batch it receives, so yielding a half-applied page advances the
    * cursor past records that were never applied and no later run ever walks them again.
+   * An adapter that already committed writes can instead yield only that work with
+   * `writesCommitted: true` and a cursor that safely replays the unfinished page.
    *
    * The signal only reaches work running in THIS process. An adapter that hands part of a batch to
    * other workers must give that work its own cancellation check against the same progress job —
@@ -93,6 +96,13 @@ export interface ImportBatch {
    * Derive it from the source rather than hardcoding it — `Boolean(nextPage)`, `offset < total`.
    */
   hasMore: boolean
+  /**
+   * The adapter has already committed every write represented by this batch.
+   * On cancellation the engine records its counters and safe cursor before stopping.
+   * A partial page must keep a cursor that replays unfinished work; never advance
+   * past an uncommitted record. Omit to retain the default cancellation behavior.
+   */
+  writesCommitted?: boolean
   totalEstimate?: number
   processedCount?: number
   refreshCoverageEntityTypes?: string[]

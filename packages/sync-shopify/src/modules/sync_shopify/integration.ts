@@ -4,7 +4,7 @@ import { DEFAULT_SHOPIFY_API_VERSION, SHOPIFY_API_VERSIONS, SHOPIFY_PROVIDER_KEY
 export const integration: IntegrationDefinition = {
   id: 'sync_shopify',
   title: 'Shopify',
-  description: 'Import Shopify products, customers, and orders into Open Mercato.',
+  description: 'Import Shopify products, customers, orders, and inventory into Open Mercato.',
   category: 'data_sync',
   hub: 'data_sync',
   providerKey: SHOPIFY_PROVIDER_KEY,
@@ -15,7 +15,7 @@ export const integration: IntegrationDefinition = {
   author: 'Open Mercato Team',
   company: 'Open Mercato',
   license: 'MIT',
-  tags: ['shopify', 'catalog', 'customers', 'orders', 'commerce'],
+  tags: ['shopify', 'catalog', 'customers', 'orders', 'inventory', 'commerce'],
   credentials: {
     fields: [
       {
@@ -35,7 +35,7 @@ export const integration: IntegrationDefinition = {
         labelKey: 'sync_shopify.credentials.clientId.label',
         type: 'text',
         required: true,
-        helpText: 'Client ID from the Dev Dashboard app settings. Release read_products, read_customers, and read_orders, then install the app on this shop.',
+        helpText: 'Client ID from the Dev Dashboard app settings. Release read_products, read_customers, read_orders, read_inventory, and read_locations, then install the app on this shop.',
         helpTextKey: 'sync_shopify.credentials.clientId.help',
       },
       {

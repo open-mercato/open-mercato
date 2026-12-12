@@ -40,6 +40,12 @@ export type CursorCommitOptions = {
    * unguarded write for callers outside the engine.
    */
   expectedBatchesCompleted?: number
+  /**
+   * Record already committed adapter writes after cancellation. Requires the
+   * batch-count fence. A cancelled run keeps its status and updates only its
+   * own cursor, never the shared cursor another run may already have advanced.
+   */
+  allowCancelled?: boolean
 }
 
 /** {@link CursorCommitOptions} minus the fence, which `updateCursor` does not apply. */
@@ -306,27 +312,41 @@ export function createSyncRunService(em: EntityManager) {
       const run = await this.getRun(runId, scope)
       if (!run) return null
       const { expectedBatchesCompleted } = options ?? {}
-      const persistSharedCursor = options?.persistSharedCursor ?? true
+      let persistSharedCursor = options?.persistSharedCursor ?? true
+      if (options?.allowCancelled && expectedBatchesCompleted === undefined) {
+        throw new Error('[internal] Committing cancelled sync progress requires expectedBatchesCompleted')
+      }
       const cursorRow = persistSharedCursor ? await resolveCursorRow(run, scope) : null
       const claimRunOwnership = async () => {
         if ((delta.batchesCompleted ?? 0) < 1) {
           throw new Error(`[internal] A fenced commit for sync run ${runId} must advance batchesCompleted`)
         }
+        const ownershipFilter = {
+          id: runId,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          deletedAt: null,
+          batchesCompleted: expectedBatchesCompleted,
+        }
         const owned = await em.nativeUpdate(
           SyncRun,
-          {
-            id: runId,
-            organizationId: scope.organizationId,
-            tenantId: scope.tenantId,
-            deletedAt: null,
-            status: 'running',
-            batchesCompleted: expectedBatchesCompleted,
-          },
+          { ...ownershipFilter, status: 'running' },
           { updatedAt: new Date() },
         )
-        if (owned === 0) {
-          throw new SyncRunOwnershipConflictError(runId, expectedBatchesCompleted ?? 0)
+        if (owned !== 0) return
+        if (options?.allowCancelled) {
+          const cancelledOwned = await em.nativeUpdate(
+            SyncRun,
+            { ...ownershipFilter, status: 'cancelled' },
+            { updatedAt: new Date() },
+          )
+          if (cancelledOwned !== 0) {
+            run.status = 'cancelled'
+            persistSharedCursor = false
+            return
+          }
         }
+        throw new SyncRunOwnershipConflictError(runId, expectedBatchesCompleted ?? 0)
       }
       await withAtomicFlush(em, [
         ...(expectedBatchesCompleted === undefined ? [] : [claimRunOwnership]),
