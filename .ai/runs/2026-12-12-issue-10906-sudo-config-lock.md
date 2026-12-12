@@ -48,7 +48,7 @@ Security-sensitive writes require tenant/org scoping and unchanged MFA, mutation
 
 ### Phase 3: Verify and finalize
 
-- [ ] 3.1 Run affected regression tests, scoped typechecks, and applicable static checks
+- [x] 3.1 Run affected regression tests, scoped typechecks, and applicable static checks — 421c6001fd
 - [ ] 3.2 Complete authoritative review, publish evidence, and finalize PR status
 
 ## Validation evidence
@@ -64,6 +64,14 @@ Security-sensitive writes require tenant/org scoping and unchanged MFA, mutation
 ## Resume findings
 
 Current main refactors sudo routes and commands and adds organization-restricted write authorization. Conflict resolution retains those checks, central route dispatch, transaction-held guard/audit snapshots, and post-commit events. The merge exposed a pre-commit ratchet bug comparing only the old first parent; the check now validates staged debt against the union of merge-parent budgets while still enforcing the staged baseline. No hook is disabled.
+
+## Authoritative review
+
+The `om-auto-review-pr --autofix` pass re-entered this run's claim, verified same-repository/core-team trust and current-head triage, and reviewed the changed runtime, API, entity metadata, UI, tests, and i18n tooling against the spec and compatibility/security checklists. It found one merge regression: initialization of developer defaults had moved before the guarded command transaction. Two stale-command tests reproduced registration calls before the fix. Initialization now remains only in the existing update facade; the command boundary performs no default registration. All 97 focused tests pass after the correction.
+
+No destructive schema or published contract changes are introduced. The `updatedAt` ORM hook adjustment changes timestamp generation only, with no DDL change. New API/command version fields are additive; headerless clients, delete/create responses, events, scope restrictions, and audit/replay controls remain compatible. The resumed work does not change rendered UI; prior browser evidence is attributed to the original author and has not been rerun locally.
+
+Independent GitHub approval and current-head remote CI remain required. This run authenticates as the PR author and cannot provide an independent APPROVE. Keep routing in `review`, preserve the QA request, and release the lock for another reviewer. Re-entry: `/om-auto-continue-pr 10985`.
 
 ## Ownership
 
