@@ -125,6 +125,10 @@
       "types": "./src/lib/ocr/conformance.ts",
       "default": "./dist/lib/ocr/conformance.js"
     },
+    "./lib/ratelimit/admission": {
+      "types": "./src/lib/ratelimit/admission.ts",
+      "default": "./dist/lib/ratelimit/admission.js"
+    },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
       "default": "./dist/lib/search/dictionary.js"

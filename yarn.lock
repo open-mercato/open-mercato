@@ -12033,6 +12033,22 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-rate-limit-vercel-firewall@workspace:packages/enterprise-rate-limit-vercel-firewall":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-rate-limit-vercel-firewall@workspace:packages/enterprise-rate-limit-vercel-firewall"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@vercel/firewall": "npm:1.2.6"
+    esbuild: "npm:^0.28.2"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise@workspace:*, @open-mercato/enterprise@workspace:packages/enterprise":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise@workspace:packages/enterprise"
@@ -20193,6 +20209,13 @@ __metadata:
     d3-transition:
       optional: true
   checksum: 10/84505be440490666566a6f59e765e1f24b154e4ca45cfed9102f02261be45912149f706e21b3cc7a6247816a8703e1f1b667561295b587c6dcc3162a9a48a5f2
+  languageName: node
+  linkType: hard
+
+"@vercel/firewall@npm:1.2.6":
+  version: 1.2.6
+  resolution: "@vercel/firewall@npm:1.2.6"
+  checksum: 10/5b7cfd00ab855c267550ac43ea6b20d6cfe1a4bf66bf67f53aed12d0c826b4fd2b582a9f80bc2446efa28a520801ab0f4ea361bd9bbd8ca9bb4f0666ced485aa
   languageName: node
   linkType: hard
 

@@ -57,6 +57,7 @@ function mockBootstrapDependencies({
   codeWorkflows = [],
   loadCacheProviderManifest = () => ({ cacheProviders: [] }),
   loadSearchTokenProviderManifest = () => ({ searchTokenProviders: [] }),
+  loadRateLimitAdmissionProviderManifest = () => ({ rateLimitAdmissionProviders: [] }),
 }: {
   fullModules?: object[]
   appModules?: object[]
@@ -65,6 +66,7 @@ function mockBootstrapDependencies({
   codeWorkflows?: CodeWorkflowDefinition[]
   loadCacheProviderManifest?: () => { cacheProviders: object[] }
   loadSearchTokenProviderManifest?: () => { searchTokenProviders: unknown }
+  loadRateLimitAdmissionProviderManifest?: () => { rateLimitAdmissionProviders: unknown }
 } = {}) {
   jest.doMock('@open-mercato/shared/lib/i18n/server', () => ({
     registerAppDictionaryLoader: registerAppDictionaryLoaderMock,
@@ -103,6 +105,7 @@ function mockBootstrapDependencies({
   }), { virtual: true })
   jest.doMock('@/.mercato/generated/cache-providers.generated', loadCacheProviderManifest, { virtual: true })
   jest.doMock('@/.mercato/generated/search-token-providers.generated', loadSearchTokenProviderManifest, { virtual: true })
+  jest.doMock('@/.mercato/generated/rate-limit-admission-providers.generated', loadRateLimitAdmissionProviderManifest, { virtual: true })
   jest.doMock('@/.mercato/generated/bootstrap-registrations.generated', () => ({
     runBootstrapRegistrations: runBootstrapRegistrationsMock,
   }))
@@ -256,6 +259,31 @@ describe('app bootstrap', () => {
       })
     } finally {
       resetSearchTokenProviderRegistryForTests()
+    }
+  })
+
+  it('loads the rate-limit admission provider manifest only when OM_RATE_LIMIT_ADMISSION_PROVIDER is set', async () => {
+    const loadManifest = jest.fn(() => ({ rateLimitAdmissionProviders: [] }))
+    mockBootstrapDependencies({ loadRateLimitAdmissionProviderManifest: loadManifest })
+
+    const {
+      prepareRateLimitAdmissionProvider,
+      resetRateLimitAdmissionProviderForTests,
+    } = await import('@open-mercato/shared/lib/ratelimit/admission')
+
+    try {
+      await import('@/bootstrap-common')
+      expect(await prepareRateLimitAdmissionProvider({ env: {} })).toEqual({ kind: 'disabled' })
+      expect(loadManifest).not.toHaveBeenCalled()
+
+      await expect(
+        prepareRateLimitAdmissionProvider({
+          env: { OM_RATE_LIMIT_ADMISSION_PROVIDER: 'open-mercato/vercel-firewall' },
+        }),
+      ).rejects.toMatchObject({ code: 'not_registered' })
+      expect(loadManifest).toHaveBeenCalledTimes(1)
+    } finally {
+      resetRateLimitAdmissionProviderForTests()
     }
   })
 })
