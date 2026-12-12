@@ -36,6 +36,22 @@ Failures were rerun in isolation with access_scopes **on** (17 failed) and **off
 
 `.ai/qa/email-capture.jsonl` changes discarded.
 
+### Re-verify after 8.2-seam-fix (2026-12-12, head `fcca3af42d`)
+
+`yarn generate`, then `yarn test:integration:ephemeral --force-rebuild --no-reuse-env 'TC-(ACCESS-SCOPES|CAL-013|CRM-028|CRM-090|CRM-6068|CRM-7531|CRM-7853|CRM-8469|CRM-8500|CRM-EMAIL-VISIBILITY-005|CRM-WRITE-GUARD-001)[-.]'` with the env above: **98 tests — 89 passed, 1 failed, 2 skipped, 6 did not run (5.7m)**.
+
+| Spec | Before (access_scopes on) | After |
+|---|---|---|
+| TC-ACCESS-SCOPES | 34 passed, 1 skipped | 34 passed, 1 skipped |
+| Group A without TC-CRM-028 (TC-CAL-013, TC-CRM-090, -6068, -7531, -7853, -8469, -8500, -EMAIL-VISIBILITY-005, -WRITE-GUARD-001) | failing with 503 `visit_availability_unavailable` | 52 passed, 0 failed |
+| TC-CRM-028 | failing with 503 | 3 passed, 1 failed, 6 did not run (serial suite stops after the failure) |
+
+No test answers 503 `visit_availability_unavailable` any more. The remaining TC-CRM-028 failure is a different cause. `routes inbound todo completion through the canonical complete command` (line 835) waits for the interaction status `done` and still sees `planned`. The test failed on its retry too.
+- **Probable cause (hypothesis, not verified):** the inbound sync worker runs `customers.interactions.update`/`complete` with `buildExampleCustomersSyncCommandContext` (`apps/mercato/src/modules/example_customers_sync/lib/runtime.ts`). That context carries a synthetic principal, `auth.userId = 'system:example_customers_sync'`, not a system actor. The access_scopes declared-command interceptor (`lib/recordInterceptors.ts` `commandSubject`) builds a principal subject from it. That principal has no grants, so the read and write guard rejects the target interaction, and the sync marks the mapping as errored.
+- Masked earlier because the 503 stopped the suite first. Tracked as **Group D**: still open, not fixed in this step.
+
+`.ai/qa/email-capture.jsonl` changes discarded.
+
 ## Design system
 
 DS pass done in 1faac213ec (step 8.1-ds-fix): 2 violations fixed, the rest of the access-scopes UI clean.
