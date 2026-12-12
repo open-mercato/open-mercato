@@ -9,6 +9,12 @@ import * as calendarTimezone from '../../../lib/calendar/timezone'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../CompanyPeopleSection'
 import { EndEmploymentDialog } from '../EndEmploymentDialog'
 
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 const pushMock = jest.fn()
 const flashMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
@@ -121,6 +127,7 @@ describe('CompanyPeopleSection', () => {
   }
 
   beforeEach(() => {
+    mockReportTelemetryError.mockClear()
     pushMock.mockReset()
     flashMock.mockReset()
     apiCallOrThrowMock.mockReset()
@@ -983,9 +990,10 @@ describe('CompanyPeopleSection', () => {
 
   it('retries the former employee request and omits an empty history', async () => {
     mockGrantedFeatures = ['customers.people.view']
+    const failure = new Error('[internal] history read failed')
     let attempts = 0
     readApiResultOrThrowMock.mockImplementation(async (url: string) => {
-      if (url.includes('employmentStatus=ended') && attempts++ === 0) throw new Error('[internal] history read failed')
+      if (url.includes('employmentStatus=ended') && attempts++ === 0) throw failure
       return { items: [], page: 1, total: 0, totalPages: 1 }
     })
     renderWithProviders(
@@ -1002,9 +1010,26 @@ describe('CompanyPeopleSection', () => {
     expect(history.getByRole('alert')).toHaveTextContent('Failed to load former employees.')
     fireEvent.click(history.getByRole('button', { name: 'Retry' }))
     await waitFor(() => {
+      expect(mockReportTelemetryError).toHaveBeenCalledTimes(1)
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.former_employees_load_failed' })
       expect(attempts).toBe(2)
       expect(screen.queryByRole('region', { name: 'Former employees' })).not.toBeInTheDocument()
     })
+  })
+
+  it('does not report a history request aborted on unmount', async () => {
+    mockGrantedFeatures = ['customers.people.view']
+    let rejectHistory: ((error: Error) => void) | undefined
+    readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url.includes('employmentStatus=ended')) return new Promise((_resolve, reject) => { rejectHistory = reject })
+      return Promise.resolve({ items: [], page: 1, total: 0, totalPages: 1 })
+    })
+    const view = renderWithProviders(<CompanyPeopleSection companyId="company-123" initialPeople={[]}
+      addActionLabel="Add person" emptyLabel="No linked people yet." emptyState={emptyState} />)
+    await waitFor(() => expect(rejectHistory).toBeDefined())
+    view.unmount()
+    await act(async () => rejectHistory?.(new DOMException('Aborted', 'AbortError')))
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('skips employment history for a viewer with only company access', async () => {
