@@ -77,7 +77,7 @@ type Scenario = {
 
 const test = base.extend<{ testLocale: Locale; scenario: Scenario }>({
   testLocale: ['en', { option: true }],
-  scenario: [async ({ page, browser, request, baseURL, testLocale }, use) => {
+  scenario: [async ({ page, browser, request, baseURL, testLocale }, provideFixture) => {
     const origin = new URL(baseURL!).origin
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(adminToken)
@@ -121,7 +121,7 @@ const test = base.extend<{ testLocale: Locale; scenario: Scenario }>({
         email: recipientEmail, password, organizationId, roles: [firstRole.id],
       }))
 
-      await use({
+      await provideFixture({
         adminToken, editorToken, recipientPage, recipientEmail, password, organizationId,
         firstRole, nextRole, registerRecipient, createRecipient,
       })

@@ -1,5 +1,5 @@
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
-import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events'
@@ -11,7 +11,17 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { DefaultTaxCalculationService } from './services/taxCalculationService'
 import { SalesDocumentNumberGenerator } from './services/salesDocumentNumberGenerator'
 import { DefaultSalesOrderService } from './services/salesOrderService'
+import { registerCatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
+import { salesCatalogCommerceLookup } from './services/salesCatalogCommerceLookup'
 import { createSalesPaymentOrderTotalResolver } from './services/paymentOrderTotalResolver'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
+import {
+  createSalesOrderReferenceResolver,
+  createSalesQuoteReferenceResolver,
+  SALES_ORDER_REFERENCE_RESOLVER_ID,
+  SALES_QUOTE_REFERENCE_RESOLVER_ID,
+} from './lib/referenceResolvers'
 import {
   SalesOrder,
   SalesOrderLine,
@@ -135,6 +145,7 @@ registerOptimisticLockReaders({
 })
 
 export function register(container: AppContainer) {
+  registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
   container.register({
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }
@@ -167,6 +178,18 @@ export function register(container: AppContainer) {
     })
       .scoped()
       .proxy(),
+    [agentReferenceResolverDiKey(SALES_ORDER_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createSalesOrderReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(SALES_QUOTE_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createSalesQuoteReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
     'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
     SalesOrder: asValue(SalesOrder),
     SalesOrderLine: asValue(SalesOrderLine),

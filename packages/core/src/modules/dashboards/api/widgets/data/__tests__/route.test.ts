@@ -8,7 +8,11 @@ const userId = '33333333-3333-4333-8333-333333333333'
 const fetchWidgetData = jest.fn()
 
 const em = { fork: jest.fn(() => em) }
-const analyticsRegistry = { getRequiredFeatures: jest.fn(() => null) }
+const analyticsRegistry = {
+  getRequiredFeatures: jest.fn((): string[] | null => null),
+  getLegacyRequiredFeatures: jest.fn((): string[][] => []),
+}
+const rbacService = { getGrantedFeatures: jest.fn(async () => []), userHasAllFeatures: jest.fn() }
 const cache = {}
 
 const container = {
@@ -16,7 +20,7 @@ const container = {
     if (name === 'em') return em
     if (name === 'analyticsRegistry') return analyticsRegistry
     if (name === 'cache') return cache
-    if (name === 'rbacService') return { getGrantedFeatures: jest.fn(async () => []) }
+    if (name === 'rbacService') return rbacService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -46,6 +50,7 @@ jest.mock('../../../../services/widgetDataService', () => ({
 }))
 
 import { POST, openApi } from '../route'
+import { isReadReplicaEligible, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 import {
   WidgetDataEncryptionUnavailableError,
   WidgetDataScanLimitError,
@@ -285,6 +290,24 @@ describe('widget data organization scope', () => {
     })
   })
 
+  test.each([true, false])('uses the same scope for a legacy grant when its check returns %s', async (allowed) => {
+    const primary = ['catalog.products.view']
+    const legacy = ['catalog.view']
+    analyticsRegistry.getRequiredFeatures.mockReturnValueOnce(primary)
+    analyticsRegistry.getLegacyRequiredFeatures.mockReturnValueOnce([legacy])
+    rbacService.userHasAllFeatures.mockResolvedValueOnce(false).mockResolvedValueOnce(allowed)
+
+    const response = await POST(buildRequest({ entityType: 'catalog:products', metric: { field: 'id', aggregate: 'count' } }))
+
+    expect(analyticsRegistry.getLegacyRequiredFeatures).toHaveBeenCalledWith('catalog:products')
+    expect(rbacService.userHasAllFeatures.mock.calls).toEqual([
+      [userId, primary, { tenantId, organizationId }],
+      [userId, legacy, { tenantId, organizationId }],
+    ])
+    expect(response.status).toBe(allowed ? 200 : 403)
+    expect(fetchWidgetData).toHaveBeenCalledTimes(allowed ? 1 : 0)
+  })
+
   test('passes an explicit empty scope through as deny-all instead of using auth.orgId', async () => {
     const { resolveOrganizationScopeForRequest } = jest.requireMock(
       '@open-mercato/core/modules/directory/utils/organizationScope',
@@ -308,6 +331,29 @@ describe('widget data organization scope', () => {
       analyticsRegistry,
       cache,
       undefined,
+      expect.objectContaining({ isActive: false }),
     )
+  })
+})
+
+describe('widget data read-replica routing', () => {
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  test('aggregates inside a replica-eligible api scope', async () => {
+    jest.clearAllMocks()
+    analyticsRegistry.getRequiredFeatures.mockReturnValue(null)
+    const routedModules: Array<string | undefined> = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: (module) => { routedModules.push(module); return 'available' } })
+    let eligible: boolean | undefined
+    fetchWidgetData.mockImplementation(async () => {
+      eligible = isReadReplicaEligible()
+      return { value: 1, data: [], metadata: { fetchedAt: '2026-12-08T00:00:00.000Z', recordCount: 1 } }
+    })
+    const response = await POST(buildRequest())
+    expect(response.status).toBe(200)
+    expect(eligible).toBe(true)
+    expect(new Set(routedModules)).toEqual(new Set(['dashboards']))
   })
 })

@@ -53,6 +53,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
       {
+        path: 'src/__tests__/redis-key-prefix-gate.test.ts',
+        scans: 'packages, apps and scripts — production bullmq imports must build options through bullMQOptions (REDIS_KEY_PREFIX)',
+      },
+      {
         path: 'src/__tests__/auth-null-command-context.test.ts',
         scans: 'every apps/* and packages/* src root and the create-app template — `auth: null` command contexts without a tenant id outside the allowlist (KMS-unavailable policy Phase 2)',
       },
@@ -71,6 +75,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
+      },
+      {
+        path: 'src/__tests__/event-namespace-ownership.test.ts',
+        scans: 'first-party module events across packages, apps and the create-app template — event IDs use their owning module prefix',
       },
       {
         path: 'src/__tests__/explicit-sort-comparators.test.ts',
@@ -95,6 +103,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/feature-policy-authorization-coverage.test.ts',
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
+      },
+      {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
       },
       {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
@@ -129,12 +141,20 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/*/src/modules tree plus the apps/mercato and create-app template module roots — dictionary key literals that the create route\'s dictionaryKeySchema would reject',
       },
       {
+        path: 'src/__tests__/moved-ecommerce-modules-compat.test.ts',
+        scans: 'packages/cart, packages/promotions, packages/ecommerce, packages/customer-groups, packages/availability and packages/assisted-selling sources — the deprecated core re-export shims, explicit exports and optional peers still resolve to the moved eCommerce modules',
+      },
+      {
         path: 'src/modules/__tests__/crud-indexer-config.test.ts',
         scans: 'packages/ and apps/ — CRUD indexer configuration',
       },
       {
         path: 'src/modules/portal/__tests__/boundaryNavigation.test.ts',
         scans: 'every portal source tree under packages/ and apps/ — boundary-crossing portal navigations must be full page loads. The rule exists because the portal (frontend) layout sits above [...slug], so a client-side navigation across the public/authenticated line leaves the previous side\'s chrome painted over the new page (#5678). The guard lives in core while the call sites it protects include packages/ui (the portal shell and hooks) and any module contributing portal pages, so the turbo filter would skip it on exactly the PRs that break it (#5958).',
+      },
+      {
+        path: 'src/modules/customer_accounts/__tests__/session-issuance-guard.test.ts',
+        scans: 'every packages/*/src root — customer session issuance call sites',
       },
       {
         path: 'src/modules/design_system/gallery/__tests__/gallery-coverage.test.ts',
@@ -213,7 +233,7 @@ export const REPO_WIDE_GUARDS = [
       },
       {
         path: 'src/lib/generators/__tests__/module-registry-requires-enforcement.test.ts',
-        scans: 'live packages/core/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
+        scans: 'live packages/ecommerce/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
       },
       {
         path: 'src/lib/__tests__/release-notes-retired.test.ts',
@@ -331,6 +351,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
         scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+      },
+      {
+        path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
+        scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
       },
     ],
   },

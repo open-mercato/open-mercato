@@ -3,6 +3,7 @@
  */
 import { screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import plDict from '../../../i18n/pl.json'
 import { MiniWeekCalendar } from '../MiniWeekCalendar'
 
 const readApiResultOrThrowMock = jest.fn()
@@ -64,6 +65,17 @@ describe('MiniWeekCalendar', () => {
 
     await waitFor(() => expect(screen.queryByText('Pricing call')).not.toBeInTheDocument())
     expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('formats the week heading and event time using the app locale', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [todayCall('Pricing call')] })
+    const month = new Date().toLocaleDateString('pl', { month: 'long', year: 'numeric' })
+
+    renderWithProviders(<MiniWeekCalendar entityId="person-1" />, { locale: 'pl', dict: plDict })
+
+    expect(screen.getByText(`Ten tydzień — ${month}`)).toBeInTheDocument()
+    expect(await screen.findByText('Pricing call')).toBeInTheDocument()
+    expect(screen.getByText('12:00')).toBeInTheDocument()
   })
 
   it('does not reload while the host refresh key stays the same', async () => {

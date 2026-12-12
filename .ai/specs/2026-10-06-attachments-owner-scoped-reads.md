@@ -215,7 +215,7 @@ staff keep the resized image-route preview.
 | `AttachmentService.readScopedForOwner?(input)` | new optional method | ADDITIVE |
 | `ReadScopedAttachmentForOwnerInput` (exported from `@open-mercato/core/modules/attachments`), including `rendition` | new type | ADDITIVE |
 | `lib/imageRendition.ts` (`renderImageRendition`, `ImageRenditionSize`) | new module, extracted from the image route | ADDITIVE |
-| `GET /api/attachments/image/{id}` | uses the extracted pipeline | a stored image Sharp cannot decode is a `422` instead of the `500` `Failed to render image`; every other failure is still a `500`, now also reported (recorded in `BACKWARD_COMPATIBILITY.md`) |
+| `GET /api/attachments/image/{id}` | uses the extracted pipeline | a stored image Sharp cannot decode is a `422` instead of the `500` `Failed to render image`; every other failure is still a `500`, now also reported (recorded in [the compatibility record](../../upgrade-notes/compatibility-records/2026-10-07-attachments-owner-scoped-reads.md)) |
 | `GET /api/checkout/pay/{slug}/logo` | new public route | ADDITIVE |
 | `GET /api/checkout/pay/{slug}` → `logoPreviewUrl` | value changes from the image route to the logo route when a logo attachment is set | public pay-page API value change (Ask First in `packages/checkout/AGENTS.md`; requested in the PR) |
 | `buildCheckoutPublicLogoUrl` (checkout lib) | new helper | ADDITIVE |
@@ -243,7 +243,7 @@ The service and type changes are additive and optional (BACKWARD_COMPATIBILITY.m
 unchanged, and their existing tests pass unmodified, with one exception made in the third review
 round: the image route answers a stored image Sharp cannot decode with `422` instead of `500`. The pay payload keeps every field.
 `logoPreviewUrl` is a URL clients already render as-is, and the new URL works for exactly the
-visitors the old one failed for. `UPGRADE_NOTES.md` records the change.
+visitors the old one failed for. [The upgrade note](../../upgrade-notes/unreleased/2026-10-07-attachments-owner-scoped-reads.md) records the change.
 
 ## Relationship to the closed sanitised vector images branch
 
@@ -397,7 +397,7 @@ Regression proofs:
   - a mocked-Sharp test pins that a non-decode `toBuffer` failure is rethrown and reported (it
     fails if the classifier is replaced by a blanket catch);
   - `isCrudHttpError` replaces `instanceof CrudHttpError`;
-  - the image route's `500` → `422` change is recorded in `BACKWARD_COMPATIBILITY.md`.
+  - the image route's `500` → `422` change is recorded in [the compatibility record](../../upgrade-notes/compatibility-records/2026-10-07-attachments-owner-scoped-reads.md).
 - 2026-10-07 — Fourth review round:
   - merge order re-verified with a trial merge;
   - only Sharp decode errors are a 422; cache, storage, memory and encoder failures are logged,

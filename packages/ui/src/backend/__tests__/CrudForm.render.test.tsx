@@ -24,11 +24,13 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 }))
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { renderToString } from 'react-dom/server'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { Input } from '@open-mercato/ui/primitives/input'
 
 describe('CrudForm SSR render', () => {
   it('renders base fields', () => {
@@ -534,6 +536,37 @@ describe('CrudForm initialValues', () => {
     await waitFor(() => {
       expect(document.activeElement).not.toBe(titleInput)
     })
+  })
+
+  it.each([false, true])('preserves focus in a portaled field when deferred autofocus runs (grouped: %s)', async (grouped) => {
+    jest.useFakeTimers()
+    try {
+      const fields: CrudField[] = [
+        { id: 'title', label: 'Title', type: 'text' },
+        {
+          id: 'parent', label: 'Parent company', type: 'custom',
+          component: () => createPortal(<Input aria-label="Parent company search" />, document.body),
+        },
+      ]
+      const props = {
+        fields,
+        groups: grouped ? [{ id: 'details', title: 'Details', fields: ['title', 'parent'] }] : undefined,
+        onSubmit: () => {},
+      }
+      const { rerender } = renderWithProviders(<CrudForm {...props} disableInitialFocus />)
+      const search = screen.getByRole('textbox', { name: 'Parent company search' })
+      search.focus()
+      expect(search.closest('form')).toBeNull()
+
+      await act(async () => {
+        rerender(<CrudForm {...props} />)
+        await Promise.resolve()
+      })
+      await act(async () => { jest.advanceTimersByTime(250) })
+      expect(search).toHaveFocus()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('can autofocus the first combobox after initial loading is finished', async () => {

@@ -357,6 +357,31 @@ export class CustomerCompanyProfile {
   parentCompanyId?: string | null
 }
 
+@Entity({ tableName: 'customer_company_relationship_types' })
+@Index({ name: 'customer_company_relationship_types_scope_value_idx', properties: ['tenantId', 'organizationId', 'relationshipType'] })
+@Unique({ name: 'customer_company_relationship_types_company_value_uq', properties: ['company', 'relationshipType'] })
+export class CustomerCompanyRelationshipType {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerEntity, { fieldName: 'company_entity_id', updateRule: 'cascade', deleteRule: 'cascade' })
+  company!: CustomerEntity
+
+  @Property({ name: 'relationship_type', type: 'text' })
+  relationshipType!: string
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
 @Entity({ tableName: 'customer_deals' })
 @Index({ name: 'customer_deals_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
 @Index({
@@ -795,8 +820,8 @@ export class CustomerInteraction {
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
 
-  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id' })
-  entity!: CustomerEntity
+  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id', nullable: true, deleteRule: 'no action' })
+  entity!: CustomerEntity | null
 }
 
 @Entity({ tableName: 'customer_comments' })
@@ -914,6 +939,9 @@ export class CustomerAddress {
 
   @Property({ name: 'is_primary', type: 'boolean', default: false })
   isPrimary: boolean = false
+
+  @Property({ name: 'custom_values', type: 'json', nullable: true, hidden: true })
+  customValues?: Record<string, unknown> | string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
