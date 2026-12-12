@@ -18,8 +18,17 @@ const RUN_INST_ID = '44444444-4444-4444-8444-444444444442'
 describe('workflows privacy', () => {
   it('validates privacy declaration', () => {
     const validated = validatePrivacyDeclaration('workflows', privacy)
-    expect(validated.dataClasses[0]?.id).toBe('workflows.instances')
-    expect(validated.dataClasses[0]?.identifierKinds).toEqual(['person_id', 'portal_user_id', 'user_id'])
+    expect(validated.dataClasses).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'workflows.instances',
+        identifierKinds: ['person_id', 'portal_user_id', 'user_id'],
+      }),
+      expect.objectContaining({
+        id: 'workflows.staff_attribution',
+        identifierKinds: ['user_id'],
+        capabilities: ['erase', 'retention'],
+      }),
+    ]))
   })
 
   it('deletes terminal instance graph via workflowPrivacyService and refuses active instances', async () => {
