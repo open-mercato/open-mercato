@@ -1247,6 +1247,8 @@
   "wms.search.profile.productScoped": "Produktbezogen",
   "wms.search.profile.variantScoped": "Variantenbezogen",
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Erstellt aus dem Beschaffungs-Wareneingang {goodsReceiptId}",
+  "wms.validation.location.deleteHasStock": "Dieser Lagerort enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und lagern Sie den Bestand dann um oder korrigieren Sie ihn auf null, bevor Sie ihn archivieren.",
+  "wms.validation.location.deleteMovedConflict": "Dieser Lagerort wurde gerade einem anderen Lager zugeordnet. Bitte versuchen Sie es erneut.",
   "wms.validation.warehouse.deleteHasStock": "Dieses Lager enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie es archivieren.",
   "wms.validation.warehouse.inactivePrimary": "Inaktive Lager können nicht als Hauptlager markiert werden.",
   "wms.validation.warehouse.primaryConflict": "Ein anderes Lager wurde soeben als Hauptlager für diese Organisation festgelegt. Bitte versuchen Sie es erneut.",
