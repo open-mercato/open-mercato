@@ -4594,10 +4594,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         prebuiltArtifactsRequested: resolvePrebuiltArtifactsMode(),
       })
       const concurrentBoot = resolveConcurrentBootEnabled()
-      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => {
+      const assertNotStopping = (): void => {
         if (isStopping) {
           throw new Error('[internal] Ephemeral environment is stopping; skipping remaining boot steps.')
         }
+      }
+      const trackBootCommand = (signal?: AbortSignal): YarnCommandOptions => {
+        assertNotStopping()
         return {
           silent: !options.verbose,
           signal,
@@ -4630,6 +4633,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       }
 
       const startDatabase = (): Promise<StartedEphemeralDatabase> => {
+        assertNotStopping()
         const promise = (async () => {
           const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
             .withEnvironment({
@@ -4683,6 +4687,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
             console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
           }
 
+          assertNotStopping()
           console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
           await rm(APP_MODULES_CHECKSUM_PATH, {
             force: true,
@@ -4719,6 +4724,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         await writeBuildCacheState(buildDecision.sourceFingerprint, { environmentFingerprint })
       }
 
+      assertNotStopping()
       console.log(`[${options.logPrefix}] Starting application on ${applicationBaseUrl}...`)
       const startedAppProcess = startYarnCommand(['start'], commandEnvironment, {
         silent: !options.verbose,
