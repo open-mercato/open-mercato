@@ -12,7 +12,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../../data/entities'
 import { staffTimeEntrySegmentUpdateSchema } from '../../../../../../data/validators'
-import { getStaffMemberByUserId } from '../../../../../../lib/staffMemberResolver'
+import { getOwnStaffMemberIds } from '../../../../../../lib/staffMemberResolver'
 import { emitStaffEvent } from '../../../../../../events'
 import { runTimesheetInterceptors } from '../../../../_shared/withTimesheetInterceptors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -88,8 +88,8 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: 'Time entry not found' }, { status: 404 })
   }
 
-  const staffMember = await getStaffMemberByUserId(em, auth.sub, tenantId, organizationId)
-  if (!staffMember || entry.staffMemberId !== staffMember.id) {
+  const ownStaffMemberIds = await getOwnStaffMemberIds(em, auth.sub, tenantId, organizationId)
+  if (!ownStaffMemberIds.includes(entry.staffMemberId)) {
     return NextResponse.json({ error: 'You can only manage your own time entries.' }, { status: 403 })
   }
 
