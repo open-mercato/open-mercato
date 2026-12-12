@@ -1,3 +1,4 @@
+import { createKafkaBroadcastProducer } from '@open-mercato/enterprise-kafka-kit'
 import { EventTransportError } from '@open-mercato/events/transport'
 import {
   KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
@@ -6,15 +7,81 @@ import {
   parseKafkaEventTransportSettings,
 } from '../index'
 
+jest.mock('@open-mercato/enterprise-kafka-kit', () => ({
+  ...jest.requireActual('@open-mercato/enterprise-kafka-kit'),
+  createKafkaBroadcastProducer: jest.fn(),
+}))
+
+const producerFactory = jest.mocked(createKafkaBroadcastProducer)
+
+function mockProducer(verify: (signal: AbortSignal) => Promise<void>) {
+  const producer = { close: jest.fn(async () => {}), send: jest.fn(async () => {}) }
+  producerFactory.mockResolvedValue({
+    producer,
+    guard: { verify },
+  } as unknown as Awaited<ReturnType<typeof createKafkaBroadcastProducer>>)
+  return producer
+}
+
+function createTestTransport() {
+  process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+  return createKafkaEventTransport({
+    brokers: ['127.0.0.1:9092'],
+    expectedClusterId: 'cluster-abc-123',
+    tls: false,
+    topic: 'om.dev.browser-events',
+    namespace: 'dev',
+  })
+}
+
 describe('@open-mercato/enterprise-event-transport-kafka', () => {
   const originalEnv = { ...process.env }
 
   beforeEach(() => {
+    producerFactory.mockReset()
     process.env = { ...originalEnv }
   })
 
   afterEach(() => {
     process.env = { ...originalEnv }
+  })
+
+  it('closes each producer whose initial cluster verification fails', async () => {
+    const transport = createTestTransport()
+    const verify = async () => { throw new Error('[internal] Cluster verification failed') }
+
+    try {
+      const firstProducer = mockProducer(verify)
+      await expect(transport.publish('{}')).rejects.toBeInstanceOf(EventTransportError)
+      const secondProducer = mockProducer(verify)
+      await expect(transport.publish('{}')).rejects.toBeInstanceOf(EventTransportError)
+
+      expect(firstProducer.close).toHaveBeenCalledTimes(1)
+      expect(secondProducer.close).toHaveBeenCalledTimes(1)
+      expect(firstProducer.send).not.toHaveBeenCalled()
+      expect(secondProducer.send).not.toHaveBeenCalled()
+    } finally {
+      await transport.close()
+    }
+  })
+
+  it('aborts in-flight verification and closes the producer during shutdown', async () => {
+    const transport = createTestTransport()
+    const verifying = Promise.withResolvers<void>()
+    const producer = mockProducer((signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(), { once: true })
+      verifying.resolve()
+    }))
+
+    const publish = expect(transport.publish('{}')).rejects.toBeInstanceOf(EventTransportError)
+    await verifying.promise
+    await transport.close()
+    await publish
+
+    expect(producer.close).toHaveBeenCalledTimes(1)
+    expect(producer.send).not.toHaveBeenCalled()
+    await expect(transport.publish('{}')).rejects.toMatchObject({ code: 'unavailable' })
+    expect(producerFactory).toHaveBeenCalledTimes(1)
   })
 
   it('exposes contract v1 enterprise definition metadata', () => {

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { captureTelemetryTrace, getTelemetryRuntime, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
+import { captureTelemetryTrace, getTelemetryRuntime, reportTelemetryError, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { projectClientEventPayload } from './client-event-payload'
 import {
@@ -435,11 +435,16 @@ async function ensureBrowserTransportListener(): Promise<void> {
             const parsed = JSON.parse(serialized) as BridgeEnvelope
             if (!parsed || typeof parsed.event !== 'string') return
             await dispatchEnvelope(parsed, 'browser-transport')
-          } catch (error) {
-            logger.warn('Failed to parse browser event transport payload', {
+          } catch {
+            const code = 'events.browser_transport_message_failed'
+            logger.warn('Failed to process browser event transport message', {
               providerId: runtime.id,
               lane: 'browser',
-              err: error,
+              code,
+            })
+            reportTelemetryError(new Error('Failed to process browser event transport message'), {
+              module: 'events',
+              code,
             })
           }
         },

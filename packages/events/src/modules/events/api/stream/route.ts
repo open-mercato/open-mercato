@@ -8,6 +8,7 @@
  * Client consumer: `packages/ui/src/backend/injection/eventBridge.ts`
  */
 
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -344,7 +345,8 @@ export async function GET(req: Request): Promise<Response> {
   if (isExplicitBrowserEventTransportSelected()) {
     const ready = await waitForBrowserEventTransportReady()
     if (!ready || getBrowserEventTransportState() !== 'ready') {
-      return new Response('Event transport unavailable', {
+      const { t } = await resolveTranslations()
+      return new Response(t('events.stream.transportUnavailable'), {
         status: 503,
         headers: {
           'Cache-Control': 'no-store',

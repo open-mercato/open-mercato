@@ -13,9 +13,10 @@
  */
 
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isPortalBroadcastEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 
@@ -272,19 +273,19 @@ export async function GET(req: Request): Promise<Response> {
         import('@open-mercato/events/bridge'),
         import('@open-mercato/events/transport'),
       ])
-      const ready = await waitForBrowserEventTransportReady()
-      if (!ready || getBrowserEventTransportState() !== 'ready') {
-        return new Response('Event transport unavailable', {
-          status: 503,
-          headers: {
-            'Cache-Control': 'no-store',
-            'Retry-After': '2',
-          },
-        })
+      if (await waitForBrowserEventTransportReady() && getBrowserEventTransportState() === 'ready') {
+        browserTransportCheck = () => getBrowserEventTransportState() === 'ready'
       }
-      browserTransportCheck = () => getBrowserEventTransportState() === 'ready'
     } catch {
-      return new Response('Event transport unavailable', {
+      const code = 'customer_accounts.browser_transport_unavailable'
+      reportTelemetryError(new Error('Portal browser event transport readiness check failed'), {
+        module: 'customer_accounts',
+        code,
+      })
+    }
+    if (!browserTransportCheck) {
+      const { t } = await resolveTranslations()
+      return new Response(t('customer_accounts.events.transportUnavailable'), {
         status: 503,
         headers: {
           'Cache-Control': 'no-store',

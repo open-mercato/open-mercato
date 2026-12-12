@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { GenericContainer, Wait } from 'testcontainers'
+import { createKafkaBroadcastProducer, parseKafkaBrokers } from '@open-mercato/enterprise-kafka-kit'
 import { Admin } from '@platformatic/kafka'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import {
@@ -108,6 +109,7 @@ test('Phase 4: two-replica Kafka group-less browser fan-out, zero consumer group
   let replicaCTransport = null
   let workerTransport = null
   let mismatchedTransport = null
+  let fixtureProducer = null
   let unsubReplicaA = null
   let unsubPrivate = null
   let unsubState = null
@@ -212,6 +214,56 @@ test('Phase 4: two-replica Kafka group-less browser fan-out, zero consumer group
       originPid: 4242,
       originInstanceId: 'worker-instance-1',
     }
+    const fixture = await createKafkaBroadcastProducer({
+      clientId: 'om-event-transport-it-fixtures',
+      brokers: parseKafkaBrokers([broker], false),
+      timeoutMs: baseSettings.publishTimeoutMs,
+      tls: false,
+    })
+    fixtureProducer = fixture.producer
+    await fixtureProducer.send({
+      messages: [
+        { 'x-om-lane': 'browser' },
+        { 'x-om-namespace': 'prod' },
+        { 'x-om-namespace': 'staging', 'x-om-lane': 'other' },
+      ].map((headers) => ({
+        topic,
+        partition: 0,
+        value: Buffer.from(JSON.stringify({
+          ...staffEnvelope,
+          payload: { ...staffEnvelope.payload, id: 'invalid-routing-headers' },
+        })),
+        headers,
+      })),
+    })
+    for (const [namespace, marker] of [
+      ['prod', 'prod-marker'],
+      ['staging', 'staging-marker'],
+    ]) {
+      await fixtureProducer.send({
+        messages: [{
+          topic,
+          partition: 0,
+          value: Buffer.from(JSON.stringify({
+            ...staffEnvelope,
+            payload: { ...staffEnvelope.payload, id: marker },
+          })),
+          headers: { 'x-om-namespace': namespace, 'x-om-lane': 'browser' },
+        }],
+      })
+    }
+    await waitForCondition(() =>
+      replicaABrowserEvents.some((event) => event.payload.id === 'prod-marker')
+      && replicaBEvents.some((event) => event.payload.id === 'prod-marker')
+      && replicaCEvents.some((event) => event.payload.id === 'staging-marker'),
+    )
+    assert.deepEqual(replicaABrowserEvents.map((event) => event.payload.id), ['prod-marker'])
+    assert.deepEqual(replicaBEvents.map((event) => event.payload.id), ['prod-marker'])
+    assert.deepEqual(replicaCEvents.map((event) => event.payload.id), ['staging-marker'])
+    replicaABrowserEvents.length = 0
+    replicaBEvents.length = 0
+    replicaCEvents.length = 0
+
     await workerTransport.publish(JSON.stringify(staffEnvelope))
     await workerTransport.publish(JSON.stringify(portalEnvelope))
 
@@ -332,6 +384,7 @@ test('Phase 4: two-replica Kafka group-less browser fan-out, zero consumer group
       replicaCTransport?.close(),
       workerTransport?.close(),
       mismatchedTransport?.close(),
+      fixtureProducer?.close(),
       admin.close(),
     ])
     process.env = { ...originalEnv }

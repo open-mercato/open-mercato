@@ -73,14 +73,13 @@ function readRecordHeader(
   headers: ReadonlyArray<[Buffer | null, Buffer | null]> | undefined,
   targetName: string,
 ): string | null {
-  if (!headers) return null
-  for (const [keyBuf, valueBuf] of headers) {
-    if (!keyBuf) continue
-    if (keyBuf.toString('utf8') === targetName) {
-      return valueBuf ? valueBuf.toString('utf8') : ''
-    }
+  let value: string | null = null
+  for (const [key, headerValue] of headers ?? []) {
+    if (key?.toString('utf8') !== targetName) continue
+    if (value !== null || !headerValue) return null
+    value = headerValue.toString('utf8')
   }
-  return null
+  return value
 }
 
 function buildCombinedSignal(parent: AbortSignal | undefined, timeoutMs: number): {
@@ -119,6 +118,16 @@ export function createKafkaEventTransport(
   const clientIdBase = `om-browser-events-${settings.namespace}-${instanceId}`.slice(0, 128)
 
   let closed = false
+  const shutdown = new AbortController()
+
+  async function closeProducer(producer: Producer<string, Buffer, string, string>): Promise<void> {
+    const { signal, cleanup } = buildCombinedSignal(undefined, CLOSE_TIMEOUT_MS)
+    try {
+      await closeKafkaClient(producer, signal, { packageName: KAFKA_EVENT_TRANSPORT_PACKAGE_NAME })
+    } finally {
+      cleanup()
+    }
+  }
   let producerState: {
     producer: Producer<string, Buffer, string, string>
     guard?: ClusterIdentityGuard
@@ -164,11 +173,17 @@ export function createKafkaEventTransport(
           packageName: KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
           env,
         })
-        if (created.guard) {
-          await created.guard.verify(signal, true)
+        const initSignal = AbortSignal.any([signal, shutdown.signal])
+        try {
+          initSignal.throwIfAborted()
+          await created.guard?.verify(initSignal, true)
+          initSignal.throwIfAborted()
+          producerState = created
+          return created
+        } catch (error) {
+          await closeProducer(created.producer)
+          throw error
         }
-        producerState = created
-        return created
       })().finally(() => {
         producerInitPromise = null
       })
@@ -546,7 +561,7 @@ export function createKafkaEventTransport(
                 if (recordOffset < requestedOffset) continue
                 if (!record.value) continue
                 const headerNamespace = readRecordHeader(record.headers, HEADER_NAMESPACE)
-                if (headerNamespace !== null && headerNamespace !== settings.namespace) {
+                if (headerNamespace !== settings.namespace || readRecordHeader(record.headers, HEADER_LANE) !== LANE_BROWSER) {
                   continue
                 }
                 const serialized = record.value.toString('utf8')
@@ -556,7 +571,10 @@ export function createKafkaEventTransport(
                   logger.warn('Browser event transport message handler error', {
                     lane: LANE_BROWSER,
                     namespace: settings.namespace,
-                    err: handlerError,
+                  })
+                  safeReportKafkaError(handlerError, 'events.kafka_transport_message_handler_failed', {
+                    lane: LANE_BROWSER,
+                    namespace: settings.namespace,
                   })
                 }
               }
@@ -709,24 +727,17 @@ export function createKafkaEventTransport(
   async function close(): Promise<void> {
     if (closed) return
     closed = true
+    shutdown.abort()
+    const pendingProducer = producerInitPromise
     const subs = Array.from(activeSubscriptions)
     activeSubscriptions.clear()
-    await Promise.all(subs.map((sub) => sub.unsubscribe().catch(() => undefined)))
-
     const existingProducer = producerState?.producer
     producerState = null
-    if (existingProducer) {
-      const closeCtrl = new AbortController()
-      const timer = setTimeout(() => closeCtrl.abort(), CLOSE_TIMEOUT_MS)
-      if (typeof timer.unref === 'function') timer.unref()
-      try {
-        await closeKafkaClient(existingProducer, closeCtrl.signal, {
-          packageName: KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
-        })
-      } finally {
-        clearTimeout(timer)
-      }
-    }
+    await Promise.allSettled([
+      ...subs.map((sub) => sub.unsubscribe()),
+      pendingProducer,
+      existingProducer ? closeProducer(existingProducer) : undefined,
+    ])
   }
 
   return {

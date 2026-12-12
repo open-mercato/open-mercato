@@ -66,19 +66,19 @@ export async function GET(
     }
 
     const externalExecution = isExternalQueueSelected('scheduler-execution')
-    let triggerSelectionProviderId: string | null = null
-    try {
-      triggerSelectionProviderId = resolveSchedulerTriggerSelection().providerId
-    } catch {
-      triggerSelectionProviderId = null
-    }
-    const usesPostgresOccurrences = externalExecution
-      || triggerSelectionProviderId === 'open-mercato/postgres'
-      || triggerSelectionProviderId === '@open-mercato/scheduler-provider-postgres'
-      || triggerSelectionProviderId === '@open-mercato/scheduler-trigger-postgres'
-
-    // Check if using async strategy when on baseline BullMQ history
     const queueStrategy = resolveQueueStrategySetting()
+    let usesPostgresOccurrences = externalExecution
+    if (!externalExecution && queueStrategy !== 'async') {
+      try {
+        const { providerId } = resolveSchedulerTriggerSelection()
+        usesPostgresOccurrences = providerId === 'open-mercato/postgres'
+          || providerId === '@open-mercato/scheduler-provider-postgres'
+          || providerId === '@open-mercato/scheduler-trigger-postgres'
+      } catch {
+        usesPostgresOccurrences = false
+      }
+    }
+
     if (!usesPostgresOccurrences && queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),

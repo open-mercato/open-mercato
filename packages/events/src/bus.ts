@@ -7,6 +7,7 @@ import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isDeferredShutdownEnabled, registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { isSingleDeliveryRequested } from './single-delivery'
@@ -340,13 +341,16 @@ function flushRoutedEventsProducer(deadlineMs = EVENTS_ROUTED_FLUSH_DEADLINE_MS)
   delete scope[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]
   let timer: ReturnType<typeof setTimeout> | undefined
   const flush = Promise.race([
-    Promise.resolve().then(() => closeQueueProviders()),
+    Promise.resolve().then(() => closeQueueProviders()).catch(() => {
+      const code = 'events.routed_queue_close_failed'
+      logger.warn('Failed to close routed event queue providers', { code })
+      reportTelemetryError(new Error('Failed to close routed event queue providers'), { module: 'events', code })
+    }),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, deadlineMs)
       timer.unref?.()
     }),
   ])
-    .catch(() => {})
     .finally(() => {
       if (timer) clearTimeout(timer)
       if (scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] === flush) {
