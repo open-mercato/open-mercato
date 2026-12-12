@@ -65,6 +65,7 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 // List a spec (projectRoot-relative path) only when a single test legitimately drives several
 // browser sessions end to end and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
+  'packages/content/src/modules/content/__integration__/TC-CONTENT-006-legal-import-cli.spec.ts': 60_000,
   'packages/core/src/modules/customer_accounts/__integration__/TC-AI-INJECT-010-portal-inject.spec.ts': 120_000,
   'packages/core/src/modules/warranty_claims/__integration__/TC-WC-9743-portal-record-lock-boundary.spec.ts': 180_000,
 };
