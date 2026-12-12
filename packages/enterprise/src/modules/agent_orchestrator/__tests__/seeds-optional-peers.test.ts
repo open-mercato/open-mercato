@@ -9,6 +9,7 @@ jest.mock('../lib/sdk/defineAgent', () => ({
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { WorkflowDefinition } from '@open-mercato/core/modules/workflows/data/entities'
 import { createWorkflowExampleAuthoring } from '@open-mercato/core/modules/workflows/lib/example-definition-authoring'
 import { CustomerDeal } from '@open-mercato/core/modules/customers/data/entities'
@@ -89,6 +90,25 @@ describe('seedAgentOrchestratorExamples with optional peers disabled (#9188)', (
     expect(findOneWithDecryption).not.toHaveBeenCalled()
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(em.create.mock.calls.filter((call) => call[0] === AgentEvalAssertion).length).toBeGreaterThan(0)
+  })
+
+  test('follows the enabled-modules registry over ORM metadata for the customers peer', async () => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    const isModuleEnabled = jest
+      .spyOn(enabledModulesRegistry, 'isModuleEnabled')
+      .mockImplementation((moduleId: string) => moduleId !== 'customers')
+    try {
+      const { em, commandBus, container } = buildHarness({ customers: true, workflows: false })
+
+      await seedAgentOrchestratorExamples(em as unknown as EntityManager, container, scope)
+
+      expect(isModuleEnabled).toHaveBeenCalledWith('customers')
+      expect(entitiesTouched(em)).not.toContain(CustomerDeal)
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      expect(em.create.mock.calls.filter((call) => call[0] === AgentEvalAssertion).length).toBeGreaterThan(0)
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 
   test('skips only the workflow seeds when workflows is disabled', async () => {

@@ -6,6 +6,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
 }))
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
+
+jest.mock('@open-mercato/ui/backend/modules/isClientModuleEnabled', () => ({ isClientModuleEnabled: jest.fn(() => null) }))
+
 import {
   fetchCurrentUserName,
   fetchAssignableStaffMembers,
@@ -28,6 +32,15 @@ describe('fetchAssignableStaffMembersPage', () => {
   beforeEach(() => {
     readApiResultOrThrowMock.mockReset()
     apiCallMock.mockReset()
+  })
+
+  it('skips the staff request and uses auth users when Staff is disabled', async () => {
+    jest.mocked(isClientModuleEnabled).mockReturnValueOnce(false)
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'user-1', name: 'Ada' }] } })
+
+    const result = await fetchAssignableStaffMembersPage('')
+    expect(result.items[0]).toMatchObject({ userId: 'user-1', teamMemberId: null })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalled()
   })
 
   it('maps and dedupes assignable staff on success', async () => {

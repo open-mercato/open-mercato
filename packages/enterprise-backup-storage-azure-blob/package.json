@@ -1,0 +1,55 @@
+{
+  "name": "@open-mercato/enterprise-backup-storage-azure-blob",
+  "version": "0.11.0",
+  "private": true,
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "backupStorageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/azure-blob",
+      "kind": "azure-blob",
+      "mode": "remote",
+      "edition": "enterprise",
+      "requiredEnv": [
+        {
+          "envVar": "OM_BACKUP_AZURE_CONTAINER",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_AZURE_CONTAINER",
+          "defaultHint": "Target Azure Blob Storage container name"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "jest --config jest.config.cjs",
+    "test:containers": "OM_RUN_CONTAINER_TESTS=1 jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.27.0",
+    "@open-mercato/enterprise-backup-storage-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "7.0.2"
+  }
+}

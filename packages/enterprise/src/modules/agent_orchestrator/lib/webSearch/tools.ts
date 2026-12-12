@@ -4,6 +4,7 @@ import {
   chargeAdapterCalls,
   chargeWebFetchBudget,
   enforceWebSearchRateLimit,
+  getSearchAdapterCalls,
   resolveRunId,
   resolveSpentAdapterBudgets,
 } from './guardrails'
@@ -145,16 +146,11 @@ export const webSearchTool: AiToolDefinition = {
       // description recommends.
       await chargeWebFetchBudget(ctx.container, runId, settings.guardrails, result.diagnostics.pagesRead)
 
-      // Charged from what actually ran, not from what was planned: quorum often
-      // settles before the expensive adapter is ever reached, and billing for a
-      // call that never happened would exhaust a ceiling that cost nothing.
       await chargeAdapterCalls(
         ctx.container,
         ctx.tenantId ?? null,
         settings.policy.adapters,
-        result.diagnostics.adapters
-          .filter((entry) => entry.status !== 'skipped' && entry.status !== 'cancelled')
-          .map((entry) => entry.id),
+        getSearchAdapterCalls(result.diagnostics),
       )
 
       const allowed = result.results.filter((hit) => {

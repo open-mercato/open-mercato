@@ -31,6 +31,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
+import { createCurrentGrantChecks, resolveUserDestinationRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   lockRoleWriterAuthorizationState,
@@ -238,6 +239,7 @@ type AclCommandConfig<TInput extends AclCommandInput> = {
   labelFallback: string
   resourceId: (input: TInput) => string
   lockParent: (em: EntityManager, input: TInput) => Promise<void>
+  loadCurrentRoles?: (em: EntityManager, input: TInput) => Promise<Role[]>
   loadAcl: (em: EntityManager, input: TInput) => Promise<AclRecord | null>
   /**
    * Returns the persisted row (or `null` when the write cleared it), so `execute`
@@ -320,6 +322,28 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
       await withAtomicFlush(em, [async () => {
         await config.lockParent(em, input)
         const existing = await config.loadAcl(em, input)
+        if ((existing || config.loadCurrentRoles) && ctx.auth && ctx.systemActor !== true) {
+          const rbacService = ctx.container.resolve<RbacService>('rbacService')
+          const grantChecks = createCurrentGrantChecks({
+            em,
+            rbacService,
+            actorUserId: ctx.auth.sub,
+            tenantId: input.tenantId,
+            organizationId: resolveOrganizationId(ctx, input.tenantId),
+          })
+          if (config.loadCurrentRoles) {
+            const roles = await config.loadCurrentRoles(em, input)
+            await grantChecks.assertRoles(roles)
+          }
+          if (existing) {
+            await grantChecks.assertAcl({
+              tenantId: input.tenantId,
+              features: existing.featuresJson,
+              isSuperAdmin: existing.isSuperAdmin,
+              organizations: existing.organizationsJson ?? null,
+            })
+          }
+        }
         persistedBox.current = await config.persist({ em, input, existing })
       }], { transaction: true, label: `${config.id}.locked` })
       // Cache invalidation runs only after the write commits, never inside the
@@ -453,6 +477,13 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   lockParent: async (em, input) => {
     await lockUserAclWriterAuthorizationState(em, [input.userId])
   },
+  loadCurrentRoles: (em, input) =>
+    resolveUserDestinationRoles({
+      em,
+      targetUserId: input.userId,
+      destinationTenantId: input.tenantId,
+      roleTokens: undefined,
+    }),
   loadAcl: (em, input) =>
     em.findOne(UserAcl, { user: input.userId as unknown as User, tenantId: input.tenantId, deletedAt: null }),
   persist: async ({ em, input, existing }) => {

@@ -1,0 +1,147 @@
+---
+title: GDPR subject export
+description: Export all personal data held for a specific person across modules (GDPR Art. 15 / Art. 20) with masked subject confirmation, per-module dry-run counts, custom-field identifier lookup, and audited ZIP archives.
+---
+
+GDPR subject export extends the Enterprise **Data exit** (`data_exit`) module to answer Data Subject Access Requests (DSAR — GDPR Art. 15) and data portability requests (Art. 20). Instead of exporting an entire organization or tenant, an operator looks up one person by an identifier (such as an email address, phone number, or an encrypted national ID custom field), confirms the matched records, previews exact record and file counts per module, and queues a decrypted ZIP archive.
+
+## Prerequisites
+
+GDPR subject export is part of the `data_exit` Enterprise module:
+
+```sh
+OM_ENABLE_ENTERPRISE_MODULES=true
+```
+
+```sh
+yarn generate
+yarn db:migrate
+```
+
+Runs execute asynchronously on the `data-exit-run` queue, so a worker process must be running. See [Data exit](./data-exit) for general setup, retention variables, and storage configuration, and [Privacy request inbox](./privacy-request-inbox) for scoped intake, verification, and double-confirmation governance.
+
+## Permissions
+
+| Feature | Allows |
+|---|---|
+| `data_exit.subject_export` | Access **Settings → Data & compliance → GDPR subject export**, list identifier kinds, run subject resolve & dry-run estimates, queue `kind: "subject"` runs, and see the **GDPR subject identifier** widget in entity custom-field definitions. Depends on `data_exit.view`. |
+| `data_exit.download` | Download archive parts once sealed. |
+
+:::caution Plaintext PII grant
+Subject exports always run in **plain (decrypted)** mode because an Art. 15 copy must be intelligible to the data subject. Subject runs are therefore **exempt from `data_exit.export_plain`** — a DPO or support operator with `data_exit.subject_export` and `data_exit.download` can run and download a single person's archive without holding tenant-wide plaintext dump rights. Treat `data_exit.subject_export` as a plaintext-PII permission and grant it only to authorized roles.
+:::
+
+Organization scoping follows the caller's ACL:
+
+- A user scoped to specific organizations can only look up and export subjects within those organizations.
+- Searching across **All organizations** (tenant-wide) requires tenant-wide access to `data_exit.subject_export`.
+
+## Export a person's data from the backend
+
+Open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`), or click **GDPR subject export** from the **Data exit** list.
+
+1. **Choose an identifier kind** — the dropdown lists only identifier kinds declared by at least one enabled module (for example `email`, `phone`, `national_id`, `tax_id`, `person_id`, `user_id`, `portal_user_id`).
+2. **Enter the identifier value** — validated according to the selected kind (email syntax, phone digits/E.164, etc.).
+3. **Select the organization scope** — one organization, or **All organizations** when permitted.
+4. **Click Dry run** — resolves candidate subjects and estimates counts per module without exporting anything:
+   - **Matched people** lists every matching record across enabled modules with masked display labels (`Anna K. (a***@example.com)`) and the module/kind that matched.
+   - When a lookup matches both a customer/portal record and a staff user (`auth:user`) with the same email, the secondary staff user is **unchecked by default** so staff accounts are not exported accidentally.
+   - Toggling checkboxes immediately refreshes the **Dry run per module** table.
+   - **Dry run per module** shows each module's sections, record counts, file counts, and notes (`Counted by full read` or `≥ 10,000` when a handler without `countSubject` hits the dry-run cap).
+   - **Modules without a subject exporter** lists enabled modules that do not yet participate in subject export (`notCovered`) so the operator knows the exact coverage boundary.
+5. **Click Export N people** — queues a background run and opens its detail page in **Data exit**, where progress, masked subject summary, and downloadable ZIP parts appear.
+
+### Negative lookups (no match)
+
+When no enabled module holds data for the supplied identifier, the page displays *"No enabled module holds data for this identifier"*. The lookup is still recorded in the action log (`data_exit.subject.resolve` with `subjectCount: 0` and only the identifier kind, never the value) so the controller has an audit trail for a negative Art. 15 response.
+
+## Custom fields as GDPR identifiers
+
+Tenants often store national IDs (PESEL, SSN, passport numbers) or external customer numbers in encrypted custom fields. To make a custom field searchable in GDPR subject export:
+
+1. Open **Settings → Entities** (System or User entities) and edit the target entity (for example `customers:customer_entity`).
+2. On the custom field card (for `text`, `multiline`, or `integer` fields), choose a kind in **GDPR subject identifier** (injected by `data_exit`), such as **National ID (`national_id`)**.
+3. Save the entity field definitions.
+
+You can also declare `privacyIdentifierKind` in code inside `ce.ts` custom field definitions:
+
+```ts
+cf.text('pesel', {
+  label: 'PESEL',
+  encrypted: true,
+  privacyIdentifierKind: 'national_id',
+})
+```
+
+When a lookup uses that identifier kind, `entitiesPrivacyHandler` performs a bounded keyset scan limited strictly to definitions flagged with the matching `privacyIdentifierKind`, decrypting values in memory when the field is encrypted. The resolve scan has a **30-second budget**; if a very large tenant exceeds the budget, the UI shows a warning banner (`scanIncomplete: true`) with partial results.
+
+## Archive layout
+
+Subject export runs reuse Data Exit's multi-part ZIP pipeline and add a dedicated `subject.json` manifest in the final part:
+
+| Path | Content |
+|---|---|
+| `README.txt` | Run metadata, part number, and subject archive summary. |
+| `subject.json` | Requested identifier kinds (never raw values), confirmed subjects with masked labels, per-class export status and counts, `notCovered` modules, failed classes/files, and `generatedAt`. |
+| `modules/<moduleId>/<section>.jsonl` | JSON Lines with decrypted personal records for the confirmed subject(s). |
+| `files/<attachmentId>` | Stored file bytes belonging to exported records (deduplicated across parts). |
+| `files/<attachmentId>.json` | Attachment metadata (original file name, MIME type, size). |
+| `index.json` | List of archive parts with sizes and SHA-256 checksums. |
+
+If a single module's `exportSubject` handler throws, that class is marked `failed`, the run completes with status `incomplete`, `subject.json` records the failing class, and every other module's data is still exported.
+
+## Privacy, encryption, and audit trail
+
+- **Encrypted at rest:** `data_exit_runs.subject_request` is encrypted via `data_exit/encryption.ts` using tenant data encryption.
+- **No raw PII in logs or events:** raw identifier values are never written to application logs, SSE events, mutation guard payloads, or audit logs.
+- **DSR action log:** every lookup, dry run, and queued export writes an action-log entry (`data_exit.subject.resolve`, `data_exit.subject.estimate`, `data_exit.subject.export`) recording only the actor, scope, identifier kinds, and counts. Downloads are logged as `data_exit.part.download`.
+- **Secrets excluded:** password hashes, lookup hashes (`emailHash`), session tokens, MFA secrets, API key hashes, and integration credentials are never exported.
+
+## API endpoints
+
+All subject endpoints require authentication and `data_exit.subject_export`:
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/data_exit/subjects/identifier-kinds` | List identifier kinds declared by at least one enabled module. |
+| `POST /api/data_exit/subjects/resolve` | Resolve candidate subjects for `identifiers: [{ kind, value }]` (1–10 items). Returns `422 unknown_identifier_kind` if no enabled module declares the kind. |
+| `POST /api/data_exit/subjects/estimate` | Dry-run per-module record/file counts for confirmed `subjects: [{ kind, id }]` (1–20 items). |
+| `POST /api/data_exit/runs` (`kind: "subject"`) | Queue a plain-mode subject export run (`202 { runId, status, progressJobId }`). |
+
+## Add your module to GDPR subject export
+
+Modules participate through the OSS privacy contract (`@open-mercato/shared/modules/privacy`) without importing `@open-mercato/enterprise`. When `data_exit` is disabled, `privacy.ts` declarations remain inert.
+
+1. **Declare `privacy.ts` in your module:**
+
+```ts title="src/modules/<module>/privacy.ts"
+import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [
+    {
+      id: 'my_module.records',
+      tables: ['my_module_records'],
+      subjectKinds: ['customers:person'],
+      identifierKinds: ['email', 'person_id'],
+      eraseMode: 'anonymize',
+      handler: 'myModulePrivacyHandler',
+    },
+  ],
+}
+
+export default privacy
+```
+
+2. **Register a `PrivacyHandler` in `di.ts`:**
+
+Implement `findSubjects`, `countSubject` (recommended for fast SQL dry runs), and `exportSubject` on the DI service named in `handler`. Always scope queries by `req.scope.tenantId` and `req.scope.organizationId` (when provided), decrypt fields via `findWithDecryption`, and exclude secrets/hashes.
+
+3. **Regenerate registries and run coverage checks:**
+
+```sh
+yarn generate
+yarn workspace @open-mercato/core test src/__tests__/privacy-table-coverage.test.ts
+```
+
+Every enabled data class with `subjectKinds` must declare at least one `identifierKinds` entry, and every new database table must be accounted for in `privacy.ts` (either in a `dataClasses` entry or in `exemptTables` with a reason).

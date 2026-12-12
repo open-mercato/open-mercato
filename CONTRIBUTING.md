@@ -14,17 +14,25 @@ These steps set up this monorepo, which is what you need to change Open Mercato 
 
 ### Quick start
 
-With [Node.js](https://nodejs.org/en/download) installed, one command does everything:
+From an existing clone, run `yarn setup` at the repository root. If this clone has never had its dependencies installed, run the same starter directly:
+
+```bash
+node packages/starter/bin/om-start.mjs
+```
+
+Starting without a clone? With [Node.js](https://nodejs.org/en/download) installed, the starter can clone the repository for you:
 
 ```bash
 npx @open-mercato/starter
 ```
 
-Already inside a clone? Run `node packages/starter/bin/om-start.mjs` the first time: Yarn refuses to run a workspace script such as `yarn setup` before the first `yarn install`, and `npx @open-mercato/starter` inside a clone resolves the not-yet-installed local package. Once dependencies are installed, `yarn setup` (the same starter as `yarn om up`) does the same. Without a service flag it reuses configured services that answer and verify, starts Compose on the configured ports when nothing answers, and starts an isolated stack on free ports when those ports belong to something else; without Docker and usable services it stops with the [Without Docker](README.md#without-docker) guide. Interactive terminals show that pick as the default and offer `--ephemeral` (disposable Testcontainers services), `--random-ports` (an isolated persistent Compose stack with free ports), or `--infra` (Compose on configured ports). The isolated options update the corresponding service URLs and ports together. Ephemeral services and temporary settings are cleaned up when the foreground session ends. `--no-infra` remains an explicit reuse alias. If setup fails, it prints manual setup commands.
+The starter checks for Node 24, handles corporate proxies and TLS interception, creates missing environment files and secrets, installs dependencies, builds workspace packages and generates registries. It applies pending migrations, initializes demo data when needed, and starts the dev runtime. Open `http://localhost:3000/backend` and use the credentials printed on first setup.
 
-The starter clones the repo if needed, audits your machine (`doctor`, which expects Node 24), handles corporate proxies and TLS interception, generates `.env` and secrets, starts the infra containers, initializes the database and boots the supervised dev runtime. Re-running it resumes where it stopped. Inside a clone use `yarn om`. No Node at all? Use the no-admin bootstraps in [`packages/starter/platform/`](packages/starter/platform/) (`start.cmd` on Windows, `start.sh` on macOS and Linux). A container runtime ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Rancher Desktop](https://rancherdesktop.io)) is detected and guided, never installed for you. See [`packages/starter/README.md`](packages/starter/README.md); the first run needs about 20 GB of free disk.
+By default, setup reuses verified PostgreSQL, Redis and Meilisearch services, starts Compose on free configured ports, or starts an isolated Compose stack on free ports when the configured ones are occupied. Use `--ephemeral` for disposable Testcontainers services, `--random-ports` for persistent isolated services, `--infra` for Compose on configured ports, or `--no-infra` to reuse your configured services without Docker. Ephemeral services and temporary settings are cleaned up at the end of the session. If setup fails, it prints the manual commands. See the [starter reference](packages/starter/README.md) and [Without Docker](README.md#without-docker).
 
-### Manual steps (macOS and Linux)
+For a machine without Node, use the no-admin bootstraps in [`packages/starter/platform/`](packages/starter/platform/) (`start.cmd` on Windows, `start.sh` on macOS and Linux). The first run needs about 20 GB of free disk. See also [Developing on Windows](#developing-on-windows).
+
+### Clone and set up with Yarn
 
 ```bash
 brew install node@24   # or: nvm install 24 && nvm use 24
@@ -33,12 +41,16 @@ corepack enable        # uses the Yarn version pinned in package.json
 git clone https://github.com/open-mercato/open-mercato.git
 cd open-mercato
 yarn install
-yarn infra:up                                 # PostgreSQL, Redis, Meilisearch (see starters/README.md)
-cp apps/mercato/.env.example apps/mercato/.env # the defaults work with yarn infra:up
-yarn dev:greenfield                           # builds, generates, initializes and starts the app
+yarn setup
 ```
 
-In the monorepo, `yarn dev:greenfield` keeps its established reset behavior: it drops all tables in the configured database and seeds it again before starting development. Standalone `yarn setup` preserves initialized data; `yarn setup --reinstall` explicitly resets it. Open `http://localhost:3000/backend`; the credentials are printed in the terminal. Windows users: see [Developing on Windows](#developing-on-windows).
+### Resume or reinstall a local environment
+
+Run `yarn setup` to resume an interrupted setup, set up a re-cloned checkout, or refresh your environment after pulling updates. It keeps initialized data in the selected database and seeds an empty database. Use `yarn dev` for day-to-day starts once the environment is set up.
+
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep the generated key. If you reuse an existing data volume, restore its matching connection settings and original encryption keys so the app can read encrypted data.
+
+To deliberately wipe and reseed an existing monorepo database, stop the app, confirm that `DATABASE_URL` points to the intended disposable local database, and run `yarn reinstall` while its services are running. Then run `yarn setup` to bring the environment back up. The generated standalone app's reset command is `yarn setup --reinstall`.
 
 ### Seed data
 
@@ -50,10 +62,10 @@ Working with an AI coding agent in this repository? Run `yarn install-skills` af
 
 ### Running multiple persistent local instances
 
-To keep two long-lived local instances on the same PostgreSQL server, pass an optional database-name override to `yarn dev` or `yarn dev:greenfield` (in a generated app also `yarn setup`):
+For initial setup, create a database for each instance and set its `DATABASE_URL` in `apps/mercato/.env` before running `yarn setup --no-infra` against your running services. To switch databases on later starts, pass an optional database-name override to `yarn dev`:
 
 ```bash
-yarn dev:greenfield --database-name=my_db     # explicit name; a .env update is offered (default yes)
+yarn dev --database-name=my_db                # explicit name; a .env update is offered (default yes)
 yarn dev --database-name                      # derive the name from the current directory
 yarn dev --database-name=review_1720 --no-update-env   # one-off run that does not touch .env
 ```
@@ -98,55 +110,67 @@ This ensures design decisions are documented and the codebase remains well-under
 - Ensure the branch merges cleanly and CI is green before requesting review.
 - Reference related issues or discussions; add screenshots or recordings for UI tweaks.
 - Tag maintainers early if you need design or architectural guidance.
+- External PRs (authors not listed in `.github/core-team.json`) are automatically labelled `needs-triage` when opened, reopened, or marked ready for review. Review starts once current-head triage (`triaged`) is complete and a maintainer records acceptance with `human-triage-accepted` (see [`.ai/docs/pr-workflow.md`](.ai/docs/pr-workflow.md)).
 
 ### Stabilization CI
 
-**Draft PRs get no CI; mark ready for review to run checks.** On a draft PR only the cheap guards run: `audit-scope` (it detects the draft), the enterprise contribution guard and the mutation-testing `scope` check. Every other `ci.yml` job skips, except the required `test` check, which **fails by design** with "Draft pull request" so a draft never shows all required checks green. That red `test` is expected: mark the PR ready for review to start the full run, which replaces it with the real result. The draft state is read live, so re-running an old draft run after the PR is ready also does the real work. Pushes to `main` and release lines are unaffected.
+**Ordinary draft PRs get no CI; same-repository `stabilize/*` drafts run the full suite.** Stabilization work can validate fixes on a draft before requesting review. On every other draft PR only the cheap guards run: `audit-scope` (it detects the draft), the enterprise contribution guard and the mutation-testing `scope` check. Every other `ci.yml` job skips, except the required `test` check, which **fails by design** with "Draft pull request". That red `test` is expected: mark the PR ready for review to start validation, which replaces it with the real result. The draft state is read live, so re-running an old draft run after the PR is ready also does the real work. Fork drafts keep the ordinary gate even with a `stabilize/*` head. Mutation testing still waits for ready-for-review on every draft. Pushes to `main` and release lines are unaffected.
 
 A failed or cancelled dependency audit (`audit`, not itself a required check) makes the required `test` and `documents-multi-instance` checks fail with "Audit failed" instead of skipping, because a skipped required check reads as passing.
 
-Use a same-repository branch under `stabilize/` (for example `stabilize/main-2026-11-05`) for a stabilization PR. CI automatically runs full typechecking, the full unit suite, and all 15 integration shards when that PR opens, reopens, or receives a new commit. Ordinary PRs retain affected scope; shared-code and workflow edits can still require broader validation. Existing pushes to `main` and release lines retain full validation.
+`core-timezone` and `documents-multi-instance` are package-scoped (`packageScopedJobs` in `.github/ci-scope.json`). On a PR a job does real work only when a non-docs, non-integration-spec file changed directly inside one of its packages (`@open-mercato/core` for `core-timezone`; documents plus the packages whose real-Postgres/Redis suites it hosts, `shared`, `core`, `channel-discord`, `checkout`, `webhooks` and `queue`, for `documents-multi-instance`), a `ci-area:*` label covers one of those packages, or a changed path matches one of its listed files. Dependents of a changed package do not count. `modules` narrows a package to the modules its suite covers: a core change counts for `documents-multi-instance` only in a module the core Postgres suite tests, or outside `src/modules/`. Inside the job only the matched packages' suites run, and `core-timezone` runs just the core tests closest to the change at `TZ=Pacific/Auckland` (the full core suite when a listed root file changed). Otherwise the job still runs, finishes green and writes "out of scope" to its step summary, so the required check never shows as skipped. Pushes, `stabilize/*` PRs, the `ci-full` label, `ci.yml` and scope-file edits and shared-code changes always run both in full, and any uncertainty also runs them: a missing base commit, a turbo error, an older base resolver, or a `node_modules` cache miss (the install step ran PR code, so the scope inputs are not trusted). Root `package.json`, `turbo.json`, `.yarnrc.yml`, `yarn.lock` and the root jest config and helper scripts are in scope for both jobs. The audit gates above are unchanged. `docker-build` (not a required check) runs on PRs only when `apps/docs/**`, a `Dockerfile`, `docker/**`, `.dockerignore`, `package.json`, `yarn.lock` `.yarnrc.yml`, `turbo.json`, `tsconfig.json` or `tsconfig.base.json` change, or at the full level.
+
+Use a same-repository branch under `stabilize/` (for example `stabilize/main-2026-11-05`) for a stabilization PR; a QA batch uses the reserved name `stabilize/qa-<YYYY-MM-DD>` (see the runbook below), so a CI-fix branch such as the maintenance bot's never looks like a batch. CI automatically runs full typechecking, the full unit suite, and all 15 integration shards when that PR opens, reopens, or receives a new commit. Ordinary PRs retain affected scope; shared-code and workflow edits can still require broader validation. Existing pushes to `main` and release lines retain full validation.
 
 Label changes do not start or cancel CI. The `ci-full` label selects full typechecking, the full unit suite, and all 15 integration shards for same-repository PRs on their next opened, synchronize, or reopened event. Use the stabilization branch convention for new stabilization work so the initial run has full scope. Fork PRs retain normal scope, including when they have the label or branch prefix.
 
-#### Daily batch: stabilizer runbook
+#### Batch: stabilizer runbook
 
-Once a day `main` is cut into one batch, `stabilize/main-<date>`, opened as a PR back to `main`. The day's stabilizer owns it: cuts it, fixes blockers forward, tags it green and merges it back. QA judges quality; the stabilizer owns the branch. Why and how this fits the wider release process: [batch merge and green-tag spec](.ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md) (sections "The daily batch", "QA on the batch", "What happens to a green batch", "Merge-back conflicts"). This runbook is its Phase 0 trial.
+On demand (not daily, not automatically) a maintainer cuts `main` into one batch, `stabilize/qa-<YYYY-MM-DD>` (a second batch the same day adds `-2`), and opens it as the batch PR into `main`. Other `stabilize/` branches, such as the maintenance bot's CI-fix PRs, are not batches. That maintainer, the stabilizer, owns it: cuts it, fixes blockers forward on the batch branch, tags it green and merges it back. PRs keep merging into `main` meanwhile; no PR ever merges into the batch. QA judges quality in one pass per batch; the stabilizer owns the branch. Why and how this fits the wider release process: [batch merge and green-tag spec](.ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md) (sections "The batch", "QA on the batch", "What happens to a green batch", "Merge-back conflicts"). This runbook is its Phase 0 trial.
 
-1. **Cut (once a day, only if no batch is open).** Branch from the current `main` tip and open the PR at once: a branch without a PR runs no CI.
+1. **Cut (on demand, only if no batch is open).** Opening the batch PR into `main` is part of cutting the batch: `ci.yml` runs on push only for `main`, `release/v*` and `feat/wms`, and the Enterprise guard runs only on PRs, so the batch gets its full suite and the guard only through that PR, which is also where the QA verdict is recorded and what merges back. First check that no batch is open, then pick the range start: the previous `green/*` tag, or for the first batch (no `green/*` tag yet) the merge-base of `main` with the newest release line, unless you state another start commit.
+
+   ```bash
+   gh pr list --state open --json number,headRefName --jq '.[] | select(.headRefName | startswith("stabilize/qa-"))'
+   git fetch origin --tags
+   git describe --tags --abbrev=0 --match 'green/*' origin/main ||
+     git merge-base origin/main "$(git for-each-ref --sort=-version:refname --format='%(refname:short)' 'refs/remotes/origin/release/v*' | head -1)"
+   ```
+
+   Then branch from the current `main` tip and open the batch PR at once:
 
    ```bash
    git fetch origin main
-   git switch -c stabilize/main-<YYYY-MM-DD> origin/main
+   git switch -c stabilize/qa-<YYYY-MM-DD> origin/main
    # GitHub refuses a PR with no commits: start the branch with its run notes
    mkdir -p .ai/runs
-   printf '# Daily batch <YYYY-MM-DD>\n\nStabilizer: @<login>\n\nOpen qa-blocker issues:\n\n- none\n' > .ai/runs/<YYYY-MM-DD>-stabilize-main.md
-   git add .ai/runs/<YYYY-MM-DD>-stabilize-main.md && git commit -m "docs(runs): open batch <YYYY-MM-DD>"
-   git push -u origin stabilize/main-<YYYY-MM-DD>
-   gh pr create --base main --head stabilize/main-<YYYY-MM-DD> --title "chore(ci): daily batch <YYYY-MM-DD>"
+   printf '# QA batch <YYYY-MM-DD>\n\nStabilizer: @<login>\n\nRange: <start-sha>..<batch-head>\n\nQA sessions:\n\n- none yet\n\nOpen qa-blocker issues:\n\n- none\n' > .ai/runs/<YYYY-MM-DD>-qa-batch.md
+   git add .ai/runs/<YYYY-MM-DD>-qa-batch.md && git commit -m "docs(runs): open batch <YYYY-MM-DD>"
+   git push -u origin stabilize/qa-<YYYY-MM-DD>
+   gh pr create --base main --head stabilize/qa-<YYYY-MM-DD> --title "chore(ci): QA batch <YYYY-MM-DD>"
    ```
 
-   Open the batch PR ready for review, never as a draft: draft PRs get no CI (the required `test` check fails on a draft; see above). The `stabilize/` head forces the full suite (typecheck, unit, all 15 integration shards) on every push to the batch PR. List any open `qa-blocker` issues in the PR description. Open it from an account in `ALLOWED_LOGINS` (`scripts/ci/enterprise-contribution-guard.ts`), because the enterprise guard runs on this PR too.
+   Open the batch PR ready for review, never as a draft: draft PRs get no CI (the required `test` check fails on a draft; see above). The `stabilize/` head forces the full suite (typecheck, unit, all 15 integration shards) on every push to the batch PR. Write the range start commit and any open `qa-blocker` issues in the PR description. Open it from an account in `ALLOWED_LOGINS` (`scripts/ci/enterprise-contribution-guard.ts`), because the enterprise guard runs on this PR too.
 2. **QA deploy.** QA deploys the batch to a free slot (`qa1`–`qa4`):
 
    ```bash
-   gh workflow run qa-deploy.yml -f slot=qa1 -f branch=stabilize/main-<YYYY-MM-DD> -f pr_number=<batch-PR>
+   gh workflow run qa-deploy.yml -f slot=qa1 -f branch=stabilize/qa-<YYYY-MM-DD> -f pr_number=<batch-PR>
    ```
 
-3. **QA pass.** The tester adds `qa-in-progress` to the batch PR and runs the smoke (`.ai/qa/batch-smoke.md`, added by PR #10712) plus the day's checklist (PRs labelled `qa-batch-check`, PRs that reached `main` with `needs-human-qa` but no `qa-approved`, visibly changed PRs with no QA evidence). While `qa-in-progress` is on, do not refresh the batch with newer `main` commits. Findings become issues: `bug` + `daily-qa` + `qa-blocker` for a blocker (a user cannot finish a main task, a migration fails, data is lost or leaks across tenants) plus a comment on the batch PR mentioning the stabilizer; `bug` + `daily-qa` for anything else. Cosmetics, translations and small UX issues never block.
+3. **QA pass.** The tester adds `qa-in-progress` to the batch PR and runs the smoke (`.ai/qa/batch-smoke.md`) plus the batch checklist from `om-qa-batch --range <start-sha>..<batch-head>` (PRs labelled `qa-batch-check`, PRs that reached `main` with `needs-human-qa` but no human `qa-approved`, visibly changed PRs with no human QA evidence). A `qa-approved` counts only when a human from `qaBatch.testers` or `.github/core-team.json` applied it with a `QA head: <sha>` evidence comment; one applied by an agent or automation account counts as not covered, so test that PR again. If the checklist is too long for one sitting, split it across QA sessions on this batch and list what each session covered under "QA sessions" in the record file; do not cut extra batches. While `qa-in-progress` is on, do not refresh the batch with newer `main` commits. Findings become issues: `bug` + `daily-qa` + `qa-blocker` for a blocker (a user cannot finish a main task, a migration fails, data is lost or leaks across tenants) plus a comment on the batch PR mentioning the stabilizer; `bug` + `daily-qa` for anything else. Cosmetics, translations and small UX issues never block.
 4. **Verdict.** QA sets `qa-approved` (stable) or `qa-failed` (at least one open blocker) on the batch PR, with a comment carrying `QA verdict: STABLE|UNSTABLE`, `QA head: <sha>` and the commit range. A new head needs a new verdict; retests cover only the fixed area. Bots never give the verdict.
-5. **Fix forward.** Fix red CI and blockers with small PRs whose **base** is `stabilize/main-<YYYY-MM-DD>` (head on `fix/…`, not `stabilize/…`). They get the normal scoped CI; each merge into the batch re-runs the full suite on the batch PR. GitHub closes issues only on merges into `main`, so the `Fixes #N` lines you add to the batch PR description are for traceability only. After a passing retest of the fix, QA (or the stabilizer) closes the `qa-blocker` issue by hand; once no blocker is open, QA gives a new verdict on the new head. Revert a PR out of the batch only as a last resort and as the team's call.
+5. **Fix forward.** Only the stabilizer fixes red CI and QA blockers, with commits pushed directly onto `stabilize/qa-<YYYY-MM-DD>`; no fix PR targets the batch. Each push re-runs the full suite on the batch PR, and the fixes reach `main` through the merge-back. GitHub closes issues only on merges into `main`, so the `Fixes #N` lines you add to the batch PR description are for traceability only. After a passing retest of the fix, QA (or the stabilizer) closes the `qa-blocker` issue by hand; once no blocker is open, QA gives a new verdict on the new head. Revert a PR out of the batch only as a last resort and as the team's call.
 6. **Green tag and merge back.** When the full suite is green on the batch PR head and that head has `qa-approved`, tag it, then squash-merge the batch PR:
 
    ```bash
-   git fetch origin stabilize/main-<YYYY-MM-DD> &&
+   git fetch origin stabilize/qa-<YYYY-MM-DD> &&
    git tag green/<YYYY-MM-DD> <batch-head-sha> &&
    git push origin green/<YYYY-MM-DD> &&
    gh pr merge <batch-PR> --squash --match-head-commit <batch-head-sha>
    ```
 
-   `--match-head-commit` refuses the merge if anything was pushed after the verdict; a push after the verdict needs a new verdict (the one exception is the merge-back conflict below). The tag never moves. If the merge back conflicts with newer `main`, tag first, then "Update branch" (merge `main` into the batch) and resolve; the full suite re-runs, QA repeats only if the resolution touches an area QA checked; then pass the resolved head to `--match-head-commit` once its full suite is green. If resolving would take long, cherry-pick only the stabilization commits into a PR to `main` and close the batch PR.
-7. **No tester today.** Do not cut a new batch while one is open. The open batch may be refreshed with `main` until a tester claims it with `qa-in-progress`; open `qa-blocker` issues stay listed. This delays the green tag, not merges into `main`.
+   `--match-head-commit` refuses the merge if anything was pushed after the verdict; a push after the verdict needs a new verdict (the one exception is the merge-back conflict below). The tag never moves. If the merge back conflicts with newer `main`, tag first, then "Update branch" (merge `main` into the batch) and resolve; the full suite re-runs, but the batch is not re-tested: the stable verdict stays on the green-tagged commit, and the `main` PRs the fix brings in are tested in the next batch, whose range starts at the previous green tag; then pass the resolved head to `--match-head-commit` once its full suite is green. If resolving would take long, cherry-pick only the stabilization commits into a PR to `main` and close the batch PR.
+7. **No tester available.** Do not cut a new batch while one is open. The open batch may be refreshed with `main` until a tester claims it with `qa-in-progress`; open `qa-blocker` issues stay listed. This delays the green tag, not merges into `main`.
 
 ### Enterprise Module Contributions
 
@@ -245,15 +269,17 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 ### Step by step: ship the next minor
 
 1. **Prepare the upgrade companions (required) and the notes.** On `main`, before the cut (`om-auto-update-changelog` drafts all of it):
-   - an `UPGRADE_NOTES.md` window `## 0.9.0 → 0.10.0 (Unreleased)` — it starts at the previous minor, never a patch; Release replaces the marker with the release date;
+   - an `upgrade-notes/versions/0.9.0-to-0.10.0.md` window `## 0.9.0 → 0.10.0 (Unreleased)` assembled from `upgrade-notes/unreleased/` — it starts at the previous minor, never a patch; Release replaces the marker with the release date;
    - the companion skill `om-auto-upgrade-0.9.0-to-0.10.0` in `.ai/skills/` and, byte-identical, in `packages/create-app/agentic/shared/ai/skills/`, registered under `migration` in both `tiers.json` files;
    - optionally a leading `# Unreleased` section in `CHANGELOG.md`; the cut hands it to the new line. Without it, the minor ships with generated notes.
+
+   Open the preparation PR to `main` from the same repository on `release/prepare-v<version>` using a login listed in `.github/core-team.json` on `main` or the trusted release automation. Update links to any consumed fragments in that PR so they point to the assembled archive.
 
    Release refuses to tag a minor without the window and both skill files. Anything added after the cut reaches the line through a backport.
 2. **Rehearse the cut.** Actions → **Release cut** → from `main` → tick `dry_run`. The summary names the new line (`release/v0.10.x`) and the version `main` moves to (`0.11.0`).
 3. **Cut.** Run **Release cut** without `dry_run`. It creates `release/v0.10.x` and opens `chore(release): open 0.11.0 on main`.
 
-   **Optionally at a green tag.** Fill `green_tag` (for example `green/2026-11-20`) to start the line at the commit a daily batch passed the full suite and QA on, instead of the untested tip of `main` (both the rehearsal and the cut take it). Release cut refuses a tag that is not named `green/YYYY-MM-DD`, does not exist, carries another version than `main`, or is not in the history of a `stabilize/` batch PR merged into `main` — normally its head, or an earlier commit when `main` was merged into the batch after tagging; an open or closed-unmerged batch does not count. The batch is squash-merged, so the tagged commit is never on `main`; the merged PR is what ties them. `# Unreleased` is split by the PRs the tag contains: those entries go to the line (as a `docs(changelog)` commit on top of the tag), entries for PRs merged after the tag stay on `main` for the next minor, and an entry that names no PR stays on `main` and is listed in the log for you to move by hand. Leave `green_tag` empty to cut at `main`'s tip as before; it does not default to the newest tag yet.
+   **Optionally at a green tag.** Fill `green_tag` (for example `green/2026-11-20`) to start the line at the commit a batch passed the full suite and QA on, instead of the untested tip of `main` (both the rehearsal and the cut take it). Release cut refuses a tag that is not named `green/YYYY-MM-DD`, does not exist, carries another version than `main`, or is not in the history of a `stabilize/` batch PR merged into `main` — normally its head, or an earlier commit when `main` was merged into the batch after tagging; an open or closed-unmerged batch does not count. The batch is squash-merged, so the tagged commit is never on `main`; the merged PR is what ties them. `# Unreleased` is split by the PRs the tag contains: those entries go to the line (as a `docs(changelog)` commit on top of the tag), entries for PRs merged after the tag stay on `main` for the next minor, and an entry that names no PR stays on `main` and is listed in the log for you to move by hand. Leave `green_tag` empty to cut at `main`'s tip as before; it does not default to the newest tag yet.
 4. **Merge the bump PR** `chore(release): open 0.11.0 on main`. Features keep landing on `main`; the line takes only backports from here.
 5. **Stabilise** the line with backports, as in the patch steps 1–2.
 6. **Release** from `release/v0.10.x` (dry run first), approve **Release publish**, merge the changelog PR — patch steps 3–7. `0.10.0` ships and moves `latest`.
@@ -288,7 +314,7 @@ Release resolves the entry in this order:
 2. a leading `# Unreleased` on the line — renamed to `# X.Y.Z (date)` (Release cut moved it there from `main`, so curated notes for a minor survive and never ship twice);
 3. otherwise **GitHub's generated release notes** since the previous tag on that line, grouped by category label via [`.github/release.yml`](.github/release.yml).
 
-Patches usually ship with the generated notes, so **every PR needs a category label** (`feature`, `bug`, `security`, `enterprise`, `refactor`, `dependencies`, `documentation`) — it decides the PR's section. Bookkeeping PRs carry `skip-changelog`. Patch releases carry no `UPGRADE_NOTES.md` window or upgrade companion skill. A minor must have both (see *ship the next minor*, step 1); Release dates the window with the release date and carries that date back to `main` with the changelog entry.
+Patches usually ship with the generated notes, so **every PR needs a category label** (`feature`, `bug`, `security`, `enterprise`, `refactor`, `dependencies`, `documentation`) — it decides the PR's section. Bookkeeping PRs carry `skip-changelog`. Patch releases carry no `upgrade-notes/versions/` window or upgrade companion skill. A minor must have both (see *ship the next minor*, step 1); Release dates the window with the release date and carries that date back to `main` with the changelog entry.
 
 ### Rules for contributors and agents
 

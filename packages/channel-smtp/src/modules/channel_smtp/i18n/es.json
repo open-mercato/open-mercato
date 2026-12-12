@@ -1,0 +1,20 @@
+{
+  "channel_smtp.credentials.fromAddress.helpText": "Dirección desde la que el servidor de retransmisión tiene autorización para enviar.",
+  "channel_smtp.credentials.fromAddress.label": "Dirección del remitente",
+  "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_smtp.credentials.host.helpText": "Nombre del servidor de retransmisión SMTP. Se rechazan las direcciones privadas y de bucle invertido.",
+  "channel_smtp.credentials.host.label": "Servidor SMTP",
+  "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+  "channel_smtp.credentials.password.helpText": "Contraseña de SMTP AUTH o contraseña específica de aplicación.",
+  "channel_smtp.credentials.password.label": "Contraseña",
+  "channel_smtp.credentials.port.helpText": "Normalmente 587 para STARTTLS o 465 para TLS implícito.",
+  "channel_smtp.credentials.port.label": "Puerto SMTP",
+  "channel_smtp.credentials.port.placeholder": "587",
+  "channel_smtp.credentials.tls.helpText": "El transporte sin cifrar requiere configurar OM_CHANNEL_SMTP_ALLOW_INSECURE_TRANSPORT.",
+  "channel_smtp.credentials.tls.label": "Seguridad del transporte",
+  "channel_smtp.credentials.tls.options.none": "Sin cifrado (requiere autorización del operador)",
+  "channel_smtp.credentials.tls.options.starttls": "STARTTLS (normalmente puerto 587)",
+  "channel_smtp.credentials.tls.options.tls": "TLS implícito (normalmente puerto 465)",
+  "channel_smtp.credentials.user.helpText": "Nombre de usuario de SMTP AUTH asignado por el servidor de retransmisión.",
+  "channel_smtp.credentials.user.label": "Nombre de usuario"
+}

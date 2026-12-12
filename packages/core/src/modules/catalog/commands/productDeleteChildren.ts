@@ -147,12 +147,14 @@ export async function captureProductDeleteChildren(
   owner: Pick<ProductDeleteOwner, 'id' | 'organizationId' | 'tenantId' | 'optionSchemaId'>,
 ): Promise<ProductDeleteChildrenSnapshot> {
   const scope = { tenantId: owner.tenantId, organizationId: owner.organizationId }
-  const variantRecords = await findWithDecryption(em, CatalogProductVariant, { product: owner.id }, {}, scope)
+  const variantRecords = await findWithDecryption(em, CatalogProductVariant, { ...scope, product: owner.id }, {}, scope)
   const variantIds = variantRecords.map((variant) => variant.id)
   const priceRecords = await findWithDecryption(
     em,
     CatalogProductPrice,
-    variantIds.length ? { $or: [{ variant: { $in: variantIds } }, { product: owner.id }] } : { product: owner.id },
+    variantIds.length
+      ? { ...scope, $or: [{ variant: { $in: variantIds } }, { product: owner.id }] }
+      : { ...scope, product: owner.id },
     {},
     scope,
   )

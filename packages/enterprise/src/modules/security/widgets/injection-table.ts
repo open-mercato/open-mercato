@@ -1,5 +1,18 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
-export const injectionTable: ModuleInjectionTable = {}
+export const injectionTable: ModuleInjectionTable = {
+  'portal:dashboard:before': [
+    {
+      widgetId: 'security.injection.portal-mfa-grace-notice',
+      priority: 100,
+    },
+  ],
+  'customer_accounts.portal-user.detail:sections': [
+    {
+      widgetId: 'security.injection.portal-user-mfa-section',
+      priority: 100,
+    },
+  ],
+}
 
 export default injectionTable

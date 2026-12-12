@@ -225,11 +225,18 @@ describe('sudo config commands through the command bus', () => {
     const service = new SudoChallengeService(entityManager as unknown as EntityManager, {} as never, {} as never, {} as never)
     jest.spyOn(service, 'createConfig').mockResolvedValue(record)
     jest.spyOn(service, 'writeConfig')
+    const rbacService = {
+      loadAcl: jest.fn(async (): Promise<{ isSuperAdmin: boolean; organizations: string[] | null }> => ({
+        isSuperAdmin: false,
+        organizations: null,
+      })),
+    }
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
       em: asValue(entityManager),
       actionLogService: asValue(logs),
       sudoChallengeService: asValue(service),
+      rbacService: asValue(rbacService),
     })
     const ctx: CommandRuntimeContext = {
       container,
@@ -239,7 +246,7 @@ describe('sudo config commands through the command bus', () => {
       selectedOrganizationId: null,
       organizationIds: null,
     }
-    return { ctx, em, tx, entityManager, record, logs, service, historicalLog }
+    return { ctx, em, tx, entityManager, record, logs, service, historicalLog, rbacService }
   }
 
   test.each(commands)('$commandId still executes and audits without minting an undo token', async ({ commandId, serviceMethod, input }) => {
@@ -369,6 +376,64 @@ describe('sudo config commands through the command bus', () => {
     expect(order).toEqual(['guard', 'commit', 'event'])
     expect(logs.log.mock.calls[0][0]).toMatchObject({ commandPayload: { undo: { before: predecessor } } })
     expect(tx.flush).toHaveBeenCalledTimes(1)
+  })
+
+  test.each(commands)('$commandId passes the actor organization restriction to the service', async ({ commandId, serviceMethod, input }) => {
+    const { ctx, record, service, rbacService } = buildBusContext(commandId, input)
+    const orgId = '33333333-3333-4333-8333-333333333333'
+    record.organizationId = orgId
+    ctx.auth = { sub: 'user-1', tenantId, orgId }
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [orgId] })
+
+    await new CommandBus().execute(commandId, { input, ctx, skipCacheInvalidation: true })
+
+    expect(rbacService.loadAcl).toHaveBeenCalledWith('user-1', { tenantId, organizationId: orgId })
+    const calls = service[serviceMethod].mock.calls as unknown[][]
+    const scope = serviceMethod === 'writeConfig' ? calls[0][1] : calls[0][calls[0].length - 1]
+    expect(scope).toEqual({
+      tenantId,
+      organizationId: orgId,
+      isSuperAdmin: false,
+      allowedOrganizationIds: [orgId],
+    })
+  })
+
+  test.each(commands.slice(1))('$commandId restricts its pre-write snapshot to the authenticated scope', async ({ commandId, serviceMethod, input }) => {
+    const { ctx, em, logs, service } = buildBusContext(commandId, input)
+    const orgId = '33333333-3333-4333-8333-333333333333'
+    ctx.auth = { sub: 'user-1', tenantId, orgId }
+    em.findOne.mockResolvedValueOnce(null)
+
+    await expect(new CommandBus().execute(commandId, { input, ctx, skipCacheInvalidation: true }))
+      .rejects.toMatchObject({ status: 404, body: { error: 'Sudo configuration not found' } })
+
+    expect(em.findOne).toHaveBeenCalledWith(SudoChallengeConfig, {
+      id: configId,
+      deletedAt: null,
+      tenantId,
+      isDeveloperDefault: false,
+      $or: [{ organizationId: null }, { organizationId: orgId }],
+    }, { refresh: true })
+    expect(service[serviceMethod]).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+  })
+
+  test.each(writeCommands)('$commandId denies restricted tenant-wide writes before locking or side effects', async ({ commandId, input }) => {
+    const { ctx, record, tx, logs, service, rbacService } = buildBusContext(commandId, input)
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org-1'] })
+    const before = captureSudoConfigSnapshot(record)
+    jest.mocked(emitSecurityEvent).mockClear()
+
+    await expect(new CommandBus().execute(commandId, {
+      input: { ...input, expectedUpdatedAt: record.updatedAt.toISOString() }, ctx, skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ statusCode: 403 })
+
+    expect(service.writeConfig).not.toHaveBeenCalled()
+    expect(tx.findOne).not.toHaveBeenCalled()
+    expect(tx.flush).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+    expect(emitSecurityEvent).not.toHaveBeenCalled()
+    expect(captureSudoConfigSnapshot(record)).toEqual(before)
   })
 
   test.each(commands)('$commandId refuses historical undo before claiming or mutating', async ({ commandId, input }) => {

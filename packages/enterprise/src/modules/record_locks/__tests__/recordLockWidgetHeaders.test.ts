@@ -69,6 +69,25 @@ describe('record lock widget resolution headers', () => {
     mockedApiCall.mockReset()
   })
 
+  test('does not validate or refresh staff locks for customer portal mutations', async () => {
+    const context = {
+      formId,
+      resourceKind: 'warranty_claims.claim',
+      resourceId: lock.resourceId,
+      mutationSurface: 'customer_portal' as const,
+    }
+    mockedValidateBeforeSave.mockResolvedValue({ ok: false, status: 401 })
+
+    expect(await widget.eventHandlers.onBeforeSave({}, context)).toEqual({ ok: true })
+    expect(mockedValidateBeforeSave).not.toHaveBeenCalled()
+
+    const existingState = { formId, resourceKind: lock.resourceKind, resourceId: lock.resourceId, lock }
+    setRecordLockFormState(formId, existingState)
+    await widget.eventHandlers.onAfterSave({}, context)
+    expect(mockedApiCall).not.toHaveBeenCalled()
+    expect(getRecordLockFormState(formId)).toMatchObject(existingState)
+  })
+
   test('blocks save when resolution intent is not armed', async () => {
     setRecordLockFormState(formId, {
       formId,

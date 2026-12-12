@@ -1,4 +1,4 @@
-import type { CalendarEventTypeRegistry } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeRegistry } from './lib/calendarEventTypeContract'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import calendarVisitWidget from './widgets/injection/calendar-visit/widget'
 import { asFunction, asValue } from 'awilix'

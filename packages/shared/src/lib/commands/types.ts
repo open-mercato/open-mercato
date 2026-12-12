@@ -43,6 +43,13 @@ export type CommandRuntimeContext = {
   organizationScope: OrganizationScope | null
   selectedOrganizationId: string | null
   organizationIds: string[] | null
+  /**
+   * Tenant the command acts for when `auth` does not name one (workers, subscribers, CLIs).
+   * The command bus pins this tenant's write key around the command and attributes the audit
+   * row to it when the handler reports no tenant. An explicit `null` marks a command that has
+   * no tenant by design; it is not pinned.
+   */
+  tenantId?: string | null
   request?: Request
   syncOrigin?: string | null
   /**

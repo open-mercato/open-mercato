@@ -5,7 +5,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createDictionaryFixture } from '@open-mercato/core/helpers/integration/dictionariesFixtures'
 import { deleteEntityByPathIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { dependsOnModules: ['dictionaries'] }
+export const integrationMeta = { optionalModules: ['translations'], dependsOnModules: ['dictionaries'] }
 
 test('TC-DICT-8803: dictionary entries have no Translate action without translations', async ({ page, request, baseURL }) => {
   const token = await getAuthToken(request, 'superadmin')
@@ -37,7 +37,7 @@ test('TC-DICT-8803: dictionary entries have no Translate action without translat
     const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: unique, exact: true }) })
     await expect(row).toBeVisible()
     await expect(row.getByRole('cell', { name: 'Entry without translations', exact: true })).toBeVisible()
-    await expect(row.getByRole('button', { name: 'Translate', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: /^Translate\b/ })).toHaveCount(0)
   } finally {
     await deleteEntityByPathIfExists(request, token, dictionaryId && entryId ? `/api/dictionaries/${dictionaryId}/entries/${entryId}` : null)
     await deleteEntityByPathIfExists(request, token, dictionaryId ? `/api/dictionaries/${dictionaryId}` : null)

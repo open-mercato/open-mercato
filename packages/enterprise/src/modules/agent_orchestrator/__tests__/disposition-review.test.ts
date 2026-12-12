@@ -14,7 +14,11 @@
  *    already produced.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, beforeAll, afterAll } from '@jest/globals'
+import {
+  clearWorkflowSafeCommandsForTests,
+  registerWorkflowSafeCommands,
+} from '@open-mercato/shared/modules/workflows/safe-commands'
 import { DispositionServiceImpl } from '../lib/disposition/dispositionService'
 import type { AgentProposal } from '../data/entities'
 
@@ -99,6 +103,14 @@ function makeService(
   }
   return { service: new DispositionServiceImpl(container as never), execute, nativeUpdate }
 }
+
+beforeAll(() => {
+  registerWorkflowSafeCommands([{ commandId: 'set_stage', requiredFeatures: ['customers.deals.manage'], risk: 'low' }])
+})
+
+afterAll(() => {
+  clearWorkflowSafeCommandsForTests()
+})
 
 const ctx = {
   tenantId: TENANT_ID,

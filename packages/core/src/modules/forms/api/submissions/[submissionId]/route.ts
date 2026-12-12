@@ -13,6 +13,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { SubmissionService } from '../../../services/submission-service'
 import { mapSubmissionError, serializeActor, serializeRevision, serializeSubmission } from '../../runtime-helpers'
+import { resolveAccessAuditActorId } from '../../../services/access-audit-logger'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -42,6 +43,7 @@ export async function GET(
       tenantId: auth.tenantId,
       viewerRole: 'admin',
       viewerUserId: auth.sub,
+      auditActorId: resolveAccessAuditActorId(auth),
       // Staff read of a submission's answers — recorded as an admin access, not
       // runtime traffic. `getCurrent` defaults to 'runtime' for the public and
       // portal call sites.

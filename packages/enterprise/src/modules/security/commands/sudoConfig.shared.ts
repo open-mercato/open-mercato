@@ -1,15 +1,16 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ZodType } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  enforceCommandOptimisticLockWithGuards,
-  enforceRecordGoneIsConflict,
-} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import type { SudoConfigUpdateInput } from '../data/validators'
-import type { SudoChallengeService } from '../services/SudoChallengeService'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { ChallengeMethod, SudoChallengeConfig } from '../data/entities'
-import type { SudoAuthScope } from '../services/SudoChallengeService'
+import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { SudoConfigUpdateInput } from '../data/validators'
+import type { SudoChallengeService } from '../services/SudoChallengeService'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { SudoChallengeConfig, type ChallengeMethod } from '../data/entities'
+import { sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
 
 export type SudoConfigUndoSnapshot = {
   id: string
@@ -50,28 +51,117 @@ export function applySudoConfigSnapshot(
   config: SudoChallengeConfig,
   snapshot: SudoConfigUndoSnapshot,
 ): void {
-  config.tenantId = snapshot.tenantId
-  config.organizationId = snapshot.organizationId
-  config.label = snapshot.label
-  config.targetIdentifier = snapshot.targetIdentifier
-  config.isEnabled = snapshot.isEnabled
-  config.isDeveloperDefault = snapshot.isDeveloperDefault
-  config.ttlSeconds = snapshot.ttlSeconds
-  config.challengeMethod = snapshot.challengeMethod as ChallengeMethod
-  config.configuredBy = snapshot.configuredBy
-  config.deletedAt = snapshot.deletedAt ? new Date(snapshot.deletedAt) : null
-  config.updatedAt = new Date()
+  Object.assign(config, sudoConfigSnapshotValues(snapshot))
+}
+
+function sudoConfigSnapshotValues(snapshot: SudoConfigUndoSnapshot) {
+  return {
+    tenantId: snapshot.tenantId,
+    organizationId: snapshot.organizationId,
+    label: snapshot.label,
+    targetIdentifier: snapshot.targetIdentifier,
+    isEnabled: snapshot.isEnabled,
+    isDeveloperDefault: snapshot.isDeveloperDefault,
+    ttlSeconds: snapshot.ttlSeconds,
+    challengeMethod: snapshot.challengeMethod as ChallengeMethod,
+    configuredBy: snapshot.configuredBy,
+    deletedAt: snapshot.deletedAt ? new Date(snapshot.deletedAt) : null,
+    updatedAt: new Date(),
+  }
 }
 
 export function buildSudoAuthScopeFromAuth(auth: AuthContext | null | undefined): SudoAuthScope {
-  if (!auth) {
-    return { tenantId: null, organizationId: null, isSuperAdmin: false }
-  }
   return {
-    tenantId: (auth.tenantId as string | null | undefined) ?? null,
-    organizationId: (auth.orgId as string | null | undefined) ?? null,
-    isSuperAdmin: auth.isSuperAdmin === true,
+    tenantId: auth?.tenantId ?? null,
+    organizationId: auth?.orgId ?? null,
+    isSuperAdmin: auth?.isSuperAdmin === true,
   }
+}
+
+export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise<SudoAuthScope> {
+  const scope = buildSudoAuthScopeFromAuth(ctx.auth)
+  const userId = ctx.auth?.sub
+  if (scope.isSuperAdmin || !scope.tenantId || !userId) return scope
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  const acl = await rbacService.loadAcl(userId, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId ?? null,
+  })
+  if (acl?.isSuperAdmin === true) return { ...scope, isSuperAdmin: true }
+  const organizations = Array.isArray(acl?.organizations)
+    ? acl.organizations.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    : null
+  const unrestricted = organizations === null || organizations.includes('__all__')
+  return { ...scope, allowedOrganizationIds: unrestricted ? null : organizations }
+}
+
+export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input)
+  if (parsed.success) return parsed.data
+  throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
+}
+
+export async function captureSudoConfigBeforeWrite(ctx: CommandRuntimeContext, id: string) {
+  const where = sudoConfigMutationCriteria(id, await resolveSudoWriteScope(ctx))
+  const notFound = () => new CrudHttpError(404, { error: 'Sudo configuration not found' })
+  if (!where) throw notFound()
+  const em = ctx.container.resolve<EntityManager>('em')
+  const config = await em.findOne(SudoChallengeConfig, where)
+  if (!config) throw notFound()
+  return { before: captureSudoConfigSnapshot(config) }
+}
+
+export async function readSudoConfigForAudit(ctx: CommandRuntimeContext, id: string) {
+  // The write has succeeded, but the command's identity map can still hold its pre-write snapshot.
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  return em.findOne(SudoChallengeConfig, { id })
+}
+
+const sudoConfigAuditLabels = {
+  create: ['security.audit.sudo.create', 'Create sudo configuration'],
+  update: ['security.audit.sudo.update', 'Update sudo configuration'],
+  delete: ['security.audit.sudo.delete', 'Delete sudo configuration'],
+} as const
+
+export async function buildSudoConfigAuditLog(
+  ctx: CommandRuntimeContext,
+  action: keyof typeof sudoConfigAuditLabels,
+  resourceId: string | null,
+  undo: SudoConfigUndoPayload,
+) {
+  const { translate } = await resolveTranslations()
+  const [key, fallback] = sudoConfigAuditLabels[action]
+  return {
+    actionLabel: translate(key, fallback),
+    resourceKind: 'security.sudo_config',
+    resourceId,
+    actorUserId: ctx.auth?.sub ?? null,
+    payload: { undo },
+  }
+}
+
+export function denySudoConfigReplay(): never {
+  throw new Error('[internal] Sudo configuration commands do not support replay')
+}
+
+export async function restoreSudoConfigSnapshot(
+  em: EntityManager,
+  snapshot: SudoConfigUndoSnapshot,
+  recreateMissing: boolean,
+): Promise<void> {
+  const existing = await em.findOne(SudoChallengeConfig, { id: snapshot.id })
+  if (existing) {
+    applySudoConfigSnapshot(existing, snapshot)
+  } else if (recreateMissing) {
+    em.persist(em.create(SudoChallengeConfig, {
+      id: snapshot.id,
+      createdAt: new Date(),
+      ...sudoConfigSnapshotValues(snapshot),
+    }))
+  } else {
+    return
+  }
+  await em.flush()
 }
 
 export function readSudoConfigUndoPayload(logEntry: unknown): SudoConfigUndoPayload | null {
@@ -91,7 +181,7 @@ const writeSnapshots = Symbol('sudoConfigWriteSnapshots')
 
 export async function authorizeSudoConfigWrite(ctx: CommandRuntimeContext, id: string): Promise<void> {
   const service = ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
-  if (!await service.findWritableConfig(id, buildSudoAuthScopeFromAuth(ctx.auth))) {
+  if (!await service.findWritableConfig(id, await resolveSudoWriteScope(ctx))) {
     throw new CrudHttpError(404, { error: 'Sudo configuration not found' })
   }
 }
@@ -103,7 +193,7 @@ export async function writeSudoConfig(
   mutation: { data: SudoConfigUpdateInput; configuredBy: string } | null,
 ) {
   const service = ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
-  const scope = buildSudoAuthScopeFromAuth(ctx.auth)
+  const scope = await resolveSudoWriteScope(ctx)
   const lock = { resourceKind: 'security.sudo_config', resourceId: id, expected }
   const { updatedAt, snapshots } = await service.writeConfig(id, scope, mutation, {
     onMissing: () => enforceRecordGoneIsConflict(lock),

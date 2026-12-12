@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { createHash } from 'crypto'
 import type {
   SearchStrategy,
@@ -57,6 +58,10 @@ export class VectorSearchStrategy implements SearchStrategy {
     return this.vectorDriver.supportsIndexDocFilter === true
   }
 
+  get supportsAccessTerms(): boolean {
+    return this.vectorDriver.supportsAccessTerms === true
+  }
+
   private readonly defaultLimit: number
   private readonly encryptionService: TenantDataEncryptionService | null
   private ready = false
@@ -95,6 +100,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -108,10 +114,12 @@ export class VectorSearchStrategy implements SearchStrategy {
       organizationIds?: string[] | null
       entityIds?: EntityId[]
       indexDocFilter?: SearchOptions['indexDocFilter']
+      accessRestrictions?: SearchOptions['accessRestrictions']
     } = {
       tenantId: options.tenantId,
       entityIds: options.entityTypes as EntityId[],
       ...(options.indexDocFilter ? { indexDocFilter: options.indexDocFilter } : {}),
+      ...(options.accessRestrictions?.length ? { accessRestrictions: options.accessRestrictions } : {}),
     }
 
     if (organizationIds) {
@@ -140,7 +148,7 @@ export class VectorSearchStrategy implements SearchStrategy {
         links: hit.links ?? null,
         payload: hit.payload ?? null,
       }, this.encryptionService)
-      const presenter = this.encryptionService?.isEnabled?.()
+      const presenter = isEncryptedReadEnabled(this.encryptionService)
         ? {
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,

@@ -3,8 +3,14 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as encryptionToggles from '@open-mercato/shared/lib/encryption/toggles'
+import { SalesOrder, SalesQuote } from '../../data/entities'
+import { CustomerAddress } from '../../../customers/data/entities'
+import { customerReferenceReader } from '../../../customers/services/customerReferenceReader'
 import { orderCreateSchema, quoteCreateSchema } from '../../data/validators'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
+import * as recurrenceStore from '../../lib/recurrenceStore'
 
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
@@ -106,6 +112,7 @@ function buildHarness() {
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue({ generate }),
     rbacService: asValue({ userHasAllFeatures }),
+    customerReferenceReader: asValue(customerReferenceReader),
   })
 
   const ctx: CommandRuntimeContext = {
@@ -116,7 +123,7 @@ function buildHarness() {
     organizationIds: [TEST_ORG_ID],
   }
 
-  return { ctx, create, generate, userHasAllFeatures, persist }
+  return { ctx, create, generate, userHasAllFeatures, persist, isInTransaction: () => inTransaction }
 }
 
 const line = {
@@ -178,6 +185,74 @@ describe('sales document create commands — customFields (GSM-296)', () => {
     expect(handler).toBeTruthy()
     return handler!
   }
+
+  it.each([
+    ['order', 'sales.orders.create', SalesOrder, false],
+    ['quote', 'sales.quotes.create', SalesQuote, false],
+    ['order', 'sales.orders.create', SalesOrder, true],
+    ['quote', 'sales.quotes.create', SalesQuote, true],
+  ] as const)('freezes the original CRM copy and recurrence in the %s create redo transaction (case %#)', async (kind, command, Document, recurring) => {
+    const { ctx, create, isInTransaction, userHasAllFeatures } = buildHarness()
+    ctx.auth = { sub: 'staff-user', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID }
+    userHasAllFeatures.mockResolvedValue(true)
+    const toggle = jest.spyOn(encryptionToggles, 'isTenantDataEncryptionEnabled').mockReturnValue(false)
+    const sourceId = 'cccccccc-cccc-4ccc-accc-cccccccccccc'
+    const customerId = 'dddddddd-dddd-4ddd-addd-dddddddddddd'
+    const frozen = { note: 'Original copy' }
+    const schedule = { frequency: 'monthly' as const, startsOn: '2027-01-31', anchorDay: null, periodCount: 3 }
+    const recurrence = {
+      ...schedule,
+      endsOn: '2027-04-29',
+      nextPeriodIndex: 0,
+      nextInvoiceOn: schedule.startsOn,
+      status: 'scheduled' as const,
+      scheduleVersion: 1,
+      cancelRequestedAt: null,
+      cancelEffectiveOn: null,
+      cancelSettlement: null,
+      cancelledByUserId: null,
+      cancelIdempotencyKey: null,
+      cancelResult: null,
+    }
+    const writeRecurrence = jest.spyOn(recurrenceStore, kind === 'order' ? 'writeOrderRecurrence' : 'writeQuoteRecurrence')
+      .mockImplementation(async (_em, _document, input) => {
+        expect(isInTransaction()).toBe(true)
+        expect(input).toEqual(recurring ? schedule : undefined)
+        return recurring ? recurrence : undefined
+      })
+    const findOne = jest.mocked(findOneWithDecryption)
+    findOne.mockImplementation(async (_em, entity) => {
+      if (entity === CustomerAddress) {
+        expect(isInTransaction()).toBe(true)
+        return { id: sourceId, customValues: { note: 'Later CRM edit' } }
+      }
+      if (entity === Document) {
+        expect(isInTransaction()).toBe(true)
+        const index = create.mock.calls.findIndex(([type]) => type === Document)
+        return create.mock.results[index].value
+      }
+      return null
+    })
+    try {
+      const input = buildInput({ customerEntityId: customerId, customerSnapshot: {}, shippingAddressId: sourceId,
+        shippingAddressSnapshot: { addressLine1: '12 Elm' }, copyShippingAddressCustomValues: true,
+        ...(recurring ? { recurrence: schedule } : {}) })
+      const after = { [kind]: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID,
+        shippingAddressId: sourceId, addressCustomValues: { shipping: frozen } } }
+      const handler = getHandler(command)
+      const result = await handler.redo!({ input, ctx, logEntry: { commandPayload: { undo: { after } } } })
+      findOne.mockClear()
+      expect(await handler.captureAfter?.(input, result, ctx)).toMatchObject({
+        [kind]: { addressCustomValues: { shipping: frozen } }, recurrence: recurring ? recurrence : null,
+      })
+      if (recurring) expect(result).toMatchObject({ recurrence })
+      expect(findOne).not.toHaveBeenCalled()
+    } finally {
+      findOne.mockReset().mockResolvedValue(null)
+      toggle.mockRestore()
+      writeRecurrence.mockRestore()
+    }
+  })
 
   it.each([
     ['sales.orders.create', 'sales.sales_order_line'],
