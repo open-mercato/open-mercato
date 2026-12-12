@@ -13,6 +13,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Promotion, PromotionUsage } from '../data/entities'
 import { emitPromotionsEvent } from '../events'
+import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
 import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageInput } from './types'
 
 // SPEC-055 §Promotion Usage Lifecycle / §A.2a (Release 4 PLAN.md Step 6.3). This file is
@@ -236,11 +237,16 @@ export class PromotionUsageService {
    * evicts one promotion's counter per call, so an order that used N promotions needs N
    * invalidations, while two rows for the SAME promotion (defensive — the unique
    * constraint should prevent this) would only need one.
+   *
+   * A caller running this inside its own transaction passes `options.postCommit` so the
+   * `promotions.usage.reverted` emits run only after that transaction commits (SPEC-055
+   * §Order Lifecycle Usage Subscribers, "Post-commit effects").
    */
   async revertUsage(
     em: EntityManager,
     input: RevertUsageInput,
     scope: PromotionsUsageScope,
+    options: { postCommit?: PostCommitEffects } = {},
   ): Promise<{ ok: true; revertedCount: number }> {
     const rows = await em.find(PromotionUsage, {
       orderId: input.orderId,
@@ -263,7 +269,7 @@ export class PromotionUsageService {
 
     const distinctPromotionIds = Array.from(new Set(rows.map((row) => row.promotionId)))
     for (const promotionId of distinctPromotionIds) {
-      await emitRevertedEvent(promotionId, input.orderId, scope)
+      await runOrDefer(options.postCommit, () => emitRevertedEvent(promotionId, input.orderId, scope))
     }
 
     return { ok: true, revertedCount: rows.length }

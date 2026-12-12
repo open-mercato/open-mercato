@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto'
 import { Promotion, PromotionUsage } from '../../data/entities'
 import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageInput } from '../types'
 import { PromotionUsageService, type PromotionsUsageScope } from '../promotion-usage-service'
+import { createPostCommitEffects } from '../post-commit-effects'
 
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
@@ -471,6 +472,40 @@ describe('PromotionUsageService.revertUsage', () => {
     const result = await service.revertUsage(asEm(em), { orderId: 'no-such-order' } as RevertUsageInput, SCOPE)
 
     expect(result).toEqual({ ok: true, revertedCount: 0 })
+  })
+
+  it('with a postCommit collector the promotions.usage.reverted emit waits for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const service = new PromotionUsageService()
+    await service.registerUsage(
+      asEm(em),
+      {
+        orderId: 'order-1',
+        orderType: 'order',
+        customerId: null,
+        currency: 'USD',
+        appliedPromotions: [appliedPromotion(promotion.id as string, [lineDiscountEffect('-10.00')])],
+      },
+      SCOPE,
+    )
+    emitPromotionsEvent.mockClear()
+    const postCommit = createPostCommitEffects()
+
+    const result = await service.revertUsage(asEm(em), { orderId: 'order-1' }, SCOPE, { postCommit: postCommit.effects })
+
+    expect(result).toEqual({ ok: true, revertedCount: 1 })
+    expect((tables.get(PromotionUsage) ?? [])[0].revertedAt).toBeInstanceOf(Date)
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+
+    await postCommit.flush()
+
+    expect(emitPromotionsEvent).toHaveBeenCalledTimes(1)
+    expect(emitPromotionsEvent).toHaveBeenCalledWith(
+      'promotions.usage.reverted',
+      expect.objectContaining({ promotionId: promotion.id, orderId: 'order-1' }),
+      expect.anything(),
+    )
   })
 })
 
