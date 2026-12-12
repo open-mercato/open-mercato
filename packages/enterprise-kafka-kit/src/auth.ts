@@ -70,12 +70,13 @@ function readRequiredEnv(
   env: Record<string, string | undefined>,
   key: string,
   context: KafkaErrorContext,
+  options: { preserveWhitespace?: boolean } = {},
 ): string {
   const value = env[key]
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw kafkaError('invalid_configuration', context)
   }
-  return value.trim()
+  return options.preserveWhitespace ? value : value.trim()
 }
 
 async function readPemFileFromEnv(
@@ -359,7 +360,7 @@ export async function resolveKafkaConnectionAuth(options: {
   if (sasl && sasl.mechanism !== 'none') {
     if (sasl.mechanism === 'plain' || sasl.mechanism === 'scram-sha-256' || sasl.mechanism === 'scram-sha-512') {
       const username = readRequiredEnv(env, sasl.usernameEnv, context)
-      const password = readRequiredEnv(env, sasl.passwordEnv, context)
+      const password = readRequiredEnv(env, sasl.passwordEnv, context, { preserveWhitespace: true })
       const mechanismMap = {
         plain: 'PLAIN',
         'scram-sha-256': 'SCRAM-SHA-256',
@@ -374,7 +375,7 @@ export async function resolveKafkaConnectionAuth(options: {
       const rawUrl = readRequiredEnv(env, sasl.tokenUrlEnv, context)
       const tokenUrl = validateOidcTokenUrl(rawUrl, context)
       const clientId = readRequiredEnv(env, sasl.clientIdEnv, context)
-      const clientSecret = readRequiredEnv(env, sasl.clientSecretEnv, context)
+      const clientSecret = readRequiredEnv(env, sasl.clientSecretEnv, context, { preserveWhitespace: true })
       saslConfig = {
         mechanism: 'OAUTHBEARER',
         token: createOidcTokenProvider(tokenUrl, clientId, clientSecret, sasl.scope, context),

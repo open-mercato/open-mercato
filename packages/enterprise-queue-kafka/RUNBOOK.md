@@ -9,8 +9,8 @@
    - **Dead-Letter Topic (`deadLetterTopic`)**: retention `>= deadLetterRetentionMs` (default 7 days, configurable 1 minute to 30 days).
 3. Provision least-privilege Kafka ACL principals:
    - **Web Producer (`auth`)**: `DESCRIBE` + `WRITE` on `topic` (+ `IDEMPOTENT_WRITE` on Cluster when enforced).
-   - **Worker Consumer (`consumerAuth ?? auth`)**: `DESCRIBE` + `READ` on `topic` & `retryTopic`; `WRITE` on `retryTopic` & `deadLetterTopic`; `READ` + `DESCRIBE` on `consumerGroup` & `retryConsumerGroup`; add `DESCRIBE_CONFIGS` on `deadLetterTopic` when `verifyBrokerConfig: true`.
-   - **Redrive Operator (`operatorAuth`, distinct principal)**: `READ` on `deadLetterTopic`, `WRITE` on `topic`, `READ` + `DESCRIBE` on `redriveConsumerGroup`.
+   - **Worker Consumer (`consumerAuth ?? auth`)**: `DESCRIBE` + `READ` on `topic` & `retryTopic`; `WRITE` on `retryTopic` & `deadLetterTopic`, plus `WRITE` on `topic` when retry forwarding is enabled; `READ` + `DESCRIBE` on `consumerGroup` & `retryConsumerGroup`; add `DESCRIBE_CONFIGS` on `deadLetterTopic` when `verifyBrokerConfig: true` and `IDEMPOTENT_WRITE` on Cluster when enforced.
+   - **Redrive Operator (`operatorAuth`, distinct principal)**: `READ` on `deadLetterTopic`, `WRITE` on `topic`, `READ` + `DESCRIBE` on `redriveConsumerGroup`; add `IDEMPOTENT_WRITE` on Cluster when enforced.
 
 ## Cut over
 

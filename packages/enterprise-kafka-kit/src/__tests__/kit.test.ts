@@ -210,6 +210,33 @@ describe('@open-mercato/enterprise-kafka-kit', () => {
       }
     })
 
+    it('preserves whitespace in SASL passwords and OIDC client secrets', async () => {
+      const saslAuth = await resolveKafkaConnectionAuth({
+        tls: true,
+        auth: { sasl: { mechanism: 'scram-sha-512', usernameEnv: 'KAFKA_USER', passwordEnv: 'KAFKA_PASS' } },
+        env: { KAFKA_USER: ' worker ', KAFKA_PASS: ' secret with spaces ' },
+      })
+      expect(saslAuth.sasl).toMatchObject({ username: 'worker', password: ' secret with spaces ' })
+
+      const request = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ access_token: 'test-token' })))
+      try {
+        const oidcAuth = await resolveKafkaConnectionAuth({
+          tls: true,
+          auth: { sasl: { mechanism: 'oauthbearer', mode: 'oidc', tokenUrlEnv: 'TOKEN_URL', clientIdEnv: 'CLIENT_ID', clientSecretEnv: 'CLIENT_SECRET' } },
+          env: { TOKEN_URL: ' https://idp.example.test/token ', CLIENT_ID: ' worker ', CLIENT_SECRET: ' oidc secret ' },
+        })
+        const sasl = oidcAuth.sasl
+        expect(sasl?.mechanism).toBe('OAUTHBEARER')
+        if (sasl?.mechanism !== 'OAUTHBEARER' || typeof sasl.token !== 'function') throw new Error('[internal] Missing token callback')
+        await sasl.token()
+        const form = new URLSearchParams(String(request.mock.calls[0][1]?.body))
+        expect(form.get('client_secret')).toBe(' oidc secret ')
+        expect(form.get('client_id')).toBe('worker')
+      } finally {
+        request.mockRestore()
+      }
+    })
+
     it('validates AWS IAM role ARNs strictly', () => {
       expect(validateAwsRoleArn('arn:aws:iam::123456789012:role/om-kafka-operator')).toBe(
         'arn:aws:iam::123456789012:role/om-kafka-operator',

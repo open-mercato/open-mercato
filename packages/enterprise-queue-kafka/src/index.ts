@@ -284,7 +284,7 @@ async function createDriver(
         })
       }
       consumers.add(consumer)
-      void consumer.stopped.finally(() => consumers.delete(consumer))
+      void consumer.stopped.then(() => consumers.delete(consumer), () => consumers.delete(consumer))
       return consumer
     },
 

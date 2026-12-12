@@ -27,7 +27,7 @@
     "watch": "node watch.mjs",
     "typecheck": "tsc --noEmit",
     "test": "jest --config jest.config.cjs",
-    "test:containers": "node --test scripts/kafka.container.test.mjs"
+    "test:containers": "node --test scripts/kafka.container.test.mjs scripts/kafka.acl.container.test.mjs"
   },
   "dependencies": {
     "@open-mercato/enterprise-kafka-kit": "workspace:*",
