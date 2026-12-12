@@ -10539,9 +10539,14 @@ const createInvoiceCommand: CommandHandler<
     if (!invoice) return;
     ensureOrganizationScope(ctx, invoice.organizationId);
     ensureTenantScope(ctx, invoice.tenantId);
-    await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
-    em.remove(invoice);
-    await em.flush();
+    await withAtomicFlush(
+      em,
+      [async () => {
+        await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
+        em.remove(invoice);
+      }],
+      { transaction: true },
+    );
   },
 };
 
@@ -11143,9 +11148,14 @@ const createCreditMemoCommand: CommandHandler<
     if (!creditMemo) return;
     ensureOrganizationScope(ctx, creditMemo.organizationId);
     ensureTenantScope(ctx, creditMemo.tenantId);
-    await em.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
-    em.remove(creditMemo);
-    await em.flush();
+    await withAtomicFlush(
+      em,
+      [async () => {
+        await em.nativeDelete(SalesCreditMemoLine, { creditMemo: creditMemo.id });
+        em.remove(creditMemo);
+      }],
+      { transaction: true },
+    );
   },
 };
 
@@ -11260,23 +11270,6 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-<<<<<<< HEAD
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
-    }
-
-    applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
-    creditMemo.updatedAt = new Date();
-    await em.flush();
-=======
     const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
     const result = { creditMemoId: id };
     let creditMemo!: SalesCreditMemo;
@@ -11294,14 +11287,10 @@ const updateCreditMemoCommand: CommandHandler<
           }
           ensureOrganizationScope(ctx, locked.organizationId);
           ensureTenantScope(ctx, locked.tenantId);
-          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
-            await ensureDocumentNumberEditPermission(ctx, locked);
-          }
           const resolvedStatus = parsed.statusEntryId === undefined
             ? undefined
-            : await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+            : await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, {
                 tenantId: locked.tenantId,
-                organizationId: locked.organizationId,
               });
           before = await snapshotCreditMemoGraph(em, locked);
           applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
@@ -11320,7 +11309,6 @@ const updateCreditMemoCommand: CommandHandler<
       ],
       { transaction: true },
     );
->>>>>>> 0a101ee933 (fix(sales): verify credit memo staleness under row lock on update undo (#10237) (#10267))
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
