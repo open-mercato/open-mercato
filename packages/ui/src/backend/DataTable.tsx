@@ -1923,7 +1923,7 @@ function DataTableImpl<T extends RowData>({
       def: {
         id: definition.id,
         accessorFn: (row: T) => readInjectedColumnValue(row, definition.accessorKey),
-        header: t(definition.header, definition.header),
+        header: t(definition.headerKey ?? definition.header, definition.header),
         cell: definition.cell as ColumnDef<T, unknown>['cell'],
         size: definition.size,
         enableSorting: definition.sortable === true,

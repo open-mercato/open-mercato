@@ -50,14 +50,14 @@ class ResizeObserverMock {
   disconnect() {}
 }
 
-function renderTable(elementProps: Record<string, unknown>) {
+function renderTable(elementProps: Record<string, unknown>, dict: Record<string, string> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
   const renderElement = (props: Record<string, unknown>) => React.createElement(
     QueryClientProvider as any,
     { client: queryClient },
     React.createElement(
       I18nProvider as any,
-      { locale: 'en', dict: {} },
+      { locale: 'en', dict },
       React.createElement(DataTable as any, props),
     ),
   )
@@ -129,6 +129,39 @@ describe('DataTable extensions', () => {
     })
 
     expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument()
+    view.cleanupQueryClient()
+  })
+
+  it('translates an injected column header from headerKey and keeps header as the key for older widgets', () => {
+    useInjectionDataWidgetsMock.mockImplementation((spotId: string) => ({
+      widgets: spotId.endsWith(':columns')
+        ? [{
+            metadata: { id: 'test.header-columns' },
+            columns: [
+              { id: 'stock', headerKey: 'tests.columns.stock', header: 'Stock', accessorKey: 'name' },
+              { id: 'stock_fallback', headerKey: 'tests.columns.missing', header: 'Reserved', accessorKey: 'name' },
+              { id: 'legacy', header: 'tests.columns.legacy', accessorKey: 'name' },
+            ],
+          }]
+        : [],
+      isLoading: false,
+      error: null,
+    }))
+    const view = renderTable(
+      {
+        columns: [{ accessorKey: 'name', header: 'Name' }],
+        data: [{ id: 'r1', name: 'Alice' }],
+        extensionTableId: 'tests.header-columns',
+      },
+      { 'tests.columns.stock': 'Stan magazynowy', 'tests.columns.legacy': 'Kolumna' },
+    )
+
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Name',
+      'Stan magazynowy',
+      'Reserved',
+      'Kolumna',
+    ])
     view.cleanupQueryClient()
   })
 
