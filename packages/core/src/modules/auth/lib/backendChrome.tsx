@@ -563,6 +563,8 @@ export async function resolveBackendChromePayload({
     }
   }
 
+  const canAccessInstallationAdmin = await ctxAuth.canAccessInstallationAdmin()
+
   let hasTenantBrandingField = false
   let tenantBranding: BackendChromePayload['tenantBranding']
   if (resolveTenantBrandingProvider(container).id !== 'noop') {
@@ -585,6 +587,7 @@ export async function resolveBackendChromePayload({
     profilePathPrefixes: resolveProfilePathPrefixes(resolvedProfileSections),
     grantedFeatures,
     roles: Array.isArray(auth.roles) ? auth.roles : [],
+    canAccessInstallationAdmin,
     brand,
     currentOrganization,
   }

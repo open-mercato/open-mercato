@@ -12,6 +12,7 @@ import {
   resolveQueueSelection,
 } from '@open-mercato/queue/driver-runtime'
 import { QueueDriverError } from '@open-mercato/queue/driver'
+import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trigger-provider'
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
@@ -994,6 +995,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
+    { getSchedulerProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1007,6 +1009,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
+    import('./lib/generators/scheduler-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1057,6 +1060,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1430,7 +1434,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1444,6 +1448,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateSchedulerProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -2787,6 +2792,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
                 shouldEmbedLocalSchedulerInSharedWorker(process.env)
+                && !process.env.OM_SCHEDULER_TRIGGER_PROVIDER?.trim()
                 && queueStrategy === 'local'
                 && autoSpawnWorkersMode === 'lazy'
                 && resolveLazySpawnMode(process.env) === 'shared'
@@ -2878,7 +2884,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
                 if (embedSchedulerInSharedWorker && activeLazySupervisor) {
                   console.log('[server] Local scheduler will run inside the lazy shared worker process.')
-                } else if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+                } else if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
                   if (schedulerStartStatus !== 'ok') {
                     console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
                   } else if (autoSpawnSchedulerMode === 'lazy') {
@@ -3090,7 +3096,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
               }
             }
 
-            if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
+            if (autoSpawnSchedulerMode !== 'off' && shouldAutoSpawnSchedulerController(process.env)) {
               if (schedulerStartStatus !== 'ok') {
                 console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {

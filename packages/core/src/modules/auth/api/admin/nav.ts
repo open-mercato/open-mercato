@@ -125,6 +125,7 @@ const adminNavResponseSchema = z.object({
   grantedFeatures: z.array(z.string()),
   enabledModuleIds: z.array(z.string()).optional(),
   roles: z.array(z.string()),
+  canAccessInstallationAdmin: z.boolean().optional(),
   // Present when a single organization is in scope; `null` under an all-organizations selection or
   // when the lookup fails. Declared optional so the response contract stays additive for clients
   // generated against an older schema.
@@ -192,7 +193,7 @@ export async function GET(req: Request) {
   // the resolved organization cannot distinguish "all organizations" from "my own organization";
   // use the resolved selection so cookie-driven requests without an `orgId` query remain distinct.
   // The fingerprint invalidates module-surface changes; the TTL bounds anything it cannot observe.
-  const cacheVersion = `v8:${getModuleSurfaceFingerprint()}`
+  const cacheVersion = `v9:${getModuleSurfaceFingerprint()}`
   const cacheSelection = cacheScopeSelectedOrganizationId ?? '__all__'
   let cacheKey: string | null = null
   try {

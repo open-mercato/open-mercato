@@ -1,5 +1,4 @@
-import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
-import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -12,6 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ScheduledJob } from '../../../data/entities.js'
 import { resolveScheduleAccess } from '../../../lib/scheduleAccess.js'
+import { inspectSchedulerQueueJob } from '../../../lib/triggerProviderOps.js'
 
 const logger = createLogger('scheduler').child({ component: 'queue-jobs' })
 
@@ -89,74 +89,72 @@ export async function GET(
       }, { status: 400 })
     }
 
-    // Fetch job from BullMQ
-    const { Queue } = await import('bullmq')
-    const queue = new Queue(queueName, bullMQOptions({
-      connection: resolveQueueRedisConnection(),
-    }))
+    let deniedStatus: 403 | 404 | null = null
+    const job = await inspectSchedulerQueueJob({
+      queueName,
+      jobId,
+      authorize: async (rawJobData) => {
+        // Per-schedule isolation (#9141): the job's own tenant/org payload fields
+        // are enqueue-time copies, so the schedule row is the authority. Load it
+        // by id alone, then apply the same access decision as the executions
+        // route. A job without a resolvable schedule fails closed before logs load.
+        const jobData = rawJobData as { payload?: { scheduleId?: unknown }; scheduleId?: unknown } | null | undefined
+        const scheduleId = jobData?.payload?.scheduleId ?? jobData?.scheduleId ?? null
+        const schedule = scheduleIdSchema.safeParse(scheduleId).success
+          ? await loadSchedule(String(scheduleId))
+          : null
 
-    try {
-      const job = await queue.getJob(jobId)
+        if (!schedule) {
+          deniedStatus = 404
+          return false
+        }
 
-      if (!job) {
-        return NextResponse.json(
-          { error: translate('scheduler.error.job_not_found', 'Job not found in BullMQ (may have been removed)') },
-          { status: 404 }
-        )
-      }
+        const access = resolveScheduleAccess(schedule, auth)
+        if (access === 'not_found') {
+          deniedStatus = 404
+          return false
+        }
+        if (access === 'forbidden') {
+          deniedStatus = 403
+          return false
+        }
+        return true
+      },
+    })
 
-      // Per-schedule isolation (#9141): the job's own tenant/org payload fields
-      // are enqueue-time copies, so the schedule row is the authority. Load it
-      // by id alone, then apply the same access decision as the executions
-      // route. A job without a resolvable schedule fails closed.
-      const jobData = job.data as { payload?: { scheduleId?: unknown }; scheduleId?: unknown } | null | undefined
-      const scheduleId = jobData?.payload?.scheduleId ?? jobData?.scheduleId ?? null
-      const schedule = scheduleIdSchema.safeParse(scheduleId).success
-        ? await loadSchedule(String(scheduleId))
-        : null
-
-      if (!schedule) {
-        return NextResponse.json(
-          { error: translate('scheduler.error.not_found', 'Schedule not found') },
-          { status: 404 }
-        )
-      }
-
-      const access = resolveScheduleAccess(schedule, auth)
-      if (access === 'not_found') {
-        return NextResponse.json(
-          { error: translate('scheduler.error.not_found', 'Schedule not found') },
-          { status: 404 }
-        )
-      }
-      if (access === 'forbidden') {
-        return NextResponse.json(
-          { error: translate('scheduler.error.access_denied', 'Access denied') },
-          { status: 403 }
-        )
-      }
-
-      // Get job state and logs
-      const state = await job.getState()
-      const logs = await queue.getJobLogs(jobId)
-
-      return NextResponse.json({
-        id: job.id,
-        name: job.name,
-        data: job.data,
-        state,
-        progress: job.progress,
-        returnvalue: job.returnvalue,
-        failedReason: job.failedReason,
-        stacktrace: job.stacktrace,
-        attemptsMade: job.attemptsMade,
-        processedOn: job.processedOn ? new Date(job.processedOn).toISOString() : null,
-        finishedOn: job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
-        logs: logs.logs || [],
-      })
-    } finally {
-      await queue.close()
+    if (deniedStatus === 403) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.access_denied', 'Access denied') },
+        { status: 403 }
+      )
     }
+    if (deniedStatus === 404) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.not_found', 'Schedule not found') },
+        { status: 404 }
+      )
+    }
+    if (!job) {
+      return NextResponse.json(
+        { error: translate('scheduler.error.job_not_found', 'Job not found in BullMQ (may have been removed)') },
+        { status: 404 }
+      )
+    }
+
+    return NextResponse.json({
+      id: job.id,
+      name: job.name,
+      data: job.data,
+      state: job.state,
+      progress: job.progress,
+      returnvalue: job.returnvalue,
+      failedReason: job.failedReason,
+      stacktrace: job.stacktrace,
+      attemptsMade: job.attemptsMade,
+      processedOn: job.processedOn,
+      finishedOn: job.finishedOn,
+      logs: job.logs,
+    })
   } catch (error: unknown) {
     logger.error('Error fetching job', { err: error })
     try {

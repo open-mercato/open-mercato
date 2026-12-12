@@ -88,6 +88,12 @@ export type BackendChromePayload = {
   grantedFeatures: string[]
   enabledModuleIds?: string[]
   roles: string[]
+  /**
+   * True when the current interactive session passed the server-side live
+   * installation superadmin check. Omitted or false for non-superadmins so
+   * deployment-only UI panels avoid mounting and issuing spurious 403 fetches.
+   */
+  canAccessInstallationAdmin?: boolean
   brand?: BackendChromeBrand | null
   tenantBranding?: TenantBranding | null
   currentOrganization?: BackendChromeCurrentOrganization | null

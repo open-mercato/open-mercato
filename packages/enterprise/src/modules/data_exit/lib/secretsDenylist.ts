@@ -22,6 +22,7 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   channel_thread_tokens: 'Communication channel reply tokens.',
   agent_run_sessions: 'Agent run session tokens.',
   record_locks: 'Ephemeral edit locks with lock tokens.',
+  scheduler_trigger_heartbeats: 'Deployment-wide scheduler controller health state with no tenant ownership.',
   search_tokens: 'Derived search token index (rebuildable).',
   search_tokens_v2: 'Derived search token shadow backfill index (rebuildable).',
   search_tokens_legacy: 'Legacy derived search token index retained pending drop-legacy.',
