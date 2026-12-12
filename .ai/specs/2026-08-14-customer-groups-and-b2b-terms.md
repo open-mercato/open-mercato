@@ -1363,6 +1363,13 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-12 (Release 5 re-landing step CG2a implemented, #12388)
+
+- CG2a implemented: `CustomerCreditAccount` and `CustomerCreditLedgerEntry` with `MoneyColumns` money (`credit_limit_`, `amount_`, `balance_after_`) per RL-13, not the reference's `numeric(16,2)`; check constraint `customer_credit_accounts_credit_limit_currency_check` (§5.4); schema migration with a real `down()` (drops the FK and both tables). `yarn money:check-new-code` is clean and `.ai/money-allowlist.json` is unchanged.
+- §8.4 / C4: `encryption.ts` declares the two credit maps; the two backfill migrations (`hold_reason`, `note`) are separate, forward-only and run after the schema migration (RL-1). A real-Postgres test proves ciphertext at rest on a scope that existed before the migration.
+- Entity-shape validators take `creditLimit` as the shared `MoneyInput` (decimal string, non-negative) and an ISO 4217 `currencyCode`; they also refuse a limit in another currency, mirroring the check constraint. Request schemas, the update command and the precision refusal remain CG3a.
+- Both credit tables are declared privacy-exempt in `privacy.ts` (company-level commercial credit records kept with financial history; free text encrypted). `CustomerCreditAccount` joins the optimistic-lock editable-entity guard; its record_locks decision is OSS-floor-only until the CG3a command route. The append-only ledger is exempt.
+
 ### 2026-12-11 (Release 5 re-landing step SA2a implemented, #12307)
 
 - §6.5 / §11 prerequisite met: `sales` emits `sales.order.cancelled`, `.confirmed`, `.deleted` and the new `.revived` as persistent events with trusted `tenantId`/`organizationId` emit options (D-R5-CG8, D-R5-CG9) on every status path, including the undo of a cancellation or a delete and the payment/shipment status writes. The undo of a delete emits the restored status with `previousStatus: null` and never `revived`.
