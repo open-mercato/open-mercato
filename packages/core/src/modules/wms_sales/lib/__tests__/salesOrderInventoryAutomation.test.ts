@@ -227,6 +227,14 @@ describe('reserveInventoryForConfirmedOrder', () => {
             warehouse: { id: 'warehouse-1' },
             lot: { id: 'lot-expired', status: 'available', expiresAt: new Date('2000-01-01T00:00:00.000Z') },
           },
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '2',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+            lot: null,
+          },
         ]
       }
       return []
@@ -276,7 +284,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     expect(execute).toHaveBeenCalledWith(
       'wms.inventory.reserve',
       expect.objectContaining({
-        input: expect.objectContaining({ warehouseId: 'warehouse-1', quantity: 5 }),
+        input: expect.objectContaining({ warehouseId: 'warehouse-1', quantity: 7 }),
       }),
     )
     expect(emitWmsEventMock).toHaveBeenCalledWith(
@@ -285,8 +293,8 @@ describe('reserveInventoryForConfirmedOrder', () => {
         shortfalls: [
           expect.objectContaining({
             catalogVariantId: 'variant-1',
-            reservedQuantity: 5,
-            shortfallQuantity: 10,
+            reservedQuantity: 7,
+            shortfallQuantity: 8,
           }),
         ],
       }),
