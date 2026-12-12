@@ -2965,6 +2965,7 @@
   "customers.people.list.filters.status": "Estado",
   "customers.people.list.filters.tags": "Etiquetas",
   "customers.people.list.noValue": "Sin datos",
+  "customers.people.list.rowSelectionLabel": "Seleccionar: {name}",
   "customers.people.list.searchPlaceholder": "Buscar personas",
   "customers.people.list.title": "Personas",
   "customers.people.mobile.zoneSwitcher.activity": "Actividad",

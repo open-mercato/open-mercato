@@ -2965,6 +2965,7 @@
   "customers.people.list.filters.status": "상태",
   "customers.people.list.filters.tags": "태그",
   "customers.people.list.noValue": "설정되지 않음",
+  "customers.people.list.rowSelectionLabel": "선택: {name}",
   "customers.people.list.searchPlaceholder": "이름, 이메일, 전화번호로 검색…",
   "customers.people.list.title": "연락처",
   "customers.people.mobile.zoneSwitcher.activity": "활동",
