@@ -10,7 +10,7 @@ import {
   runDataExitGuards,
 } from '../../../lib/apiContext'
 import { dataExitErasureSubmitResponseSchema, dataExitErrorSchema } from '../../../lib/apiSchemas'
-import { createDataExitSubjectService, ErasureBlockedError } from '../../../lib/subjectService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from '../../../lib/subjectErasureService'
 import { DataExitError } from '../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -55,7 +55,7 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   try {
     const result = await service.submitErasure(
       {

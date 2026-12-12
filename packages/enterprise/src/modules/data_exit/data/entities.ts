@@ -156,6 +156,12 @@ export class DataExitRun {
   @Property({ name: 'subject_request', type: 'jsonb', nullable: true })
   subjectRequest?: DataExitSubjectRequest | null
 
+  @Property({ name: 'origin_key', type: 'text', nullable: true })
+  originKey?: string | null
+
+  @Property({ name: 'origin_ref', type: 'jsonb', nullable: true })
+  originRef?: Record<string, unknown> | null
+
   @Property({ type: 'text' })
   mode!: 'encrypted' | 'plain'
 

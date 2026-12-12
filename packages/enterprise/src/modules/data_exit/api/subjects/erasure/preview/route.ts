@@ -5,7 +5,7 @@ import { dataExitErasurePreviewSchema } from '../../../../data/validators'
 import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
 import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../lib/apiContext'
 import { dataExitErasurePreviewResponseSchema, dataExitErrorSchema } from '../../../../lib/apiSchemas'
-import { createDataExitSubjectService } from '../../../../lib/subjectService'
+import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -30,7 +30,7 @@ export async function POST(req: Request) {
   })
   if (!authorized.ok) return authorized.response
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   try {
     const preview = await service.previewErasure(
       {

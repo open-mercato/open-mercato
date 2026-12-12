@@ -693,6 +693,11 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 
 ## Changelog
 
+### 2026-12-12
+
+- Registered the erasure runner behind the privacy intake's existing Data Exit delegate. Intake uses the same scoped plan verification, two-person approval, and erasure runner as the Data Exit workbench. Intake runs retain an idempotent request/attempt origin for status reconciliation.
+- Added delegate coverage for signed plans, subject and actor drift, duplicate admission, and approval-required status. `TC-PRIVACY-004` covers the linked-run approval boundaries alongside the standalone `TC-DXERASURE-*` suite.
+
 ### 2026-12-10
 
 - Clarified incomplete-run recovery and completed-only certificate availability in the run-detail UI and HTTP contract.

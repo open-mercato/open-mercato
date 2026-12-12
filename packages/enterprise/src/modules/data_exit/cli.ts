@@ -21,7 +21,7 @@ import { createRunWorkerDeps } from './lib/runService'
 import { createRunLifecycleHooks } from './lib/runHooks'
 import { processDataExitRun, type RunWorkerOutcome } from './lib/runWorker'
 import { DATA_EXIT_MAX_ATTEMPTS } from './lib/constants'
-import { createDataExitSubjectService, ErasureBlockedError } from './lib/subjectService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from './lib/subjectErasureService'
 import { DataExitError } from './lib/tableJsonExporter'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
@@ -336,7 +336,7 @@ const subjectEraseCommand: ModuleCli = {
 
     await withContainer(async (container) => {
       const em = container.resolve('em') as EntityManager
-      const service = createDataExitSubjectService({
+      const service = createDataExitSubjectErasureService({
         container,
         em,
         enqueue: async () => undefined,
@@ -575,7 +575,7 @@ const subjectEraseCommand: ModuleCli = {
 
 async function writeCertificateIfRequested(
   em: EntityManager,
-  service: ReturnType<typeof createDataExitSubjectService>,
+  service: ReturnType<typeof createDataExitSubjectErasureService>,
   runId: string,
   outPath: string | null,
 ): Promise<void> {

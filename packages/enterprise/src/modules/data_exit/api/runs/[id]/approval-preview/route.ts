@@ -10,7 +10,7 @@ import {
 } from '../../../../lib/apiContext'
 import { dataExitErasurePreviewResponseSchema, dataExitErrorSchema } from '../../../../lib/apiSchemas'
 import { isErasureRunKind } from '../../../../lib/constants'
-import { createDataExitSubjectService } from '../../../../lib/subjectService'
+import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -41,7 +41,7 @@ export async function POST(req: Request, route: RouteContext) {
   )
   if (!allowed) return apiError('erasure_forbidden', 403)
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   try {
     const preview = await service.approvalPreview(
       {

@@ -5,7 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitBatchErasurePreviewSchema } from '../../../../../data/validators'
 import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
-import { createDataExitSubjectService } from '../../../../../lib/subjectService'
+import { createDataExitSubjectErasureService } from '../../../../../lib/subjectErasureService'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   })
   if (!authorized.ok) return authorized.response
 
-  const service = createDataExitSubjectService({ container: ctx.container, em: ctx.em })
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
   const result = await service.previewBatchErasure(
     {
       actorUserId: ctx.auth.sub,

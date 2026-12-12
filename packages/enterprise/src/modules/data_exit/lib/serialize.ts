@@ -171,6 +171,8 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
           domainEffectsCommitted: Boolean(run.erasureCheckpoint?.domainEffectsCommitted),
         }
       : {}),
+    originKey: run.originKey ?? null,
+    originRef: run.originRef ?? null,
     attempt: run.attempt,
     lastHeartbeatAt: iso(run.lastHeartbeatAt),
     errorCode: run.errorCode ?? null,
