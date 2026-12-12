@@ -26,6 +26,7 @@ export type MilestoneEditorProps = {
   /** The bound workflow, whose steps declare which milestone keys can ever be emitted. */
   workflowId: string | null
   disabled?: boolean
+  readOnly?: boolean
   t: Translate
 }
 
@@ -84,6 +85,7 @@ export function MilestoneEditor({
   onChange,
   workflowId,
   disabled,
+  readOnly,
   t,
 }: MilestoneEditorProps) {
   const [emitted, setEmitted] = React.useState<string[] | null>(null)
@@ -176,6 +178,7 @@ export function MilestoneEditor({
             <Input
               value={milestone.label}
               disabled={disabled}
+              readOnly={readOnly}
               className="min-w-48 flex-1"
               placeholder={t('agent_orchestrator.processDefinitions.milestones.labelPlaceholder')}
               aria-label={t('agent_orchestrator.processDefinitions.milestones.label')}
@@ -192,41 +195,46 @@ export function MilestoneEditor({
               value={milestone.key}
               list={KEYS_DATALIST_ID}
               disabled={disabled}
+              readOnly={readOnly}
               className="min-w-48 flex-1 font-mono"
               placeholder={t('agent_orchestrator.processDefinitions.milestones.keyPlaceholder')}
               aria-label={t('agent_orchestrator.processDefinitions.milestones.key')}
               onChange={(event) => replaceAt(index, { ...milestone, key: event.target.value })}
             />
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-label={t('agent_orchestrator.processDefinitions.milestones.moveUp')}
-              disabled={disabled || index === 0}
-              onClick={() => move(index, index - 1)}
-            >
-              <ArrowUp className="size-4" />
-            </IconButton>
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-label={t('agent_orchestrator.processDefinitions.milestones.moveDown')}
-              disabled={disabled || index === rows.length - 1}
-              onClick={() => move(index, index + 1)}
-            >
-              <ArrowDown className="size-4" />
-            </IconButton>
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="xs"
-              aria-label={t('agent_orchestrator.processDefinitions.milestones.remove')}
-              disabled={disabled}
-              onClick={() => removeAt(index)}
-            >
-              <Trash2 className="size-4" />
-            </IconButton>
+            {readOnly ? null : (
+              <>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t('agent_orchestrator.processDefinitions.milestones.moveUp')}
+                  disabled={disabled || index === 0}
+                  onClick={() => move(index, index - 1)}
+                >
+                  <ArrowUp className="size-4" />
+                </IconButton>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t('agent_orchestrator.processDefinitions.milestones.moveDown')}
+                  disabled={disabled || index === rows.length - 1}
+                  onClick={() => move(index, index + 1)}
+                >
+                  <ArrowDown className="size-4" />
+                </IconButton>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={t('agent_orchestrator.processDefinitions.milestones.remove')}
+                  disabled={disabled}
+                  onClick={() => removeAt(index)}
+                >
+                  <Trash2 className="size-4" />
+                </IconButton>
+              </>
+            )}
           </div>
           {milestone.key && neverEmitted.has(milestone.key) ? (
             <p className="mt-2 inline-flex items-center gap-1 text-xs text-status-warning-text">
@@ -251,16 +259,18 @@ export function MilestoneEditor({
               <span>{issue.message}</span>
             </p>
           ))}
-          <p>{t('agent_orchestrator.processDefinitions.milestones.problems.stillSaveable')}</p>
+          {readOnly ? null : <p>{t('agent_orchestrator.processDefinitions.milestones.problems.stillSaveable')}</p>}
         </div>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addMilestone}>
-          <Plus className="mr-2 size-4" />
-          {t('agent_orchestrator.processDefinitions.milestones.add')}
-        </Button>
-        {atCap ? (
+        {readOnly ? null : (
+          <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addMilestone}>
+            <Plus className="mr-2 size-4" />
+            {t('agent_orchestrator.processDefinitions.milestones.add')}
+          </Button>
+        )}
+        {!readOnly && atCap ? (
           <span className="text-xs text-muted-foreground">
             {t('agent_orchestrator.processDefinitions.milestones.cap', undefined, {
               max: String(PROCESS_MILESTONES_MAX),
