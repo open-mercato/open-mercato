@@ -1,6 +1,7 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
 export const injectionTable: ModuleInjectionTable = {
+  'catalog:commercial-lookups': { widgetId: 'sales.injection.catalog-commercial-lookups', priority: 50 },
   'schedule:customers.link-types': {
     widgetId: 'sales.injection.schedule-offer-link',
     priority: 50,

@@ -76,6 +76,7 @@ const container = {
     if (token === 'rbacService') return rbac
     if (token === 'queryEngine') return queryEngine
     if (token === 'commandBus') return commandBus
+    if (token === 'accessScopeQueryHook' || token === 'accessScopeFieldHook') return undefined
     throw new Error(`unregistered ${token}`)
   },
 }

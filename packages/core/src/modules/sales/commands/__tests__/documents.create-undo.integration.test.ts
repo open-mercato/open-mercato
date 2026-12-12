@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import * as salesEntities from '../../data/entities'
 import { SalesCreditMemo, SalesCreditMemoLine, SalesInvoice, SalesInvoiceLine } from '../../data/entities'
 import '../documents'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
-describeWithPostgres('sales document create undo against PostgreSQL', () => {
+describeWithPostgres('sales document undo against PostgreSQL', () => {
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM
 
@@ -31,6 +34,7 @@ describeWithPostgres('sales document create undo against PostgreSQL', () => {
       entities: [
         ...Object.values(salesEntities).filter((entity) => typeof entity === 'function'),
         ActionLog,
+        CustomFieldValue,
       ],
     })
     await orm.schema.create()
@@ -48,6 +52,139 @@ describeWithPostgres('sales document create undo against PostgreSQL', () => {
     } finally {
       await postgres?.stop()
     }
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  async function seedCreditMemoUpdate() {
+    const em = orm.em.fork()
+    const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
+    const actorUserId = randomUUID()
+    const memo = em.create(SalesCreditMemo, {
+      ...scope,
+      creditMemoNumber: randomUUID(),
+      currencyCode: 'EUR',
+      reason: 'Original',
+      grandTotalGrossAmount: '9007199254740993.000001',
+      issueDate: new Date('2026-03-15T12:23:34.456Z'),
+    }, { partial: true })
+    await em.flush()
+    const bus = new CommandBus()
+    const commandId = 'sales.credit_memos.update'
+    const context = () => {
+      const requestEm = orm.em.fork()
+      return {
+        container: createContainer().register({
+          em: asValue(requestEm),
+          actionLogService: asValue(new ActionLogService(requestEm)),
+          dataEngine: asValue({ markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }),
+        }),
+        auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
+        organizationScope: null,
+        selectedOrganizationId: scope.organizationId,
+        organizationIds: [scope.organizationId],
+      }
+    }
+    const update = async () => {
+      await bus.execute(commandId, { input: { ...scope, id: memo.id, reason: 'Updated' }, ctx: context() })
+      return orm.em.fork().findOneOrFail(ActionLog, { ...scope, commandId, resourceId: memo.id })
+    }
+    return {
+      id: memo.id,
+      commandId,
+      update,
+      undo: (token: string) => bus.undo(token, context()),
+      read: () => orm.em.fork().findOneOrFail(SalesCreditMemo, { id: memo.id }),
+    }
+  }
+
+  it('immediately undoes the persisted update using the timestamp and header round-tripped through the audit log', async () => {
+    const { update, undo, read } = await seedCreditMemoUpdate()
+    const log = await update()
+    const updated = await read()
+    expect(updated.reason).toBe('Updated')
+    expect(log.snapshotAfter).toMatchObject({
+      creditMemo: {
+        updatedAt: updated.updatedAt.toISOString(),
+        issueDate: '2026-03-15T12:23:34.456Z',
+        grandTotalGrossAmount: '9007199254740993.000001',
+      },
+    })
+    expect(log.undoToken).toEqual(expect.any(String))
+    await undo(log.undoToken!)
+    expect(await read()).toMatchObject({ reason: 'Original', grandTotalGrossAmount: '9007199254740993.000001' })
+  })
+
+  it('preserves an edit committed by another writer between execute and audit capture', async () => {
+    const { id, commandId, update, undo, read } = await seedCreditMemoUpdate()
+    const handler = commandRegistry.get(commandId)!
+    const execute = handler.execute
+    jest.spyOn(handler, 'execute').mockImplementationOnce(async (input, ctx) => {
+      const result = await execute(input, ctx)
+      const other = orm.em.fork()
+      const memo = await other.findOneOrFail(SalesCreditMemo, { id })
+      memo.reason = 'Later edit'
+      await other.flush()
+      return result
+    })
+    const log = await update()
+    expect(log.undoToken).toEqual(expect.any(String))
+    await expect(undo(log.undoToken!)).rejects.toMatchObject({ status: 409 })
+    expect((await read()).reason).toBe('Later edit')
+    expect(log.snapshotAfter).toMatchObject({ creditMemo: { reason: 'Updated' } })
+  })
+
+  it('restores the state committed by a preceding writer between prepare and execute', async () => {
+    const { id, commandId, update, undo, read } = await seedCreditMemoUpdate()
+    const handler = commandRegistry.get(commandId)!
+    const execute = handler.execute
+    jest.spyOn(handler, 'execute').mockImplementationOnce(async (input, ctx) => {
+      const other = orm.em.fork()
+      const memo = await other.findOneOrFail(SalesCreditMemo, { id })
+      memo.currencyCode = 'USD'
+      await other.flush()
+      return execute(input, ctx)
+    })
+    const log = await update()
+    expect(await read()).toMatchObject({ reason: 'Updated', currencyCode: 'USD' })
+    expect(log.undoToken).toEqual(expect.any(String))
+    await undo(log.undoToken!)
+    expect(await read()).toMatchObject({ reason: 'Original', currencyCode: 'USD' })
+    expect(log.snapshotBefore).toMatchObject({ creditMemo: { currencyCode: 'USD' } })
+  })
+
+  it('waits for a competing writer and compares its committed state under the undo row lock', async () => {
+    const { id, update, undo, read } = await seedCreditMemoUpdate()
+    const log = await update()
+    const writer = orm.em.fork()
+    await writer.begin()
+    let waitingQuery: string | undefined
+    let outcome: Promise<PromiseSettledResult<void>[]> | undefined
+    try {
+      const memo = await writer.findOneOrFail(SalesCreditMemo, { id })
+      memo.reason = 'Concurrent update'
+      await writer.flush()
+      const [{ pid }] = await writer.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      outcome = Promise.allSettled([undo(log.undoToken!)])
+      const deadline = Date.now() + 5000
+      while (!waitingQuery && Date.now() < deadline) {
+        const waiters = await orm.em.getConnection().execute<Array<{ query: string }>>(
+          "select query from pg_stat_activity where wait_event_type = 'Lock' and ? = any(pg_blocking_pids(pid))",
+          [pid],
+        )
+        waitingQuery = waiters[0]?.query
+        if (!waitingQuery) await delay(20)
+      }
+      await writer.commit()
+    } finally {
+      if (writer.isInTransaction()) await writer.rollback()
+    }
+    const results = await outcome
+    expect(waitingQuery).toMatch(/select .*sales_credit_memos.*for update/i)
+    expect(results).toEqual([{ status: 'rejected', reason: expect.objectContaining({ status: 409 }) }])
+    expect((await read()).reason).toBe('Concurrent update')
   })
 
   it.each(['invoice', 'credit memo'] as const)('preserves the %s and its lines after failure and retries with the same token', async (kind) => {

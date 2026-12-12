@@ -910,7 +910,7 @@
             "activityName": "Install Failure Notify",
             "activityType": "EMIT_EVENT",
             "config": {
-              "eventName": "oze.install.failed",
+              "eventName": "workflows.example.oze_install_failed",
               "payload": {
                 "installationId": "{{context.installationId}}"
               }
@@ -1090,7 +1090,7 @@
             "activityName": "Quote Sent Event",
             "activityType": "EMIT_EVENT",
             "config": {
-              "eventName": "oze.quote.sent",
+              "eventName": "workflows.example.oze_quote_sent",
               "payload": {}
             }
           },

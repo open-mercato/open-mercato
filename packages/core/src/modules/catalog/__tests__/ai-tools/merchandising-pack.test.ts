@@ -148,10 +148,32 @@ describe('catalog.search_products', () => {
       tenantId: 'tenant-1',
       organizationIds: ['org-1'],
       entityTypes: ['catalog:catalog_product'],
+      accessSubject: {
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        apiKeyId: null,
+        requiredFeatures: ['catalog.products.view'],
+        effectiveOrganizationId: 'org-1',
+      },
     }))
     expect(result.source).toBe('search_service')
     const items = result.items as Array<Record<string, unknown>>
     expect(items.map((entry) => entry.id)).toEqual(['p1'])
+  })
+
+  it('builds an api key access subject for key-authenticated calls', async () => {
+    const search = jest.fn().mockResolvedValue([])
+    const ctx = makeCtxWithSearch({ searchService: { search } })
+    ;(ctx as Record<string, unknown>).principalApiKeyId = 'key-1'
+    ;(ctx as Record<string, unknown>).apiKeyUserId = 'user-1'
+    await tool.handler({ q: 'alpha' }, ctx as any)
+    expect(search).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      accessSubject: expect.objectContaining({
+        apiKeyId: 'key-1',
+        requiredFeatures: ['catalog.products.view'],
+      }),
+    }))
   })
 
   it('routes to the query engine when q is empty', async () => {

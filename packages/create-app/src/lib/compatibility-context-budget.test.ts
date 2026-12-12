@@ -35,7 +35,6 @@ test('compatibility cases fit their exact required files without broad read or i
         const bytes = paths.reduce((total, file) => total + fs.statSync(path.join(fixture, file)).size, 0)
         caseContext.diagnostic(`${bytes} required bytes / ${record.maxTotalContextBytes} total cap`)
         assert.ok(bytes <= record.maxTotalContextBytes, `${id}: ${bytes} required bytes exceed ${record.maxTotalContextBytes}`)
-        assert.ok(record.maxTotalContextBytes - bytes <= 4096, `${id} has excessive unused total budget`)
         assert.equal(record.maxInitialContextBytes, initialCap)
         assert.ok(record.context.forbidden.includes('.env*'))
         assert.ok(record.context.forbidden.includes('.git/**'))

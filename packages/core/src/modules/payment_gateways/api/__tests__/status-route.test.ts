@@ -133,7 +133,10 @@ describe('payment_gateways status route', () => {
       em: { nativeUpdate: jest.fn(async () => 1) } as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
@@ -149,7 +152,10 @@ describe('payment_gateways status route', () => {
       em: {} as never,
       integrationCredentialsService: { resolve: jest.fn(async () => ({})) } as never,
     })
-    mockResolve.mockReturnValue(actualService)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'paymentGatewayService') return actualService
+      throw new Error(`Unexpected token: ${token}`)
+    })
 
     const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
 
