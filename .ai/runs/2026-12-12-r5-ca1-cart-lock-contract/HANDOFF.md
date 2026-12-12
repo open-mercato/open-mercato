@@ -3,15 +3,14 @@
 **Last updated:** 2026-12-12T12:47:05Z
 **Branch:** feat/r5-ca1-cart-lock-contract
 **PR:** https://github.com/open-mercato/open-mercato/pull/12389 (draft)
-**Current phase/step:** Phase 3 Step 3.1
-**Last commit:** 2e04ebaea3
+**Current phase/step:** review done; summary, ready flip and lock release pending
+**Last commit:** 9ce66cb02b
 
 ## What just happened
-- Steps 1.1–2.4 done: lock_purpose column + migration, cart:cart encryption backfill (ENC-01), TTL bounds, idempotent extend + extendOnly, status answers (D-R5-CA2/CA17), lapsed-lock fresh lock, purpose binding, session-bound unlock/markConverted with deprecation warning and static caller guard, sweeper under the cart lock with cart.lock.timed_out.
-- Checkpoint 1 passed (see checkpoint-1-checks.md).
+- All Tasks rows done (1.1–3.2 plus 4.1-review-fix). Final gate recorded; independent review found minors/nits only, the actionable ones fixed in 4.1-review-fix (checkpoint-2-checks.md).
 
 ## Next concrete action
-- Step 3.1: real-PG `commands/__tests__/lockContract.realCommands.integration.test.ts` (LOCK-09 sweep vs extendOnly, LOCK-12 two sessions + sweeper vs extend) on the race harness.
+- Post the summary comment, flip the PR to ready, release the claim. A non-author review is still needed; CI runs once the PR leaves draft.
 
 ## Blockers / open questions
 - none

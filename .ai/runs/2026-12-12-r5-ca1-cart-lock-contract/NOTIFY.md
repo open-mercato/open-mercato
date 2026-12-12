@@ -17,3 +17,7 @@
 
 ## 2026-12-12T13:21:06Z — final gate
 - `validation.commands` green except a CPU-budget guard in `@open-mercato/cli` that failed under load from parallel agents (unrelated, left to CI). Cart unit and real-PG suites pass; `db:generate` reports no cart changes. Playwright skipped: no route or UI.
+
+## 2026-12-12T13:29:53Z — checkpoint 2 (review fixes)
+- Independent review (subagent running `om-code-review`): approve-level, minors/nits only. Fixed: synchronous caller capture for `cart.session_binding.missing`, wider static guard, per-cart sweep isolation, spec header. Declined with reasons in checkpoint-2-checks.md.
+- Own PR: no self-approval; the verdict is posted as a review comment and the pipeline label stays `review` for a non-author reviewer.
