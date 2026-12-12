@@ -1,0 +1,23 @@
+import { invalidateLegalDocumentCache, type ContentCacheServiceLike } from '../lib/cache'
+
+export const metadata = {
+  event: 'content.legal_document.published',
+  persistent: false,
+  id: 'content:invalidate-legal-document-cache',
+}
+
+export default async function handle(
+  payload: unknown,
+  ctx: { resolve: <T = unknown>(name: string) => T },
+): Promise<void> {
+  const data = (payload ?? {}) as Record<string, unknown>
+  const tenantId = typeof data.tenantId === 'string' && data.tenantId.length > 0 ? data.tenantId : null
+  const kind = typeof data.kind === 'string' && data.kind.length > 0 ? data.kind : null
+  let cache: ContentCacheServiceLike | null = null
+  try {
+    cache = ctx.resolve<ContentCacheServiceLike>('cache')
+  } catch {
+    return
+  }
+  await invalidateLegalDocumentCache(cache, tenantId, kind)
+}
