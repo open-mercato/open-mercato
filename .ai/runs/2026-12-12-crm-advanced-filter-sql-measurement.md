@@ -29,3 +29,4 @@ Fixture/setup SQL must be excluded from measurement. Cache state must be compara
 - Runner: local. New PostgreSQL suite passed three tests on the implementation checkout, exact baseline `a9780c057ac54d1396e75c2facab682845ed22eb`, and exact fixed `afbd7db7eff1d1236f3bcfcfdc5dfe9de489dc73`.
 - All 24 ordered page-ID and total comparisons match; three warm samples per page have identical counts. Full counts and limits: `.ai/qa/performance/2026-12-12-crm-advanced-filter-sql.md`.
 - Core package build, lessons catalog and diff whitespace validation passed. Final independent review pending.
+- Scoped Core typecheck was attempted and failed on existing workspace-resolution/generated-declaration gaps (for example `@open-mercato/shared/lib/db/runtime` and `#generated/entities.ids.generated`); this branch changes no production TypeScript. The test-only source is excluded by the Core runtime tsconfig. No full-repository checks were run under the lean policy.
