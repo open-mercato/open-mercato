@@ -159,7 +159,7 @@ for (const filename of productionFiles) {
 
   test(`${filename}: configured Vault works without injecting credentials into a derived key`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
-      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000',
+      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000', VAULT_DEK_CACHE_TTL_MS: '10000',
       LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     const config = rendered(filename, settings)
     assert.equal(preflight(config).status, 0)

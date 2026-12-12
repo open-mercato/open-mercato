@@ -12,6 +12,7 @@ x-kms-driver-environment: &kms-driver-environment
   VAULT_TOKEN_FILE:
   VAULT_KV_PATH:
   VAULT_REQUEST_TIMEOUT_MS:
+  VAULT_DEK_CACHE_TTL_MS:
   VAULT_RECOVERY_COOLDOWN_MS:
   # Opt-in OpenBao driver (@open-mercato/kms-driver-openbao): install package, register in src/providers/kms.ts,
   # run `yarn generate`, and forward the same settings to web, workers, scheduler, and CLI.
