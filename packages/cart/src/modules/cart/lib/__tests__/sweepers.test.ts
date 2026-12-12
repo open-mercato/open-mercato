@@ -10,6 +10,27 @@ jest.mock('../../events', () => ({
   emitCartEvent: jest.fn(async () => undefined),
 }))
 
+const mockLineMutationLock = {
+  busyCartIds: new Set<string>(),
+  calls: [] as Array<{ cartIds: unknown; label: string; waitDeadlineMs: unknown }>,
+  beforePhases: null as null | ((cartId: string) => void),
+}
+
+jest.mock('../lineMutationLock', () => {
+  const actual = jest.requireActual('../lineMutationLock')
+  return {
+    ...actual,
+    withCartLineMutationLock: jest.fn(
+      async (_em: unknown, cartIds: string, phases: Array<() => Promise<void>>, label: string, waitDeadlineMs: unknown) => {
+        mockLineMutationLock.calls.push({ cartIds, label, waitDeadlineMs })
+        if (mockLineMutationLock.busyCartIds.has(cartIds)) throw new actual.CartLineMutationLockTimeoutError()
+        mockLineMutationLock.beforePhases?.(cartIds)
+        for (const phase of phases) await phase()
+      },
+    ),
+  }
+})
+
 import { Cart, CartMergeLog } from '../../data/entities'
 import { emitCartEvent } from '../../events'
 import {
@@ -72,6 +93,7 @@ function matchesValue(actual: unknown, condition: unknown): boolean {
         case '$lt':
           return actual instanceof Date && opValue instanceof Date && actual < opValue
         case '$gt':
+          if (typeof actual === 'string' && typeof opValue === 'string') return actual > opValue
           return actual instanceof Date && opValue instanceof Date && actual > opValue
         case '$ne':
           return actual !== opValue
@@ -121,6 +143,7 @@ function makeEm(initialCarts: Cart[], initialMergeLogs: CartMergeLog[] = []) {
       if (typeof options?.limit === 'number') matched = matched.slice(0, options.limit)
       return matched
     }),
+    refresh: jest.fn(async (row: Cart) => (carts.includes(row) ? row : null)),
     nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
       const table = entity === CartMergeLog ? mergeLogs : carts
       const matched = table.filter((row) => matchesWhere(row as unknown as Record<string, unknown>, where))
@@ -298,25 +321,40 @@ describe('sweepExpiredCarts', () => {
   })
 })
 
-describe('releaseStaleCartLocks', () => {
-  it('returns a locked cart past its lock timeout to active and clears the lock columns', async () => {
+describe('releaseStaleCartLocks (TC-CART-LOCK-09, TC-CART-LOCK-12, D-R5-CA11)', () => {
+  beforeEach(() => {
+    mockLineMutationLock.busyCartIds.clear()
+    mockLineMutationLock.calls = []
+    mockLineMutationLock.beforePhases = null
+  })
+
+  it('releases a lapsed lock under the cart lock, clears every lock column and emits one cart.lock.timed_out', async () => {
     const locked = makeCart({
       id: 'locked-1',
       status: 'locked',
       lockedAt: new Date(NOW.getTime() - 40 * 60 * 1000),
       lockExpiresAt: new Date(NOW.getTime() - 10 * 60 * 1000),
       checkoutSessionId: 'session-abc',
+      lockPurpose: 'quote',
     })
     const em = makeEm([locked])
 
     const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
 
     expect(result).toEqual({ transitioned: 1 })
-    expect(locked.status).toBe('active')
-    expect(locked.lockedAt).toBeNull()
-    expect(locked.lockExpiresAt).toBeNull()
-    expect(locked.checkoutSessionId).toBeNull()
-    expect(emitMock).not.toHaveBeenCalled()
+    expect(locked).toMatchObject({ status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null })
+    expect(mockLineMutationLock.calls).toEqual([{ cartIds: 'locked-1', label: 'cart.release-stale-locks', waitDeadlineMs: 0 }])
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ id: 'locked-1', status: 'locked', checkoutSessionId: 'session-abc', lockExpiresAt: { $lt: NOW } }),
+      expect.objectContaining({ status: 'active', lockPurpose: null }),
+    )
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    expect(emitMock).toHaveBeenCalledWith(
+      'cart.lock.timed_out',
+      { cartId: 'locked-1', tenantId: TENANT, organizationId: ORG, checkoutSessionId: 'session-abc' },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
   })
 
   it('leaves a lock alone before its timeout', async () => {
@@ -331,6 +369,74 @@ describe('releaseStaleCartLocks', () => {
 
     expect(result).toEqual({ transitioned: 0 })
     expect(stillLocked.status).toBe('locked')
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('skips a cart whose expiry an extend moved forward before the sweep took the cart lock', async () => {
+    const renewedExpiry = new Date(NOW.getTime() + 15 * 60 * 1000)
+    const extended = makeCart({
+      id: 'extended-1',
+      status: 'locked',
+      lockExpiresAt: new Date(NOW.getTime() - 1000),
+      checkoutSessionId: 'session-abc',
+    })
+    mockLineMutationLock.beforePhases = () => {
+      extended.lockExpiresAt = renewedExpiry
+    }
+    const em = makeEm([extended])
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect(extended).toMatchObject({ status: 'locked', checkoutSessionId: 'session-abc', lockExpiresAt: renewedExpiry })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('skips a cart whose lock is busy without waiting and still releases the others', async () => {
+    const busy = makeCart({ id: 'a-busy', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-a' })
+    const free = makeCart({ id: 'b-free', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-b' })
+    mockLineMutationLock.busyCartIds.add('a-busy')
+    const em = makeEm([busy, free])
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(busy.status).toBe('locked')
+    expect(free.status).toBe('active')
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    expect(emitMock).toHaveBeenCalledWith('cart.lock.timed_out', expect.objectContaining({ cartId: 'b-free' }), expect.anything())
+  })
+
+  it('emits nothing when the compare-and-set finds the row already released', async () => {
+    const lapsed = makeCart({ id: 'released-1', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-a' })
+    const em = makeEm([lapsed])
+    em.nativeUpdate.mockResolvedValueOnce(0)
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('walks the backlog by id so a skipped busy cart never stops the next page', async () => {
+    const carts = Array.from({ length: 501 }, (_unused, index) =>
+      makeCart({
+        id: `cart-${String(index).padStart(4, '0')}`,
+        status: 'locked',
+        lockExpiresAt: new Date(NOW.getTime() - 1000),
+        checkoutSessionId: `session-${index}`,
+      }),
+    )
+    mockLineMutationLock.busyCartIds.add('cart-0000')
+    const em = makeEm(carts)
+
+    const result = await releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 500 })
+    expect(carts[0].status).toBe('locked')
+    expect(carts[500].status).toBe('active')
+    expect(em.find).toHaveBeenLastCalledWith(Cart, expect.objectContaining({ id: { $gt: 'cart-0499' } }), expect.anything())
   })
 
   it('releases a stale lock on a proposal-kind row too — no kind filter, per spec (a proposal never actually gets locked, so this never matters in practice)', async () => {
