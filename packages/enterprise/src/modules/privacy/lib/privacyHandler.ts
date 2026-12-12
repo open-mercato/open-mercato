@@ -1,13 +1,44 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { FlushMode } from '@mikro-orm/core'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type {
   PrivacyEraseResult,
+  PrivacyExportSection,
+  PrivacyFindSubjectsOptions,
   PrivacyHandler,
   PrivacyLookup,
   PrivacyScope,
   PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import { PrivacyRequest, PrivacyRequestAction } from '../data/entities'
+import { isValidUuid } from './access'
+
+const REQUEST_SCAN_BATCH_SIZE = 100
+
+const encryptedSubjectLinks: FilterQuery<PrivacyRequest>[] = [
+  { candidateSubject: { $ne: null } },
+  { verifiedSubject: { $ne: null } },
+]
+
+function scopeFilter(scope: PrivacyScope) {
+  return {
+    tenantId: scope.tenantId,
+    deletedAt: null,
+    ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+  }
+}
+
+function subjectLinkFilter(subject: PrivacySubject): FilterQuery<PrivacyRequest>[] {
+  const links = [...encryptedSubjectLinks]
+  if (isValidUuid(subject.id)) {
+    const scalarId = subject.id.trim()
+    if (subject.kind === 'customer_accounts:user') links.push({ requesterActorId: scalarId })
+    if (subject.kind === 'auth:user') {
+      links.push({ recordedByUserId: scalarId }, { verifiedByUserId: scalarId })
+    }
+  }
+  return links
+}
 
 function matchesSubject(row: PrivacyRequest, subject: PrivacySubject): boolean {
   if (subject.kind === 'customer_accounts:user' && row.requesterActorId === subject.id) return true
@@ -20,17 +51,38 @@ function matchesSubject(row: PrivacyRequest, subject: PrivacySubject): boolean {
 }
 
 export function createPrivacyRequestsPrivacyHandler(em: EntityManager): PrivacyHandler {
-  const loadScopedRequests = async (scope: PrivacyScope, fork: EntityManager = em.fork()): Promise<PrivacyRequest[]> => {
-    const where: Record<string, unknown> = { tenantId: scope.tenantId, deletedAt: null }
-    if (scope.organizationId) where.organizationId = scope.organizationId
-    return findWithDecryption(fork, PrivacyRequest, where, { orderBy: { createdAt: 'desc' } }, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId ?? undefined,
-    })
+  async function* scanRequests(
+    scope: PrivacyScope,
+    links: FilterQuery<PrivacyRequest>[],
+    options?: PrivacyFindSubjectsOptions,
+    reader = em.fork(),
+  ): AsyncGenerator<PrivacyRequest[]> {
+    let afterId: string | undefined
+    while (true) {
+      if (options?.markScanIncomplete && options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+        options.markScanIncomplete()
+        return
+      }
+      const batch = await findWithDecryption(
+        reader,
+        PrivacyRequest,
+        {
+          ...scopeFilter(scope),
+          $or: links,
+          ...(afterId ? { id: { $gt: afterId } } : {}),
+        },
+        { orderBy: { id: 'asc' }, limit: REQUEST_SCAN_BATCH_SIZE, disableIdentityMap: true },
+        scope,
+      )
+      if (batch.length === 0) return
+      yield batch
+      if (batch.length < REQUEST_SCAN_BATCH_SIZE) return
+      afterId = batch[batch.length - 1].id
+    }
   }
 
   return {
-    async findSubjects(scope: PrivacyScope, lookup: PrivacyLookup): Promise<PrivacySubject[]> {
+    async findSubjects(scope: PrivacyScope, lookup: PrivacyLookup, options): Promise<PrivacySubject[]> {
       const lookupIds = new Set(
         (lookup.identifiers ?? [])
           .filter(
@@ -41,77 +93,92 @@ export function createPrivacyRequestsPrivacyHandler(em: EntityManager): PrivacyH
           .map((entry) => entry.value.trim()),
       )
       if (lookupIds.size === 0) return []
-      const rows = await loadScopedRequests(scope)
+      const scalarIds = [...lookupIds].filter(isValidUuid)
+      const links = [...encryptedSubjectLinks]
+      if (scalarIds.length > 0) links.push({ requesterActorId: { $in: scalarIds } })
       const seen = new Map<string, PrivacySubject>()
-      for (const row of rows) {
-        if (row.requesterActorId && lookupIds.has(row.requesterActorId)) {
-          const hit: PrivacySubject = { kind: 'customer_accounts:user', id: row.requesterActorId }
-          seen.set(`${hit.kind}\0${hit.id}`, hit)
-        }
-        if (row.verifiedSubject && lookupIds.has(row.verifiedSubject.id)) {
-          const hit: PrivacySubject = { kind: row.verifiedSubject.kind, id: row.verifiedSubject.id }
-          seen.set(`${hit.kind}\0${hit.id}`, hit)
-        }
-        if (row.candidateSubject && lookupIds.has(row.candidateSubject.id)) {
-          const hit: PrivacySubject = { kind: row.candidateSubject.kind, id: row.candidateSubject.id }
-          seen.set(`${hit.kind}\0${hit.id}`, hit)
+      for await (const batch of scanRequests(scope, links, options)) {
+        for (const row of batch) {
+          const requester = row.requesterActorId ? { kind: 'customer_accounts:user', id: row.requesterActorId } : null
+          for (const link of [requester, row.verifiedSubject, row.candidateSubject]) {
+            if (link && lookupIds.has(link.id)) {
+              const { kind, id } = link
+              seen.set(`${kind}\0${id}`, { kind, id })
+            }
+          }
         }
       }
       return Array.from(seen.values())
     },
 
     async countSubject({ scope, subject }) {
-      const rows = subject ? (await loadScopedRequests(scope)).filter((row) => matchesSubject(row, subject)) : []
+      let records = 0
+      if (subject) {
+        for await (const batch of scanRequests(scope, subjectLinkFilter(subject))) {
+          records += batch.filter((row) => matchesSubject(row, subject)).length
+        }
+      }
       return {
-        sections: [{ key: 'privacy_requests', records: rows.length }],
+        sections: [{ key: 'privacy_requests', records }],
         files: 0,
       }
     },
 
     async exportSubject({ scope, subject }) {
-      const rows = subject ? (await loadScopedRequests(scope)).filter((row) => matchesSubject(row, subject)) : []
+      const entries: Array<{ createdAt: number; record: PrivacyExportSection['records'][number] }> = []
+      if (subject) {
+        for await (const batch of scanRequests(scope, subjectLinkFilter(subject))) {
+          for (const row of batch) {
+            if (!matchesSubject(row, subject)) continue
+            entries.push({
+              createdAt: row.createdAt.getTime(),
+              record: {
+                id: row.id,
+                receipt: row.receipt,
+                requestedRight: row.requestedRight,
+                source: row.source,
+                state: row.state,
+                receivedAt: row.receivedAt.toISOString(),
+                closedAt: row.closedAt ? row.closedAt.toISOString() : null,
+                disposition: row.disposition ?? null,
+              },
+            })
+          }
+        }
+      }
+      entries.sort((left, right) => right.createdAt - left.createdAt)
       return {
         sections: [
           {
             key: 'privacy_requests',
-            records: rows.map((row) => ({
-              id: row.id,
-              receipt: row.receipt,
-              requestedRight: row.requestedRight,
-              source: row.source,
-              state: row.state,
-              receivedAt: row.receivedAt.toISOString(),
-              closedAt: row.closedAt ? row.closedAt.toISOString() : null,
-              disposition: row.disposition ?? null,
-            })),
+            records: entries.map((entry) => entry.record),
           },
         ],
       }
     },
 
     async eraseSubject({ scope, subject }, opts): Promise<PrivacyEraseResult> {
-      const fork = em.fork()
-      const matched = subject ? (await loadScopedRequests(scope, fork)).filter((row) => matchesSubject(row, subject)) : []
-      const now = new Date()
       let anonymized = 0
-      const retainedClosed: PrivacyRequest[] = []
-      const retainedOpen: PrivacyRequest[] = []
+      const counts = { closed: 0, open: 0, latestRetention: null as Date | null }
       const touched: PrivacyEraseResult['touched'] = []
 
-      for (const row of matched) {
+      async function scrub(row: PrivacyRequest, writer?: EntityManager) {
         if (row.state !== 'closed') {
-          // Active/open requests cannot be erased mid-fulfillment; retain as legal/accountability obligation.
-          retainedOpen.push(row)
-          continue
+          counts.open += 1
+          return
         }
-        retainedClosed.push(row)
+        counts.closed += 1
+        if (row.retentionExpiresAt instanceof Date && (!counts.latestRetention || row.retentionExpiresAt > counts.latestRetention)) {
+          counts.latestRetention = row.retentionExpiresAt
+        }
         const needsScrub = Boolean(
           row.candidateSubject || row.verifiedSubject || row.controllerReference || row.sourceIp || row.requesterActorId,
         )
-        if (!needsScrub) continue
+        if (!needsScrub) return
         anonymized += 1
         touched.push({ entityType: 'privacy:privacy_request', recordId: row.id, organizationId: row.organizationId ?? null })
-        if (!opts.dryRun) {
+        if (writer) {
+          const now = new Date()
           row.candidateSubject = null
           row.verifiedSubject = null
           row.controllerReference = null
@@ -122,8 +189,12 @@ export function createPrivacyRequestsPrivacyHandler(em: EntityManager): PrivacyH
             row.sourceIpScrubbedAt = row.sourceIpScrubbedAt ?? now
           }
           row.evidenceScrubbedAt = now
-          row.updatedAt = now
-          const actions = await fork.find(PrivacyRequestAction, { requestId: row.id, tenantId: row.tenantId })
+          row.updatedAt = new Date(Math.max(now.getTime(), row.updatedAt.getTime() + 1))
+          const actions = await findWithDecryption(writer, PrivacyRequestAction, {
+            requestId: row.id,
+            tenantId: row.tenantId,
+            organizationId: row.organizationId ?? null,
+          }, undefined, scope)
           for (const action of actions) {
             if (action.targetSubject) {
               action.targetSubject = null
@@ -133,29 +204,58 @@ export function createPrivacyRequestsPrivacyHandler(em: EntityManager): PrivacyH
         }
       }
 
-      if (!opts.dryRun && anonymized > 0) {
-        await fork.flush()
+      async function eraseMatched(target: PrivacySubject, writer?: EntityManager) {
+        for await (const batch of scanRequests(scope, subjectLinkFilter(target), undefined, writer)) {
+          const matched = batch.filter((row) => matchesSubject(row, target))
+          if (matched.length === 0) continue
+          if (!writer) {
+            for (const row of matched) await scrub(row)
+            continue
+          }
+          const closedIds: string[] = []
+          for (const row of matched) {
+            if (row.state === 'closed') {
+              await writer.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_request:${row.id.toLowerCase()}`])
+              closedIds.push(row.id)
+            } else {
+              counts.open += 1
+            }
+          }
+          if (closedIds.length === 0) continue
+          const closed = await findWithDecryption(writer, PrivacyRequest, {
+            ...scopeFilter(scope),
+            id: { $in: closedIds },
+          }, { refresh: true }, scope)
+          for (const row of closed) if (matchesSubject(row, target)) await scrub(row, writer)
+          await writer.flush()
+          writer.clear()
+        }
+      }
+
+      if (subject) {
+        if (opts.dryRun) {
+          await eraseMatched(subject)
+        } else {
+          const writer = em.fork({ flushMode: FlushMode.COMMIT })
+          await writer.transactional(async (transaction) => eraseMatched(subject, transaction))
+        }
       }
 
       const retained: PrivacyEraseResult['retained'] = []
-      if (retainedOpen.length > 0) {
+      if (counts.open > 0) {
         retained.push({
           table: 'privacy_requests',
-          count: retainedOpen.length,
+          count: counts.open,
           reason: 'open_case',
           retainedUntil: null,
         })
       }
-      if (retainedClosed.length > 0) {
-        const latestRetention = retainedClosed
-          .map((row) => row.retentionExpiresAt)
-          .filter((d): d is Date => d instanceof Date)
-          .sort((a, b) => b.getTime() - a.getTime())[0]
+      if (counts.closed > 0) {
         retained.push({
           table: 'privacy_requests',
-          count: retainedClosed.length,
+          count: counts.closed,
           reason: 'legal_retention',
-          retainedUntil: latestRetention ? latestRetention.toISOString() : null,
+          retainedUntil: counts.latestRetention?.toISOString() ?? null,
         })
       }
 

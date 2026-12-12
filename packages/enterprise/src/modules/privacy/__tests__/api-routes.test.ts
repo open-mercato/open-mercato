@@ -4,6 +4,11 @@ import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../a
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
 import * as accessMod from '../lib/access'
 import { captureTrustedRequestIp } from '../lib/ip'
+import { PrivacyRequestError } from '../lib/errors'
+import { DataExitSubjectError } from '../../../lib/data-exit-subject-contract'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polish from '../i18n/pl.json'
 
 jest.mock('../lib/access', () => {
   const actual = jest.requireActual('../lib/access')
@@ -31,6 +36,16 @@ describe('privacy API routes security and contracts', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it.each([
+    [new PrivacyRequestError('optimistic_lock_conflict'), 409, 'optimistic_lock_conflict'],
+    [new DataExitSubjectError('retry_unavailable'), 422, 'retry_unavailable'],
+  ] as const)('maps a domain error across runtime module boundaries', async (error, status, code) => {
+    Object.setPrototypeOf(error, Error.prototype)
+    const response = await accessMod.handlePrivacyRouteError(error)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toMatchObject({ code })
   })
 
   it('portal API routes opt out of staff platform auth so customer sessions reach resolvePrivacyPortalRequest', () => {
@@ -235,6 +250,14 @@ describe('privacy API routes security and contracts', () => {
   })
 
   it('rejects malformed JSON, missing Idempotency-Key, and unknown staff list query params with 422', async () => {
+    const usePolishForNextResponse = () => jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale: 'pl',
+      dict: polish,
+      translate: createFallbackTranslator(polish),
+      t: createTranslator(polish),
+    })
+    usePolishForNextResponse()
+    usePolishForNextResponse()
     const mockService = {
       createPortalRemovalRequest: jest.fn(),
       listPortalRequests: jest.fn(async () => []),
@@ -267,6 +290,11 @@ describe('privacy API routes security and contracts', () => {
       }),
     )
     expect(missingKeyPortal.status).toBe(422)
+    await expect(missingKeyPortal.json()).resolves.toEqual({
+      code: 'validation_failed',
+      error: polish['privacy.errors.validation_failed'],
+      fieldErrors: { idempotencyKey: [polish['privacy.errors.idempotency_key_required']] },
+    })
 
     resolveStaffMock.mockResolvedValue({
       ok: true,
@@ -289,6 +317,7 @@ describe('privacy API routes security and contracts', () => {
     )
     expect(badListQuery.status).toBe(422)
 
+    usePolishForNextResponse()
     const missingKeyStaff = await staffPost(
       new Request('https://app.example.com/api/privacy/requests', {
         method: 'POST',
@@ -297,6 +326,42 @@ describe('privacy API routes security and contracts', () => {
       }),
     )
     expect(missingKeyStaff.status).toBe(422)
+    await expect(missingKeyStaff.json()).resolves.toEqual({
+      code: 'validation_failed',
+      error: polish['privacy.errors.validation_failed'],
+      fieldErrors: { idempotencyKey: [polish['privacy.errors.idempotency_key_required']] },
+    })
+
+    usePolishForNextResponse()
+    const missingIdentityStaff = await staffPost(
+      new Request('https://app.example.com/api/privacy/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'missing-identity' },
+        body: JSON.stringify({ requestedRight: 'access_export' }),
+      }),
+    )
+    expect(missingIdentityStaff.status).toBe(422)
+    await expect(missingIdentityStaff.json()).resolves.toMatchObject({
+      fieldErrors: { subjectRef: [polish['privacy.errors.intake_identity_required']] },
+    })
+
+    usePolishForNextResponse()
+    const invalidFieldsStaff = await staffPost(
+      new Request('https://app.example.com/api/privacy/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestedRight: 'access_export', subjectRef: { kind: 'customer', id: '' }, idempotencyKey: ' ' }),
+      }),
+    )
+    expect(invalidFieldsStaff.status).toBe(422)
+    await expect(invalidFieldsStaff.json()).resolves.toMatchObject({
+      fieldErrors: {
+        subjectRef: [polish['privacy.errors.intake_identity_invalid']],
+        idempotencyKey: [polish['privacy.errors.idempotency_key_invalid']],
+      },
+    })
+    expect(mockService.createStaffRequest).not.toHaveBeenCalled()
+    expect(mockService.createPortalRemovalRequest).not.toHaveBeenCalled()
 
     // Portal GET routes request origin verification on safe methods
     await portalListGet(new Request('https://app.example.com/api/privacy/portal/requests'))

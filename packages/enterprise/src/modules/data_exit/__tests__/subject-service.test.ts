@@ -335,7 +335,6 @@ describe('dataExitSubjectService', () => {
       requestedByUserId: actor.userId,
     }
     ;(runStoreMod.findRun as jest.Mock).mockResolvedValueOnce(incompleteRun)
-    ;(runStoreMod.isResumable as jest.Mock).mockReturnValueOnce(true)
     ;(runStoreMod.requestResume as jest.Mock).mockResolvedValueOnce({
       ok: true,
       enqueue: true,
@@ -346,7 +345,15 @@ describe('dataExitSubjectService', () => {
       runId: incompleteRun.id,
     })
     expect(retried.status).toBe('queued')
+    expect(runStoreMod.requestResume).toHaveBeenCalledWith(em, incompleteRun, undefined, { allowIncompleteSubject: true })
     expect(enqueueRunMock).toHaveBeenCalledWith(incompleteRun.id)
+
+    ;(runStoreMod.findRun as jest.Mock).mockResolvedValueOnce({ ...incompleteRun, resumable: false })
+    await expect(service.retryRun(actor, {
+      scope: { tenantId, organizationId: orgId },
+      runId: incompleteRun.id,
+    })).rejects.toMatchObject({ code: 'retry_unavailable' })
+    expect(runStoreMod.requestResume).toHaveBeenCalledTimes(1)
 
     // Erasure delegate status forwarding preserves destructive action & independent approval metadata
     const delegate: DataExitSubjectErasureDelegate = {

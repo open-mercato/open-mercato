@@ -170,6 +170,12 @@ export type DataExitSubjectErrorCode =
   | 'unknown_identifier_kind'
   | 'validation_failed'
 
+const dataExitSubjectErrorBrand = Symbol.for('open-mercato.enterprise.data-exit.subject-error')
+
+export function isDataExitSubjectError(error: unknown): error is DataExitSubjectError {
+  return typeof error === 'object' && error !== null && dataExitSubjectErrorBrand in error
+}
+
 export class DataExitSubjectError extends Error {
   readonly code: DataExitSubjectErrorCode
   readonly status: number
@@ -182,6 +188,7 @@ export class DataExitSubjectError extends Error {
     details?: Record<string, unknown>,
   ) {
     super(message ?? code)
+    Object.defineProperty(this, dataExitSubjectErrorBrand, { value: true })
     this.name = 'DataExitSubjectError'
     this.code = code
     this.status = status

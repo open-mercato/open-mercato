@@ -506,12 +506,21 @@ export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
   return run.resumable && (run.status === 'failed' || run.status === 'cancelled')
 }
 
-export async function requestResume(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
+export async function requestResume(
+  em: EntityManager,
+  run: DataExitRun,
+  now: Date = new Date(),
+  options: { allowIncompleteSubject?: boolean } = {},
+): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
     const lockKind = run.kind === 'subject' ? 'subject' : 'scope'
     await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}:${lockKind}`])
     const current = await lockRunForTransition(tx, run)
-    if (!isResumable(current, now)) return { ok: false, code: 'not_resumable' }
+    const retryableIncompleteSubject = options.allowIncompleteSubject
+      && current.kind === 'subject'
+      && current.status === 'incomplete'
+      && current.resumable
+    if (!isResumable(current, now) && !retryableIncompleteSubject) return { ok: false, code: 'not_resumable' }
     const active = await tx.count(DataExitRun, {
       id: { $ne: current.id },
       tenantId: current.tenantId,

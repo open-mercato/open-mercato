@@ -152,7 +152,17 @@ describe('PrivacyRequestService', () => {
         actions: { export: true, anonymize: true, hard_delete: true },
         requireTwoPersonErasureApproval: false,
       })),
-      resolveSubjects: jest.fn(async () => ({ subjects: [], unmatchedKinds: [], scanIncomplete: false })),
+      resolveSubjects: jest.fn(async (_actor, input) => ({
+        subjects: input.identifiers.filter(({ value }) => value.startsWith('person-')).map(({ kind, value }) => ({
+          kind: 'customers:person',
+          id: value,
+          maskedLabel: 'alice@example.com',
+          matchedBy: [{ kind, moduleId: 'customers' }],
+          defaultSelected: true,
+        })),
+        unmatchedKinds: [],
+        scanIncomplete: false,
+      })),
       previewAction: jest.fn(async (_actor, input) => ({
         planReference: `plan-${input.action}`,
         planDigest: `digest-${input.action}`,
@@ -236,6 +246,74 @@ describe('PrivacyRequestService', () => {
     const service = createPrivacyRequestService({ container, em })
     return { em, service, subjectService, runsById, runsByOrigin, rbacService }
   }
+
+  it.each(['staff_api', 'mcp'] as const)('redacts labels in %s intake and legacy projections', async (source) => {
+    const { em, service } = makeHarness()
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source,
+      recorderActorKind: source === 'mcp' ? 'mcp' : 'staff',
+      recordedByUserId: staffUserId,
+      subjectRef: { kind: 'customers:person', id: 'person-42', maskedLabel: 'alice@example.com' },
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    expect(request.candidateSubject?.maskedLabel).toBe('a***@example.com')
+
+    const stored = await em.findOne(PrivacyRequest, { id: request.id })
+    if (!stored?.candidateSubject) throw new Error('[internal] Missing test subject')
+    stored.candidateSubject.maskedLabel = 'alice@example.com'
+
+    const list = await service.listStaffRequests({ actor: staffActor, page: 1, pageSize: 20 })
+    const detail = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(list.items[0]?.subjectLabel).toBe('a***@example.com')
+    expect(detail.candidateSubject?.maskedLabel).toBe('a***@example.com')
+  })
+
+  it('rejects missing and ledger-only subjects without recording verification', async () => {
+    const { service, subjectService } = makeHarness()
+    const subjectRef = { kind: 'customers:person', id: 'missing-person' }
+    const { request } = await service.createStaffRequest({
+      actor: staffActor,
+      tenantId,
+      organizationId: orgId,
+      requestedRight: 'access_export',
+      source: 'staff_api',
+      recorderActorKind: 'staff',
+      recordedByUserId: staffUserId,
+      subjectRef,
+      sourceIp: null,
+      sourceIpAttribution: 'unavailable_no_proxy',
+    })
+    const verify = {
+      actor: staffActor,
+      requestId: request.id,
+      subjectRef,
+      verificationMethod: 'controller_attestation' as const,
+      expectedUpdatedAt: request.updatedAt.toISOString(),
+    }
+    await expect(service.verifySubject(verify)).rejects.toMatchObject({ code: 'unverified_subject' })
+    jest.mocked(subjectService!.resolveSubjects).mockResolvedValueOnce({
+      subjects: [{
+        ...subjectRef,
+        maskedLabel: 'a***@example.com',
+        matchedBy: [{ kind: 'person_id', moduleId: 'privacy' }],
+        defaultSelected: true,
+      }],
+      unmatchedKinds: [],
+      scanIncomplete: false,
+    })
+    await expect(service.verifySubject(verify)).rejects.toMatchObject({ code: 'unverified_subject' })
+    await expect(service.verifySubject({
+      ...verify, subjectRef: { ...subjectRef, kind: 'unknown:subject' },
+    })).rejects.toMatchObject({ code: 'unverified_subject' })
+    const detail = await service.getStaffRequestDetail(staffActor, request.id)
+    expect(detail.identityAssuranceState).toBe('unverified')
+    expect(detail.verifiedSubject).toBeNull()
+  })
 
   it('records staff intake with opaque receipt, idempotent replay, conflict on payload drift, and rejects future receivedAt', async () => {
     const { service, subjectService } = makeHarness()

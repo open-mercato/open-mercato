@@ -659,10 +659,10 @@ export function createDataExitSubjectService(deps: {
           throw new DataExitSubjectError('run_not_found', 'Data Exit run not found in scope.')
         }
         assertActorFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE.export)
-        if (!isResumable(run) && run.status !== 'incomplete') {
+        if (!isResumable(run) && !(run.status === 'incomplete' && run.resumable)) {
           throw new DataExitSubjectError('retry_unavailable', 'Export run is not resumable.')
         }
-        const transition = await requestResume(deps.em, run)
+        const transition = await requestResume(deps.em, run, undefined, { allowIncompleteSubject: true })
         if (!transition.ok) {
           throw new DataExitSubjectError(
             transition.code === 'run_limit' ? 'run_limit' : 'retry_unavailable',

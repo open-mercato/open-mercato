@@ -2,30 +2,40 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { PrivacyRequestInboxClient } from '../backend/config/privacy/requests/components/PrivacyRequestInboxClient'
 import { PrivacyRequestDetailClient } from '../backend/config/privacy/requests/[id]/components/PrivacyRequestDetailClient'
 import { PrivacyRequestConfirmDialog } from '../backend/config/privacy/requests/[id]/components/PrivacyRequestConfirmDialog'
 import { PortalPrivacyRequestClient } from '../frontend/[orgSlug]/portal/privacy-requests/components/PortalPrivacyRequestClient'
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (key: string, fallback?: string) => fallback ?? key
+  return { useT: () => translate }
+})
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
 jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => true }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 
+const mockTriggerMutationEvent = jest.fn()
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  useInjectionSpotEvents: () => ({ triggerEvent: mockTriggerMutationEvent }),
+}))
+
 const apiCallMock = jest.fn()
+const mockApiCallOrThrow = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
+  apiCallOrThrow: (...args: unknown[]) => mockApiCallOrThrow(...args),
   withScopedApiRequestHeaders: (_headers: unknown, fn: () => unknown) => fn(),
 }))
 
 describe('Privacy UI client islands', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockTriggerMutationEvent.mockResolvedValue({ ok: true })
   })
 
   it('restores focus to the intake launcher when Escape closes the dialog', async () => {
@@ -52,6 +62,49 @@ describe('Privacy UI client islands', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(document.activeElement).toBe(launcher))
+  })
+
+  it('retries staff intake through the global mutation guard after an injection blocks it', async () => {
+    mockTriggerMutationEvent.mockResolvedValueOnce({ ok: false, message: 'Intake is blocked' })
+    mockApiCallOrThrow.mockResolvedValueOnce({ ok: true, result: { id: 'request-id' } })
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [], total: 0 } })
+
+    render(
+      <PrivacyRequestInboxClient
+        initialItems={[]}
+        initialTotal={0}
+        pageSize={20}
+        canIntake
+        capabilities={{
+          available: true,
+          actions: { export: true, anonymize: true, hard_delete: true },
+          requireTwoPersonErasureApproval: false,
+        }}
+        scopeLabel="organization"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('privacy-record-request-btn'))
+    fireEvent.change(screen.getByTestId('privacy-intake-controller-ref'), { target: { value: 'TICKET-001' } })
+    fireEvent.click(screen.getByTestId('privacy-intake-submit'))
+    await waitFor(() => expect(screen.getByText('Intake is blocked')).toBeTruthy())
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+
+    expect(mockTriggerMutationEvent).toHaveBeenCalledWith(
+      'onBeforeSave',
+      { requestedRight: 'access_export' },
+      expect.objectContaining({ entityId: 'privacy:privacy_request', operation: 'create', retryLastMutation: expect.any(Function) }),
+    )
+    const { retryLastMutation } = mockTriggerMutationEvent.mock.calls[0][2]
+    await act(async () => { expect(await retryLastMutation()).toBe(true) })
+
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(mockApiCallOrThrow).toHaveBeenCalledWith('/api/privacy/requests', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'TICKET-001' }),
+    }), expect.anything())
+    expect(mockTriggerMutationEvent).toHaveBeenCalledWith('onAfterSave', expect.anything(), expect.anything())
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('PrivacyRequestConfirmDialog disables submit until exact phrase is entered and shows independent approval notice', () => {
@@ -182,7 +235,7 @@ describe('Privacy UI client islands', () => {
     expect(screen.getByTestId('privacy-confirm-expired')).toBeTruthy()
   })
 
-  it('PrivacyRequestDetailClient shows scope, linked run status, retry button for incomplete runs, and disables close', () => {
+  it.each([true, false])('honors the linked run retryable flag %s for incomplete runs', (retryable) => {
     render(
       <PrivacyRequestDetailClient
         initialDetail={{
@@ -222,7 +275,24 @@ describe('Privacy UI client islands', () => {
           evidenceScrubbedAt: null,
           retentionExpiresAt: null,
           activeActionId: null,
-          linkedRun: null,
+          linkedRun: {
+            runId: '00000000-0000-4000-8000-000000000200',
+            kind: 'subject',
+            action: 'export',
+            status: 'incomplete',
+            tenantId: '00000000-0000-4000-8000-000000000001',
+            organizationId: '00000000-0000-4000-8000-000000000002',
+            originKey: null,
+            progressJobId: null,
+            requiresIndependentApproval: false,
+            appliedEffects: true,
+            archiveExpired: false,
+            retentionExpiresAt: null,
+            createdAt: '2026-12-10T10:05:00.000Z',
+            finishedAt: '2026-12-10T10:06:00.000Z',
+            errorCode: null,
+            retryable,
+          },
           actions: [],
           events: [],
         }}
@@ -231,11 +301,11 @@ describe('Privacy UI client islands', () => {
       />,
     )
     expect(screen.getByTestId('privacy-detail-scope').textContent).toContain('Organization scope')
-    expect(screen.getByTestId('privacy-retry-run-btn')).toBeTruthy()
+    expect(Boolean(screen.queryByTestId('privacy-retry-run-btn'))).toBe(retryable)
     expect((screen.getByTestId('privacy-close-submit') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('PortalPrivacyRequestClient rejects javascript: privacyContactUrl and PrivacyRequestDetailClient hides response_sent after delivery_expired', () => {
+  it('rejects unsafe contact URLs and guards closure after an export expires', async () => {
     const { unmount } = render(
       <PortalPrivacyRequestClient
         orgSlug="acme"
@@ -330,6 +400,34 @@ describe('Privacy UI client islands', () => {
     )
     expect(screen.queryByTestId('privacy-record-response-btn')).toBeNull()
     expect(screen.queryByTestId('privacy-delivery-expired-btn')).toBeNull()
-    expect((screen.getByTestId('privacy-close-submit') as HTMLButtonElement).disabled).toBe(false)
+    const closeButton = screen.getByTestId('privacy-close-submit') as HTMLButtonElement
+    expect(closeButton.disabled).toBe(false)
+    mockTriggerMutationEvent.mockResolvedValueOnce({ ok: false, message: 'Case is locked' })
+    fireEvent.click(closeButton)
+    await waitFor(() => expect(screen.getByTestId('privacy-detail-error').textContent).toContain('Case is locked'))
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+
+    expect(mockTriggerMutationEvent).toHaveBeenCalledWith(
+      'onBeforeSave',
+      { action: 'close' },
+      expect.objectContaining({
+        resourceKind: 'privacy.request',
+        resourceId: '00000000-0000-4000-8000-000000000101',
+        retryLastMutation: expect.any(Function),
+      }),
+    )
+    mockTriggerMutationEvent.mockResolvedValueOnce({ ok: true, requestHeaders: { 'x-mutation-guard': 'verified' } })
+    mockApiCallOrThrow.mockRejectedValueOnce(new Error('Case changed'))
+    const { retryLastMutation } = mockTriggerMutationEvent.mock.calls[0][2]
+    await act(async () => { expect(await retryLastMutation()).toBe(false) })
+
+    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
+      '/api/privacy/requests/00000000-0000-4000-8000-000000000101/close',
+      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ inheritScopedHeaders: false }),
+    )
+    const requestHeaders = mockApiCallOrThrow.mock.calls[0][1].headers as Headers
+    expect(requestHeaders.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBe('2026-12-10T10:00:00.000Z')
+    expect(requestHeaders.get('x-mutation-guard')).toBe('verified')
   })
 })

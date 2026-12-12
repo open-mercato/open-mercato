@@ -8,6 +8,7 @@ import {
   handlePrivacyRouteError,
   jsonNoStore,
   privacyApiError,
+  privacyIntakeValidationError,
   readIdempotencyKey,
   readStrictJsonBody,
   resolvePrivacyStaffRequest,
@@ -68,14 +69,12 @@ export async function POST(req: Request) {
   if (!jsonBody.ok) return jsonBody.response
   const parsed = privacyStaffIntakeSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
-    return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
+    return privacyIntakeValidationError(parsed.error)
   }
 
   const idempotencyKey = readIdempotencyKey(req, parsed.data.idempotencyKey)
   if (!idempotencyKey) {
-    return privacyApiError('validation_failed', 422, {
-      fieldErrors: { idempotencyKey: ['Idempotency-Key header is required.'] },
-    })
+    return privacyIntakeValidationError('missing-idempotency-key')
   }
 
   const tenantId = ctx.actor.tenantId

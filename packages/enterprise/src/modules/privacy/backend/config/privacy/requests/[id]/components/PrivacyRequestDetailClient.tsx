@@ -5,9 +5,10 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -24,7 +25,12 @@ const PrivacyRequestConfirmDialog = dynamic(
 )
 
 type ReviewSession = { action: DataExitSubjectAction; reviewToken: string; phrase: string; expiresAt: string; requiresIndependentApproval: boolean }
-type ApiErrResult = { status?: number; result?: { error?: string; code?: string; currentUpdatedAt?: string } | null }
+type RequestMutationOptions<TResult> = {
+  fallback: string
+  locked?: boolean
+  target?: 'page' | 'confirm'
+  onSuccess: (result: TResult) => void | Promise<void>
+}
 
 export type PrivacyRequestDetailClientProps = {
   initialDetail: PrivacyRequestDetailView
@@ -36,6 +42,11 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
   const t = useT()
   const dataExitEnabled = useModuleEnabled('data_exit')
   const [detail, setDetail] = React.useState(initialDetail)
+  const formId = `privacy-request:${detail.id}`
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: formId,
+    blockedMessage: t('privacy.errors.validation_failed', 'Check the highlighted inputs and try again.'),
+  })
   const [error, setError] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [resolveInput, setResolveInput] = React.useState('')
@@ -69,73 +80,140 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
     const res = await apiCall<PrivacyRequestDetailView>(`/api/privacy/requests/${detail.id}`)
     if (mountedRef.current && res.ok && res.result) setDetail(res.result)
   }, [detail.id])
-  const reportErr = (res: ApiErrResult, fallback: string, target: 'page' | 'confirm' = 'page') => {
-    if (res.status === 409 && res.result?.code === 'optimistic_lock_conflict') {
-      surfaceRecordConflict({ status: 409, data: res.result, message: res.result.error }, t, { onRefresh: () => void reloadDetail() })
+  const mutateRequest = async <TResult,>(
+    action: string,
+    body: Record<string, unknown>,
+    { fallback, locked = false, target = 'page', onSuccess }: RequestMutationOptions<TResult>,
+  ) => {
+    const setMutationError = target === 'confirm' ? setConfirmError : setError
+    const path = `/api/privacy/requests/${detail.id}/${action}`
+    const context = {
+      formId,
+      entityId: 'privacy:privacy_request',
+      resourceKind: 'privacy.request',
+      recordId: detail.id,
+      resourceId: detail.id,
+      operation: 'update',
+      retryLastMutation,
+    } as const
+    let response: TResult
+    setMutationError(null)
+    setBusy(true)
+    try {
+      await runMutation({
+        context,
+        mutationPayload: { action },
+        headerMode: 'request-local',
+        isCurrent: () => mountedRef.current,
+        operation: async (requestHeaders) => {
+          const headers = new Headers(requestHeaders)
+          headers.set('Content-Type', 'application/json')
+          if (locked) {
+            for (const [name, value] of Object.entries(buildOptimisticLockHeader(detail.updatedAt))) headers.set(name, value)
+          }
+          const call = await apiCallOrThrow<TResult>(path, { method: 'POST', headers, body: JSON.stringify(body) }, {
+            errorMessage: fallback,
+            inheritScopedHeaders: false,
+          })
+          if (!call.result) throw new Error(fallback)
+          response = call.result
+        },
+        onSuccess: async () => {
+          setMutationError(null)
+          await onSuccess(response)
+        },
+      })
+    } catch (error) {
+      if (!mountedRef.current) return
+      surfaceRecordConflict(error, t, { onRefresh: () => void reloadDetail() })
+      setMutationError(error instanceof Error ? error.message : fallback)
+    } finally {
+      if (mountedRef.current) setBusy(false)
     }
-    const msg = res.result?.error || fallback
-    if (target === 'confirm') setConfirmError(msg); else setError(msg)
-  }
-  const postJson = <T,>(path: string, body: Record<string, unknown>, locked = false) => {
-    const run = () => apiCall<T & { error?: string; code?: string; currentUpdatedAt?: string }>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    return locked ? withScopedApiRequestHeaders(buildOptimisticLockHeader(detail.updatedAt), run) : run()
-  }
-  const runBusy = async <T,>(fn: () => Promise<T>, onDone: (val: T) => void | Promise<void>) => {
-    setBusy(true); const val = await fn(); if (!mountedRef.current) return; setBusy(false); await onDone(val)
   }
 
-  const handleResolveCandidate = () => {
+  const handleResolveCandidate = async () => {
     const val = resolveInput.trim()
     if (!val) return
+    const fallback = t('privacy.errors.data_exit_unavailable', 'Lookup failed.')
     setError(null)
-    void runBusy(
-      () => postJson<DataExitSubjectResolveResult>(`/api/privacy/requests/${detail.id}/resolve`, { identifiers: [{ kind: val.includes('@') ? 'email' : 'user_id', value: val }] }),
-      (res) => (!res.ok || !res.result ? reportErr(res, t('privacy.errors.data_exit_unavailable', 'Lookup failed.')) : res.result.subjects[0] && setVerifyForm((p) => ({ ...p, kind: res.result!.subjects[0].kind, id: res.result!.subjects[0].id }))),
-    )
+    setBusy(true)
+    try {
+      const res = await apiCallOrThrow<DataExitSubjectResolveResult>(
+        `/api/privacy/requests/${detail.id}/resolve`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: [{ kind: val.includes('@') ? 'email' : 'user_id', value: val }] }) },
+        { errorMessage: fallback },
+      )
+      if (!mountedRef.current) return
+      const subject = res.result?.subjects[0]
+      if (subject) setVerifyForm((previous) => ({ ...previous, kind: subject.kind, id: subject.id }))
+    } catch (error) {
+      if (mountedRef.current) setError(error instanceof Error ? error.message : fallback)
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
   }
   const handleVerify = () => {
-    setError(null)
-    void runBusy(
-      () => postJson<PrivacyRequestDetailView>(`/api/privacy/requests/${detail.id}/verify`, { subjectRef: { kind: verifyForm.kind.trim(), id: verifyForm.id.trim() }, verificationMethod: verifyForm.method }, true),
-      (res) => { if (!res.ok || !res.result) return reportErr(res, t('privacy.errors.validation_failed', 'Verification failed.')); setDetail(res.result); setPreview(null); setReviewSession(null) },
-    )
+    void mutateRequest<PrivacyRequestDetailView>('verify', {
+      subjectRef: { kind: verifyForm.kind.trim(), id: verifyForm.id.trim() },
+      verificationMethod: verifyForm.method,
+    }, {
+      locked: true,
+      fallback: t('privacy.errors.validation_failed', 'Verification failed.'),
+      onSuccess: (result) => {
+        setDetail(result)
+        setPreview(null)
+        setReviewSession(null)
+      },
+    })
   }
   const handlePreview = () => {
-    setError(null)
-    void runBusy(
-      () => postJson<DataExitSubjectPreviewResult>(`/api/privacy/requests/${detail.id}/actions/preview`, { action: selectedAction }),
-      (res) => (!res.ok || !res.result ? reportErr(res, t('privacy.errors.data_exit_unavailable', 'Preview failed.')) : setPreview(res.result)),
-    )
+    void mutateRequest<DataExitSubjectPreviewResult>('actions/preview', { action: selectedAction }, {
+      fallback: t('privacy.errors.data_exit_unavailable', 'Preview failed.'),
+      onSuccess: setPreview,
+    })
   }
   const handleStartConfirm = () => {
     if (!preview) return
-    setError(null); setConfirmError(null)
-    void runBusy(
-      () => postJson<ReviewSession>(`/api/privacy/requests/${detail.id}/actions/review`, { action: selectedAction, planReference: preview.planReference }, true),
-      (res) => (!res.ok || !res.result ? reportErr(res, t('privacy.errors.validation_failed', 'Could not start confirmation.')) : setReviewSession({ ...res.result, action: selectedAction })),
-    )
+    setConfirmError(null)
+    void mutateRequest<ReviewSession>('actions/review', { action: selectedAction, planReference: preview.planReference }, {
+      locked: true,
+      fallback: t('privacy.errors.validation_failed', 'Could not start confirmation.'),
+      onSuccess: (result) => setReviewSession({ ...result, action: selectedAction }),
+    })
   }
   const handleFinalConfirm = (typedPhrase: string) => {
     if (!reviewSession) return
-    setConfirmError(null)
-    void runBusy(
-      () => postJson<{ runId?: string | null; status?: string }>(`/api/privacy/requests/${detail.id}/actions/confirm`, { reviewToken: reviewSession.reviewToken, confirmation: typedPhrase }, true),
-      async (res) => { if (!res.ok) return reportErr(res, t('privacy.errors.confirmation_phrase_mismatch', 'Confirmation failed.'), 'confirm'); setReviewSession(null); setPreview(null); await reloadDetail() },
+    void mutateRequest<{ runId?: string | null; status?: string }>(
+      'actions/confirm',
+      { reviewToken: reviewSession.reviewToken, confirmation: typedPhrase },
+      {
+        locked: true,
+        target: 'confirm',
+        fallback: t('privacy.errors.confirmation_phrase_mismatch', 'Confirmation failed.'),
+        onSuccess: async () => {
+          setReviewSession(null)
+          setPreview(null)
+          await reloadDetail()
+        },
+      },
     )
   }
   const handleRetryRun = () => {
-    setError(null)
-    void runBusy(
-      () => postJson<PrivacyRequestDetailView>(`/api/privacy/requests/${detail.id}/actions/retry`, { runId: detail.linkedRunId ?? undefined }),
-      (res) => (!res.ok || !res.result ? reportErr(res, t('privacy.errors.retry_unavailable', 'Retry failed.')) : setDetail(res.result)),
-    )
+    void mutateRequest<PrivacyRequestDetailView>('actions/retry', { runId: detail.linkedRunId ?? undefined }, {
+      fallback: t('privacy.errors.retry_unavailable', 'Retry failed.'),
+      onSuccess: setDetail,
+    })
   }
   const handleClose = (disposition: PrivacyCloseDisposition) => {
-    setError(null)
-    void runBusy(
-      () => postJson<PrivacyRequestDetailView>(`/api/privacy/requests/${detail.id}/close`, { disposition }, true),
-      (res) => { if (!res.ok || !res.result) return reportErr(res, t('privacy.errors.cannot_close_active_run', 'Could not update case.')); setDetail(res.result); setEvidence(null) },
-    )
+    void mutateRequest<PrivacyRequestDetailView>('close', { disposition }, {
+      locked: true,
+      fallback: t('privacy.errors.cannot_close_active_run', 'Could not update case.'),
+      onSuccess: (result) => {
+        setDetail(result)
+        setEvidence(null)
+      },
+    })
   }
   const handleToggleEvidence = async () => {
     if (evidence) { setEvidence(null); return }
@@ -242,7 +320,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
                 ) : null}
               </div>
             ) : null}
-            {permissions.canExecute && detail.linkedRunStatus === 'incomplete' && !isClosed ? (
+            {permissions.canExecute && detail.linkedRunStatus === 'incomplete' && detail.linkedRun?.retryable && !isClosed ? (
               <Button type="button" size="sm" variant="outline" disabled={busy} onClick={handleRetryRun} data-testid="privacy-retry-run-btn">{t('privacy.actions.retry', 'Retry incomplete run')}</Button>
             ) : null}
             {permissions.canReview && !isClosed ? (

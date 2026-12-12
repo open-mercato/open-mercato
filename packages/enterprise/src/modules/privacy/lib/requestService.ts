@@ -11,7 +11,8 @@ import {
   DATA_EXIT_ACTION_REQUIRED_FEATURE,
   DATA_EXIT_ERASURE_APPROVE_FEATURE,
   DATA_EXIT_SUBJECT_SERVICE_DI_KEY,
-  DataExitSubjectError,
+  isDataExitSubjectError,
+  type DataExitSubjectError,
   type DataExitSubjectAction,
   type DataExitSubjectActor,
   type DataExitSubjectCapabilities,
@@ -47,6 +48,7 @@ import {
 import { PrivacyRequestError, type PrivacyErrorCode } from './errors'
 import { matchesConfirmationPhrase, resolveConfirmationPhrase } from './phrases'
 import {
+  sanitizeMaskedLabel,
   serializeRequestDetail,
   serializeRequestListRow,
   serializeRestrictedEvidence,
@@ -83,7 +85,7 @@ export async function enqueuePrivacyActionDispatch(payload: PrivacyDispatchJobPa
       actionId: payload.actionId,
       requestId: payload.requestId,
     })
-    getTelemetryRuntime()?.reportError(error, { module: 'privacy', code: 'privacy.dispatch_enqueue_failed' })
+    reportOperationalError(error, 'privacy.dispatch_enqueue_failed')
   }
 }
 
@@ -169,7 +171,7 @@ function assertOptimisticLock(request: PrivacyRequest, expectedUpdatedAt: string
   }
   const expectedMs = Date.parse(expectedUpdatedAt)
   const actualMs = request.updatedAt.getTime()
-  if (!Number.isFinite(expectedMs) || Math.abs(expectedMs - actualMs) > 1) {
+  if (!Number.isFinite(expectedMs) || expectedMs !== actualMs) {
     throw new PrivacyRequestError(
       'optimistic_lock_conflict',
       'This privacy request was updated by someone else. Refresh and review again.',
@@ -188,16 +190,27 @@ function assertNotClosed(request: PrivacyRequest): void {
   }
 }
 
-function sanitizeMaskedLabel(raw: string | undefined): string | undefined {
-  if (!raw) return undefined
-  const trimmed = raw.trim()
-  if (!trimmed) return undefined
-  const redacted = trimmed.replace(/([^\s@()<>]+)@([^\s@()<>]+\.[^\s@()<>]+)/g, (_full, local: string, domain: string) => {
-    if (local.includes('*')) return `${local}@${domain}`
-    const prefix = local.slice(0, 1)
-    return `${prefix}***@${domain}`
-  })
-  return redacted.slice(0, 120)
+const verificationIdentifiers: Readonly<Record<string, { kind: string; moduleId: string }>> = {
+  'auth:user': { kind: 'user_id', moduleId: 'auth' },
+  'customers:person': { kind: 'person_id', moduleId: 'customers' },
+  'customer_accounts:user': { kind: 'portal_user_id', moduleId: 'customer_accounts' },
+}
+
+async function lockRequest(em: EntityManager, requestId: string): Promise<void> {
+  if (!isValidUuid(requestId)) throw new PrivacyRequestError('not_found')
+  await em.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_request:${requestId.toLowerCase()}`])
+}
+
+function nextRequestVersion(request: PrivacyRequest): Date {
+  return new Date(Math.max(Date.now(), request.updatedAt.getTime() + 1))
+}
+
+function reportOperationalError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'privacy', code })
+  } catch {
+    logger.warn('Failed to report privacy operation error', { code })
+  }
 }
 
 function mapDataExitErrorToPrivacyCode(code: DataExitSubjectError['code']): PrivacyErrorCode {
@@ -456,8 +469,8 @@ export function createPrivacyRequestService(deps: {
       })
       const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number.parseInt(value, 10) : Number.NaN
       if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxDays) return Math.floor(parsed)
-    } catch {
-      // Fall back to deployment defaults if tenant config is unavailable.
+    } catch (error) {
+      reportOperationalError(error, 'privacy.tenant_config_read_failed')
     }
     return fallbackDays
   }
@@ -510,18 +523,21 @@ export function createPrivacyRequestService(deps: {
     return { actions, events }
   }
 
-  const syncRunProjection = async (
+  const getProjectedAction = (request: PrivacyRequest, actions: PrivacyRequestAction[]) =>
+    actions.find((entry) => entry.id === request.activeActionId) ??
+    actions.find((entry) => Boolean(entry.linkedRunId)) ??
+    null
+
+  const readRunProjection = async (
     actor: DataExitSubjectActor,
     request: PrivacyRequest,
-    actions: PrivacyRequestAction[],
+    action: PrivacyRequestAction | null,
   ): Promise<DataExitSubjectRunSummary | null> => {
     const subjectService = getSubjectService()
     if (!subjectService) return null
-    const activeOrLatestAction =
-      actions.find((entry) => entry.id === request.activeActionId) ??
-      actions.find((entry) => Boolean(entry.linkedRunId)) ??
-      null
-    const runId = request.linkedRunId ?? activeOrLatestAction?.linkedRunId ?? null
+    const runId = action
+      ? action.linkedRunId
+      : request.linkedRunId
     const scope: DataExitSubjectScope = {
       tenantId: request.tenantId,
       organizationId: request.organizationId ?? null,
@@ -531,25 +547,34 @@ export function createPrivacyRequestService(deps: {
       try {
         summary = await subjectService.getRunStatus(actor, scope, runId)
       } catch (error) {
+        reportOperationalError(error, 'privacy.linked_run_status_failed')
         logger.warn('Failed to read linked Data Exit run status', { err: error, runId, requestId: request.id })
       }
-    } else if (activeOrLatestAction?.dispatchOriginKey) {
+    } else if (action?.dispatchOriginKey) {
       try {
-        summary = await subjectService.findRunByOriginKey(actor, scope, activeOrLatestAction.dispatchOriginKey)
+        summary = await subjectService.findRunByOriginKey(actor, scope, action.dispatchOriginKey)
       } catch (error) {
+        reportOperationalError(error, 'privacy.linked_run_origin_lookup_failed')
         logger.warn('Failed to reconcile linked Data Exit run by origin key', {
           err: error,
           requestId: request.id,
         })
       }
     }
-    if (!summary) return null
+    return summary
+  }
 
+  const syncRunProjection = async (
+    em: EntityManager,
+    request: PrivacyRequest,
+    action: PrivacyRequestAction | null,
+    summary: DataExitSubjectRunSummary,
+  ): Promise<void> => {
     const mappedActionState = mapRunStatusToActionState(summary)
     const mappedRequestState =
       request.state === 'closed'
         ? 'closed'
-        : activeOrLatestAction?.deliveryExpiredAt
+        : action?.deliveryExpiredAt
           ? request.state
           : mapRunStatusToRequestState(summary)
 
@@ -557,64 +582,46 @@ export function createPrivacyRequestService(deps: {
       request.linkedRunId !== summary.runId ||
       request.linkedRunStatus !== summary.status ||
       request.state !== mappedRequestState ||
-      (activeOrLatestAction && activeOrLatestAction.linkedRunStatus !== summary.status)
+      (action && action.linkedRunStatus !== summary.status)
 
     if (needsUpdate) {
-      const fork = deps.em.fork()
-      const storedReq = await fork.findOne(PrivacyRequest, { id: request.id, deletedAt: null })
-      if (storedReq) {
-        storedReq.linkedRunId = summary.runId
-        storedReq.linkedRunStatus = summary.status
-        storedReq.linkedRunAction = summary.action
-        if (storedReq.state !== 'closed' && !activeOrLatestAction?.deliveryExpiredAt) {
-          storedReq.state = mappedRequestState
-        }
-        if (isDestructiveAction(summary.action) && summary.appliedEffects) {
-          storedReq.appliedDestructiveEffect = true
-        }
-        if (
-          summary.status === 'completed' ||
-          summary.status === 'incomplete' ||
-          summary.status === 'failed' ||
-          summary.status === 'refused' ||
-          summary.status === 'cancelled' ||
-          summary.status === 'expired'
-        ) {
-          storedReq.activeActionId = null
-        }
-        if (activeOrLatestAction) {
-          const storedAction = await fork.findOne(PrivacyRequestAction, { id: activeOrLatestAction.id })
-          if (storedAction) {
-            storedAction.linkedRunId = summary.runId
-            storedAction.linkedRunStatus = summary.status
-            storedAction.confirmationState = mappedActionState
-            storedAction.appliedEffects = summary.appliedEffects
-            activeOrLatestAction.linkedRunId = summary.runId
-            activeOrLatestAction.linkedRunStatus = summary.status
-            activeOrLatestAction.confirmationState = mappedActionState
-            activeOrLatestAction.appliedEffects = summary.appliedEffects
-          }
-        }
-        appendDecisionEvent(fork, {
-          request: storedReq,
-          actorKind: 'system',
-          actorUserId: null,
-          decisionCode: 'action_reconciled',
-          action: summary.action,
-          attemptId: activeOrLatestAction?.attemptId ?? null,
-          linkedRunId: summary.runId,
-        })
-        await fork.flush()
-        request.linkedRunId = storedReq.linkedRunId
-        request.linkedRunStatus = storedReq.linkedRunStatus
-        request.linkedRunAction = storedReq.linkedRunAction
-        request.state = storedReq.state
-        request.activeActionId = storedReq.activeActionId
-        request.appliedDestructiveEffect = storedReq.appliedDestructiveEffect
-        request.updatedAt = storedReq.updatedAt
+      request.linkedRunId = summary.runId
+      request.linkedRunStatus = summary.status
+      request.linkedRunAction = summary.action
+      if (request.state !== 'closed' && !action?.deliveryExpiredAt) {
+        request.state = mappedRequestState
       }
+      if (isDestructiveAction(summary.action) && summary.appliedEffects) {
+        request.appliedDestructiveEffect = true
+      }
+      if (
+        summary.status === 'completed' ||
+        summary.status === 'incomplete' ||
+        summary.status === 'failed' ||
+        summary.status === 'refused' ||
+        summary.status === 'cancelled' ||
+        summary.status === 'expired'
+      ) {
+        request.activeActionId = null
+      }
+      if (action) {
+        action.linkedRunId = summary.runId
+        action.linkedRunStatus = summary.status
+        action.confirmationState = mappedActionState
+        action.appliedEffects = summary.appliedEffects
+      }
+      appendDecisionEvent(em, {
+        request,
+        actorKind: 'system',
+        actorUserId: null,
+        decisionCode: 'action_reconciled',
+        action: summary.action,
+        attemptId: action?.attemptId ?? null,
+        linkedRunId: summary.runId,
+      })
+      request.updatedAt = nextRequestVersion(request)
+      await em.flush()
     }
-    return summary
   }
 
   const service: PrivacyRequestService = {
@@ -665,7 +672,7 @@ export function createPrivacyRequestService(deps: {
         input.idempotencyActorKey ??
         `${input.source}:${input.recordedByUserId ?? input.actor.userId ?? 'anonymous'}`
 
-      const result = await deps.em.transactional(async (tx) => {
+      const result = await deps.em.fork().transactional(async (tx) => {
         if (input.idempotencyKey) {
           await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [
             `privacy_intake:${input.tenantId}:${idempotencyActorKey}:${input.idempotencyKey}`,
@@ -693,6 +700,7 @@ export function createPrivacyRequestService(deps: {
         const receipt = generateOpaqueReceipt()
         const ipRetentionDays = await resolveTenantDays(input.tenantId, 'ip_retention_days', resolveIpRetentionDays())
         const reviewTargetDays = await resolveTenantDays(input.tenantId, 'review_target_days', resolveReviewTargetDays(), 365)
+        const maskedLabel = sanitizeMaskedLabel(input.subjectRef?.maskedLabel)
         const request = tx.create(PrivacyRequest, {
           id: crypto.randomUUID(),
           receipt,
@@ -706,7 +714,11 @@ export function createPrivacyRequestService(deps: {
           recordedByUserId: input.recordedByUserId,
           approvedByUserId: input.approvedByUserId ?? null,
           identityAssuranceState: 'unverified',
-          candidateSubject: input.subjectRef ?? null,
+          candidateSubject: input.subjectRef ? {
+            kind: input.subjectRef.kind,
+            id: input.subjectRef.id,
+            ...(maskedLabel ? { maskedLabel } : {}),
+          } : null,
           verifiedSubject: null,
           controllerReference: input.controllerReference ?? null,
           sourceIp: input.sourceIp,
@@ -748,7 +760,7 @@ export function createPrivacyRequestService(deps: {
         }),
       )
 
-      const result = await deps.em.transactional(async (tx) => {
+      const result = await deps.em.fork().transactional(async (tx) => {
         await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [
           `privacy_portal:${input.tenantId}:${input.organizationId}:${input.customerUserId}`,
         ])
@@ -929,10 +941,21 @@ export function createPrivacyRequestService(deps: {
 
     async getStaffRequestDetail(actor, requestId) {
       const em = deps.em.fork()
-      const request = await loadScopedRequest(actor, requestId, em)
-      const { actions, events } = await loadRequestBundle(em, request)
-      const linkedRun = await syncRunProjection(actor, request, actions)
-      return serializeRequestDetail(request, actions, events, linkedRun)
+      const snapshot = await loadScopedRequest(actor, requestId, em)
+      const bundle = await loadRequestBundle(em, snapshot)
+      const summary = await readRunProjection(actor, snapshot, getProjectedAction(snapshot, bundle.actions))
+      if (!summary) return serializeRequestDetail(snapshot, bundle.actions, bundle.events)
+
+      return deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, requestId)
+        const request = await loadScopedRequest(actor, requestId, tx)
+        const { actions, events } = await loadRequestBundle(tx, request)
+        if (request.updatedAt.getTime() !== snapshot.updatedAt.getTime()) {
+          return serializeRequestDetail(request, actions, events)
+        }
+        await syncRunProjection(tx, request, getProjectedAction(request, actions), summary)
+        return serializeRequestDetail(request, actions, events, summary)
+      })
     },
 
     async getRestrictedEvidence(actor, requestId) {
@@ -977,17 +1000,44 @@ export function createPrivacyRequestService(deps: {
       if (!subjectService) {
         throw new PrivacyRequestError('data_exit_unavailable')
       }
+      const em = deps.em.fork()
+      const snapshot = await loadScopedRequest(input.actor, input.requestId, em)
+      assertNotClosed(snapshot)
+      await assertNoLiveAction(em, snapshot)
+      assertOptimisticLock(snapshot, input.expectedUpdatedAt)
+
+      const identifier = Object.hasOwn(verificationIdentifiers, input.subjectRef.kind)
+        ? verificationIdentifiers[input.subjectRef.kind]
+        : undefined
+      if (!identifier) throw new PrivacyRequestError('unverified_subject')
+      const result = await subjectService.resolveSubjects(input.actor, {
+        scope: { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId ?? null },
+        identifiers: [{ kind: identifier.kind, value: input.subjectRef.id }],
+      }).catch((error: unknown) => {
+        if (isDataExitSubjectError(error)) {
+          throw new PrivacyRequestError(mapDataExitErrorToPrivacyCode(error.code))
+        }
+        throw error
+      })
+      const verified = result.subjects.find((subject) =>
+        subject.kind === input.subjectRef.kind &&
+        subject.id.toLowerCase() === input.subjectRef.id.toLowerCase() &&
+        subject.matchedBy.some((match) => match.kind === identifier.kind && match.moduleId === identifier.moduleId),
+      )
+      if (!verified) throw new PrivacyRequestError('unverified_subject')
+      const sanitizedLabel = sanitizeMaskedLabel(verified.maskedLabel)
       const now = new Date()
-      const updated = await deps.em.transactional(async (tx) => {
+
+      const updated = await deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, input.requestId)
         const request = await loadScopedRequest(input.actor, input.requestId, tx)
         assertNotClosed(request)
         await assertNoLiveAction(tx, request)
         assertOptimisticLock(request, input.expectedUpdatedAt)
 
-        const sanitizedLabel = sanitizeMaskedLabel(input.subjectRef.maskedLabel)
         request.verifiedSubject = {
-          kind: input.subjectRef.kind,
-          id: input.subjectRef.id,
+          kind: verified.kind,
+          id: verified.id,
           ...(sanitizedLabel ? { maskedLabel: sanitizedLabel } : {}),
         }
         request.verificationMethod = input.verificationMethod
@@ -997,7 +1047,7 @@ export function createPrivacyRequestService(deps: {
         if (request.state === 'received' || request.state === 'attention_required') {
           request.state = 'in_review'
         }
-        request.updatedAt = now
+        request.updatedAt = nextRequestVersion(request)
 
         // Invalidate any open unconsumed reviewed actions because verified subject/version changed.
         const openReviewed = await tx.find(PrivacyRequestAction, {
@@ -1152,7 +1202,8 @@ export function createPrivacyRequestService(deps: {
           : now.getTime() + DEFAULT_REVIEW_TTL_MS,
       )
 
-      const created = await deps.em.transactional(async (tx) => {
+      const created = await deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, input.requestId)
         const request = await loadScopedRequest(input.actor, input.requestId, tx)
         assertNotClosed(request)
         await assertNoLiveAction(tx, request)
@@ -1225,11 +1276,9 @@ export function createPrivacyRequestService(deps: {
       }
       const tokenHash = sha256Hex(input.reviewToken)
       const now = new Date()
-      let expiredActionToMarkId: string | null = null
 
-      const claimed = await deps.em.transactional(async (tx) => {
-        // Acquire advisory lock BEFORE loading request/action so concurrent retries serialize cleanly.
-        await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_confirm:${input.requestId}`])
+      const claimed = await deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, input.requestId)
         const request = await loadScopedRequest(input.actor, input.requestId, tx)
         const actionRow = await findOneWithDecryption(
           tx,
@@ -1290,7 +1339,11 @@ export function createPrivacyRequestService(deps: {
           throw new PrivacyRequestError('review_token_invalid')
         }
         if (actionRow.expiresAt.getTime() <= now.getTime()) {
-          expiredActionToMarkId = actionRow.id
+          actionRow.confirmationState = 'expired'
+          actionRow.planReference = null
+          actionRow.targetSubject = null
+          actionRow.updatedAt = now
+          await tx.flush()
           return { expired: true as const }
         }
         assertNotClosed(request)
@@ -1327,7 +1380,7 @@ export function createPrivacyRequestService(deps: {
         request.state = 'dispatching'
         request.activeActionId = actionRow.id
         request.linkedRunAction = actionRow.action
-        request.updatedAt = now
+        request.updatedAt = nextRequestVersion(request)
 
         appendDecisionEvent(tx, {
           request,
@@ -1353,17 +1406,6 @@ export function createPrivacyRequestService(deps: {
       })
 
       if ('expired' in claimed && claimed.expired) {
-        if (expiredActionToMarkId) {
-          const cleanupEm = deps.em.fork()
-          const expAction = await cleanupEm.findOne(PrivacyRequestAction, { id: expiredActionToMarkId })
-          if (expAction && expAction.confirmationState === 'reviewed') {
-            expAction.confirmationState = 'expired'
-            expAction.planReference = null
-            expAction.targetSubject = null
-            expAction.updatedAt = now
-            await cleanupEm.flush()
-          }
-        }
         throw new PrivacyRequestError('review_token_expired')
       }
 
@@ -1417,8 +1459,11 @@ export function createPrivacyRequestService(deps: {
       const now = new Date()
       const leaseExpiresAt = new Date(now.getTime() + DEFAULT_DISPATCH_LEASE_MS)
 
-      const claimed = await deps.em.transactional(async (tx) => {
-        await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_dispatch:${actionId}`])
+      const owner = await deps.em.fork().findOne(PrivacyRequestAction, { id: actionId }, { fields: ['requestId'] })
+      if (!owner) return { status: 'in_review', runId: null }
+
+      const claimed = await deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, owner.requestId)
         const action = await findOneWithDecryption(tx, PrivacyRequestAction, { id: actionId })
         if (!action) return null
         if (action.confirmationState !== 'dispatching' && action.confirmationState !== 'confirmed') {
@@ -1471,8 +1516,8 @@ export function createPrivacyRequestService(deps: {
         terminalErrorCode: PrivacyErrorCode
         terminalErrorMessage?: string | null
       }> => {
-        await deps.em.transactional(async (tx) => {
-          await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_dispatch:${action.id}`])
+        await deps.em.fork().transactional(async (tx) => {
+          await lockRequest(tx, request.id)
           const storedAction = await tx.findOne(PrivacyRequestAction, { id: action.id })
           if (!storedAction || storedAction.leaseId !== leaseId) return
           const storedReq = await tx.findOne(PrivacyRequest, { id: request.id })
@@ -1486,7 +1531,7 @@ export function createPrivacyRequestService(deps: {
           if (storedReq && storedReq.state !== 'closed') {
             storedReq.state = 'in_review'
             storedReq.activeActionId = null
-            storedReq.updatedAt = new Date()
+            storedReq.updatedAt = nextRequestVersion(storedReq)
             appendDecisionEvent(tx, {
               request: storedReq,
               actorKind: 'system',
@@ -1507,8 +1552,8 @@ export function createPrivacyRequestService(deps: {
       }
 
       const deferDispatch = async (errorCode: string): Promise<{ status: PrivacyRequestState; runId: null }> => {
-        await deps.em.transactional(async (tx) => {
-          await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_dispatch:${action.id}`])
+        await deps.em.fork().transactional(async (tx) => {
+          await lockRequest(tx, request.id)
           const storedAction = await tx.findOne(PrivacyRequestAction, { id: action.id })
           if (!storedAction || storedAction.leaseId !== leaseId) return
           const storedReq = await tx.findOne(PrivacyRequest, { id: request.id })
@@ -1518,7 +1563,7 @@ export function createPrivacyRequestService(deps: {
           storedAction.updatedAt = new Date()
           if (storedReq && storedReq.state !== 'closed') {
             storedReq.state = 'attention_required'
-            storedReq.updatedAt = new Date()
+            storedReq.updatedAt = nextRequestVersion(storedReq)
           }
           await tx.flush()
         })
@@ -1528,8 +1573,8 @@ export function createPrivacyRequestService(deps: {
       const recordAdmitted = async (run: DataExitSubjectRunSummary): Promise<{ status: PrivacyRequestState; runId: string }> => {
         const nextReqState = mapRunStatusToRequestState(run)
         const nextActionState = mapRunStatusToActionState(run)
-        const updatedReq = await deps.em.transactional(async (tx) => {
-          await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`privacy_dispatch:${action.id}`])
+        const updatedReq = await deps.em.fork().transactional(async (tx) => {
+          await lockRequest(tx, request.id)
           const storedAction = await tx.findOne(PrivacyRequestAction, { id: action.id })
           if (!storedAction || storedAction.leaseId !== leaseId) return null
           const storedReq = await tx.findOne(PrivacyRequest, { id: request.id })
@@ -1555,7 +1600,7 @@ export function createPrivacyRequestService(deps: {
             if (nextActionState !== 'admitted') {
               storedReq.activeActionId = null
             }
-            storedReq.updatedAt = new Date()
+            storedReq.updatedAt = nextRequestVersion(storedReq)
             appendDecisionEvent(tx, {
               request: storedReq,
               actorKind: 'system',
@@ -1598,7 +1643,9 @@ export function createPrivacyRequestService(deps: {
           return recordAdmitted(existingRun)
         }
       } catch (error) {
+        reportOperationalError(error, 'privacy.dispatch_origin_lookup_failed')
         logger.warn('Origin-key reconciliation failed before admission', { err: error, actionId })
+        return deferDispatch('data_exit_unavailable')
       }
 
       if (request.state === 'closed') {
@@ -1656,7 +1703,7 @@ export function createPrivacyRequestService(deps: {
         })
         return recordAdmitted(admitted.run)
       } catch (error) {
-        if (error instanceof DataExitSubjectError) {
+        if (isDataExitSubjectError(error)) {
           if (error.code === 'run_limit') {
             return deferDispatch('run_limit')
           }
@@ -1675,7 +1722,7 @@ export function createPrivacyRequestService(deps: {
           }
         }
         logger.warn('Transient Data Exit dispatch error; will retry on sweep', { err: error, actionId })
-        getTelemetryRuntime()?.reportError(error, { module: 'privacy', code: 'privacy.dispatch_transient_failed' })
+        reportOperationalError(error, 'privacy.dispatch_transient_failed')
         return deferDispatch('data_exit_unavailable')
       }
     },
@@ -1779,31 +1826,27 @@ export function createPrivacyRequestService(deps: {
       }
       const now = new Date()
 
-      // Verify optimistic lock BEFORE any run projection read/write so status reconciliation cannot cause a spurious 409.
-      const preCheckEm = deps.em.fork()
-      const preRequest = await loadScopedRequest(input.actor, input.requestId, preCheckEm)
-      assertNotClosed(preRequest)
-      assertOptimisticLock(preRequest, input.expectedUpdatedAt)
-
-      // Read live runner state without bumping request.updatedAt before our transaction commits.
-      const subjectService = getSubjectService()
-      let liveRunSummary: DataExitSubjectRunSummary | null = null
-      if (subjectService && preRequest.linkedRunId) {
-        try {
-          liveRunSummary = await subjectService.getRunStatus(
-            input.actor,
-            { tenantId: preRequest.tenantId, organizationId: preRequest.organizationId ?? null },
-            preRequest.linkedRunId,
-          )
-        } catch (error) {
-          logger.warn('Failed to inspect live run status before closing request', { err: error, requestId: preRequest.id })
-        }
-      }
-
-      const closed = await deps.em.transactional(async (tx) => {
+      const closed = await deps.em.fork().transactional(async (tx) => {
+        await lockRequest(tx, input.requestId)
         const request = await loadScopedRequest(input.actor, input.requestId, tx)
         assertNotClosed(request)
         assertOptimisticLock(request, input.expectedUpdatedAt)
+
+        const subjectService = getSubjectService()
+        let liveRunSummary: DataExitSubjectRunSummary | null = null
+        if (subjectService && request.linkedRunId) {
+          try {
+            liveRunSummary = await subjectService.getRunStatus(
+              input.actor,
+              { tenantId: request.tenantId, organizationId: request.organizationId ?? null },
+              request.linkedRunId,
+            )
+          } catch (error) {
+            reportOperationalError(error, 'privacy.close_run_status_failed')
+            logger.warn('Failed to inspect live run status before closing request', { err: error, requestId: request.id })
+            throw new PrivacyRequestError('data_exit_unavailable')
+          }
+        }
 
         const actions = await tx.find(
           PrivacyRequestAction,
@@ -1837,7 +1880,7 @@ export function createPrivacyRequestService(deps: {
           }
           request.state = 'in_review'
           request.activeActionId = null
-          request.updatedAt = now
+          request.updatedAt = nextRequestVersion(request)
           appendDecisionEvent(tx, {
             request,
             actorKind: 'staff',
@@ -1912,7 +1955,7 @@ export function createPrivacyRequestService(deps: {
         }
         request.candidateSubject = null
         request.evidenceScrubbedAt = now
-        request.updatedAt = now
+        request.updatedAt = nextRequestVersion(request)
 
         appendDecisionEvent(tx, {
           request,
@@ -1937,22 +1980,36 @@ export function createPrivacyRequestService(deps: {
       let scrubbedActions = 0
       let scrubbedCases = 0
 
-      await deps.em.transactional(async (tx) => {
-        // 1. Scrub expired source IPs even on open cases.
-        const expiredIpRows = await tx.find(
-          PrivacyRequest,
-          {
-            sourceIpScrubbedAt: null,
-            sourceIpExpiresAt: { $lte: now },
-            deletedAt: null,
-          },
-          { limit: 200 },
-        )
+      const expiredIp = { sourceIpScrubbedAt: null, sourceIpExpiresAt: { $lte: now }, deletedAt: null }
+      const expiredReview = { confirmationState: 'reviewed' as const, expiresAt: { $lte: now } }
+      const expiredCase = {
+        state: 'closed' as const,
+        retentionExpiresAt: { $lte: now },
+        deletedAt: null,
+        $or: [
+          { candidateSubject: { $ne: null } },
+          { verifiedSubject: { $ne: null } },
+          { controllerReference: { $ne: null } },
+          { requesterActorId: { $ne: null } },
+        ],
+      }
+      const finder = deps.em.fork()
+      const expiredIpIds = (await finder.find(PrivacyRequest, expiredIp, { limit: 200, fields: ['id'] })).map(({ id }) => id)
+      const expiredActions = await finder.find(PrivacyRequestAction, expiredReview, { limit: 200, fields: ['id', 'requestId'] })
+      const expiredCaseIds = (await finder.find(PrivacyRequest, expiredCase, { limit: 200, fields: ['id'] })).map(({ id }) => id)
+      const requestIds = new Set([...expiredIpIds, ...expiredActions.map(({ requestId }) => requestId), ...expiredCaseIds])
+      if (requestIds.size === 0) return { scrubbedIps, scrubbedActions, scrubbedCases }
+
+      await deps.em.fork().transactional(async (tx) => {
+        for (const requestId of [...requestIds].sort()) await lockRequest(tx, requestId)
+        const expiredIpRows = expiredIpIds.length
+          ? await tx.find(PrivacyRequest, { ...expiredIp, id: { $in: expiredIpIds } })
+          : []
         for (const row of expiredIpRows) {
           row.sourceIp = null
           row.sourceIpAttribution = 'scrubbed'
           row.sourceIpScrubbedAt = now
-          row.updatedAt = now
+          row.updatedAt = nextRequestVersion(row)
           appendDecisionEvent(tx, {
             request: row,
             actorKind: 'system',
@@ -1962,16 +2019,10 @@ export function createPrivacyRequestService(deps: {
           scrubbedIps += 1
         }
 
-        // 2. Scrub expired unconsumed reviewed action tokens, plan references, and target subjects.
-        const expiredActions = await tx.find(
-          PrivacyRequestAction,
-          {
-            confirmationState: 'reviewed',
-            expiresAt: { $lte: now },
-          },
-          { limit: 200 },
-        )
-        for (const action of expiredActions) {
+        const reviewedActions = expiredActions.length
+          ? await tx.find(PrivacyRequestAction, { ...expiredReview, id: { $in: expiredActions.map(({ id }) => id) } })
+          : []
+        for (const action of reviewedActions) {
           action.confirmationState = 'expired'
           action.reviewTokenHash = null
           action.planReference = null
@@ -1981,21 +2032,9 @@ export function createPrivacyRequestService(deps: {
           scrubbedActions += 1
         }
 
-        // 3. Scrub unneeded subject links on closed requests past retention window while keeping accountability record.
-        const expiredClosed = await tx.find(
-          PrivacyRequest,
-          {
-            state: 'closed',
-            retentionExpiresAt: { $lte: now },
-            deletedAt: null,
-            $or: [
-              { verifiedSubject: { $ne: null } },
-              { controllerReference: { $ne: null } },
-              { requesterActorId: { $ne: null } },
-            ],
-          },
-          { limit: 200 },
-        )
+        const expiredClosed = expiredCaseIds.length
+          ? await tx.find(PrivacyRequest, { ...expiredCase, id: { $in: expiredCaseIds } })
+          : []
         for (const row of expiredClosed) {
           row.candidateSubject = null
           row.verifiedSubject = null
@@ -2005,7 +2044,7 @@ export function createPrivacyRequestService(deps: {
           row.sourceIpAttribution = 'scrubbed'
           row.sourceIpScrubbedAt = row.sourceIpScrubbedAt ?? now
           row.evidenceScrubbedAt = now
-          row.updatedAt = now
+          row.updatedAt = nextRequestVersion(row)
           const linkedActions = await tx.find(PrivacyRequestAction, { requestId: row.id, tenantId: row.tenantId })
           for (const linkedAction of linkedActions) {
             if (linkedAction.targetSubject || linkedAction.planReference) {

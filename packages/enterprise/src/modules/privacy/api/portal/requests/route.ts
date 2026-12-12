@@ -5,7 +5,7 @@ import {
   enforcePrivacyIntakeRateLimit,
   handlePrivacyRouteError,
   jsonNoStore,
-  privacyApiError,
+  privacyIntakeValidationError,
   readIdempotencyKey,
   readStrictJsonBody,
   resolvePrivacyPortalRequest,
@@ -48,16 +48,12 @@ export async function POST(req: Request) {
   if (!jsonBody.ok) return jsonBody.response
   const parsed = privacyPortalIntakeSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
-    return privacyApiError('validation_failed', 422, {
-      fieldErrors: parsed.error.flatten().fieldErrors,
-    })
+    return privacyIntakeValidationError(parsed.error)
   }
 
   const idempotencyKey = readIdempotencyKey(req)
   if (!idempotencyKey) {
-    return privacyApiError('validation_failed', 422, {
-      fieldErrors: { idempotencyKey: ['Idempotency-Key header is required.'] },
-    })
+    return privacyIntakeValidationError('missing-idempotency-key')
   }
 
   const ipInfo = captureTrustedRequestIp(req, 'portal')

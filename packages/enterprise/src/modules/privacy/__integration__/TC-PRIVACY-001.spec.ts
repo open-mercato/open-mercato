@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -18,6 +19,7 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
   const controllerRef = `DSAR-E2E-${suffix}`
   let createdRequestId: string | null = null
   let createdRunId: string | null = null
+  let subjectId: string | null = null
 
   const consoleErrors: string[] = []
   page.on('console', (msg) => {
@@ -59,7 +61,12 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     await expect(page.getByTestId('privacy-evidence-panel')).toHaveCount(0)
 
     // Verify subject
-    const subjectId = randomUUID()
+    subjectId = await createPersonFixture(request, token, {
+      firstName: 'Privacy',
+      lastName: suffix,
+      displayName: `Privacy ${suffix}`,
+      primaryEmail: `privacy-${suffix}@example.com`,
+    })
     await page.getByTestId('privacy-verify-kind').fill('customers:person')
     await page.getByTestId('privacy-verify-id').fill(subjectId)
     await page.getByTestId('privacy-verify-submit').click()
@@ -126,6 +133,7 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     const hydrationErrors = consoleErrors.filter((line) => /hydration|mismatch/i.test(line))
     expect(hydrationErrors).toEqual([])
   } finally {
+    await deletePersonIfExists(request, token, subjectId)
     if (process.env.DATABASE_URL && (createdRequestId || createdRunId)) {
       await withClient(async (client) => {
         if (createdRequestId) {

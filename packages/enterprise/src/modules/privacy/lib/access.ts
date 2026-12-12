@@ -1,12 +1,14 @@
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import type { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -16,11 +18,12 @@ import { PrivacyRequest } from '../data/entities'
 import { resolveTrustedProxyDepth } from './ip'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
-  DataExitSubjectError,
+  isDataExitSubjectError,
+  type DataExitSubjectError,
   type DataExitSubjectActor,
   type DataExitSubjectScope,
 } from '../../../lib/data-exit-subject-contract'
-import { PRIVACY_ERROR_MESSAGES, PrivacyRequestError, type PrivacyErrorCode } from './errors'
+import { PRIVACY_ERROR_MESSAGES, PrivacyRequestError, isPrivacyRequestError, type PrivacyErrorCode } from './errors'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -80,14 +83,40 @@ export async function privacyApiError(
   return jsonNoStore({ error: message, code, ...extra }, err.status)
 }
 
+export async function privacyIntakeValidationError(
+  error: z.ZodError | 'missing-idempotency-key',
+): Promise<Response> {
+  const { translate } = await resolveTranslations()
+  const fieldErrors = error === 'missing-idempotency-key'
+    ? { idempotencyKey: [translate('privacy.errors.idempotency_key_required', 'Idempotency-Key header is required.')] }
+    : error.flatten((issue) => {
+        const message = getZodIssueTranslation(issue)
+        if (message) return translate(message.key, message.fallback)
+        switch (issue.path[0]) {
+          case 'subjectRef':
+          case 'controllerReference':
+            return translate('privacy.errors.intake_identity_invalid', 'Check the subject or controller reference.')
+          case 'idempotencyKey':
+            return translate('privacy.errors.idempotency_key_invalid', 'Provide an idempotency key between 1 and 128 characters.')
+          default:
+            return issue.message
+        }
+      }).fieldErrors
+  return jsonNoStore({
+    error: translate('privacy.errors.validation_failed', PRIVACY_ERROR_MESSAGES.validation_failed),
+    code: 'validation_failed',
+    fieldErrors,
+  }, 422)
+}
+
 export async function handlePrivacyRouteError(error: unknown): Promise<Response> {
-  if (error instanceof PrivacyRequestError) {
+  if (isPrivacyRequestError(error)) {
     const { translate } = await resolveTranslations()
     const fallback = error.message || PRIVACY_ERROR_MESSAGES[error.code] || error.code
     const message = translate(`privacy.errors.${error.code}`, fallback)
     return jsonNoStore({ error: message, code: error.code, ...(error.details ?? {}) }, error.status)
   }
-  if (error instanceof DataExitSubjectError) {
+  if (isDataExitSubjectError(error)) {
     const mapped = mapDataExitErrorCode(error.code)
     const { translate } = await resolveTranslations()
     const message = translate(`privacy.errors.${mapped}`, error.message || PRIVACY_ERROR_MESSAGES[mapped])

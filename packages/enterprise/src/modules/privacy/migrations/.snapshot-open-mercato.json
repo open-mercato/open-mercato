@@ -1554,6 +1554,15 @@
       },
       "indexes": [
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "privacy_requests_encrypted_links_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"privacy_requests_encrypted_links_idx\" on \"privacy_requests\" (\"tenant_id\", \"id\") where \"deleted_at\" is null and (\"candidate_subject\" is not null or \"verified_subject\" is not null)"
+        },
+        {
           "columnNames": [
             "id"
           ],
@@ -1588,12 +1597,48 @@
         {
           "columnNames": [
             "tenant_id",
+            "recorded_by_user_id",
+            "id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "privacy_requests_tenant_recorder_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "requester_actor_id",
+            "id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "privacy_requests_tenant_requester_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
             "state",
             "created_at"
           ],
           "composite": true,
           "constraint": false,
           "keyName": "privacy_requests_tenant_state_created_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "verified_by_user_id",
+            "id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "privacy_requests_tenant_verifier_idx",
           "primary": false,
           "unique": false
         }

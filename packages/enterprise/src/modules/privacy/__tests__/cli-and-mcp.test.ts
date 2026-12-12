@@ -2,12 +2,71 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AwilixContainer } from 'awilix'
+import {
+  parseLocalizedToolInput,
+  parseToolInput,
+  resolveLocalizedStagedToolInput,
+  resolveStagedToolInput,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-input'
+import { loadDictionary, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import type { McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
 import { aiTools, recordPrivacyRequestTool } from '../ai-tools'
+import polish from '../i18n/pl.json'
 import { parseCliArgs, runPrivacyRequestsCli } from '../cli'
 import { assertStaffSessionToken, PrivacyCliError } from '../lib/cliClient'
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  loadDictionary: jest.fn(jest.requireActual('@open-mercato/shared/lib/i18n/server').loadDictionary),
+  resolveTranslations: jest.fn(jest.requireActual('@open-mercato/shared/lib/i18n/server').resolveTranslations),
+}))
+
 describe('privacy CLI and MCP intake contracts', () => {
+  it.each([
+    ['execution', parseLocalizedToolInput],
+    ['approval', resolveLocalizedStagedToolInput],
+  ] as const)('localizes a missing intake identity before MCP %s', async (_label, parse) => {
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale: 'pl',
+      dict: polish,
+      translate: createFallbackTranslator(polish),
+      t: createTranslator(polish),
+    })
+
+    await expect(parse(recordPrivacyRequestTool.inputSchema, {
+      requestedRight: 'access_export',
+      idempotencyKey: 'privacy-key',
+    })).resolves.toEqual({
+      success: false,
+      error: `Invalid input: subjectRef: ${polish['privacy.errors.intake_identity_required']}`,
+    })
+  })
+
+  it('keeps the existing tool input helpers synchronous', () => {
+    const input = {
+      requestedRight: 'access_export',
+      controllerReference: 'REF-1',
+      idempotencyKey: 'privacy-key',
+    }
+    const schema = recordPrivacyRequestTool.inputSchema
+    expect(parseToolInput(schema, input)).toEqual({ success: true, data: input })
+    expect(resolveStagedToolInput(schema, input)).toEqual({ success: true, input })
+  })
+
+  it('uses the language selected by the MCP HTTP transport', async () => {
+    jest.mocked(loadDictionary).mockResolvedValueOnce(polish)
+
+    await expect(parseLocalizedToolInput(recordPrivacyRequestTool.inputSchema, {
+      requestedRight: 'access_export',
+      idempotencyKey: 'privacy-key',
+    }, 'pl')).resolves.toEqual({
+      success: false,
+      error: `Invalid input: subjectRef: ${polish['privacy.errors.intake_identity_required']}`,
+    })
+    expect(loadDictionary).toHaveBeenCalledWith('pl')
+  })
+
   it('exposes ONLY intake tool privacy.record_request on MCP and enforces mutationMode & requester idempotency', async () => {
     expect(aiTools.map((tool) => tool.name)).toEqual(['privacy.record_request'])
     expect(recordPrivacyRequestTool.isMutation).toBe(true)

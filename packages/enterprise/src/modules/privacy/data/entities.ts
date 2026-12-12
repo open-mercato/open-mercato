@@ -19,6 +19,13 @@ import type {
 @Unique({ name: 'privacy_requests_receipt_unique', properties: ['receipt'] })
 @Index({ name: 'privacy_requests_tenant_org_created_idx', properties: ['tenantId', 'organizationId', 'createdAt'] })
 @Index({ name: 'privacy_requests_tenant_state_created_idx', properties: ['tenantId', 'state', 'createdAt'] })
+@Index({ name: 'privacy_requests_tenant_requester_idx', properties: ['tenantId', 'requesterActorId', 'id'] })
+@Index({ name: 'privacy_requests_tenant_recorder_idx', properties: ['tenantId', 'recordedByUserId', 'id'] })
+@Index({ name: 'privacy_requests_tenant_verifier_idx', properties: ['tenantId', 'verifiedByUserId', 'id'] })
+@Index({
+  name: 'privacy_requests_encrypted_links_idx',
+  expression: 'create index "privacy_requests_encrypted_links_idx" on "privacy_requests" ("tenant_id", "id") where "deleted_at" is null and ("candidate_subject" is not null or "verified_subject" is not null)',
+})
 export class PrivacyRequest {
   [OptionalProps]?:
     | 'createdAt'
@@ -147,7 +154,7 @@ export class PrivacyRequest {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })

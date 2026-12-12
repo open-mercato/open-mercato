@@ -31,6 +31,12 @@ export type PrivacyErrorCode =
   | 'retry_unavailable'
   | 'received_at_future'
 
+const privacyRequestErrorBrand = Symbol.for('open-mercato.enterprise.privacy.request-error')
+
+export function isPrivacyRequestError(error: unknown): error is PrivacyRequestError {
+  return typeof error === 'object' && error !== null && privacyRequestErrorBrand in error
+}
+
 export class PrivacyRequestError extends Error {
   readonly code: PrivacyErrorCode
   readonly status: number
@@ -43,6 +49,7 @@ export class PrivacyRequestError extends Error {
     details?: Record<string, unknown>,
   ) {
     super(message ?? code)
+    Object.defineProperty(this, privacyRequestErrorBrand, { value: true })
     this.name = 'PrivacyRequestError'
     this.code = code
     this.status = status

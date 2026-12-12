@@ -124,14 +124,34 @@ function computeNextAction(row: PrivacyRequest): PrivacyRequestListRow['nextActi
   return 'review_action'
 }
 
+export function sanitizeMaskedLabel(raw: string | undefined): string | undefined {
+  const segments = raw?.split(',').map((value) => value.trim()).flatMap((value) => {
+    const email = /^([^\s@,]+)@([\p{L}\d*-]+(?:\.[\p{L}\d-]+)+)$/u.exec(value)
+    if (email) {
+      const [, local, domain] = email
+      return [`${local === '*' ? '*' : `${Array.from(local)[0]}***`}@${domain}`]
+    }
+    const maskedNameOrId = /^(?:(?:[\p{L}\p{N}]?\*{1,4})(?: [\p{L}\p{N}]?\*{1,4})*|[\p{L}\p{N}]\*{3}[\p{L}\p{N}]{2})$/u
+    const maskedPhone = /^(?:\+\d{2} )?\*{3} \*{2} \d{2}$/
+    return maskedNameOrId.test(value) || maskedPhone.test(value) ? [value] : []
+  })
+  const label = segments?.join(', ')
+  return label ? label.slice(0, 120) : undefined
+}
+
+function projectSubject(target: DataExitSubjectTarget | null | undefined): DataExitSubjectTarget | null {
+  if (!target) return null
+  const maskedLabel = sanitizeMaskedLabel(target.maskedLabel)
+  return { kind: target.kind, id: target.id, ...(maskedLabel ? { maskedLabel } : {}) }
+}
+
 function projectSubjectLabel(row: PrivacyRequest): string | null {
-  if (row.verifiedSubject) {
-    return row.verifiedSubject.maskedLabel || `${row.verifiedSubject.kind}:${row.verifiedSubject.id.slice(0, 8)}`
-  }
-  if (row.candidateSubject) {
-    return row.candidateSubject.maskedLabel || `${row.candidateSubject.kind}:${row.candidateSubject.id.slice(0, 8)}`
-  }
-  return null
+  const subject = projectSubject(row.verifiedSubject ?? row.candidateSubject)
+  if (!subject) return null
+  if (subject.maskedLabel) return subject.maskedLabel
+  const safeKind = /^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/.test(subject.kind)
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(subject.id)
+  return safeKind && uuid ? `${subject.kind}:${subject.id.slice(0, 8)}` : null
 }
 
 /**
@@ -209,8 +229,8 @@ export function serializeRequestDetail(
     recorderActorKind: row.recorderActorKind,
     recordedByUserId: row.recordedByUserId ?? null,
     approvedByUserId: row.approvedByUserId ?? null,
-    candidateSubject: row.candidateSubject ?? null,
-    verifiedSubject: row.verifiedSubject ?? null,
+    candidateSubject: projectSubject(row.candidateSubject),
+    verifiedSubject: projectSubject(row.verifiedSubject),
     verificationMethod: row.verificationMethod ?? null,
     verifiedByUserId: row.verifiedByUserId ?? null,
     verifiedAt: row.verifiedAt ? row.verifiedAt.toISOString() : null,

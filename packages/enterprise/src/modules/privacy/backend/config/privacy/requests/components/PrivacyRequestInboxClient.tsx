@@ -7,7 +7,8 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -22,6 +23,8 @@ import {
 } from '../../../../../lib/constants'
 import type { PrivacyRequestListRow } from '../../../../../lib/serialize'
 import { formatIsoDate, privacyStateBadgeVariant } from '../../../../../lib/uiHelpers'
+
+const intakeFormId = 'privacy-request-intake'
 
 type ListResponse = { items: PrivacyRequestListRow[]; total: number; page: number; pageSize: number; totalPages: number }
 
@@ -48,6 +51,10 @@ export function PrivacyRequestInboxClient({
 }: PrivacyRequestInboxClientProps) {
   const t = useT()
   const router = useRouter()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: intakeFormId,
+    blockedMessage: t('privacy.errors.validation_failed', 'Check the highlighted inputs and try again.'),
+  })
   const [items, setItems] = React.useState(initialItems)
   const [total, setTotal] = React.useState(initialTotal)
   const [page, setPage] = React.useState(initialPage)
@@ -123,21 +130,37 @@ export function PrivacyRequestInboxClient({
     if (form.controllerRef.trim()) body.controllerReference = form.controllerRef.trim()
     if (form.receivedAt.trim()) body.receivedAt = form.receivedAt.trim()
     const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `ui-${Date.now()}`
-    const res = await apiCall<{ id?: string; error?: string }>('/api/privacy/requests', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, 'x-om-privacy-source': 'staff_ui' },
-      body: JSON.stringify(body),
-    })
-    setSubmitting(false)
-    if (!res.ok) {
-      setIntakeError(res.result?.error || t('privacy.errors.validation_failed', 'Check the highlighted inputs and try again.'))
-      return
+    const fallback = t('privacy.errors.validation_failed', 'Check the highlighted inputs and try again.')
+    try {
+      await runMutation({
+        context: { formId: intakeFormId, entityId: 'privacy:privacy_request', operation: 'create', retryLastMutation },
+        mutationPayload: { requestedRight: form.requestedRight },
+        headerMode: 'request-local',
+        operation: async (requestHeaders) => {
+          const headers = new Headers(requestHeaders)
+          headers.set('Content-Type', 'application/json')
+          headers.set('Idempotency-Key', key)
+          headers.set('x-om-privacy-source', 'staff_ui')
+          await apiCallOrThrow('/api/privacy/requests', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+          }, { errorMessage: fallback, inheritScopedHeaders: false })
+        },
+        onSuccess: () => {
+          setIntakeError(null)
+          setIntakeOpen(false)
+          setForm({ requestedRight: 'access_export', subjectKind: '', subjectId: '', controllerRef: '', receivedAt: '' })
+          setPage(1)
+          void fetchList(1, filters)
+        },
+      })
+    } catch (error) {
+      setIntakeError(error instanceof Error ? error.message : fallback)
+    } finally {
+      setSubmitting(false)
     }
-    setIntakeOpen(false)
-    setForm({ requestedRight: 'access_export', subjectKind: '', subjectId: '', controllerRef: '', receivedAt: '' })
-    setPage(1)
-    void fetchList(1, filters)
-  }, [fetchList, filters, form, t])
+  }, [fetchList, filters, form, retryLastMutation, runMutation, t])
 
   const columns = React.useMemo<ColumnDef<PrivacyRequestListRow>[]>(
     () => [

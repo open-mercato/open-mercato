@@ -5,12 +5,13 @@ import { DEFAULT_CUSTOMER_ROLE_SLUGS } from '@open-mercato/core/modules/customer
 import { DENIED_COLUMNS } from '../../data_exit/lib/secretsDenylist'
 import { features } from '../acl'
 import { defaultEncryptionMaps } from '../encryption'
+import { PrivacyRequest } from '../data/entities'
 import { createPrivacyRequestsPrivacyHandler } from '../lib/privacyHandler'
 import { privacy } from '../privacy'
 import { setup } from '../setup'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn((em: { find: Function }, entity: unknown, where: unknown) => em.find(entity, where)),
+  findWithDecryption: jest.fn((em: EntityManager, ...args: Parameters<EntityManager['find']>) => em.find(...args)),
 }))
 
 describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handler', () => {
@@ -60,6 +61,7 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
         state: 'received',
         requesterActorId: 'cust-1',
         sourceIp: '203.0.113.1',
+        createdAt: new Date('2026-12-10T10:00:00Z'),
         receivedAt: new Date('2026-12-10T10:00:00Z'),
         closedAt: null,
         disposition: null,
@@ -93,6 +95,83 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
       expect.objectContaining({ receipt: 'PRV-1111-2222-3333', requestedRight: 'removal' }),
     )
     expect('sourceIp' in exported.sections[0].records[0]).toBe(false)
+  })
+
+  it('scans encrypted links in bounded, scoped batches and includes indexed scalar matches across pages', async () => {
+    const subjectId = 'c00367bd-90ed-4713-bccc-884046d7e032'
+    const subject = { kind: 'customer_accounts:user', id: subjectId }
+    const scope = { tenantId: 't-1', organizationId: 'o-1' }
+    const records = Array.from({ length: 205 }, (_, index) => {
+      const createdAt = new Date(Date.UTC(2026, 11, 10, 0, index))
+      const candidateSubject = index === 120 || index === 204 ? subject : { kind: 'customers:person', id: 'other' }
+      return {
+        id: `req-${String(index).padStart(3, '0')}`,
+        receipt: `receipt-${index}`,
+        ...scope,
+        requestedRight: 'removal',
+        source: 'portal',
+        state: 'received',
+        createdAt,
+        receivedAt: createdAt,
+        candidateSubject: index === 0 || index === 1 ? null : candidateSubject,
+        requesterActorId: index === 0 ? subjectId : null,
+        verifiedSubject: index === 120 ? subject : null,
+      }
+    })
+    records.push({ ...records[0], id: 'req-999', organizationId: 'foreign-org' })
+    type Query = {
+      tenantId: string
+      organizationId?: string
+      deletedAt: null
+      id?: { $gt: string }
+      $or: Array<{
+        candidateSubject?: { $ne: null }
+        verifiedSubject?: { $ne: null }
+        requesterActorId?: string | { $in: string[] }
+      }>
+    }
+    const find = jest.fn(async (_entity: typeof PrivacyRequest, where: Query, options: { limit: number }) =>
+      records.filter((row) =>
+        row.tenantId === where.tenantId &&
+        row.organizationId === where.organizationId &&
+        (!where.id || row.id > where.id.$gt) &&
+        where.$or.some((link) => {
+          if (link.candidateSubject) return row.candidateSubject !== null
+          if (link.verifiedSubject) return row.verifiedSubject !== null
+          return typeof link.requesterActorId === 'string'
+            ? row.requesterActorId === link.requesterActorId
+            : Boolean(row.requesterActorId && link.requesterActorId?.$in.includes(row.requesterActorId))
+        }),
+      ).slice(0, options.limit),
+    )
+    const em = { fork: () => em, find } as unknown as EntityManager
+    const handler = createPrivacyRequestsPrivacyHandler(em)
+
+    await expect(handler.findSubjects!(scope, {
+      identifiers: [{ kind: 'portal_user_id', value: subjectId }],
+    })).resolves.toEqual([subject])
+    await expect(handler.countSubject!({ scope, subject, lookup: {} })).resolves.toEqual({
+      sections: [{ key: 'privacy_requests', records: 3 }],
+      files: 0,
+    })
+    const exported = await handler.exportSubject({ scope, subject, lookup: {} })
+    expect(exported.sections[0].records.map((record) => record.id)).toEqual(['req-204', 'req-120', 'req-000'])
+
+    expect(find).toHaveBeenCalledTimes(9)
+    for (const [offset, [, query, options]] of find.mock.calls.entries()) {
+      expect(query).toMatchObject({ ...scope, deletedAt: null })
+      expect(options).toMatchObject({ limit: 100, orderBy: { id: 'asc' }, disableIdentityMap: true })
+      expect(query.id?.$gt).toEqual([undefined, 'req-100', 'req-200'][offset % 3])
+    }
+    expect(find.mock.calls[0][1].$or).toContainEqual({ requesterActorId: { $in: [subjectId] } })
+    expect(find.mock.calls[3][1].$or).toContainEqual({ requesterActorId: subjectId })
+
+    const markScanIncomplete = jest.fn()
+    await expect(handler.findSubjects!(scope, {
+      identifiers: [{ kind: 'portal_user_id', value: subjectId }],
+    }, { deadlineMs: Date.now() - 1, markScanIncomplete })).resolves.toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(9)
   })
 
   it('privacyRequestsPrivacyHandler.eraseSubject scrubs closed intake evidence while preserving accountability baseline and retaining open cases', async () => {
@@ -133,10 +212,14 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
     }
     const em = {
       fork: () => em,
-      find: jest.fn(async (entity: { name?: string }) =>
-        entity?.name === 'PrivacyRequestAction' ? [actionRow] : [openRow, closedRow],
-      ),
+      transactional: async (run: (writer: EntityManager) => Promise<void>) => run(em as unknown as EntityManager),
+      execute: jest.fn(async () => []),
+      find: jest.fn(async (entity: { name?: string }, where: { id?: { $in?: string[] } }) => {
+        if (entity.name === 'PrivacyRequestAction') return [actionRow]
+        return [openRow, closedRow].filter((row) => !where.id?.$in || where.id.$in.includes(row.id))
+      }),
       flush: jest.fn(async () => {}),
+      clear: jest.fn(),
     } as unknown as EntityManager
 
     const handler = createPrivacyRequestsPrivacyHandler(em)
@@ -146,13 +229,22 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
     )
     expect(erased.deleted).toBe(0)
     expect(erased.anonymized).toBe(1)
-    expect(erased.retained.length).toBe(2)
+    expect(erased.retained).toEqual([
+      { table: 'privacy_requests', count: 1, reason: 'open_case', retainedUntil: null },
+      { table: 'privacy_requests', count: 1, reason: 'legal_retention', retainedUntil: '2027-12-10T00:00:00.000Z' },
+    ])
     // Closed row evidence scrubbed while keeping receipt/accountability row; open row untouched
     expect(closedRow.verifiedSubject).toBeNull()
     expect(closedRow.requesterActorId).toBeNull()
     expect(closedRow.sourceIp).toBeNull()
     expect(actionRow.targetSubject).toBeNull()
     expect(openRow.verifiedSubject).not.toBeNull()
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtext(?))',
+      ['privacy_request:req-closed'],
+    )
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(em.clear).toHaveBeenCalledTimes(1)
   })
 
   it('denies privacy secret/token columns in Data Exit exports and gates privacy registration behind Enterprise flags', () => {

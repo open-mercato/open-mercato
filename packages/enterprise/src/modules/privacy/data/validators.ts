@@ -11,6 +11,20 @@ import {
 
 const uuidSchema = z.string().uuid()
 
+function requireIntakeIdentity(
+  value: { subjectRef?: unknown; controllerReference?: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (!value.subjectRef && !value.controllerReference) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide either a scoped subject reference or an opaque controller reference.',
+      params: { i18nKey: 'privacy.errors.intake_identity_required' },
+      path: ['subjectRef'],
+    })
+  }
+}
+
 export const privacySubjectRefSchema = z
   .object({
     kind: z.string().trim().min(1).max(120),
@@ -30,15 +44,7 @@ export const privacyStaffIntakeSchema = z
     idempotencyKey: z.string().trim().min(1).max(128).optional(),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    if (!value.subjectRef && !value.controllerReference) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Provide either a scoped subject reference or an opaque controller reference.',
-        path: ['subjectRef'],
-      })
-    }
-  })
+  .superRefine(requireIntakeIdentity)
 
 export const privacyListQuerySchema = z
   .object({
@@ -129,15 +135,7 @@ export const privacyMcpRecordRequestSchema = z
     idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    if (!value.subjectRef && !value.controllerReference) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Provide either subjectRef or controllerReference.',
-        path: ['subjectRef'],
-      })
-    }
-  })
+  .superRefine(requireIntakeIdentity)
 
 export type PrivacyStaffIntakeInput = z.infer<typeof privacyStaffIntakeSchema>
 export type PrivacyListQuery = z.infer<typeof privacyListQuerySchema>
