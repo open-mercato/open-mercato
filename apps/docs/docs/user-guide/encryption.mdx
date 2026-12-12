@@ -216,8 +216,11 @@ The lookup pepper keys the hashes used for exact matches such as sign-in by emai
    ```
 
 4. Re-run the previews and check that they report zero rows to update. Verify email sign-in and remove `LOOKUP_HASH_OLD_PEPPER` from every instance.
+5. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
 
 The command uses the existing data-encryption keys to read encrypted sources and updates their existing hash columns in batches. It verifies each stored digest against a mapped source and the configured peppers, including legacy unkeyed digests. A preview reads the same rows without writing hashes or provisioning keys. If a source cannot be decrypted or verified, or a concurrent edit changes a row, resolve the error and re-run the same scope. Keep the previous pepper configured until every scope is complete. Coordinate any changes to encryption maps separately from the rehash.
+
+The shipped Compose preflight covers production full-app stacks, including the root compatibility file and standalone template. The flag is evaluated by the `encryption-preflight` service before its dependent app, MCP, and Documents collaboration services start. Direct web and worker starts, init CLI, database compatibility checks, and dev Compose do not enforce it. The preflight checks configuration only.
 
 ## Backfilling system-scoped records
 

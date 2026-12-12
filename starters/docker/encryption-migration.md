@@ -49,6 +49,13 @@ explicit weak pepper is rejected even if the encryption key is strong. Compose
 forwards the configured pepper to all consumers.
 Setting a pepper on an existing installation requires the lookup migration below.
 
+Set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` to require an explicit
+pepper that passes the existing secret checks and differs from both configured
+encryption key variables. The default is `false`. This setting is checked by the
+production Compose preflight service. For an existing installation, enable it
+after completing the tenant and tenantless lookup rehashes and verifying lookup
+and search continuity. See [Rotating the lookup hash pepper](../../apps/docs/docs/user-guide/encryption.mdx#rotating-the-lookup-hash-pepper).
+
 If both key variables are set, the preferred fallback wins. With Vault configured,
 the existing runtime prefers Vault and can fall back to an explicitly supplied key.
 Do not invent a new fallback for an existing Vault installation: a different DEK
@@ -143,9 +150,10 @@ or bypass startup safety to get traffic flowing.
   decrypts and reseals that field. Inventory and recompute every keyed hash from
   verified plaintext under the intended target pepper and original field/context
   convention. This includes login email hashes, portal/customer hashes, system
-  records, non-mapped fields and custom module hashes. Current lookup candidates
-  cover the current keyed hash and legacy unkeyed hash, **not an old keyed pepper**.
-  There is no universal pepper-rotation/backfill CLI. A same-key rerun may skip
+  records, non-mapped fields and custom module hashes. Use the existing tenant and
+  tenantless `entities rehash-lookups` sweeps for supported fields. The
+  `LOOKUP_HASH_OLD_PEPPER` read candidate can bridge a rotation for callers that
+  use dual-pepper lookup. Reconcile module-specific coverage separately. A same-key rerun may skip
   already-current ciphertext and does not prove hashes were refreshed. Preserve
   contexts, normalization, tenant/org isolation and unique indexes; resolve collisions
   before enabling traffic. Do not temporarily preserve the publicly known pepper
