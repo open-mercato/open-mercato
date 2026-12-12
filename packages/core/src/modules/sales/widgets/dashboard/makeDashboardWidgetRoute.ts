@@ -12,6 +12,8 @@ import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
 import type { DatePeriodOption } from '../../api/dashboard/widgets/helpers'
 import { resolveWidgetScope, type WidgetScopeContext } from '@open-mercato/core/modules/dashboards/lib/widgetScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('sales')
 
@@ -72,7 +74,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('sales.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
@@ -82,6 +84,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     em,
     tenantId,
     organizationIds,
+    auth,
     limit: parsed.data.limit,
     datePeriod: parsed.data.datePeriod,
     customFrom: parsed.data.customFrom,
@@ -91,6 +94,7 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
 
 export interface DashboardWidgetRouteConfig<TEntity extends object, TItem extends Record<string, unknown>> {
   entity: { new (...args: unknown[]): TEntity }
+  entityId?: string
   cacheId: string
   cacheTags: string[]
   feature: string
@@ -127,10 +131,16 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
   async function GET(req: Request) {
     const { translate } = await resolveTranslations()
     try {
-      const { container, em, tenantId, organizationIds, limit, datePeriod, customFrom, customTo } = await resolveContext(
+      const { container, em, tenantId, organizationIds, auth, limit, datePeriod, customFrom, customTo } = await resolveContext(
         req,
         translate
       )
+      const recordAccess = config.entityId
+        ? resolveRouteRecordReadGuard(container, { request: req, auth })
+        : null
+      const accessScope: RecordReadOrmScope = recordAccess && config.entityId
+        ? await recordAccess.ormScope(config.entityId, em, config.entity)
+        : { kind: 'unrestricted' }
       const range = (() => {
         if (datePeriod === 'custom') {
           const from = customFrom ? new Date(customFrom) : new Date(0)
@@ -141,11 +151,22 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
         return resolveDateRange(preset)
       })()
 
+      if (accessScope.kind === 'deny') {
+        const emptyResponse: WidgetResponse<TItem> = {
+          items: [],
+          total: 0,
+          dateRange: { from: range.start.toISOString(), to: range.end.toISOString() },
+        }
+        return NextResponse.json(emptyResponse)
+      }
+
       let cache: CacheStrategy | null = null
-      try {
-        cache = container.resolve<CacheStrategy>('cache')
-      } catch {
-        cache = null
+      if (!recordAccess?.isActive) {
+        try {
+          cache = container.resolve<CacheStrategy>('cache')
+        } catch {
+          cache = null
+        }
       }
 
       const cacheKey = buildCacheKey(config.cacheId, { tenantId, organizationIds, limit, datePeriod, customFrom, customTo })
@@ -173,22 +194,31 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
         where.organizationId = unique.length === 1 ? unique[0] : { $in: unique }
       }
 
+      const scopedWhere = accessScope.kind === 'filter' ? { $and: [where, accessScope.filter] } : where
+
       const organizationIdScope = Array.isArray(organizationIds) && organizationIds.length === 1 ? organizationIds[0] : null
       // Generic boundary: config.entity is a class constructor from the factory caller,
       // so we cast to EntityName/FilterQuery at the call site (matching findAndCountWithDecryption's own internal casts)
       const [entities, total] = await findAndCountWithDecryption(
         em,
         config.entity as EntityName<TEntity>,
-        where as FilterQuery<TEntity>,
+        scopedWhere as FilterQuery<TEntity>,
         { limit, orderBy: { createdAt: 'desc' as const } } as FindOptions<TEntity>,
         { tenantId, organizationId: organizationIdScope },
       )
 
-      const items = (entities as unknown as Record<string, unknown>[]).map(config.mapItem)
+      const loadedRows = entities as unknown as Record<string, unknown>[]
+      const readableRows = recordAccess && config.entityId && accessScope.kind === 'rows'
+        ? await recordAccess.filterRows(config.entityId, loadedRows, (row) => row.id)
+        : loadedRows
+      const mappedItems = readableRows.map(config.mapItem)
+      const items = recordAccess && config.entityId
+        ? await recordAccess.projectRows(config.entityId, mappedItems)
+        : mappedItems
 
       const response: WidgetResponse<TItem> = {
         items,
-        total,
+        total: readableRows.length === loadedRows.length ? total : readableRows.length,
         dateRange: { from: range.start.toISOString(), to: range.end.toISOString() },
       }
 

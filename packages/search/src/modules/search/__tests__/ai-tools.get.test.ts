@@ -1,4 +1,7 @@
 import { aiTools } from '../ai-tools'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
 
 const HOME_ORG_ID = '20000000-0000-4000-8000-000000000001'
 const ALLOWED_ORG_ID = '20000000-0000-4000-8000-000000000002'
@@ -79,6 +82,25 @@ function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSu
     })),
   }
   return { em, rbacService }
+}
+
+
+function governingHook() {
+  const hook: AccessScopeQueryHook = {
+    governs: (entityId) => entityId.startsWith('customers:'),
+    decide: jest.fn(async (_entityId, subject) => subject.kind === 'principal' && subject.userId === 'user-1'
+      ? { kind: 'unrestricted' as const }
+      : { kind: 'deny' as const, reason: 'not-the-caller' }),
+  }
+  return hook
+}
+
+function governedQuery(hook: AccessScopeQueryHook, items: Array<Record<string, unknown>>) {
+  return async (entityId: string, options: QueryOptions) => {
+    const access = await prepareQueryRowAccess(hook, entityId, options)
+    if (access?.rootDenied) return { items: [], total: 0 }
+    return { items, total: items.length }
+  }
 }
 
 describe('search_get tool', () => {
@@ -271,6 +293,29 @@ describe('search_get tool', () => {
         'customers:customer_person_profile',
         expect.objectContaining({ organizationIds: undefined }),
       )
+    })
+  })
+
+  describe('under a row-access query hook', () => {
+    it('reads a governed record with the invoking user as the access subject', async () => {
+      const hook = governingHook()
+      const { ctx, mockQuery } = makeCtx(undefined)
+      mockQuery.mockImplementation(governedQuery(hook, [{ id: 'rec-1', first_name: 'Jane' }]))
+
+      const result = await getTool.handler(
+        { entityType: 'customers:customer_person_profile', recordId: 'rec-1' },
+        ctx,
+      ) as { found: boolean; record: Record<string, unknown> }
+
+      expect(result.found).toBe(true)
+      expect(result.record.first_name).toBe('Jane')
+      expect(hook.decide).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        requiredFeatures: ['search.view'],
+      }))
+      expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'system' }))
     })
   })
 })
