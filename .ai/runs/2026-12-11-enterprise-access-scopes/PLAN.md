@@ -55,6 +55,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.1-spec-sync | Align spec with implementation, access.denied, read-guard scope | inline | done | 535eb3d007 |
 | 8 | 8.1-ds-fix | Design-system pass over access-scopes UI | dispatch | done | 1faac213ec |
 | 8 | 8.2-gate-fix | Final gate: dimension values search uses shared `escapeLikePattern` (#2932 guard) | inline | done | 262c346777 |
+| 8 | 8.2-seam-fix | Final gate Group A: example visit-availability guard reads with a system access subject, fixed in #12151 (`30f0efb5f9`) and merged here | inline | done | f647a719f8 |
 
 ## Goal
 
