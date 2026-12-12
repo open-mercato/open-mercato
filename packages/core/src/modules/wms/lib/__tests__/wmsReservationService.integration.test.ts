@@ -7,6 +7,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import * as wmsEntities from '../../data/entities'
 import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
 import { inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
+import { buildReservationIdempotencyKey } from '../inventoryIdempotency'
 import { WmsReservationService } from '../wmsReservationService'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -23,6 +24,8 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 const DATABASE_NAME = 'wms_reservation_service_test'
 const DATABASE_USER = 'wms_reservation_service'
 const DATABASE_PASSWORD = 'wms_reservation_service'
+const LOCK_WAIT_TIMEOUT_MS = 15_000
+const LOCK_POLL_INTERVAL_MS = 20
 
 type TestOrm = MikroORM<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>
 
@@ -88,7 +91,12 @@ function buildParentOrgSelectedContext(fixture: Fixture, parentOrganizationId: s
   } as unknown as CommandRuntimeContext
 }
 
-function buildReserveInput(fixture: Fixture, quantity: number, organizationId = fixture.organizationId) {
+function buildReserveInput(
+  fixture: Fixture,
+  quantity: number,
+  organizationId = fixture.organizationId,
+  sourceId: string = randomUUID(),
+) {
   return inventoryReservationCreateSchema.parse({
     tenantId: fixture.tenantId,
     organizationId,
@@ -96,7 +104,16 @@ function buildReserveInput(fixture: Fixture, quantity: number, organizationId = 
     catalogVariantId: fixture.catalogVariantId,
     quantity,
     sourceType: 'order',
-    sourceId: randomUUID(),
+    sourceId,
+  })
+}
+
+function buildReleaseInput(fixture: Fixture, reservationId: string, reason: string) {
+  return inventoryReservationReleaseSchema.parse({
+    tenantId: fixture.tenantId,
+    organizationId: fixture.organizationId,
+    reservationId,
+    reason,
   })
 }
 
@@ -403,5 +420,150 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     const state = await readState(fixture)
     expect(state.quantityReserved).toBe(0)
     expect(state.reservations).toHaveLength(0)
+  })
+
+  async function waitUntilSomeSessionIsBlocked(unlessSettled: () => boolean): Promise<void> {
+    const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      if (unlessSettled()) return
+      const rows = await activeOrm().em.fork().execute<Array<{ waiting: number }>>(
+        'select count(*)::int as waiting from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0',
+      )
+      if ((rows[0]?.waiting ?? 0) >= 1) return
+      await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_INTERVAL_MS))
+    }
+    throw new Error('[internal] timed out waiting for a session blocked on a lock')
+  }
+
+  it('creates one row and reserves the balance once for two concurrent reserves with the same derived key', async () => {
+    const fixture = await seedFixture('10')
+    const sourceId = randomUUID()
+    const reserveOnce = () =>
+      activeOrm().em.fork().transactional((trx) =>
+        service.reserveInTransaction(
+          trx as EntityManager,
+          buildContext(fixture),
+          buildReserveInput(fixture, 4, fixture.organizationId, sourceId),
+        ),
+      )
+
+    const [first, second] = await Promise.all([reserveOnce(), reserveOnce()])
+
+    expect(second.reservationId).toBe(first.reservationId)
+    expect([first.idempotentReplay, second.idempotentReplay].sort()).toEqual([false, true])
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(4)
+    expect(state.reservations).toHaveLength(1)
+    expect(state.reservations[0].status).toBe('active')
+  }, 30_000)
+
+  it('replays the winning row from the savepoint when a row rewritten to the same active key commits after the pre-check, leaving no balance change behind', async () => {
+    const fixture = await seedFixture('10')
+    const input = buildReserveInput(fixture, 4)
+    const idempotencyKey = buildReservationIdempotencyKey({
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      catalogVariantId: input.catalogVariantId,
+      warehouseId: input.warehouseId,
+      quantity: input.quantity,
+    })
+    const seedEm = activeOrm().em.fork()
+    const winner = seedEm.create(InventoryReservation, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: seedEm.getReference(Warehouse, fixture.warehouseId),
+      catalogVariantId: fixture.catalogVariantId,
+      quantity: '4',
+      sourceType: 'manual',
+      sourceId: randomUUID(),
+      status: 'active',
+      idempotencyKey: `seed-${randomUUID()}`,
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: fixture.balanceId, locationId: fixture.locationId, lotId: null, serialNumber: null, quantity: 4 },
+        ],
+        allocationState: 'reserved',
+      },
+    })
+    const seededBalance = await seedEm.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+    seededBalance.quantityReserved = '4'
+    await seedEm.flush()
+
+    let signalLocked: () => void = () => undefined
+    let signalCommitWinner: () => void = () => undefined
+    const locked = new Promise<void>((resolve) => {
+      signalLocked = resolve
+    })
+    const commitWinner = new Promise<void>((resolve) => {
+      signalCommitWinner = resolve
+    })
+    const rewrite = activeOrm().em.fork().transactional(async (trx) => {
+      await trx.execute('select id from wms_inventory_balances where id = ? for update', [fixture.balanceId])
+      signalLocked()
+      await commitWinner
+      await trx.execute(
+        'update wms_inventory_reservations set idempotency_key = ?, source_type = ?, source_id = ? where id = ?',
+        [idempotencyKey, input.sourceType, input.sourceId, winner.id],
+      )
+    })
+    await locked
+
+    let settled = false
+    const loser = activeOrm()
+      .em.fork()
+      .transactional((trx) => service.reserveInTransaction(trx as EntityManager, buildContext(fixture), input))
+      .finally(() => {
+        settled = true
+      })
+    await waitUntilSomeSessionIsBlocked(() => settled)
+    expect(settled).toBe(false)
+
+    signalCommitWinner()
+    await rewrite
+    const result = await loser
+
+    expect(result).toMatchObject({ idempotentReplay: true, reservationId: winner.id, touchedBalances: [] })
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(4)
+    expect(state.reservations).toHaveLength(1)
+    expect(state.reservations[0].id).toBe(winner.id)
+    expect(state.reservations[0].status).toBe('active')
+  }, 30_000)
+
+  it('returns alreadyReleased and changes no balance when the service releases an already released row', async () => {
+    const fixture = await seedFixture('10')
+    const reserved = await activeOrm().em.fork().transactional((trx) =>
+      service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 6)),
+    )
+    const firstRelease = await activeOrm().em.fork().transactional((trx) =>
+      service.releaseInTransaction(
+        trx as EntityManager,
+        buildContext(fixture),
+        buildReleaseInput(fixture, reserved.reservationId, 'first release'),
+      ),
+    )
+    expect(firstRelease.alreadyReleased).toBe(false)
+    const afterFirst = await readState(fixture)
+    expect(afterFirst.quantityReserved).toBe(0)
+
+    const repeat = await activeOrm().em.fork().transactional((trx) =>
+      service.releaseInTransaction(
+        trx as EntityManager,
+        buildContext(fixture),
+        buildReleaseInput(fixture, reserved.reservationId, 'second release'),
+      ),
+    )
+
+    expect(repeat).toMatchObject({
+      reservationId: reserved.reservationId,
+      alreadyReleased: true,
+      touchedBalances: [],
+    })
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations).toHaveLength(1)
+    expect(state.reservations[0].status).toBe('released')
+    expect(state.reservations[0].metadata).toEqual(afterFirst.reservations[0].metadata)
+    expect((state.reservations[0].metadata as Record<string, unknown>).releasedReason).toBe('first release')
   })
 })

@@ -72,11 +72,13 @@ export async function runCommandInterceptorsBefore(
   ok: boolean
   error?: CommandInterceptorBlockedError
   modifiedInput?: Record<string, unknown>
+  removeInputKeys?: string[]
   metadataByInterceptor: Map<string, Record<string, unknown>>
 }> {
   const matching = collectMatching(interceptors, commandId, userFeatures)
 
   let currentInput = input
+  const removedKeys = new Set<string>()
   const metadataByInterceptor = new Map<string, Record<string, unknown>>()
 
   for (const interceptor of matching) {
@@ -98,6 +100,12 @@ export async function runCommandInterceptorsBefore(
           : result.modifiedInput
     }
 
+    if (Array.isArray(result?.removeInputKeys)) {
+      for (const key of result.removeInputKeys) {
+        if (typeof key === 'string' && key.length > 0) removedKeys.add(key)
+      }
+    }
+
     if (result?.metadata) {
       metadataByInterceptor.set(interceptor.id, result.metadata)
     }
@@ -107,8 +115,28 @@ export async function runCommandInterceptorsBefore(
   return {
     ok: true,
     modifiedInput: inputChanged ? (currentInput as Record<string, unknown>) : undefined,
+    ...(removedKeys.size > 0 ? { removeInputKeys: Array.from(removedKeys) } : {}),
     metadataByInterceptor,
   }
+}
+
+/**
+ * Builds the command input the bus executes with: the interceptors' `modifiedInput` is
+ * shallow-merged over the original input first, then every collected `removeInputKeys` entry
+ * is deleted. Returns the original input untouched when no interceptor changed anything.
+ */
+export function applyCommandInterceptorInput<TInput>(
+  input: TInput,
+  outcome: { modifiedInput?: Record<string, unknown>; removeInputKeys?: string[] },
+): TInput {
+  const removals = outcome.removeInputKeys ?? []
+  if (!outcome.modifiedInput && removals.length === 0) return input
+  const merged: Record<string, unknown> = {
+    ...((typeof input === 'object' && input ? input : {}) as Record<string, unknown>),
+    ...(outcome.modifiedInput ?? {}),
+  }
+  for (const key of removals) delete merged[key]
+  return merged as TInput
 }
 
 // ---------------------------------------------------------------------------

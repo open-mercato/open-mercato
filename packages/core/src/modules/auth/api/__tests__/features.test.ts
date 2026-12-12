@@ -13,6 +13,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
 
+jest.mock('@open-mercato/telemetry', () => ({
+  reportError: jest.fn(),
+}))
+
 jest.mock('@open-mercato/core/modules/entities/lib/restrictedEntityFeatures', () => ({
   synthesizeRestrictedEntityFeatures: jest.fn(),
 }))
@@ -21,11 +25,21 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { synthesizeRestrictedEntityFeatures } from '@open-mercato/core/modules/entities/lib/restrictedEntityFeatures'
+import { reportError } from '@open-mercato/telemetry'
+import { ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY, type AclFeatureCatalogProvider } from '@open-mercato/shared/lib/auth/featureCatalog'
 
 const mockGetAuth = getAuthFromRequest as jest.Mock
 const mockGetModules = getModules as jest.Mock
 const mockCreateContainer = createRequestContainer as jest.Mock
 const mockSynthesize = synthesizeRestrictedEntityFeatures as jest.Mock
+
+const mockReportError = reportError as jest.Mock
+
+function containerWithProviders(providers: unknown) {
+  return {
+    resolve: (name: string) => (name === ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY ? providers : {}),
+  }
+}
 
 function makeReq() {
   return new Request('http://localhost/api/auth/features')
@@ -188,5 +202,73 @@ describe('GET /api/auth/features', () => {
       { id: 'bare', title: 'bare' },
       { id: 'titled', title: 'Titled Module' },
     ])
+  })
+
+  describe('ACL feature catalog providers', () => {
+    const builtIn = {
+      id: 'access_scopes',
+      info: { title: 'Access scopes' },
+      features: [{ id: 'access_scopes.manage', title: 'Manage access scopes', module: 'access_scopes' }],
+    }
+
+    it('leaves the response unchanged when no provider is registered', async () => {
+      mockGetModules.mockReturnValue([builtIn])
+      const body = await (await GET(makeReq())).json()
+      expect(body.items).toEqual([{ id: 'access_scopes.manage', title: 'Manage access scopes', module: 'access_scopes' }])
+    })
+
+    it('appends provider features with the tenant and container', async () => {
+      mockGetModules.mockReturnValue([builtIn])
+      const listFeatures = jest.fn(async () => [{
+        id: 'access_scopes.fields.customers:customer_deal.value_amount.reveal',
+        title: 'Reveal deal value',
+        module: 'access_scopes',
+        dependsOn: ['access_scopes.manage'],
+      }])
+      const container = containerWithProviders([{ listFeatures }])
+      mockCreateContainer.mockResolvedValue(container)
+      const body = await (await GET(makeReq())).json()
+      expect(listFeatures).toHaveBeenCalledWith({ tenantId: 't1', container })
+      expect(body.items).toContainEqual({
+        id: 'access_scopes.fields.customers:customer_deal.value_amount.reveal',
+        title: 'Reveal deal value',
+        module: 'access_scopes',
+        dependsOn: ['access_scopes.manage'],
+      })
+    })
+
+    it('drops provider duplicates and keeps the declared feature', async () => {
+      mockGetModules.mockReturnValue([builtIn])
+      const first: AclFeatureCatalogProvider = {
+        listFeatures: async () => [
+          { id: 'access_scopes.manage', title: 'Overridden', module: 'other' },
+          { id: 'access_scopes.fields.x.reveal', title: 'Reveal x', module: 'access_scopes' },
+        ],
+      }
+      const second: AclFeatureCatalogProvider = {
+        listFeatures: async () => [{ id: 'access_scopes.fields.x.reveal', title: 'Reveal x again', module: 'access_scopes' }],
+      }
+      mockCreateContainer.mockResolvedValue(containerWithProviders([first, second]))
+      const body = await (await GET(makeReq())).json()
+      expect(body.items).toEqual([
+        { id: 'access_scopes.fields.x.reveal', title: 'Reveal x', module: 'access_scopes' },
+        { id: 'access_scopes.manage', title: 'Manage access scopes', module: 'access_scopes' },
+      ])
+    })
+
+    it('isolates a failing provider and reports it', async () => {
+      mockGetModules.mockReturnValue([builtIn])
+      const failure = new Error('provider down')
+      const failing: AclFeatureCatalogProvider = { listFeatures: async () => { throw failure } }
+      const working: AclFeatureCatalogProvider = {
+        listFeatures: async () => [{ id: 'access_scopes.fields.y.reveal', title: 'Reveal y', module: 'access_scopes' }],
+      }
+      mockCreateContainer.mockResolvedValue(containerWithProviders([failing, working]))
+      const res = await GET(makeReq())
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.items.map((item: { id: string }) => item.id)).toEqual(['access_scopes.fields.y.reveal', 'access_scopes.manage'])
+      expect(mockReportError).toHaveBeenCalledWith(failure, expect.objectContaining({ module: 'auth', code: 'auth.feature_catalog_provider_failed' }))
+    })
   })
 })

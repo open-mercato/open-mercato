@@ -12,11 +12,12 @@ const mockBuildCompanyEditPayload = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const mockReportTelemetryError = jest.fn()
 const mockEndEmployment = jest.fn()
+const mockCreateCompanyEditFields = jest.fn((..._args: unknown[]) => [])
+let mockGrantedFeatures: string[] | null = null
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
   current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
 } = { current: null }
-let mockGrantedFeatures: string[]
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
 let mockPeopleRefresh: (() => Promise<void> | void) | undefined
@@ -80,11 +81,6 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
 }))
 
-jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
-}))
-
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
@@ -123,6 +119,16 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   createCrudFormError: jest.fn(),
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({
+    payload: mockGrantedFeatures ? { grantedFeatures: mockGrantedFeatures } : null,
+    isLoading: false,
+    isReady: true,
+    refresh: async () => {},
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeDetail: () => ({ organizationId: 'org-1' }),
 }))
@@ -133,7 +139,7 @@ jest.mock('#generated/entities.ids.generated', () => ({
 
 jest.mock('../../../../../components/formConfig', () => ({
   createCompanyEditSchema: () => ({}),
-  createCompanyEditFields: () => [],
+  createCompanyEditFields: (...args: unknown[]) => mockCreateCompanyEditFields(...args),
   createCompanyDaneFiremyGroups: () => [],
   mapCompanyOverviewToFormValues: (overview: { parentCompanyId?: string }) => ({ parentCompanyId: overview.parentCompanyId ?? '' }),
   buildCompanyEditPayload: (...args: unknown[]) => mockBuildCompanyEditPayload(...args),
@@ -262,13 +268,14 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 
 describe('CompanyDetailV2Page', () => {
   beforeEach(() => {
-    mockGrantedFeatures = ['customers.companies.manage']
     activeTabParam = 'activity-log'
     injectedTabWidgets = []
     companyDetailTabsPropsCapture.current = null
     mockReportTelemetryError.mockReset()
     mockPeopleRefresh = undefined
     mockEndEmployment.mockReset().mockResolvedValue({ ok: true })
+    mockCreateCompanyEditFields.mockClear()
+    mockGrantedFeatures = ['customers.companies.manage']
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -391,6 +398,31 @@ describe('CompanyDetailV2Page', () => {
     })
   })
 
+  it.each([
+    [['customers.companies.view'], true],
+    [['customers.*'], false],
+  ])('makes company types read-only unless the granted features %j allow managing companies', async (features, readOnly) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: readOnly }),
+      )
+    })
+  })
+
   it('passes company.updatedAt to CrudForm as optimisticLockUpdatedAt (PR #1981)', async () => {
     activeTabParam = 'activity-log'
     crudFormPropsCapture.current = null
@@ -420,8 +452,21 @@ describe('CompanyDetailV2Page', () => {
     )
   })
 
-  it('presents a read-only company form without company manage access', async () => {
-    mockGrantedFeatures = ['customers.companies.view', 'customers.people.manage']
+  it.each([
+    { features: ['customers.companies.view', 'customers.people.manage'], canEdit: true },
+    { features: ['*'], canEdit: false },
+    { features: null, canEdit: true },
+  ])('prevents company writes with features $features and record canEdit=$canEdit', async ({ features, canEdit }) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', _access: { canEdit }, relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
     crudFormPropsCapture.current = null
     const { updateCrud, deleteCrud } = jest.requireMock('@open-mercato/ui/backend/utils/crud')
     updateCrud.mockClear()
@@ -431,6 +476,11 @@ describe('CompanyDetailV2Page', () => {
 
     await waitFor(() => expect(crudFormPropsCapture.current?.readOnly).toBe(true))
     expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('fields')
+    expect(crudFormPropsCapture.current?.customFieldsManageMode).toBe('hidden')
+    expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: true }),
+    )
     const submit = crudFormPropsCapture.current?.onSubmit as (values: { displayName: string }) => Promise<void>
     const remove = crudFormPropsCapture.current?.onDelete as () => Promise<void>
     await submit({ displayName: 'Edited company' })

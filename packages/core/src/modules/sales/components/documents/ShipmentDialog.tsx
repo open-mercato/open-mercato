@@ -33,7 +33,7 @@ import {
   DEFAULT_AMOUNT_DECIMAL_PLACES,
 } from '@open-mercato/shared/lib/decimal'
 import type { OrderLine, ShipmentRow } from './shipmentTypes'
-import { formatAddressString, type AddressFormatStrategy, type AddressValue } from '@open-mercato/core/modules/customers/utils/addressFormat'
+import { formatAddressString, type AddressFormatStrategy, type AddressValue } from '@open-mercato/ui/backend/detail/addressFormat'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
