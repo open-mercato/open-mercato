@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { z } from 'zod';
@@ -30,7 +31,7 @@ async function listMessages(request: APIRequestContext, token: string) {
 
 test.describe('TC-API-MSG-024: User-scoped archived message list cache regression (#4835)', () => {
   test('serves cache hits without leaking messages or recipient state and invalidates on mark-read', async ({ request }) => {
-    expect(process.env.ENABLE_CRUD_API_CACHE, 'Run through the cache-enabled managed integration runner').toBe('true');
+    test.skip(parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) !== true, 'Verifies cache hits and invalidation with CRUD caching enabled.');
     const adminToken = await getAuthToken(request, 'superadmin');
     const { tenantId } = getTokenScope(adminToken);
     const stamp = randomUUID();

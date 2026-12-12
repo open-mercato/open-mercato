@@ -9,6 +9,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 import { E } from '#generated/entities.ids.generated'
 import { EudrProductMapping } from '../../../data/entities'
 import { EUDR_COMMODITIES } from '../../../data/validators'
@@ -25,6 +27,7 @@ type RequestContext = {
   em: EntityManager
   tenantId: string
   organizationId: string
+  accessSubject: AccessSubject | null
 }
 
 type CatalogProductRecord = Record<string, unknown> & {
@@ -57,6 +60,12 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
     em: container.resolve('em') as EntityManager,
     tenantId: auth.tenantId,
     organizationId,
+    accessSubject: resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.GET.requireFeatures,
+      effectiveOrganizationId: organizationId,
+    }),
   }
 }
 
@@ -78,6 +87,7 @@ async function loadCatalogProducts(ctx: RequestContext): Promise<CatalogProductR
         page: { page, pageSize: 100 },
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
+        ...(ctx.accessSubject ? { accessSubject: ctx.accessSubject } : {}),
       })
       products.push(...result.items)
       if (result.items.length < 100) break

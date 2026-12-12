@@ -15,7 +15,8 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { PortalInjectionSpots } from '@open-mercato/ui/backend/injection/spotIds'
-import { navigateWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { navigateWithPageReload, replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { resolveMfaRedirect } from '@open-mercato/core/modules/portal/lib/mfaRedirect'
 
 type Props = { params: { orgSlug: string } }
 
@@ -68,13 +69,18 @@ export default function PortalInvitePage({ params }: Props) {
 
       setSubmitting(true)
       try {
-        const result = await apiCall<{ ok: boolean; error?: string }>('/api/customer_accounts/invitations/accept', {
+        const result = await apiCall<{ ok: boolean; error?: string; mfa_required?: boolean; redirect?: string }>('/api/customer_accounts/invitations/accept', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token, password, displayName: displayName.trim() }),
         })
 
         if (result.ok && result.result?.ok) {
+          const mfaRedirect = resolveMfaRedirect(result.result, orgSlug)
+          if (mfaRedirect) {
+            replaceWithPageReload(mfaRedirect)
+            return
+          }
           navigateWithPageReload(`/${orgSlug}/portal/dashboard`)
           return
         }

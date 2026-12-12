@@ -4,5 +4,6 @@
   "cli.init.errors.initializationStateMissing": "No se pudo registrar la finalización de este intento de inicialización. Compruebe la base de datos y los registros de inicialización antes de volver a intentarlo.",
   "cli.init.errors.superadminPasswordPolicy": "La contraseña de superadministrador en producción no cumple la política de contraseñas configurada. Las opciones para omitir la política solo se aplican fuera de producción.",
   "cli.init.errors.superadminPasswordRequired": "La inicialización en producción requiere una contraseña única de superadministrador mediante OM_INIT_SUPERADMIN_PASSWORD o --password; no se permiten los valores predeterminados de ejemplo.",
-  "cli.init.messages.interruptedAttemptCleared": "♻️  Se eliminó un intento de inicialización interrumpido que no había creado ningún usuario."
+  "cli.init.messages.interruptedAttemptCleared": "♻️  Se eliminó un intento de inicialización interrumpido que no había creado ningún usuario.",
+  "cli.init.messages.standaloneDevSuperadminConfig": "Antes de ejecutar yarn dev, configure {variables} en el archivo .env de la aplicación con los datos de la cuenta de superadministrador que acaba de inicializar."
 }

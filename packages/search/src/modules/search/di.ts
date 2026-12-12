@@ -1,12 +1,12 @@
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { asFunction, asValue } from 'awilix'
-import { Pool } from 'pg'
-import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import type { VectorDriver } from '../../vector/types'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
 import { resolvePgVectorStorage } from '../../vector/drivers/pgvector/storage'
+import { createPgVectorPool } from '../../vector/drivers/pgvector/pool'
 import { reportSearchError } from '../../lib/debug'
 import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
@@ -20,6 +20,7 @@ const VECTOR_INDEX_QUEUE_KEY = '__omSearchVectorIndexQueue__'
 const FULLTEXT_INDEX_QUEUE_KEY = '__omSearchFulltextIndexQueue__'
 const PG_POOL_KEY = '__omSearchVectorPgPool__'
 const SHUTDOWN_KEY = '__omSearchSingletonsShutdown__'
+const SEARCH_SINGLETONS_SHUTDOWN_HOOK_ID = 'search:singletons'
 
 type SearchSingletonCache = {
   [EMBEDDING_SERVICE_KEY]?: EmbeddingService
@@ -91,7 +92,7 @@ function getOrCreateSingletons(): {
   let pgPool: PgPool | undefined
   const dbUrl = process.env.DATABASE_URL
   if (dbUrl) {
-    pgPool = new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', dbUrl) }) as unknown as PgPool
+    pgPool = createPgVectorPool(dbUrl)
     g[PG_POOL_KEY] = pgPool
   }
 
@@ -114,15 +115,33 @@ function getOrCreateSingletons(): {
   g[FULLTEXT_INDEX_QUEUE_KEY] = fulltextIndexQueue
 
   if (!g[SHUTDOWN_KEY]) {
-    const shutdown = () => {
+    const shutdown = async () => {
       // L2: chromadb/qdrant drivers use stateless HTTP clients — no persistent
       // connection to close. Only the pg.Pool and BullMQ queues need teardown.
-      for (const driver of g[VECTOR_DRIVERS_KEY] ?? []) driver.close?.().catch(() => {})
-      g[VECTOR_INDEX_QUEUE_KEY]?.close().catch(() => {})
-      g[FULLTEXT_INDEX_QUEUE_KEY]?.close().catch(() => {})
+      const driversToClose = g[VECTOR_DRIVERS_KEY] ?? []
+      const vectorQueue = g[VECTOR_INDEX_QUEUE_KEY]
+      const fulltextQueue = g[FULLTEXT_INDEX_QUEUE_KEY]
+      delete g[EMBEDDING_SERVICE_KEY]
+      delete g[VECTOR_DRIVERS_KEY]
+      delete g[VECTOR_INDEX_QUEUE_KEY]
+      delete g[FULLTEXT_INDEX_QUEUE_KEY]
+      delete g[PG_POOL_KEY]
+      delete g[SHUTDOWN_KEY]
+      const closeSafely = (closeFn: (() => Promise<void> | void) | undefined): Promise<void> => {
+        if (!closeFn) return Promise.resolve()
+        try {
+          return Promise.resolve(closeFn()).catch(() => {})
+        } catch {
+          return Promise.resolve()
+        }
+      }
+      await Promise.allSettled([
+        ...driversToClose.map((driver) => closeSafely(driver.close ? () => driver.close!() : undefined)),
+        closeSafely(vectorQueue ? () => vectorQueue.close() : undefined),
+        closeSafely(fulltextQueue ? () => fulltextQueue.close() : undefined),
+      ])
     }
-    process.once('SIGTERM', shutdown)
-    process.once('SIGINT', shutdown)
+    registerDeferredShutdownHook(SEARCH_SINGLETONS_SHUTDOWN_HOOK_ID, shutdown)
     g[SHUTDOWN_KEY] = true
   }
 

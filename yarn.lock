@@ -10355,8 +10355,11 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@napi-rs/canvas": "npm:^1.0.8"
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/assisted-selling": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/carrier-inpost": "workspace:*"
+    "@open-mercato/cart": "workspace:*"
     "@open-mercato/channel-apns": "workspace:*"
     "@open-mercato/channel-discord": "workspace:*"
     "@open-mercato/channel-expo": "workspace:*"
@@ -10371,8 +10374,18 @@ __metadata:
     "@open-mercato/cli": "workspace:*"
     "@open-mercato/content": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
     "@open-mercato/documents": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
     "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-antigravity": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-azure": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-claude": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-codex": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-google": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-ollama": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-openrouter": "workspace:*"
+    "@open-mercato/enterprise-ocr-provider-tesseract": "workspace:*"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/gateway-autopay": "workspace:*"
     "@open-mercato/gateway-stripe": "workspace:*"
@@ -10380,11 +10393,15 @@ __metadata:
     "@open-mercato/gus-regon": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/marketing-automation": "workspace:*"
+    "@open-mercato/ocr-provider-openai": "workspace:*"
     "@open-mercato/onboarding": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/queue-provider-bullmq": "workspace:*"
     "@open-mercato/queue-provider-local": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/scheduler-trigger-bullmq": "workspace:*"
+    "@open-mercato/scheduler-trigger-postgres": "workspace:*"
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
@@ -10456,6 +10473,74 @@ __metadata:
       optional: true
     ioredis:
       optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/assisted-selling@workspace:*, @open-mercato/assisted-selling@workspace:packages/assisted-selling":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/assisted-selling@workspace:packages/assisted-selling"
+  dependencies:
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/availability@workspace:*, @open-mercato/availability@workspace:packages/availability":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/availability@workspace:packages/availability"
+  dependencies:
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
@@ -10696,6 +10781,45 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     ts-pattern: "npm:^5.0.0"
     typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/cart@workspace:*, @open-mercato/cart@workspace:packages/cart":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/cart@workspace:packages/cart"
+  dependencies:
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
   peerDependencies:
     "@mikro-orm/postgresql": ^7.0.14
     "@open-mercato/ai-assistant": "workspace:*"
@@ -11053,6 +11177,7 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
     "@types/jest": "npm:^30.0.0"
@@ -11067,6 +11192,7 @@ __metadata:
     tsx: "npm:^4.23.12"
     typescript: "npm:7.0.2"
     typescript-js: "npm:typescript@6.0.3"
+    zod: "npm:^4.1.11"
   peerDependencies:
     "@open-mercato/shared": "workspace:*"
   bin:
@@ -11120,6 +11246,7 @@ __metadata:
     cross-env: "npm:^10.1.0"
     date-fns: "npm:4.4.0"
     date-fns-tz: "npm:^3.2.0"
+    eslint: "npm:^9.39.4"
     hucre: "npm:1.2.0"
     jest: "npm:^30.4.2"
     jest-environment-jsdom: "npm:^30.4.1"
@@ -11144,10 +11271,64 @@ __metadata:
     zod: "npm:^4.6.6"
   peerDependencies:
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/assisted-selling": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
+    "@open-mercato/cart": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
+  peerDependenciesMeta:
+    "@open-mercato/assisted-selling":
+      optional: true
+    "@open-mercato/availability":
+      optional: true
+    "@open-mercato/cart":
+      optional: true
+    "@open-mercato/customer-groups":
+      optional: true
+    "@open-mercato/ecommerce":
+      optional: true
+    "@open-mercato/promotions":
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/customer-groups@workspace:*, @open-mercato/customer-groups@workspace:packages/customer-groups":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/customer-groups@workspace:packages/customer-groups"
+  dependencies:
+    "@dnd-kit/core": "npm:^6.3.1"
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
@@ -11216,6 +11397,43 @@ __metadata:
     yjs: "npm:^13.6.31"
   peerDependencies:
     "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/ecommerce@workspace:*, @open-mercato/ecommerce@workspace:packages/ecommerce":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/ecommerce@workspace:packages/ecommerce"
+  dependencies:
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
@@ -11438,6 +11656,110 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-antigravity@workspace:*, @open-mercato/enterprise-ocr-provider-antigravity@workspace:packages/enterprise-ocr-provider-antigravity":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-antigravity@workspace:packages/enterprise-ocr-provider-antigravity"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-azure@workspace:*, @open-mercato/enterprise-ocr-provider-azure@workspace:packages/enterprise-ocr-provider-azure":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-azure@workspace:packages/enterprise-ocr-provider-azure"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-claude@workspace:*, @open-mercato/enterprise-ocr-provider-claude@workspace:packages/enterprise-ocr-provider-claude":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-claude@workspace:packages/enterprise-ocr-provider-claude"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-codex@workspace:*, @open-mercato/enterprise-ocr-provider-codex@workspace:packages/enterprise-ocr-provider-codex":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-codex@workspace:packages/enterprise-ocr-provider-codex"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-google@workspace:*, @open-mercato/enterprise-ocr-provider-google@workspace:packages/enterprise-ocr-provider-google":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-google@workspace:packages/enterprise-ocr-provider-google"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-ollama@workspace:*, @open-mercato/enterprise-ocr-provider-ollama@workspace:packages/enterprise-ocr-provider-ollama":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-ollama@workspace:packages/enterprise-ocr-provider-ollama"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-openrouter@workspace:*, @open-mercato/enterprise-ocr-provider-openrouter@workspace:packages/enterprise-ocr-provider-openrouter":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-openrouter@workspace:packages/enterprise-ocr-provider-openrouter"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-ocr-provider-tesseract@workspace:*, @open-mercato/enterprise-ocr-provider-tesseract@workspace:packages/enterprise-ocr-provider-tesseract":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-ocr-provider-tesseract@workspace:packages/enterprise-ocr-provider-tesseract"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
   languageName: unknown
   linkType: soft
 
@@ -11785,6 +12107,19 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/ocr-provider-openai@workspace:*, @open-mercato/ocr-provider-openai@workspace:packages/ocr-provider-openai":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/ocr-provider-openai@workspace:packages/ocr-provider-openai"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/onboarding@workspace:*, @open-mercato/onboarding@workspace:packages/onboarding":
   version: 0.0.0-use.local
   resolution: "@open-mercato/onboarding@workspace:packages/onboarding"
@@ -11796,6 +12131,44 @@ __metadata:
     typescript: "npm:7.0.2"
   peerDependencies:
     "@open-mercato/shared": "workspace:*"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/promotions@workspace:*, @open-mercato/promotions@workspace:packages/promotions":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/promotions@workspace:packages/promotions"
+  dependencies:
+    "@dnd-kit/core": "npm:^6.3.1"
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
 
@@ -11854,6 +12227,48 @@ __metadata:
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-bullmq@workspace:*, @open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
+  dependencies:
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
+    bullmq: ^5.0.0 || ^6.0.0
+    ioredis: ^5.0.0 || ^6.0.0
+    zod: ">=3.23.0"
+  peerDependenciesMeta:
+    bullmq:
+      optional: true
+    ioredis:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/scheduler-trigger-postgres@workspace:*, @open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres"
+  dependencies:
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.1.11"
+  peerDependencies:
+    "@mikro-orm/core": ^7.0.14
   languageName: unknown
   linkType: soft
 
@@ -12193,6 +12608,7 @@ __metadata:
     cmdk: "npm:^1.0.0"
     date-fns: "npm:4.4.0"
     esbuild: "npm:^0.28.2"
+    eslint: "npm:^9.39.4"
     glob: "npm:^14.0.6"
     jest: "npm:^30.4.2"
     jest-environment-jsdom: "npm:^30.4.1"
@@ -12223,7 +12639,10 @@ __metadata:
     "@mikro-orm/decorators": "npm:^7.1.14"
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cart": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
     "@testing-library/dom": "npm:^10.4.1"
@@ -36192,9 +36611,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"protobufjs@npm:7.6.5":
-  version: 7.6.5
-  resolution: "protobufjs@npm:7.6.5"
+"protobufjs@npm:7.6.6":
+  version: 7.6.6
+  resolution: "protobufjs@npm:7.6.6"
   dependencies:
     "@protobufjs/aspromise": "npm:^1.1.2"
     "@protobufjs/base64": "npm:^1.1.2"
@@ -36207,7 +36626,7 @@ __metadata:
     "@protobufjs/utf8": "npm:^1.1.1"
     "@types/node": "npm:>=13.7.0"
     long: "npm:^5.3.2"
-  checksum: 10/58a5a635fbe0632a5c48a1ab659fabfc26d5b994915a20ad623a2cfb59a2ca7411d9f4f690ca79074967b632e2db58ecc184ab507927f5b7d0852fc16568d3da
+  checksum: 10/a894f38c793a0d741f77a7fbf8595141618e8c1cb3433637d2d0309ea9baca59bd9c44ec95f46ee839d063de5d5ae1bc78ef8d474359866af52ee4ceef7fec4f
   languageName: node
   linkType: hard
 

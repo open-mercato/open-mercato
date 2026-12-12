@@ -1,8 +1,10 @@
-import { Pool } from 'pg'
-import { configureDatabasePool, databaseStorageMode, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
+import { disposeDatabasePoolInstrumentation } from '@open-mercato/shared/lib/db/pool-instrumentation'
+import { configureDatabasePool, databaseStorageMode, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStorage, type PgVectorStorageOptions } from './storage'
+import { createPgVectorPool } from './pool'
 import { reportSearchError, searchWarn } from '../../../lib/debug'
 import { compileIndexDocFilterExists, compileSearchScopePredicate } from '../../../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../../../lib/access-restrictions'
 
 type PgPoolQueryResult<T> = { rows: T[]; rowCount?: number }
 type PgPoolClient = {
@@ -98,7 +100,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
       if (!conn) {
         throw new Error('[vector.pgvector] DATABASE_URL is not configured')
       }
-      return new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', conn) }) as unknown as PgPool
+      return createPgVectorPool(conn)
     })()
 
   const configuration = JSON.stringify(storage.descriptor)
@@ -113,6 +115,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
       id: `search.pgvector:${storage.schema}.${tableName}`, purpose: 'runtime', tables: storage.tables,
     })
   } catch (error) {
+    disposeDatabasePoolInstrumentation(pool)
     void pool.end().catch((cleanupError: unknown) => reportSearchError('vector.pgvector', cleanupError, 'search.pool_cleanup_failed'))
     throw error
   }
@@ -121,7 +124,11 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
   const close = async () => {
     if (closed) return
     closed = true
-    try { await pool.end() } finally { lifecycle.dispose(); poolStorage().delete(pool) }
+    try { await pool.end() } finally {
+      lifecycle.dispose()
+      disposeDatabasePoolInstrumentation(pool)
+      poolStorage().delete(pool)
+    }
   }
 
   const ensurePoolReady = async () => {
@@ -350,6 +357,12 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
         )
       : null
     if (indexDocClause) params.push(...indexDocClause.parameters)
+    const accessPredicate = buildSearchAccessPredicate(filter.accessRestrictions, {
+      entityTypeRef: `${tableName}.entity_id`,
+      recordIdRef: `${tableName}.record_id`,
+    })
+    const accessClause = accessPredicate ? compileSearchScopePredicate(accessPredicate, params.length + 1) : null
+    if (accessClause) params.push(...accessClause.parameters)
     const res = await pool.query<{
       entity_id: string
       record_id: string
@@ -395,6 +408,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
           )
           AND ${sourceScopeClause.sql}
           ${indexDocClause ? `AND ${indexDocClause.sql}` : ''}
+          ${accessClause ? `AND ${accessClause.sql}` : ''}
         ORDER BY embedding ${storage.distanceMetric === 'euclidean' ? '<->' : storage.distanceMetric === 'inner' ? '<#>' : '<=>'} $1::vector
         LIMIT $6
       `,
@@ -669,6 +683,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     id: 'pgvector',
     close,
     supportsIndexDocFilter: true,
+    supportsAccessTerms: true,
     ensureReady,
     isHealthy,
     getStatus,
