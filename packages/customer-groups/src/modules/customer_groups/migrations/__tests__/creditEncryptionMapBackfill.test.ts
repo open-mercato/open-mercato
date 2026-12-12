@@ -14,13 +14,13 @@ async function collectSql(MigrationType: MigrationClass, direction: 'up' | 'down
 
 const BACKFILLS: Array<{ name: string; migration: MigrationClass; entityId: string; field: string }> = [
   {
-    name: 'Migration20261212123300_customer_groups',
+    name: Migration20261212123300_customer_groups.name,
     migration: Migration20261212123300_customer_groups,
     entityId: 'customer_groups:customer_credit_account',
     field: 'hold_reason',
   },
   {
-    name: 'Migration20261212123400_customer_groups',
+    name: Migration20261212123400_customer_groups.name,
     migration: Migration20261212123400_customer_groups,
     entityId: 'customer_groups:customer_credit_ledger_entry',
     field: 'note',
@@ -50,9 +50,11 @@ describe('customer_groups credit encryption map backfills', () => {
   })
 
   it('runs after the schema migration that creates the credit tables', () => {
-    const schemaTimestamp = Migration20261212123230_customer_groups.name.slice('Migration'.length, 'Migration'.length + 14)
-    for (const { name } of BACKFILLS) {
-      expect(name.slice('Migration'.length, 'Migration'.length + 14) > schemaTimestamp).toBe(true)
+    const timestampOf = (migrationName: string) => /^Migration(\d{14})/.exec(migrationName)?.[1] ?? ''
+    const schemaTimestamp = timestampOf(Migration20261212123230_customer_groups.name)
+    expect(schemaTimestamp).toHaveLength(14)
+    for (const { migration } of BACKFILLS) {
+      expect(timestampOf(migration.name) > schemaTimestamp).toBe(true)
     }
   })
 })

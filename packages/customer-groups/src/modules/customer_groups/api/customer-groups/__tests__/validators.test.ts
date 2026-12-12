@@ -287,8 +287,19 @@ describe('customer credit account schema', () => {
     ).toBe(false)
   })
 
-  it('requires an ISO 4217 account currency', () => {
-    expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'usd' }).success).toBe(false)
+  it('requires an ISO 4217 account currency, normalizing case like the limit currency', () => {
+    const lowerCase = customerCreditAccountCreateSchema.safeParse({
+      ...baseCreate,
+      currencyCode: ' usd ',
+      creditLimit: { amount: '1000', currencyCode: 'usd' },
+    })
+    expect(lowerCase.success).toBe(true)
+    if (lowerCase.success) expect(lowerCase.data.currencyCode).toBe('USD')
+    const invalid = customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'US1' })
+    expect(invalid.success).toBe(false)
+    if (!invalid.success) {
+      expect(invalid.error.issues.map((issue) => issue.path.join('.'))).toEqual(['currencyCode'])
+    }
     expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'USDT' }).success).toBe(false)
     expect(customerCreditAccountCreateSchema.safeParse({ ...baseCreate, currencyCode: 'US' }).success).toBe(false)
   })
@@ -315,15 +326,26 @@ describe('customer credit account schema', () => {
     ).toBe(true)
   })
 
+  it('keeps the account identity fixed on update', () => {
+    const result = customerCreditAccountUpdateSchema.safeParse({
+      id: ACCOUNT_ID,
+      customerId: '22222222-2222-4222-8222-222222222222',
+      currencyCode: 'EUR',
+      creditLimit: { amount: '1', currencyCode: 'USD' },
+    })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data).not.toHaveProperty('customerId')
+      expect(result.data).not.toHaveProperty('currencyCode')
+    }
+  })
+
   it('validates the creditLimit on update without requiring the account currency', () => {
     expect(
       customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, creditLimit: { amount: '250.50', currencyCode: 'USD' } }).success,
     ).toBe(true)
     expect(
       customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, creditLimit: { amount: '-0.01', currencyCode: 'USD' } }).success,
-    ).toBe(false)
-    expect(
-      customerCreditAccountUpdateSchema.safeParse({ id: ACCOUNT_ID, currencyCode: 'USD', creditLimit: { amount: '1', currencyCode: 'EUR' } }).success,
     ).toBe(false)
   })
 })

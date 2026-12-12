@@ -20,7 +20,8 @@
 | 1 | 1.4 | Entity-shape credit validators with Money input | inline | done | 3cef055cba |
 | 1 | 1.5 | Optimistic-lock and record-locks guard rows for CustomerCreditAccount | inline | done | 4056b99d12 |
 | 2 | 2.1 | Real-Postgres migration and backfill integration tests | inline | done | ee7adb2b72 |
-| 2 | 2.2 | Spec changelog: CG2a implemented | inline | done | pending |
+| 2 | 2.2 | Spec changelog: CG2a implemented | inline | done | 7105096629 |
+| 2 | 2.3-review-fix | Review fixes: accurate privacy reasons, identity fields out of the update schema, currency normalization, FK restrict and ordering assertions | inline | done | pending |
 
 ## Goal
 

@@ -188,5 +188,9 @@ describeWithPostgres('Migration20261212123230_customer_groups against real Postg
       'customer_credit_ledger_entries_credit_account_id_foreign',
       'customer_credit_ledger_entries_tenant_idempotency_unique',
     ])
+    const foreignKey = await db.query<{ confdeltype: string }>(
+      `select confdeltype from pg_constraint where conname = 'customer_credit_ledger_entries_credit_account_id_foreign'`,
+    )
+    expect(foreignKey.rows).toEqual([{ confdeltype: 'r' }])
   }, CASE_TIMEOUT_MS)
 })

@@ -275,8 +275,11 @@ export type CustomerGroupTermsDeleteInput = z.infer<typeof customerGroupTermsDel
 
 // Entity-shape validators for `CustomerCreditAccount` (spec §5.4). The credit limit is a
 // `MoneyInput` (decimal-string amount, never a JSON number) and the account currency is
-// an ISO 4217 code that the limit's currency must match.
-const creditAccountCurrencyCodeSchema = z.string().regex(/^[A-Z]{3}$/)
+// an ISO 4217 code that the limit's currency must match. The account currency and the
+// customer are the account's identity and fixed at create, so the update schema omits them;
+// the update command compares a new limit against the stored account currency.
+const ISO_CURRENCY_CODE = /^[A-Z]{3}$/
+const creditAccountCurrencyCodeSchema = z.string().trim().toUpperCase().regex(ISO_CURRENCY_CODE)
 
 const nonNegativeCreditLimitSchema = sharedMoneyInputSchema.refine(
   (value) => !isDecimalInput(value.amount) || !isNegativeDecimal(value.amount),
@@ -291,7 +294,12 @@ export const creditAccountHoldReasonRequiredWhenOnHold = (payload: {
 const creditAccountLimitMatchesCurrency = (payload: {
   currencyCode?: string
   creditLimit?: { currencyCode: string }
-}) => !payload.currencyCode || !payload.creditLimit || payload.creditLimit.currencyCode === payload.currencyCode
+}) =>
+  !payload.currencyCode ||
+  !payload.creditLimit ||
+  !ISO_CURRENCY_CODE.test(payload.currencyCode) ||
+  !ISO_CURRENCY_CODE.test(payload.creditLimit.currencyCode) ||
+  payload.creditLimit.currencyCode === payload.currencyCode
 
 export const customerCreditAccountCreateBaseSchema = z.object({
   organizationId: uuid(),
@@ -324,8 +332,6 @@ export const customerCreditAccountUpdateBaseSchema = z
     z.object({
       organizationId: uuid().optional(),
       tenantId: uuid().optional(),
-      customerId: uuid().optional(),
-      currencyCode: creditAccountCurrencyCodeSchema.optional(),
       creditLimit: nonNegativeCreditLimitSchema.optional(),
       isOnHold: z.boolean().optional(),
       holdReason: clearableStringSchema(2000),
@@ -337,10 +343,6 @@ export const customerCreditAccountUpdateSchema = customerCreditAccountUpdateBase
   .refine(creditAccountHoldReasonRequiredWhenOnHold, {
     message: 'holdReason is required when isOnHold is true',
     path: ['holdReason'],
-  })
-  .refine(creditAccountLimitMatchesCurrency, {
-    message: 'creditLimit currency must match the account currency',
-    path: ['creditLimit', 'currencyCode'],
   })
 
 export type CustomerCreditAccountUpdateInput = z.infer<typeof customerCreditAccountUpdateSchema>
