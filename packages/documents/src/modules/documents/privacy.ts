@@ -29,7 +29,7 @@ export const privacy: PrivacyModuleDeclaration = {
       erasePhase: 'dependant',
       eraseOrder: 60,
       supportedEraseModes: ['anonymize', 'hard_delete'],
-      capabilities: ['export', 'erase'],
+      capabilities: ['export', 'erase', 'retention'],
     },
   ],
   exemptTables: {

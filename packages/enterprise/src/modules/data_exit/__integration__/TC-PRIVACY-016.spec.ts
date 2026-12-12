@@ -5,6 +5,8 @@ import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integratio
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { createKmsService, resolveReadDeks } from '@open-mercato/shared/lib/encryption/kms'
 import { createExportOrganization, getRunDetail, removeFixtures } from './helpers/dataExit'
 
 export const integrationMeta = {
@@ -45,13 +47,13 @@ test('TC-PRIVACY-016: column-level residue scan finds zero residual subject PII 
       data: { entityId: personId, addressLine1: marker, isPrimary: true },
     })
     expect(addressRes.status()).toBe(201)
-    const addressId = (await readJsonSafe<{ id: string }>(addressRes))?.id
+    const addressId = (await readJsonSafe<{ id: string }>(addressRes))?.id ?? ''
     expect(addressId).toBeTruthy()
 
     type AuditEntry = { id: string; snapshotBefore: unknown; snapshotAfter: unknown }
-    async function readPersonAudit() {
+    async function readAudit(resourceId: string) {
       const response = await apiRequestWithSelectedOrg(
-        request, 'GET', `/api/audit_logs/audit-logs/actions?resourceId=${personId}`,
+        request, 'GET', `/api/audit_logs/audit-logs/actions?resourceId=${resourceId}`,
         { token, selectedOrgId: org.id },
       )
       expect(response.status()).toBe(200)
@@ -72,15 +74,19 @@ test('TC-PRIVACY-016: column-level residue scan finds zero residual subject PII 
       return result.rows[0]
     })
 
-    let personAudit: AuditEntry | undefined
-    await expect.poll(async () => {
-      personAudit = (await readPersonAudit()).find((entry) => JSON.stringify(entry.snapshotAfter ?? null).includes(marker))
-      return personAudit?.id
-    }).toBeTruthy()
-    const auditId = personAudit!.id
-    const before = await readAuditStorage(auditId)
-    expect(before?.stripped_at).toBeNull()
-    expect(before?.snapshot_after).not.toBeNull()
+    const auditIds = new Map<string, string>()
+    for (const resourceId of [personId, addressId]) {
+      await expect.poll(async () => {
+        const auditEntry = (await readAudit(resourceId)).find((entry) =>
+          JSON.stringify(entry.snapshotAfter ?? null).includes(marker),
+        )
+        if (auditEntry) auditIds.set(resourceId, auditEntry.id)
+        return auditEntry?.id
+      }).toBeTruthy()
+      const before = await readAuditStorage(auditIds.get(resourceId)!)
+      expect(before?.stripped_at).toBeNull()
+      expect(before?.snapshot_after).not.toBeNull()
+    }
 
     const previewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
       token,
@@ -128,12 +134,51 @@ test('TC-PRIVACY-016: column-level residue scan finds zero residual subject PII 
     expect(detail.body).toHaveProperty('erasureReport')
     expect(JSON.stringify(detail.body).toLowerCase()).not.toContain(marker.toLowerCase())
 
-    const after = await readAuditStorage(auditId)
-    expect(after?.stripped_at).toBeTruthy()
-    expect(after?.snapshot_before).toBeNull()
-    expect(after?.snapshot_after).toBeNull()
-    expect(after?.command_payload).toBeNull()
-    expect(JSON.stringify(await readPersonAudit())).not.toContain(marker)
+    for (const [resourceId, auditId] of auditIds) {
+      const after = await readAuditStorage(auditId)
+      expect(after?.stripped_at).toBeTruthy()
+      expect(after?.snapshot_before).toBeNull()
+      expect(after?.snapshot_after).toBeNull()
+      expect(after?.command_payload).toBeNull()
+      expect(JSON.stringify(await readAudit(resourceId))).not.toContain(marker)
+    }
+
+    const readStoredRunPrivacyFields = async () => {
+      const row = await withClient(async (client) => {
+        const result = await client.query<{ subject_request: unknown; erasure_report: unknown }>(
+          `select subject_request, erasure_report from data_exit_runs
+           where id = $1 and tenant_id = $2 and organization_id = $3`,
+          [runId, org.tenantId, org.id],
+        )
+        return result.rows[0]
+      })
+      expect(row).toBeDefined()
+      const keys = await resolveReadDeks(createKmsService(), org.tenantId)
+      function readJsonField(value: unknown): unknown {
+        if (typeof value !== 'string') return value
+        if (!looksLikeEncryptedPayload(value)) return JSON.parse(value)
+        for (const { key } of keys) {
+          const decrypted = decryptWithAesGcm(value, key)
+          if (decrypted === null) continue
+          const plaintext = looksLikeEncryptedPayload(decrypted)
+            ? decryptWithAesGcm(decrypted, key)
+            : decrypted
+          if (plaintext !== null) return JSON.parse(plaintext)
+        }
+        throw new Error('[internal] Could not authenticate a stored erasure field')
+      }
+      return {
+        subjectRequest: readJsonField(row?.subject_request),
+        erasureReport: readJsonField(row?.erasure_report),
+      }
+    }
+    const stored = await readStoredRunPrivacyFields()
+    expect(stored.subjectRequest).toMatchObject({
+      subjects: [{ kind: 'customers:person', id: personId }],
+      identifiers: [],
+    })
+    expect(stored.erasureReport).toEqual(expect.objectContaining({ certificateSha256: expect.any(String) }))
+    expect(JSON.stringify(stored).toLowerCase()).not.toContain(marker.toLowerCase())
 
     // Column-level residue scan across subject, audit, index, and data_exit run tables
     await withClient(async (client) => {

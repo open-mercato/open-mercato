@@ -698,11 +698,8 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 
 - Registered the erasure runner behind the privacy intake's existing Data Exit delegate. Intake uses the same scoped plan verification, two-person approval, and erasure runner as the Data Exit workbench. Intake runs retain an idempotent request/attempt origin for status reconciliation.
 - Added delegate coverage for signed plans, subject and actor drift, duplicate admission, and approval-required status. `TC-PRIVACY-004` covers the linked-run approval boundaries alongside the standalone `TC-DXERASURE-*` suite.
-
-### 2026-12-12
-
 - Count staff attribution in document work product, workflow authoring records, and SSO configuration during erasure. Count credit records by the canonical person-owned account and by staff attribution. Preview and apply report matched rows as retained personal data with their required root. Strict deletion is blocked when those references must survive.
-- Require the residue fixture to find the test marker in the authenticated audit read before erasure, then verify the exact audit row's payload columns were cleared. The fixture also exercises a dependent customer address.
+- Require the residue fixture to find the test marker in the authenticated audit read before erasure, then verify that both the person and dependent address audit rows had their payload columns cleared. Read back the stored erasure request and report through authenticated decryption when encryption is active.
 - Keep the release coverage gate open until the all-module and restore checks prove the remaining Phase 4 requirements.
 
 ### 2026-12-10

@@ -1,4 +1,5 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { createActorRetentionPrivacyHandler } from '@open-mercato/shared/modules/privacy-actor-retention'
 import {
   getLookupValuesByKind,
   type PrivacyCountResult,
@@ -39,6 +40,30 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
 }
 
+function shareCreatorWhere(scope: PrivacyScope, actorIds: string[]): FilterQuery<DocumentShare> {
+  const authorMatches = actorIds.map((actorId) => ({
+    createdByUserId: actorId,
+    $or: [
+      { principalType: { $ne: 'user' as const } },
+      { principalId: { $ne: actorId } },
+    ],
+  }))
+  return { ...scopeWhere(scope), $or: authorMatches }
+}
+
+function createUserLinkActorRetention(targetEm: EntityManager) {
+  return createActorRetentionPrivacyHandler([
+    {
+      table: 'document_shares',
+      count: (scope, actorId) => targetEm.count(DocumentShare, shareCreatorWhere(scope, [actorId])),
+    },
+    {
+      table: 'document_entity_links',
+      count: (scope, actorId) => targetEm.count(DocumentEntityLink, { ...scopeWhere(scope), createdByUserId: actorId }),
+    },
+  ])
+}
+
 type ResolvedDocumentUserLinks = {
   favorites: DocumentFavorite[]
   watchers: DocumentWatcher[]
@@ -47,6 +72,7 @@ type ResolvedDocumentUserLinks = {
 }
 
 export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler {
+  const actorRetention = createUserLinkActorRetention(em)
   const resolveRecords = async (
     targetEm: EntityManager,
     request: PrivacyRequest,
@@ -94,14 +120,18 @@ export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler
 
       const userIds = getLookupValuesByKind(lookup, 'user_id').filter((id) => UUID_RE.test(id))
       if (userIds.length > 0) {
-        const [favs, watches, shares] = await Promise.all([
+        const [favs, watches, shares, createdShares, createdLinks] = await Promise.all([
           em.find(DocumentFavorite, { ...base, userId: { $in: userIds } }, { fields: ['userId'] }),
           em.find(DocumentWatcher, { ...base, userId: { $in: userIds } }, { fields: ['userId'] }),
           em.find(DocumentShare, { ...base, principalType: 'user', principalId: { $in: userIds } }, { fields: ['principalId'] }),
+          em.find(DocumentShare, shareCreatorWhere(scope, userIds), { fields: ['createdByUserId'] }),
+          em.find(DocumentEntityLink, { ...base, createdByUserId: { $in: userIds } }, { fields: ['createdByUserId'] }),
         ])
         for (const f of favs) add('auth:user', f.userId)
         for (const w of watches) add('auth:user', w.userId)
         for (const s of shares) add('auth:user', s.principalId)
+        for (const share of createdShares) add('auth:user', share.createdByUserId)
+        for (const link of createdLinks) add('auth:user', link.createdByUserId)
       }
 
       const personIds = getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id))
@@ -120,14 +150,22 @@ export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler
     },
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
-      const records = await resolveRecords(em, request)
+      const [records, retainedActors] = await Promise.all([
+        resolveRecords(em, request),
+        actorRetention.countSubject(request),
+      ])
       const sections = [
         ...(records.favorites.length > 0 ? [{ key: 'document_favorites', records: records.favorites.length }] : []),
         ...(records.watchers.length > 0 ? [{ key: 'document_watchers', records: records.watchers.length }] : []),
         ...(records.shares.length > 0 ? [{ key: 'document_shares', records: records.shares.length }] : []),
         ...(records.entityLinks.length > 0 ? [{ key: 'document_entity_links', records: records.entityLinks.length }] : []),
+        ...retainedActors.sections,
       ]
-      return { sections, files: 0 }
+      const counts = new Map<string, number>()
+      for (const { key, records: count } of sections) {
+        counts.set(key, (counts.get(key) ?? 0) + count)
+      }
+      return { sections: Array.from(counts, ([key, records]) => ({ key, records })), files: 0 }
     },
 
     async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
@@ -184,6 +222,9 @@ export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
+        const actorResult = await createUserLinkActorRetention(ownerEm).eraseSubject(request, opts)
+        if (actorResult.blockers.length > 0) return actorResult
+
         const records = await resolveRecords(ownerEm, request)
 
         const touched: PrivacyRecordRef[] = []
@@ -216,13 +257,14 @@ export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler
           ...(records.watchers.length > 0 ? [{ table: 'document_watchers', action: 'delete' as const, count: records.watchers.length }] : []),
           ...(records.shares.length > 0 ? [{ table: 'document_shares', action: 'delete' as const, count: records.shares.length }] : []),
           ...(records.entityLinks.length > 0 ? [{ table: 'document_entity_links', action: 'anonymize' as const, count: records.entityLinks.length }] : []),
+          ...actorResult.tableBreakdown,
         ]
 
         if (opts.dryRun) {
           return {
             deleted: deletedRefs.length,
             anonymized: anonymizedRefs.length,
-            retained: [],
+            retained: actorResult.retained,
             touched,
             filesToDelete: [],
             deletedRefs,
@@ -251,7 +293,7 @@ export function createDocumentsPrivacyHandler(em: EntityManager): PrivacyHandler
         return {
           deleted: deletedRefs.length,
           anonymized: anonymizedRefs.length,
-          retained: [],
+          retained: actorResult.retained,
           touched,
           filesToDelete: [],
           deletedRefs,

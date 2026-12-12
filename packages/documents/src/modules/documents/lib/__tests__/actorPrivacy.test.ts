@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { DocumentComment } from '../../data/entities'
 import { createActorPrivacyHandler } from '../actorPrivacy'
 
 const scope = {
@@ -26,4 +27,22 @@ it('reports retained personal data and blocks strict erasure in the selected sco
     expect(filters).toContain(scope.tenantId)
     expect(filters).toContain(scope.organizationId)
   }
+})
+
+it('retains a comment whose only link to the subject is a mention', async () => {
+  const count = jest.fn(async (_entity: unknown, _where: unknown) => 0)
+  count.mockImplementation(async (entity, where) => (
+    entity === DocumentComment &&
+    JSON.stringify(where).includes(JSON.stringify({ mentions: { $contains: [{ userId: subject.id }] } }))
+      ? 1
+      : 0
+  ))
+  const handler = createActorPrivacyHandler({ count } as unknown as EntityManager)
+  const request = { scope, subject, lookup: { identifiers: [{ kind: 'user_id', value: subject.id }] } }
+
+  await expect(handler.findSubjects(scope, request.lookup)).resolves.toEqual([subject])
+  await expect(handler.eraseSubject(request, { dryRun: false, mode: 'hard_delete' })).resolves.toMatchObject({
+    retained: [{ table: 'document_comments', count: 1, requiresRootRef: subject }],
+    blockers: [{ table: 'document_comments', count: 1, requiresRootRef: subject }],
+  })
 })

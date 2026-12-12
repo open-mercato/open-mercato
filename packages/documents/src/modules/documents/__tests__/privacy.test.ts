@@ -17,8 +17,11 @@ const DOC_ID = '55555555-5555-4555-8555-555555555555'
 describe('documents privacy', () => {
   it('validates privacy declaration', () => {
     const validated = validatePrivacyDeclaration('documents', privacy)
-    expect(validated.dataClasses[0]?.id).toBe('documents.user_links')
-    expect(validated.dataClasses[0]?.identifierKinds).toEqual(['user_id', 'person_id'])
+    const userLinks = validated.dataClasses.find(({ id }) => id === 'documents.user_links')
+    expect(userLinks?.identifierKinds).toEqual(['user_id', 'person_id'])
+    expect(userLinks?.capabilities).toContain('retention')
+    const claimedTables = validated.dataClasses.flatMap(({ tables }) => tables)
+    expect(claimedTables.length).toBe(new Set(claimedTables).size)
   })
 
   it('deletes favorites, watchers, and user shares for auth:user', async () => {
@@ -53,6 +56,7 @@ describe('documents privacy', () => {
         if (entity === DocumentShare) return [share]
         return []
       }),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       flush: jest.fn(async () => undefined),
     }
@@ -69,6 +73,55 @@ describe('documents privacy', () => {
 
     expect(result.deleted).toBe(3)
     expect(em.nativeDelete).toHaveBeenCalledTimes(3)
+  })
+
+  it('retains shares and links created for others while deleting shares granted to the subject', async () => {
+    const subject = { kind: 'auth:user', id: USER_ID }
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const received = Object.assign(new DocumentShare(), {
+      id: '66666666-6666-4666-8666-666666666664',
+      principalType: 'user',
+      principalId: USER_ID,
+      createdByUserId: USER_ID,
+    })
+    const em = {
+      find: jest.fn(async (entity: unknown) => entity === DocumentShare ? [received] : []),
+      count: jest.fn(async () => 1),
+      nativeDelete: jest.fn(async () => 1),
+    }
+    const handler = createDocumentsPrivacyHandler(em as never)
+    const request = { scope, subject, lookup: {} }
+
+    await expect(handler.countSubject!(request)).resolves.toMatchObject({
+      sections: [
+        { key: 'document_shares', records: 2 },
+        { key: 'document_entity_links', records: 1 },
+      ],
+    })
+
+    const strict = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
+    expect(strict.blockers).toEqual([
+      expect.objectContaining({ table: 'document_shares', count: 1, requiresRootRef: subject }),
+      expect.objectContaining({ table: 'document_entity_links', count: 1, requiresRootRef: subject }),
+    ])
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+
+    const fallback = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true })
+    expect(fallback.retained).toEqual([
+      expect.objectContaining({ table: 'document_shares', count: 1, requiresRootRef: subject }),
+      expect.objectContaining({ table: 'document_entity_links', count: 1, requiresRootRef: subject }),
+    ])
+    expect(fallback.deleted).toBe(1)
+    expect(em.nativeDelete).toHaveBeenCalledTimes(1)
+    expect(em.nativeDelete).toHaveBeenCalledWith(DocumentShare, { id: { $in: [received.id] } })
+    expect(em.count).toHaveBeenCalledWith(DocumentShare, {
+      ...scope,
+      $or: [{
+        createdByUserId: USER_ID,
+        $or: [{ principalType: { $ne: 'user' } }, { principalId: { $ne: USER_ID } }],
+      }],
+    })
+    expect(em.count).toHaveBeenCalledWith(DocumentEntityLink, { ...scope, createdByUserId: USER_ID })
   })
 
   it('replaces document_entity_links labelSnapshot with placeholder for customers:person', async () => {

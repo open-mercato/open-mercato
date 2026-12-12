@@ -33,7 +33,11 @@ export function createActorPrivacyHandler(em: EntityManager) {
       count: (scope, actorId) => em.count(DocumentComment, {
         tenantId: scope.tenantId,
         ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
-        $or: [{ authorUserId: actorId }, { resolvedByUserId: actorId }],
+        $or: [
+          { authorUserId: actorId },
+          { resolvedByUserId: actorId },
+          { mentions: { $contains: [{ userId: actorId }] } },
+        ],
       }),
     },
     {
