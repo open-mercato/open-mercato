@@ -143,6 +143,12 @@ COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
@@ -333,6 +339,12 @@ COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
