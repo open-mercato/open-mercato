@@ -22,6 +22,7 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   channel_thread_tokens: 'Communication channel reply tokens.',
   agent_run_sessions: 'Agent run session tokens.',
   record_locks: 'Ephemeral edit locks with lock tokens.',
+  consent_subjects: 'Per-subject pseudonymization salts (destroying the salt implements Art. 17 consent erasure; never export salts).',
   scheduler_trigger_heartbeats: 'Deployment-wide scheduler controller health state with no tenant ownership.',
   search_tokens: 'Derived search token index (rebuildable).',
   search_tokens_v2: 'Derived search token shadow backfill index (rebuildable).',
@@ -66,6 +67,9 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'primary_phone_digits_hash',
   'primary_email_hash',
   'domain_hash',
+  'review_token_hash',
+  'intake_payload_hash',
+  'plan_reference',
 ])
 
 export const ALLOWED_SECRET_LIKE_COLUMNS: Readonly<Record<string, string>> = {
@@ -85,6 +89,8 @@ export const ALLOWED_SECRET_LIKE_COLUMNS: Readonly<Record<string, string>> = {
   assortment_scope_hash: 'Content fingerprint, not a secret.',
   schema_hash: 'Content fingerprint, not a secret.',
   content_hash: 'Content fingerprint, not a secret.',
+  document_content_hash: 'Legal document content fingerprint, not a secret.',
+  terms_document_content_hash: 'Legal document content fingerprint, not a secret.',
   request_hash: 'Idempotency fingerprint, not a secret.',
   credential_mode: 'Enum describing how credentials are supplied.',
   credentials_ref: 'Reference id of a credential record, not the credential.',

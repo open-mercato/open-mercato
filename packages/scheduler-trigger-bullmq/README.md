@@ -1,10 +1,4 @@
 # @open-mercato/scheduler-trigger-bullmq
 
-BullMQ recurring trigger provider for Open Mercato (`open-mercato/bullmq`).
-
-Register this package in `src/providers/scheduler.ts` and optionally select it explicitly with:
-
-```bash
-QUEUE_STRATEGY=async
-OM_SCHEDULER_TRIGGER_PROVIDER=open-mercato/bullmq
-```
+Deprecated. Use `@open-mercato/scheduler-provider-bullmq` for new registrations and imports.
+The compatibility package will remain available through at least the 0.11 minor release.
