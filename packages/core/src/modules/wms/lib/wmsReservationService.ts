@@ -55,7 +55,7 @@ import {
   ensureTenantScope,
   getAvailableQuantity,
   isUniqueConstraintError,
-  loadProfileForVariant,
+  loadEffectiveProfileForVariant,
   resolveScope,
   runInTransaction,
   setNumeric,
@@ -488,7 +488,7 @@ async function resolveReservationStrategy(
   input: InventoryReservationCreateInput,
   scope: Scope,
 ): Promise<InventoryStrategy> {
-  const profile = await loadProfileForVariant(em, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   return resolveReservationStrategyFromProfile(profile, input.strategy)
 }
 

@@ -151,6 +151,44 @@ export async function loadProfileForVariant(
   return profile
 }
 
+/** Falls back to the product-level profile (no variant row) the product edit page saves, matching the fallback `evaluateLowStock` already uses. */
+export async function loadEffectiveProfileForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<ProductInventoryProfile | null> {
+  const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
+  if (variantProfile) return variantProfile
+  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
+    `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [catalogVariantId, scope.organizationId, scope.tenantId],
+    'all',
+    em.getTransactionContext(),
+  )
+  const catalogProductId = rows[0]?.product_id
+  if (!catalogProductId) return null
+  const productProfile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    {
+      catalogProductId,
+      catalogVariantId: null,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  if (!productProfile) return null
+  ensureTenantScope(ctx, productProfile.tenantId)
+  ensureOrganizationScope(ctx, productProfile.organizationId)
+  return productProfile
+}
+
 export function requireId(id: string | null | undefined, label: string): string {
   if (typeof id === 'string' && id.trim().length > 0) return id.trim()
   throw new CrudHttpError(400, { error: `${label} id is required.` })

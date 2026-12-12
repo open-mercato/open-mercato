@@ -40,7 +40,6 @@ import {
   InventoryLot,
   InventoryMovement,
   InventoryReservation,
-  ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
 } from '../data/entities'
@@ -83,7 +82,7 @@ import {
   inventoryReservationCrudEvents,
   inventoryReservationCrudIndexer,
   isUniqueConstraintError,
-  loadProfileForVariant,
+  loadEffectiveProfileForVariant,
   requireId,
   requireWarehouse,
   resolveScope,
@@ -235,41 +234,6 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
-}
-
-async function loadEffectiveProfileForVariant(
-  em: EntityManager,
-  ctx: CommandRuntimeContext,
-  catalogVariantId: string,
-  scope: Scope,
-) {
-  const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
-  if (variantProfile) return variantProfile
-  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
-    `select product_id from catalog_product_variants
-     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`,
-    [catalogVariantId, scope.organizationId, scope.tenantId],
-  )
-  const catalogProductId = rows[0]?.product_id
-  if (!catalogProductId) return null
-  const productProfile = await findOneWithDecryption(
-    em,
-    ProductInventoryProfile,
-    {
-      catalogProductId,
-      catalogVariantId: null,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  if (!productProfile) return null
-  ensureTenantScope(ctx, productProfile.tenantId)
-  ensureOrganizationScope(ctx, productProfile.organizationId)
-  return productProfile
 }
 
 async function resolveReceiveLotId(
@@ -918,6 +882,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
  * Used by `wms.inventory.receive` and by ASN QC-pass receive so stock + line
  * qty + putaway can share one transactional boundary (nested commandBus
  * receives cannot participate in the ASN row lock).
+ * An idempotent replay returns the original movement before the tracking
+ * policy is re-checked, so a receipt accepted before the profile started
+ * requiring lot/serial data can still be retried with the same identity.
  */
 export type InventoryReceiveMutationResult = {
   movementId: string
@@ -946,12 +913,8 @@ export async function applyInventoryReceiveInTransaction(
   if (locationWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
-  const profile = await loadProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  enforceInventoryTrackingRequirements(profile, {
-    lotId: resolvedLotId ?? null,
-    serialNumber: input.serialNumber ?? null,
-  })
   const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
@@ -1010,6 +973,10 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  enforceInventoryTrackingRequirements(profile, {
+    lotId: resolvedLotId ?? null,
+    serialNumber: input.serialNumber ?? null,
+  })
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
