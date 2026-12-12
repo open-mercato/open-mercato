@@ -1,6 +1,6 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
-const privacy: PrivacyModuleDeclaration = {
+export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [],
   exemptTables: {
     branding_profiles: {

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
 
@@ -13,9 +14,9 @@ export const BRANDING_COMMAND_IDS = [
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ENCRYPTED_VALUE_REGEX = /^[^:]+:[^:]+:[^:]+:v1$/
-const REPLAY_HISTORY_BATCH_SIZE = 32
-const MAX_REPLAY_HISTORY_BATCHES = 4
-const MAX_REPLAY_HISTORY_SCAN_MS = 250
+const CLEANUP_BATCH_SIZE = 32
+const MAX_CLEANUP_BATCHES = 4
+const CLEANUP_BUDGET_MS = 250
 const KNOWN_BRANDING_COMMAND_IDS = new Set<string>(BRANDING_COMMAND_IDS)
 
 export type BrandingReplayHistory = Pick<ActionLogService, 'listReplayableResourceLogPage'>
@@ -35,9 +36,10 @@ export async function withBrandingAssetLock<T>(
   em: EntityManager,
   tenantId: string,
   fn: (txEm: EntityManager) => Promise<T>,
+  waitDeadlineMs?: number,
 ): Promise<T> {
   if (typeof (em as { fork?: unknown }).fork === 'function') {
-    return withAdvisoryXactLock(em, brandingAssetLockKey(tenantId), fn)
+    return withAdvisoryXactLock(em, brandingAssetLockKey(tenantId), fn, { waitDeadlineMs })
   }
   return fn(em)
 }
@@ -100,27 +102,66 @@ function collectAssetIdsFromValue(value: unknown, out: Set<string>): { uncertain
   return { uncertain: false }
 }
 
+async function prepareCleanupQuery(em: EntityManager, deadline: number): Promise<boolean> {
+  const remainingMs = Math.floor(deadline - performance.now())
+  if (remainingMs <= 0) return false
+  if (typeof em.isInTransaction === 'function' && em.isInTransaction()) {
+    await em.execute("select set_config('statement_timeout', ?, true)", [`${remainingMs}ms`])
+  }
+  return true
+}
+
+async function collectProfileAssetReferences(
+  em: EntityManager,
+  tenantId: string,
+  protectedIds: Set<string>,
+  deadline: number,
+): Promise<boolean> {
+  let afterId: string | undefined
+  for (let batchIndex = 0; batchIndex < MAX_CLEANUP_BATCHES; batchIndex += 1) {
+    if (!(await prepareCleanupQuery(em, deadline))) return false
+    const profiles = await findWithDecryption(
+      em,
+      BrandingProfile,
+      { tenantId, ...(afterId ? { id: { $gt: afterId } } : {}) },
+      {
+        fields: ['id', 'logoLightAssetId', 'logoDarkAssetId'],
+        limit: CLEANUP_BATCH_SIZE,
+        orderBy: { id: 'asc' },
+        disableIdentityMap: true,
+      },
+      { tenantId },
+    )
+    for (const profile of profiles) {
+      for (const id of [profile.logoLightAssetId, profile.logoDarkAssetId]) {
+        if (id == null) continue
+        if (!UUID_REGEX.test(id)) return false
+        protectedIds.add(id)
+      }
+    }
+
+    if (profiles.length < CLEANUP_BATCH_SIZE) return true
+    afterId = profiles[profiles.length - 1]?.id
+    if (!afterId) return false
+  }
+  return false
+}
+
 async function collectReplayAssetReferences(
   em: EntityManager,
   history: BrandingReplayHistory,
   tenantId: string,
   protectedIds: Set<string>,
+  deadline: number,
 ): Promise<boolean> {
-  const deadline = performance.now() + MAX_REPLAY_HISTORY_SCAN_MS
-  if (typeof em.isInTransaction === 'function' && em.isInTransaction()) {
-    await em.execute("select set_config('statement_timeout', ?, true)", [`${MAX_REPLAY_HISTORY_SCAN_MS}ms`])
-  }
   let afterId: string | undefined
-  for (
-    let batchIndex = 0;
-    batchIndex < MAX_REPLAY_HISTORY_BATCHES && performance.now() < deadline;
-    batchIndex += 1
-  ) {
+  for (let batchIndex = 0; batchIndex < MAX_CLEANUP_BATCHES; batchIndex += 1) {
+    if (!(await prepareCleanupQuery(em, deadline))) return false
     const logs = await history.listReplayableResourceLogPage(em, {
       tenantId,
       resourceKind: 'branding_profiles.profile',
       afterId,
-      limit: REPLAY_HISTORY_BATCH_SIZE,
+      limit: CLEANUP_BATCH_SIZE,
     })
 
     for (const log of logs) {
@@ -134,7 +175,7 @@ async function collectReplayAssetReferences(
       }
     }
 
-    if (logs.length < REPLAY_HISTORY_BATCH_SIZE) return performance.now() < deadline
+    if (logs.length < CLEANUP_BATCH_SIZE) return true
     afterId = logs[logs.length - 1]?.id
     if (!afterId) return false
   }
@@ -154,8 +195,9 @@ export type BrandingAssetCleanupResult = {
  * 1. Asset belongs to `tenantId` and is older than `retentionMs` (default 30 days).
  * 2. No `branding_profiles` row for `tenantId` (including soft-deleted rows) references it.
  * 3. No still-replayable undo/redo `action_logs` entry for `tenantId` references it.
- * 4. Replay eligibility could be established with certainty (if history cannot be read or is
- *    uninspectable, all assets are retained conservatively).
+ * 4. All profile and replay references could be inspected within the cleanup budget.
+ *
+ * Candidates beyond the batch limit are left for a later cleanup.
  *
  * Serializes with undo/redo via `withBrandingAssetLock`.
  */
@@ -176,40 +218,36 @@ export async function cleanupOrphanedBrandingAssets({
   protectAssetIds?: readonly (string | null | undefined)[]
 }): Promise<BrandingAssetCleanupResult> {
   return withBrandingAssetLock(em, tenantId, async (txEm) => {
+    const deadline = performance.now() + CLEANUP_BUDGET_MS
+    const candidateIds: string[] = []
     const cutoff = new Date(now.getTime() - retentionMs)
-    const candidates = await txEm.find(
-      BrandingLogoAsset,
-      { tenantId, createdAt: { $lt: cutoff } },
-      { fields: ['id'] },
-    )
-    if (candidates.length === 0) {
-      return { deletedIds: [], retainedIds: [], uncertain: false }
+    const retainCandidates = () => ({ deletedIds: [], retainedIds: candidateIds, uncertain: true })
+    for (let batchIndex = 0; batchIndex < MAX_CLEANUP_BATCHES; batchIndex += 1) {
+      if (!(await prepareCleanupQuery(txEm, deadline))) return retainCandidates()
+      const afterId = candidateIds.at(-1)
+      const candidates = await findWithDecryption(
+        txEm,
+        BrandingLogoAsset,
+        { tenantId, createdAt: { $lt: cutoff }, ...(afterId ? { id: { $gt: afterId } } : {}) },
+        { fields: ['id'], limit: CLEANUP_BATCH_SIZE, orderBy: { id: 'asc' }, disableIdentityMap: true },
+        { tenantId },
+      )
+      candidateIds.push(...candidates.map((asset) => asset.id))
+      if (candidates.length < CLEANUP_BATCH_SIZE) break
     }
 
-    const candidateIds = candidates.map((asset) => String(asset.id))
-    if (!history) return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
+    if (candidateIds.length === 0) return { deletedIds: [], retainedIds: [], uncertain: false }
+    if (!history) return retainCandidates()
     const protectedIds = new Set<string>()
     for (const id of protectAssetIds) {
       if (typeof id === 'string' && id.length > 0) protectedIds.add(id)
     }
 
-    // 1. Live and soft-deleted profile rows
-    const profiles = await txEm.find(
-      BrandingProfile,
-      { tenantId },
-      { fields: ['logoLightAssetId', 'logoDarkAssetId'] },
-    )
-    for (const profile of profiles) {
-      if (profile.logoLightAssetId) protectedIds.add(String(profile.logoLightAssetId))
-      if (profile.logoDarkAssetId) protectedIds.add(String(profile.logoDarkAssetId))
-    }
-
     try {
-      if (!(await collectReplayAssetReferences(txEm, history, tenantId, protectedIds))) {
-        return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
-      }
+      if (!(await collectProfileAssetReferences(txEm, tenantId, protectedIds, deadline))) return retainCandidates()
+      if (!(await collectReplayAssetReferences(txEm, history, tenantId, protectedIds, deadline))) return retainCandidates()
     } catch (error) {
-      // Cannot establish replay eligibility → report and retain all assets conservatively.
+      // Reference checks failed, so retain every candidate.
       try {
         getTelemetryRuntime()?.reportError(error, {
           module: 'branding_profiles',
@@ -218,13 +256,26 @@ export async function cleanupOrphanedBrandingAssets({
       } catch {
         // Non-fatal telemetry failure
       }
-      return { deletedIds: [], retainedIds: candidateIds, uncertain: true }
+      return retainCandidates()
     }
 
-    const deletableIds = candidateIds.filter((id) => !protectedIds.has(id))
+    let deletableIds = candidateIds.filter((id) => !protectedIds.has(id))
     const retainedIds = candidateIds.filter((id) => protectedIds.has(id))
 
+    if (deletableIds.length === 0 && candidateIds.length === MAX_CLEANUP_BATCHES * CLEANUP_BATCH_SIZE) {
+      if (!(await prepareCleanupQuery(txEm, deadline))) return retainCandidates()
+      const laterCandidates = await findWithDecryption(
+        txEm,
+        BrandingLogoAsset,
+        { tenantId, createdAt: { $lt: cutoff }, id: { $gt: candidateIds[candidateIds.length - 1], $nin: [...protectedIds] } },
+        { fields: ['id'], limit: CLEANUP_BATCH_SIZE, orderBy: { id: 'asc' }, disableIdentityMap: true },
+        { tenantId },
+      )
+      deletableIds = laterCandidates.map((asset) => asset.id)
+    }
+
     if (deletableIds.length > 0) {
+      if (!(await prepareCleanupQuery(txEm, deadline))) return retainCandidates()
       await txEm.nativeDelete(BrandingLogoAsset, {
         tenantId,
         id: { $in: deletableIds },
@@ -232,5 +283,5 @@ export async function cleanupOrphanedBrandingAssets({
     }
 
     return { deletedIds: deletableIds, retainedIds, uncertain: false }
-  })
+  }, CLEANUP_BUDGET_MS)
 }

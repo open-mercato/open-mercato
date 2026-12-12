@@ -1,8 +1,16 @@
+import { createHash } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   SPOOFED_HTML_AS_PNG_DATA_URL,
   SVG_DATA_URL,
+  TINY_PNG_ALT_BYTES,
+  TINY_PNG_ALT_DATA_URL,
   TINY_PNG_BYTES,
   TINY_PNG_DATA_URL,
   TINY_WEBP_BYTES,
@@ -212,6 +220,75 @@ test.describe('TC-BRAND-001..005: Branding profile API, optimistic lock, contras
         logoLight: logoProfile.logoLight,
         logoDark: logoProfile.logoDark,
         updatedAt: logoProfile.updatedAt,
+      })
+    } finally {
+      await runCleanups(request, cleanups)
+    }
+  })
+
+  test('TC-BRAND-002: concurrent first saves commit one profile and only its logo', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    test.skip(
+      !(await isBrandingProfilesEnabled(request, superadminToken)),
+      'Enterprise branding_profiles module is disabled',
+    )
+
+    const cleanups: CleanupList = []
+    try {
+      const fixture = await createBrandingTenantFixture(request, superadminToken, cleanups, 'first-save')
+      expect((await getBrandingProfile(request, fixture.adminToken)).body?.profile).toBeNull()
+      const contenders = [
+        { productName: 'First Contender', logoLight: TINY_PNG_DATA_URL, bytes: TINY_PNG_BYTES },
+        { productName: 'Second Contender', logoLight: TINY_PNG_ALT_DATA_URL, bytes: TINY_PNG_ALT_BYTES },
+      ]
+      const saves = await Promise.all(contenders.map(async ({ productName, logoLight, bytes }) => ({
+        productName,
+        bytes,
+        response: await saveBrandingProfile(
+          request,
+          fixture.adminToken,
+          {
+            productName,
+            primaryColor: null,
+            accentColor: null,
+            logoLight,
+            applyToLogin: true,
+            applyToPortal: true,
+          },
+          OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+        ),
+      })))
+
+      expect(saves.map(({ response }) => response.status).sort()).toEqual([200, 409])
+      const winner = saves.find(({ response }) => response.status === 200)!
+      const loser = saves.find(({ response }) => response.status === 409)!
+      const saved = winner.response.body?.profile as { updatedAt: string }
+      expect(winner.response.body?.profile).toMatchObject({ productName: winner.productName, updatedAt: expect.any(String) })
+      expect(loser.response.body).toMatchObject({
+        code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+        expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+        currentUpdatedAt: saved.updatedAt,
+      })
+      const fetched = await getBrandingProfile(request, fixture.adminToken)
+      expect(fetched.status).toBe(200)
+      expect(fetched.body?.profile).toEqual(winner.response.body?.profile)
+
+      await withClient(async (client) => {
+        const profiles = await client.query<{ is_active: boolean; logo_light_asset_id: string; deleted_at: Date | null }>(
+          'select is_active, logo_light_asset_id, deleted_at from branding_profiles where tenant_id = $1',
+          [fixture.tenantId],
+        )
+        expect(profiles.rows).toHaveLength(1)
+        const [profile] = profiles.rows
+        expect(profile).toMatchObject({ is_active: true, deleted_at: null })
+        const assets = await client.query<{ id: string; sha256: string }>(
+          'select id, sha256 from branding_logo_assets where tenant_id = $1',
+          [fixture.tenantId],
+        )
+        expect(assets.rows).toEqual([{
+          id: profile.logo_light_asset_id,
+          sha256: createHash('sha256').update(winner.bytes).digest('hex'),
+        }])
       })
     } finally {
       await runCleanups(request, cleanups)

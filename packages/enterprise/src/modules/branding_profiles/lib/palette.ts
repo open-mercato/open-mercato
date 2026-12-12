@@ -1,5 +1,5 @@
 import {
-  brandStyleSchema,
+  tenantBrandStyleSchema,
   contrastRatio,
   HEX_COLOR_REGEX,
   pickReadableForeground,
@@ -34,7 +34,6 @@ export type DeriveBrandStyleResult = {
   valid: boolean
 }
 
-const DEFAULT_PRIMARY_HEX = '#0F172A'
 const LIGHT_SURFACE_BG = '#FFFFFF'
 const DARK_SURFACE_BG = '#09090B'
 
@@ -202,6 +201,19 @@ function checkSurfacePair(
   return { pair, mode, foreground: color, background: surfaceBackground, ratio, required: 3.0, status }
 }
 
+export function resolveStoredBrandStyle(
+  profile: { primaryColor: string | null; accentColor: string | null; style: BrandStyle | null },
+): BrandStyle | null {
+  const { primaryColor, accentColor, style } = profile
+  if (primaryColor !== null || !accentColor || !style?.light?.['--primary']) return style
+
+  const result = deriveBrandStyle({
+    accentColor,
+    accentForeground: style.light['--brand-violet-foreground'],
+  })
+  return result.valid ? result.style : null
+}
+
 /**
  * Derive a WCAG-checked `BrandStyle` (with `logo: null`) and full contrast report
  * from tenant primary and/or accent hex colors. Pure and browser-safe.
@@ -214,31 +226,32 @@ export function deriveBrandStyle(input: DeriveBrandStyleInput): DeriveBrandStyle
     return { style: null, contrast: [], hasFailingContrast: false, valid: true }
   }
 
-  const lightPrimary = primaryHex ?? DEFAULT_PRIMARY_HEX
-  const explicitPrimaryFg = normalizeHex(input.primaryForeground)
-  const lightPrimaryFg = explicitPrimaryFg ?? pickReadableForeground(lightPrimary)
-  const lightPrimaryHover = deriveLightHover(lightPrimary, lightPrimaryFg, explicitPrimaryFg === null)
-  const darkPrimary = deriveDarkVariant(lightPrimary)
+  const lightTokens: Record<string, string> = {}
+  const darkTokens: Record<string, string> = {}
+  const contrast: ContrastCheckEntry[] = []
 
-  const lightTokens: Record<string, string> = {
-    '--primary': lightPrimary,
-    '--primary-hover': lightPrimaryHover,
-    '--primary-foreground': lightPrimaryFg,
-  }
-  const darkTokens: Record<string, string> = {
-    '--primary': darkPrimary.color,
-    '--primary-hover': darkPrimary.hover,
-    '--primary-foreground': darkPrimary.foreground,
-  }
+  if (primaryHex) {
+    const explicitPrimaryFg = normalizeHex(input.primaryForeground)
+    const lightPrimaryFg = explicitPrimaryFg ?? pickReadableForeground(primaryHex)
+    const lightPrimaryHover = deriveLightHover(primaryHex, lightPrimaryFg, explicitPrimaryFg === null)
+    const darkPrimary = deriveDarkVariant(primaryHex)
 
-  const contrast: ContrastCheckEntry[] = [
-    checkTextPair('primary-text', 'light', lightPrimaryFg, lightPrimary),
-    checkTextPair('primary-hover-text', 'light', lightPrimaryFg, lightPrimaryHover),
-    checkSurfacePair('primary-surface', 'light', lightPrimary, LIGHT_SURFACE_BG),
-    checkTextPair('primary-text', 'dark', darkPrimary.foreground, darkPrimary.color),
-    checkTextPair('primary-hover-text', 'dark', darkPrimary.foreground, darkPrimary.hover),
-    checkSurfacePair('primary-surface', 'dark', darkPrimary.color, DARK_SURFACE_BG),
-  ]
+    lightTokens['--primary'] = primaryHex
+    lightTokens['--primary-hover'] = lightPrimaryHover
+    lightTokens['--primary-foreground'] = lightPrimaryFg
+    darkTokens['--primary'] = darkPrimary.color
+    darkTokens['--primary-hover'] = darkPrimary.hover
+    darkTokens['--primary-foreground'] = darkPrimary.foreground
+
+    contrast.push(
+      checkTextPair('primary-text', 'light', lightPrimaryFg, primaryHex),
+      checkTextPair('primary-hover-text', 'light', lightPrimaryFg, lightPrimaryHover),
+      checkSurfacePair('primary-surface', 'light', primaryHex, LIGHT_SURFACE_BG),
+      checkTextPair('primary-text', 'dark', darkPrimary.foreground, darkPrimary.color),
+      checkTextPair('primary-hover-text', 'dark', darkPrimary.foreground, darkPrimary.hover),
+      checkSurfacePair('primary-surface', 'dark', darkPrimary.color, DARK_SURFACE_BG),
+    )
+  }
 
   if (accentHex) {
     const explicitAccentFg = normalizeHex(input.accentForeground)
@@ -263,15 +276,13 @@ export function deriveBrandStyle(input: DeriveBrandStyleInput): DeriveBrandStyle
     logo: null,
     light: lightTokens,
     dark: darkTokens,
-    seeds: {
-      primary: lightPrimary,
-      secondary: lightPrimary,
-      tertiary: accentHex ?? lightPrimary,
-    },
+    ...(primaryHex ? {
+      seeds: { primary: primaryHex, secondary: primaryHex, tertiary: accentHex ?? primaryHex },
+    } : {}),
   }
 
   const hasFailingContrast = contrast.some((entry) => entry.status === 'fail')
-  const parsed = brandStyleSchema.safeParse(style)
+  const parsed = tenantBrandStyleSchema.safeParse(style)
   const valid = !hasFailingContrast && parsed.success
 
   return { style, contrast, hasFailingContrast, valid }

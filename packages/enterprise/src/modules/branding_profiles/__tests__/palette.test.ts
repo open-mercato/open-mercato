@@ -1,5 +1,5 @@
-import { brandStyleSchema, contrastRatio } from '@open-mercato/shared/lib/branding/brand-style'
-import { deriveBrandStyle, hexToOklch } from '../lib/palette'
+import { brandStyleSchema, contrastRatio, tenantBrandStyleCss } from '@open-mercato/shared/lib/branding/brand-style'
+import { deriveBrandStyle, hexToOklch, resolveStoredBrandStyle } from '../lib/palette'
 
 describe('branding_profiles/lib/palette', () => {
   it('returns null style and empty contrast when both colors are empty', () => {
@@ -10,6 +10,33 @@ describe('branding_profiles/lib/palette', () => {
       hasFailingContrast: false,
       valid: true,
     })
+  })
+
+  it('emits only accent tokens in both modes when the platform supplies primary colors', () => {
+    const result = deriveBrandStyle({ accentColor: '#7C3AED', primaryForeground: '#FFFFFF' })
+
+    expect(result.valid).toBe(true)
+    expect(result.contrast.map((entry) => entry.pair)).toEqual([
+      'accent-text', 'accent-surface', 'accent-text', 'accent-surface',
+    ])
+    expect(result.style?.light['--brand-violet']).toBe('#7C3AED')
+    expect(result.style?.dark['--brand-violet']).toBeDefined()
+    for (const tokens of [result.style?.light, result.style?.dark]) {
+      expect(Object.keys(tokens ?? {})).toEqual(['--brand-violet', '--brand-violet-foreground'])
+    }
+    const css = tenantBrandStyleCss(result.style!)
+    expect(css).toContain(':root:not(.dark){--brand-violet:#7C3AED;')
+    expect(css).toContain(':root.dark{--brand-violet:')
+    expect(css).not.toContain('--primary')
+  })
+
+  it('restores platform primary colors for previously saved accent-only profiles', () => {
+    const legacyStyle = deriveBrandStyle({ primaryColor: '#0F172A', accentColor: '#7C3AED' }).style
+    const style = resolveStoredBrandStyle({ primaryColor: null, accentColor: '#7C3AED', style: legacyStyle })
+
+    expect(style?.light).toEqual({ '--brand-violet': '#7C3AED', '--brand-violet-foreground': '#FFFFFF' })
+    expect(style?.dark).not.toHaveProperty('--primary')
+    expect(legacyStyle?.light['--primary']).toBe('#0F172A')
   })
 
   it.each([

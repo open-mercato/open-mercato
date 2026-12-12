@@ -7,6 +7,7 @@ import type {
   TenantBrandingResolveInput,
 } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { BrandingLogoAsset, BrandingProfile } from '../data/entities'
+import { resolveStoredBrandStyle } from './palette'
 import { buildBrandingLogoUrl } from './logo'
 
 export const BRANDING_PROFILES_PROVIDER_ID = 'branding_profiles'
@@ -71,11 +72,9 @@ export function createBrandingProfileProvider({ em }: { em: EntityManager }): Te
       const primaryLogoAsset = lightAsset ?? darkAsset
       if (primaryLogoAsset) {
         const primaryVariant: 'light' | 'dark' = lightAsset ? 'light' : 'dark'
-        const altBase = branding.productName ?? 'Tenant'
         branding.logos = {
           light: {
             src: buildBrandingLogoUrl(tenantId, primaryVariant, primaryLogoAsset.sha256),
-            alt: `${altBase} logo`,
             ...(primaryLogoAsset.width ? { width: primaryLogoAsset.width } : {}),
             ...(primaryLogoAsset.height ? { height: primaryLogoAsset.height } : {}),
           },
@@ -83,7 +82,6 @@ export function createBrandingProfileProvider({ em }: { em: EntityManager }): Te
             ? {
                 dark: {
                   src: buildBrandingLogoUrl(tenantId, 'dark', darkAsset.sha256),
-                  alt: `${altBase} logo`,
                   ...(darkAsset.width ? { width: darkAsset.width } : {}),
                   ...(darkAsset.height ? { height: darkAsset.height } : {}),
                 },
@@ -92,9 +90,8 @@ export function createBrandingProfileProvider({ em }: { em: EntityManager }): Te
         }
       }
 
-      if (profile.style) {
-        branding.style = profile.style
-      }
+      const style = resolveStoredBrandStyle(profile)
+      if (style) branding.style = style
 
       if (!branding.productName && !branding.logos && !branding.style) {
         return null

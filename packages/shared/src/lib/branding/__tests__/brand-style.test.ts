@@ -5,6 +5,8 @@ import {
   isReadableContrast,
   pickReadableForeground,
   relativeLuminance,
+  tenantBrandStyleCss,
+  tenantBrandStyleSchema,
   type BrandStyle,
 } from '../brand-style'
 
@@ -70,6 +72,26 @@ describe('shared/lib/branding/brand-style', () => {
     }
     expect(brandStyleSchema.safeParse(injected).success).toBe(false)
     expect(() => brandStyleCss(injected as BrandStyle)).toThrow()
+  })
+
+  it('accepts readable accent-only tenant tokens while preserving the original style contract', () => {
+    const accentOnlyStyle = {
+      version: 1 as const,
+      logo: null,
+      light: { '--brand-violet': '#6D28D9', '--brand-violet-foreground': '#FFFFFF' },
+      dark: { '--brand-violet': '#C4B5FD', '--brand-violet-foreground': '#0A0A0A' },
+    }
+    expect(brandStyleSchema.safeParse(accentOnlyStyle).success).toBe(false)
+    expect(tenantBrandStyleSchema.safeParse(accentOnlyStyle).success).toBe(true)
+    expect(tenantBrandStyleCss(accentOnlyStyle)).not.toContain('--primary')
+    expect(tenantBrandStyleSchema.safeParse({
+      ...accentOnlyStyle,
+      light: { ...accentOnlyStyle.light, '--primary': '#124488' },
+    }).success).toBe(false)
+    expect(tenantBrandStyleSchema.safeParse({
+      ...accentOnlyStyle,
+      dark: { ...accentOnlyStyle.dark, '--brand-violet-foreground': '#FFFFFF' },
+    }).success).toBe(false)
   })
 
   it('rejects disallowed token names and unreadable contrast pairs', () => {

@@ -98,13 +98,11 @@ describe('branding_profiles/lib/provider', () => {
       logos: {
         light: {
           src: `/api/branding_profiles/logo/${TENANT_ID}/light?v=1234567890abcdef`,
-          alt: 'Acme Commerce logo',
           width: 120,
           height: 40,
         },
         dark: {
           src: `/api/branding_profiles/logo/${TENANT_ID}/dark?v=fedcba0987654321`,
-          alt: 'Acme Commerce logo',
           width: 120,
           height: 40,
         },

@@ -265,7 +265,12 @@ export function PortalShell({
   // Always use the resolved tenant product name or organization name from the database.
   // Fall back to the generic portal title — never display the raw slug.
   const headerTitle = branding?.productName || orgName || t('portal.title', 'Customer Portal')
-  const resolvedLogo: ShellLogo | undefined = branding?.logo?.src ? branding.logo : logo
+  const resolvedLogo: ShellLogo | undefined = branding?.logo?.src
+    ? {
+        ...branding.logo,
+        alt: branding.logo.alt ?? t('appShell.brandLogoAlt', headerTitle, { productName: headerTitle }),
+      }
+    : logo
   const resolvedDarkLogo: ShellLogo | undefined = branding?.logo?.src && branding?.darkLogo?.src
     ? branding.darkLogo
     : undefined

@@ -678,17 +678,27 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
   )
   const tenantIdentity = hasAuthoritativeSsrBrand ? initialBrand : navTenantBrand
   const usingTenantLogo = !brandStyle?.logo && Boolean(tenantIdentity?.logo?.src)
+  const tenantLogoName = tenantIdentity?.name || resolvedProductName
+  const tenantLogoAlt = t('appShell.brandLogoAlt', tenantLogoName, { productName: tenantLogoName })
   const resolvedLogo: ShellLogo | undefined = brandStyle?.logo
     ? { src: brandStyle.logo, preserveAspectRatio: true }
     : tenantIdentity?.logo?.src
-      ? { ...tenantIdentity.logo, preserveAspectRatio: tenantIdentity.logo.preserveAspectRatio ?? true }
+      ? {
+          ...tenantIdentity.logo,
+          alt: tenantIdentity.logo.alt ?? tenantLogoAlt,
+          preserveAspectRatio: tenantIdentity.logo.preserveAspectRatio ?? true,
+        }
       : chromePayload?.brand?.logo?.src
         ? chromePayload.brand.logo
         : logo
   const resolvedDarkLogo: ShellLogo | undefined = brandStyle?.logo
     ? undefined
     : tenantIdentity?.logo?.src && tenantIdentity.darkLogo?.src
-      ? { ...tenantIdentity.darkLogo, preserveAspectRatio: tenantIdentity.darkLogo.preserveAspectRatio ?? true }
+      ? {
+          ...tenantIdentity.darkLogo,
+          alt: tenantIdentity.darkLogo.alt ?? tenantLogoAlt,
+          preserveAspectRatio: tenantIdentity.darkLogo.preserveAspectRatio ?? true,
+        }
       : !tenantIdentity?.logo?.src && chromePayload?.brand?.logo?.src && chromePayload.brand.darkLogo?.src
         ? chromePayload.brand.darkLogo
         : undefined

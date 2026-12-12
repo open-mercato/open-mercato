@@ -454,6 +454,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
   const brandTitle = branding?.productName || translate('auth.login.brandName', 'Open Mercato')
   const brandLightLogo = branding?.logos?.light
   const brandDarkLogo = branding?.logos?.dark
+  const brandLogoAlt = translate('appShell.brandLogoAlt', brandTitle, { productName: brandTitle })
 
   return (
     <div className="min-h-svh flex items-center justify-center p-4">
@@ -463,7 +464,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
             brandDarkLogo?.src ? (
               <>
                 <Image
-                  alt={brandLightLogo.alt ?? brandTitle}
+                  alt={brandLightLogo.alt ?? brandLogoAlt}
                   src={brandLightLogo.src}
                   width={150}
                   height={150}
@@ -472,7 +473,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
                   unoptimized
                 />
                 <Image
-                  alt={brandDarkLogo.alt ?? brandTitle}
+                  alt={brandDarkLogo.alt ?? brandLogoAlt}
                   src={brandDarkLogo.src}
                   width={150}
                   height={150}
@@ -483,7 +484,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               </>
             ) : (
               <Image
-                alt={brandLightLogo.alt ?? brandTitle}
+                alt={brandLightLogo.alt ?? brandLogoAlt}
                 src={brandLightLogo.src}
                 width={150}
                 height={150}

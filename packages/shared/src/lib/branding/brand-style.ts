@@ -82,6 +82,23 @@ export const brandStyleSchema = z.object({
   ),
 ))
 
+const accentOnlyTokensSchema = brandTokensSchema.pick({
+  '--brand-violet': true,
+  '--brand-violet-foreground': true,
+}).required().refine((tokens) =>
+  isReadableContrast(tokens['--brand-violet-foreground'], tokens['--brand-violet']),
+)
+
+export const tenantBrandStyleSchema = z.union([
+  brandStyleSchema,
+  z.object({
+    version: z.literal(1),
+    logo: z.null(),
+    light: accentOnlyTokensSchema,
+    dark: accentOnlyTokensSchema,
+  }).strict(),
+])
+
 export type BrandStyle = {
   version: 1
   logo: string | null
@@ -102,7 +119,14 @@ export type BrandStyleCssOptions = {
 const SAFE_SELECTOR_PREFIX_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]*$/
 
 export function brandStyleCss(style: BrandStyle, options?: BrandStyleCssOptions): string {
-  const parsed = brandStyleSchema.parse(style)
+  return renderBrandStyleCss(brandStyleSchema.parse(style), options)
+}
+
+export function tenantBrandStyleCss(style: BrandStyle): string {
+  return renderBrandStyleCss(tenantBrandStyleSchema.parse(style))
+}
+
+function renderBrandStyleCss(style: BrandStyle, options?: BrandStyleCssOptions): string {
   const rawPrefix = options?.selectorPrefix?.trim() ?? ''
   if (rawPrefix && !SAFE_SELECTOR_PREFIX_REGEX.test(rawPrefix)) {
     throw new Error('[internal] Invalid CSS selector prefix')
@@ -113,5 +137,5 @@ export function brandStyleCss(style: BrandStyle, options?: BrandStyleCssOptions)
       .filter(([, value]) => value)
       .map(([key, value]) => `${key}:${value};`)
       .join('')}}`
-  return `${rule(':root:not(.dark)', parsed.light)}\n${rule(':root.dark', parsed.dark)}`
+  return `${rule(':root:not(.dark)', style.light)}\n${rule(':root.dark', style.dark)}`
 }

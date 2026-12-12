@@ -78,6 +78,14 @@ describe('BrandingPreview', () => {
     expect(frame.style.getPropertyValue('--brand-violet')).toBe('#BC9AFF')
     expect(frame.style.getPropertyValue('--brand-violet-foreground')).toBe('#0C0C0C')
 
+    rerender(preview(deriveBrandStyle({ accentColor: '#7C3AED' }).style))
+    expect(frame.style.getPropertyValue('--primary')).toBe('oklch(0.205 0 0)')
+    expect(frame.style.getPropertyValue('--brand-violet')).toBe('#7C3AED')
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+    expect(frame.style.getPropertyValue('--primary')).toBe('oklch(0.922 0 0)')
+    expect(frame.style.getPropertyValue('--brand-violet')).toBe(derived.style?.dark['--brand-violet'])
+    fireEvent.click(screen.getByRole('radio', { name: 'Light' }))
+
     rerender(preview(null))
     expect(frame.style.getPropertyValue('--primary')).toBe('oklch(0.205 0 0)')
     expect(frame.style.getPropertyValue('--primary-hover')).toBe('oklch(0.145 0 0)')

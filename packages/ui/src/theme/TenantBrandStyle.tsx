@@ -1,4 +1,4 @@
-import { brandStyleCss } from '@open-mercato/shared/lib/branding/brand-style'
+import { tenantBrandStyleCss } from '@open-mercato/shared/lib/branding/brand-style'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 
 export const TENANT_BRAND_STYLE_ELEMENT_ID = 'om-tenant-brand'
@@ -20,7 +20,7 @@ export function TenantBrandStyle({ branding, nonce }: TenantBrandStyleProps) {
   if (!style || style.logo !== null) return null
   let css: string
   try {
-    css = brandStyleCss(style)
+    css = tenantBrandStyleCss(style)
   } catch {
     return null
   }

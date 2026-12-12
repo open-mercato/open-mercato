@@ -26,7 +26,7 @@ import {
   decodeAndValidateLogoDataUrl,
   LogoValidationError,
 } from '../lib/logo'
-import { deriveBrandStyle } from '../lib/palette'
+import { resolveStoredBrandStyle, deriveBrandStyle } from '../lib/palette'
 
 export type BrandingProfileSnapshot = {
   id: string
@@ -162,7 +162,7 @@ export function serializeBrandingProfileResponse(
       : null,
     applyToLogin: Boolean(profile.applyToLogin),
     applyToPortal: Boolean(profile.applyToPortal),
-    style: profile.style ?? null,
+    style: resolveStoredBrandStyle(profile),
     updatedAt: (profile.updatedAt instanceof Date ? profile.updatedAt : new Date(profile.updatedAt ?? Date.now())).toISOString(),
   }
 }

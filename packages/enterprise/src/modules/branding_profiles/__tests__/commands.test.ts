@@ -345,6 +345,100 @@ describe('branding_profiles/commands/profile', () => {
 })
 
 describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRAND-013)', () => {
+  it('finds later orphans when protected assets fill the initial candidate window', async () => {
+    const candidates = Array.from({ length: 136 }, (_, index) => ({
+      id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    const profiles = Array.from({ length: 64 }, (_, index) => ({
+      id: `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      logoLightAssetId: candidates[index * 2].id,
+      logoDarkAssetId: candidates[index * 2 + 1].id,
+    }))
+    const replayProtectedId = candidates[130].id
+    const find = jest.fn(async (
+      entity: unknown,
+      where: { id?: { $gt?: string; $nin?: string[] } },
+      options?: { limit?: number },
+    ) => {
+      if (entity === ActionLog) {
+        return [{ executionState: 'undone', snapshotAfter: { logoDarkAssetId: replayProtectedId } }]
+      }
+      const rows = entity === BrandingLogoAsset ? candidates : profiles
+      const afterId = where.id?.$gt
+      return rows
+        .filter(({ id }) => (!afterId || id > afterId) && !where.id?.$nin?.includes(id))
+        .slice(0, options?.limit)
+    })
+    const nativeDelete = jest.fn()
+    const em = { find, nativeDelete } as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em']
+
+    const result = await cleanupOrphanedBrandingAssets({ em, tenantId: TENANT_A, history: new ActionLogService(em) })
+
+    const candidateReads = find.mock.calls.filter(([entity]) => entity === BrandingLogoAsset)
+    expect(candidateReads).toHaveLength(5)
+    expect(candidateReads[4][1]).toMatchObject({
+      tenantId: TENANT_A,
+      id: { $gt: candidates[127].id, $nin: expect.arrayContaining([replayProtectedId]) },
+    })
+    expect(candidateReads[4][2]).toMatchObject({ limit: 32 })
+    const deletableIds = candidates.slice(128).map(({ id }) => id).filter((id) => id !== replayProtectedId)
+    expect(result).toEqual({ deletedIds: deletableIds, retainedIds: candidates.slice(0, 128).map(({ id }) => id), uncertain: false })
+    expect(nativeDelete).toHaveBeenCalledWith(BrandingLogoAsset, { tenantId: TENANT_A, id: { $in: deletableIds } })
+  })
+
+  it.each([
+    { profileCount: 48, complete: true },
+    { profileCount: 160, complete: false },
+  ])('bounds candidate, profile and delete work ($profileCount profiles)', async ({ profileCount, complete }) => {
+    const candidates = Array.from({ length: 160 }, (_, index) => ({
+      id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    const replayProtectedId = candidates[0].id
+    const profileProtectedId = candidates[40].id
+    const profiles = Array.from({ length: profileCount }, (_, index) => ({
+      id: `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      logoLightAssetId: index === profileCount - 1 ? profileProtectedId : null,
+      logoDarkAssetId: null,
+    }))
+    const find = jest.fn(async (
+      entity: unknown,
+      where: { id?: { $gt: string } },
+      options?: { limit?: number },
+    ) => {
+      if (entity === ActionLog) {
+        return [{ executionState: 'undone', snapshotAfter: { logoDarkAssetId: replayProtectedId } }]
+      }
+      const rows = entity === BrandingLogoAsset ? candidates : profiles
+      const afterId = where.id?.$gt
+      return rows.filter((row) => !afterId || row.id > afterId).slice(0, options?.limit)
+    })
+    const nativeDelete = jest.fn()
+    const em = { find, nativeDelete } as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em']
+
+    const result = await cleanupOrphanedBrandingAssets({ em, tenantId: TENANT_A, history: new ActionLogService(em) })
+
+    const candidateReads = find.mock.calls.filter(([entity]) => entity === BrandingLogoAsset)
+    const profileReads = find.mock.calls.filter(([entity]) => entity === BrandingProfile)
+    expect(candidateReads).toHaveLength(4)
+    expect(profileReads).toHaveLength(complete ? 2 : 4)
+    expect(candidateReads[1][1]).toMatchObject({ tenantId: TENANT_A, id: { $gt: candidates[31].id } })
+    expect(profileReads[1][1]).toEqual({ tenantId: TENANT_A, id: { $gt: profiles[31].id } })
+    for (const [, , options] of [...candidateReads, ...profileReads]) {
+      expect(options).toMatchObject({ limit: 32, orderBy: { id: 'asc' }, disableIdentityMap: true })
+    }
+
+    const scannedCandidateIds = candidates.slice(0, 128).map(({ id }) => id)
+    if (complete) {
+      const deletableIds = scannedCandidateIds.filter((id) => id !== replayProtectedId && id !== profileProtectedId)
+      expect(result).toEqual({ deletedIds: deletableIds, retainedIds: [replayProtectedId, profileProtectedId], uncertain: false })
+      expect(nativeDelete).toHaveBeenCalledTimes(1)
+      expect(nativeDelete).toHaveBeenCalledWith(BrandingLogoAsset, { tenantId: TENANT_A, id: { $in: deletableIds } })
+    } else {
+      expect(result).toEqual({ deletedIds: [], retainedIds: scannedCandidateIds, uncertain: true })
+      expect(nativeDelete).not.toHaveBeenCalled()
+    }
+  })
+
   it.each([
     { entryCount: 48, complete: true },
     { entryCount: 160, complete: false },

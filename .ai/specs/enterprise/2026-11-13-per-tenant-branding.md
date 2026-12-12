@@ -474,7 +474,7 @@ All tests live in `packages/enterprise/src/modules/branding_profiles/__integrati
 | ID | Covers | Assertions |
 |---|---|---|
 | TC-BRAND-001 | Save + read profile | PUT name/colours → 200; GET returns them + derived `style` + `updatedAt` |
-| TC-BRAND-002 | Optimistic lock | PUT with stale `updatedAt` → 409 conflict body |
+| TC-BRAND-002 | Optimistic lock | PUT with stale `updatedAt` → 409 conflict body. Two concurrent first saves yield one 200, one 409, one active profile and only the winning logo asset. |
 | TC-BRAND-003 | Contrast validation | explicit `primaryForeground: #FFFFFF` on `#FFE600` → 422 with `fieldErrors.primaryColor` and `contrast[]` |
 | TC-BRAND-004 | Logo upload + public route | PNG/WebP saved; `GET /api/branding_profiles/logo/{tenant}/light?v=hash` → 200, correct MIME, `nosniff`, `immutable`; no cookie needed |
 | TC-BRAND-005 | Logo rejection | > 256 KB → 422; SVG → 422; HTML bytes labelled PNG → 422 |
@@ -482,11 +482,12 @@ All tests live in `packages/enterprise/src/modules/branding_profiles/__integrati
 | TC-BRAND-007 | Tenant isolation | tenant B admin GET → B's (empty) profile; B's `/backend` HTML has no A tokens; B cannot address A's profile |
 | TC-BRAND-008 | RBAC | user without `manage` → PUT/DELETE 403; without `view` → GET 403 and page denied |
 | TC-BRAND-009 | Login + portal SSR, toggles, reset | `/login?tenant=A` HTML branded; `applyToLogin=false` → default; `/{slug}/portal/login` branded; `applyToPortal=false` → default; DELETE → next render default (cache invalidated); unknown tenant → default |
-| TC-BRAND-010 | Settings UI live preview | change primary → preview frame CSS var updates before save; failing pair shows fail badge and Save disabled; dark toggle shows dark logo |
+| TC-BRAND-010 | Settings UI live preview | change primary → preview frame CSS var updates before save; failing pair shows fail badge and Save disabled; dark toggle shows dark logo. Clear the saved primary with an accent set and verify the profile and shell CSS keep the accent and inherit primary tokens. |
 | TC-BRAND-011 | Settings UI save/reset flow | upload logo via file chooser (in-memory buffer), save → flash; reset → confirm dialog → defaults; undo restores |
 | TC-BRAND-012 | OSS no-op path (core suite, module disabled) | `/login` and `/backend` HTML contain no `om-tenant-brand`; nav `brand` equals pre-change snapshot and `tenantBranding` is absent; with Enterprise enabled verify legacy `brand` remains unchanged both with and without an organization logo |
 | TC-BRAND-013 | Asset retention and replay | Replace a logo whose asset is > 30 days old, trigger cleanup, then undo and redo; both logo routes return the expected bytes. Repeat reset/undo and verify snapshot-protected assets survive; only expired, unreferenced assets are deleted. Exercise cleanup concurrent with replay. |
 | TC-BRAND-014 | Resolver/nav cache freshness | Warm `/api/auth/admin/nav` for two users of tenant A and tenant B. Save new A branding; the next A nav response contains the new identity, B remains unchanged. Repeat reset, undo and redo, asserting the next response each time. Delay an old nav response until after fresh SSR props arrive; AppShell retains SSR logo/name, including explicit null after reset. Use a shared cache strategy for multi-instance assertions. |
+| TC-BRAND-015 | PostgreSQL migration and uniqueness | Run the feature migration up and down in an isolated schema and check the tables and one-active-profile-per-tenant rule. |
 
 Unit suites: `packages/shared/src/lib/branding/__tests__/*`, `packages/enterprise/src/modules/branding_profiles/__tests__/*` (palette, logo, provider, commands), `packages/core/src/modules/auth/__tests__/nav-brand.test.ts`.
 

@@ -88,6 +88,27 @@ test.describe('TC-BRAND-010..011: Settings UI live preview, save, reset dialog &
         expect(saveRes.status()).toBe(200)
         await expect(page.getByText('Tenant branding saved.')).toBeVisible()
 
+        await page.locator('#branding-accent-color').fill('#7C3AED')
+        await primaryInput.clear()
+        const accentOnlySave = page.waitForResponse(
+          (res) => res.url().includes('/api/branding_profiles/profile') && res.request().method() === 'PUT',
+        )
+        await page.getByRole('button', { name: 'Save branding' }).click()
+        expect((await accentOnlySave).status()).toBe(200)
+        const accentOnlyProfile = await getBrandingProfile(request, fx.adminToken)
+        expect(accentOnlyProfile.body?.profile).toMatchObject({
+          primaryColor: null,
+          accentColor: '#7C3AED',
+          style: {
+            light: { '--brand-violet': '#7C3AED' },
+            dark: { '--brand-violet': expect.any(String) },
+          },
+        })
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        const tenantCss = await page.locator('#om-tenant-brand').textContent()
+        expect(tenantCss).toContain('--brand-violet:#7C3AED')
+        expect(tenantCss).not.toContain('--primary')
+
         // Open Reset confirm dialog, test Escape closes it without resetting
         await page.getByRole('button', { name: 'Reset to defaults' }).click()
         const dialog = page.getByRole('alertdialog')

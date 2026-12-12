@@ -9,6 +9,7 @@ import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import es from '../../../../../apps/mercato/src/i18n/es.json'
 
 const mockInjectionSpot = jest.fn()
 let mockPathname = '/backend/users'
@@ -1406,6 +1407,31 @@ describe('AppShell', () => {
       expect(darkImg).toHaveClass('hidden', 'dark:block')
       expect(darkImg).toHaveAttribute('data-unoptimized', 'true')
       expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
+    })
+
+    it.each([
+      { name: 'Acme Commerce', expectedAlt: 'Logotipo de Acme Commerce' },
+      { name: undefined, expectedAlt: 'Logotipo de Open Mercato' },
+    ])('localizes a tenant logo without supplied alt text (product name: $name)', ({ name, expectedAlt }) => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          initialBrand={{
+            name,
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { locale: 'es', dict: es },
+      )
+
+      expect(screen.getAllByAltText(expectedAlt).map((logo) => logo.getAttribute('src'))).toEqual([
+        '/api/branding_profiles/logo/t1/light?v=abc',
+        '/api/branding_profiles/logo/t1/dark?v=def',
+      ])
     })
 
     it('keeps explicit SSR initialBrand={null} authoritative even when a delayed nav response returns stale tenantBranding', async () => {

@@ -1,7 +1,7 @@
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import type { AppContainer } from '../di/container'
 import { getTelemetryRuntime } from '../telemetry/runtime'
-import { brandStyleSchema, type BrandStyle } from './brand-style'
+import { tenantBrandStyleSchema, type BrandStyle } from './brand-style'
 import {
   projectTenantBrandingToChromeBrand,
   type ProjectedChromeBrand,
@@ -153,7 +153,7 @@ function sanitizeLogo(raw: unknown): TenantBrandingLogo | null {
 
 function sanitizeStyle(raw: unknown): BrandStyle | null {
   if (!raw || typeof raw !== 'object') return null
-  const parsed = brandStyleSchema.safeParse(raw)
+  const parsed = tenantBrandStyleSchema.safeParse(raw)
   if (!parsed.success) return null
   // Providers must set `logo: null` inside `style`; logos travel exclusively in `logos`.
   if (parsed.data.logo !== null) return null
