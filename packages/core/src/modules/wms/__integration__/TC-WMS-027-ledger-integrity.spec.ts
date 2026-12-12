@@ -34,7 +34,7 @@ import {
 } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'catalog', 'sales'],
+  dependsOnModules: ['wms', 'catalog', 'sales', 'wms_sales', 'feature_toggles', 'notifications'],
 }
 
 type SalesStatusListResponse = {

@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -145,15 +146,15 @@ describe('activity writes reach canonical interaction persistence', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true })
     expect(execute).toHaveBeenCalledWith('customers.interactions.update', expect.anything())
-    expect(userHasAllFeatures).toHaveBeenCalledWith(ENTITY_ID, ['customers.interactions.manage'], {
-      tenantId: TENANT_ID,
-      organizationId: ORGANIZATION_ID,
-    })
-    expect(findOneWithDecryption).toHaveBeenCalledWith(em, CustomerInteraction, {
-      id: INTERACTION_ID,
-      deletedAt: null,
-      tenantId: TENANT_ID,
-    })
+    const scope = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
+    expect(userHasAllFeatures).toHaveBeenCalledWith(ENTITY_ID, ['customers.interactions.manage'], scope)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      CustomerInteraction,
+      { id: INTERACTION_ID, deletedAt: null, ...scope },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      scope,
+    )
     expect(em.flush).toHaveBeenCalledTimes(1)
     const supplied = fields as Record<string, unknown>
     const expected = (camel: string, snake: string, previous: string) =>

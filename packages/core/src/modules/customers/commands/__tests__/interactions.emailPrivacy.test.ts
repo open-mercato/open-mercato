@@ -229,6 +229,19 @@ describe('legacy activity command authorization', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it.each(['PUT', 'DELETE'] as const)('requires canonical permission for %s on an unlinked internal activity', async (method) => {
+    const { ctx, em, userHasAllFeatures } = createHarness(createInteraction({ interactionType: 'meeting', entity: null }))
+
+    const response = await writeLegacyActivity(method, ctx)
+
+    expect(response.status).toBe(403)
+    expect(userHasAllFeatures).toHaveBeenCalledWith(VIEWER_ID, ['customers.interactions.manage'], {
+      tenantId: TENANT_ID,
+      organizationId: ORGANIZATION_ID,
+    })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it.each(['PUT', 'DELETE'] as const)('allows legacy callers to use %s on a bridged activity', async (method) => {
     const { ctx, em, userHasAllFeatures } = createHarness(createInteraction({
       interactionType: 'note',

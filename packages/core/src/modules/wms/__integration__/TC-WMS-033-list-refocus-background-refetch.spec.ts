@@ -206,8 +206,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/asns')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/asns'),
+      ])
 
       const asnRow = page.getByRole('link', { name: asnRef })
       await expect(asnRow).toBeVisible({ timeout: 15_000 })
@@ -295,8 +297,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/lots')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/lots'),
+      ])
 
       const lotRow = page.getByRole('link', { name: lotNumber })
       await expect(lotRow).toBeVisible({ timeout: 15_000 })
@@ -443,8 +447,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/putaway')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/putaway'),
+      ])
 
       const putawayRow = page.getByRole('row').filter({ hasText: stagingCode }).first()
       await expect(putawayRow).toBeVisible({ timeout: 15_000 })

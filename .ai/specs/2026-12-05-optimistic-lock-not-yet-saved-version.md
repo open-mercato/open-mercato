@@ -281,7 +281,7 @@ No visual change. On an opted-in page, the stale first save now shows the existi
 
 - **Additive exports:** `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`, `isNotYetSavedVersion`, `optimisticLockConflictFromUniqueViolation`, `buildUpsertOptimisticLockHeader`.
 - **Deprecations (category 3/4, STABLE exports):**
-  - `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`) stay exported as `@deprecated` aliases with the same value, for at least one minor version.
+  - `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/customer-groups/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`) stay exported as `@deprecated` aliases with the same value, for at least one minor version.
   - `UPGRADE_NOTES.md` gets an entry, and this spec is the reference.
 - **Behaviour change, `enforceRecordGoneIsConflict` (STABLE function):** callers that receive exactly the reserved version no longer get a 409. Signature and return type are unchanged. This affects only requests that carry version zero against a missing record. Today no client sends it to a caller of this helper. The sites that will are `ai_assistant` and `data_sync` (Phase 3). The other not-yet-saved callers (`extension-sinks.ts:327`, `perspectiveService.ts:605`, `availability-weekly.ts:217`) become able to accept it too, but nothing sends it to them until they opt in. The full caller list and why the change is safe for each group is under Changed shared behaviour.
 - **409 body alignment (Q5):** customer group terms and notifications type overrides keep their existing status and response envelope for legacy requests. Phase 2 must document an additive request opt-in for the standard reserved-token first-save conflict envelope and switch each first-party caller to it together with the server change. The terms endpoint already receives the epoch from legacy clients, so the epoch alone cannot select the new envelope there. Pin legacy envelopes in route tests and document the new opt-in in OpenAPI and `UPGRADE_NOTES.md`. Removing a legacy envelope requires the normal deprecation protocol.
@@ -337,7 +337,7 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
 | `packages/shared/src/lib/crud/optimistic-lock-headers.ts` | Modify | constant and predicate |
 | `packages/shared/src/lib/crud/optimistic-lock-command.ts` | Modify | unique-violation helper; `enforceRecordGoneIsConflict` token branch |
 | `packages/ui/src/backend/utils/optimisticLock.ts` | Modify | `buildUpsertOptimisticLockHeader` |
-| `packages/core/src/modules/customer_groups/components/CustomerGroupTermsSection.tsx` | Modify | deprecated alias, use the shared constant |
+| `packages/customer-groups/src/modules/customer_groups/components/CustomerGroupTermsSection.tsx` | Modify | deprecated alias, use the shared constant |
 | `packages/search/src/modules/search/lib/global-search-config.ts`, `frontend/components/SearchSettingsPageClient.tsx` | Modify | deprecated alias, use the shared helper |
 | `packages/core/src/modules/feature_toggles/commands/overrides.ts`, `components/FeatureToggleOverrideCard.tsx` | Modify | first opted-in site |
 | `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx` | Modify | "reserved version zero" section |
@@ -500,3 +500,6 @@ None.
 ### 2026-12-05 — follow-up review fixes
 - Require reserved-token enforcement at the actual write decision, including update and removal interleavings.
 - Preserve legacy header-less concurrency behavior and bridge existing 409 envelopes through explicit opt-in.
+
+### 2026-12-07 — eCommerce package move
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.

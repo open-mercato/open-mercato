@@ -26,6 +26,10 @@
       "types": "./src/tracing.ts",
       "default": "./dist/tracing.js"
     },
+    "./attribution": {
+      "types": "./src/attribution.ts",
+      "default": "./dist/attribution.js"
+    },
     "./metrics": {
       "types": "./src/metrics.ts",
       "default": "./dist/metrics.js"
