@@ -274,7 +274,7 @@
     "webpack": "5.104.1",
     "fast-xml-builder": "1.2.0",
     "shell-quote": "1.11.0",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "body-parser@npm:~1.20.3": "1.20.9",
     "body-parser@npm:^2.2.1": "2.4.0",
     "follow-redirects": "1.16.2",
