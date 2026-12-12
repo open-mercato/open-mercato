@@ -1127,10 +1127,15 @@ function GdprSubjectExportWorkbench({
             {t('data_exit.subject.dryRunButton', 'Dry run')}
           </Button>
           <span className="text-sm text-muted-foreground">
-            {t(
-              'data_exit.subject.dryRunHelp',
-              'Finds matching people and counts records per module. Nothing is exported.',
-            )}
+            {actionMode === 'export'
+              ? t(
+                  'data_exit.subject.dryRunHelp',
+                  'Finds matching people and counts records per module. Nothing is exported.',
+                )
+              : t(
+                  'data_exit.erasure.dryRunHelp',
+                  'Finds matching subjects and previews three-stage erasure impact. Nothing is modified.',
+                )}
           </span>
         </div>
 
@@ -1197,7 +1202,9 @@ function GdprSubjectExportWorkbench({
         <section className="rounded-lg border border-border bg-card p-6 space-y-6">
           <div className="space-y-3" data-testid="subject-matched-people">
             <h2 className="text-base font-semibold text-foreground">
-              {t('data_exit.subject.matchedTitle', 'Matched people — confirm before exporting')}
+              {actionMode === 'export'
+                ? t('data_exit.subject.matchedTitle', 'Matched people — confirm before exporting')
+                : t('data_exit.erasure.matchedTitle', 'Matched subjects — confirm selection')}
             </h2>
             <div className="overflow-x-auto rounded-md border border-border">
               <Table>
@@ -1415,7 +1422,7 @@ function GdprSubjectExportWorkbench({
               <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
                 <Button
                   type="button"
-                  variant="destructive-solid"
+                  variant="destructive"
                   onClick={() => setConfirmDialogOpen(true)}
                   disabled={
                     selectedSubjects.length === 0 ||

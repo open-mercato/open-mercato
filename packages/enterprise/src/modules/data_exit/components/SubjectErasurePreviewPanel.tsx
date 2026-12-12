@@ -207,7 +207,10 @@ export function SubjectErasurePreviewPanel({
                         {t(`data_exit.erasure.phases.${entry.erasePhase}`, entry.erasePhase)}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell
+                      className="max-w-[200px] truncate text-xs text-muted-foreground"
+                      title={entry.tables.length > 0 ? entry.tables.join(', ') : undefined}
+                    >
                       {entry.tables.length > 0 ? entry.tables.join(', ') : '—'}
                     </TableCell>
                     <TableCell>
