@@ -26,6 +26,17 @@ interface AclData {
   organizations: string[] | null
 }
 
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+
+function canResolveSubjectAcl(subject: string): boolean {
+  if (subject.startsWith(API_KEY_SUBJECT_PREFIX)) return !subject.includes(':', API_KEY_SUBJECT_PREFIX.length)
+  return !subject.includes(':')
+}
+
+function noAccessAcl(): AclData {
+  return { isSuperAdmin: false, features: [], organizations: [] }
+}
+
 function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {
   const keyFeatures = keyAcl.isSuperAdmin ? ['*'] : keyAcl.features
   const ownerFeatures = ownerAcl.isSuperAdmin ? ['*'] : ownerAcl.features
@@ -540,6 +551,7 @@ export class RbacService {
     features: string[]
     organizations: string[] | null
   }> {
+    if (!canResolveSubjectAcl(userId)) return noAccessAcl()
     return runWithSealedReadsKept(() => this.loadAclWithSealedReads(userId, scope), { driverOutage: true })
   }
 
@@ -778,6 +790,7 @@ export class RbacService {
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
   ): Promise<AclData> {
+    if (!canResolveSubjectAcl(userId)) return noAccessAcl()
     return runWithSealedReadsKept(() => this.loadAclWithEntityManagerAndSealedReads(em, userId, scope), { driverOutage: true })
   }
 
