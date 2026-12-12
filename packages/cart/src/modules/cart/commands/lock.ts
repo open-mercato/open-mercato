@@ -9,6 +9,8 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { Cart } from '../data/entities'
+import type { CartLockPurpose } from '../data/entities'
+import { recordBasketMutationActivity } from '../lib/cartActivity'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
@@ -120,6 +122,11 @@ export type CartLockInput = {
   /** §9.1 (rev 10 — C1): lock lifetime, `MIN_LOCK_TTL_MS..MAX_LOCK_TTL_MS`; default `resolveCartLockTimeoutMs()`. */
   lockTtlMs?: number
   /**
+   * §9.1 (rev 10.1 — D-R5-CA3): persisted as `lock_purpose` by a fresh lock; an extend keeps
+   * the stored purpose. Default `'order'`.
+   */
+  purpose?: CartLockPurpose
+  /**
    * §9.1 (rev 10.1 — D-R5-CA11): extend this session's live lock and nothing else. Any other
    * state answers `409 cart_lock_lost` and changes nothing; never a fresh lock.
    */
@@ -136,14 +143,37 @@ export type CartLockResult = {
 
 const TERMINAL_LOCK_STATUSES = new Set(['merged', 'expired', 'converted'])
 
+type LockAcquisitionSource =
+  | { status: 'active' }
+  | (ReturnType<typeof lockHolderWhere> & { lockExpiresAt: { $lte: Date } })
+
+function cartNotActive(status: string): CrudHttpError {
+  return new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status })
+}
+
+function cartLockConflict(): CrudHttpError {
+  return new CrudHttpError(409, { error: '[internal] cart_lock_conflict', code: 'cart_lock_conflict' })
+}
+
+/**
+ * §9.1 "Order of checks on a fresh lock" (D-R5-CA2, D-R5-CA11): `active` and `abandoned`
+ * proceed, as does this holder's lapsed lock; `merged`/`expired`/`converted` answer
+ * `409 cart_not_active`, another holder's lock `423 cart_locked`, and this holder's live lock
+ * `409 cart_lock_conflict` (a concurrent twin of this call won).
+ */
+function assertFreshLockable(cart: Cart, checkoutSessionId: string, now: Date): void {
+  if (TERMINAL_LOCK_STATUSES.has(cart.status)) throw cartNotActive(cart.status)
+  if (cart.status !== 'locked') return
+  if (!isLockHeldBy(cart, checkoutSessionId)) assertCartNotLocked(cart)
+  if (isLockLive(cart, now)) throw cartLockConflict()
+}
+
 /** §9.1 losing acquisition (rev 10.4 — D-R5-CA17): answered by the row the re-read finds. */
-async function refuseLostLockAcquisition(em: EntityManager, cart: Cart): Promise<never> {
-  await em.refresh(cart)
-  assertCartNotLocked(cart)
-  if (TERMINAL_LOCK_STATUSES.has(cart.status)) {
-    throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
-  }
-  throw new CrudHttpError(409, { error: '[internal] cart_lock_conflict', code: 'cart_lock_conflict' })
+async function refuseLostLockAcquisition(em: EntityManager, cart: Cart, checkoutSessionId: string): Promise<never> {
+  if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
+  if (TERMINAL_LOCK_STATUSES.has(cart.status)) throw cartNotActive(cart.status)
+  if (cart.status === 'locked' && !isLockHeldBy(cart, checkoutSessionId)) assertCartNotLocked(cart)
+  throw cartLockConflict()
 }
 
 /**
@@ -216,13 +246,8 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     if (isLockHeldBy(cart, input.checkoutSessionId) && isLockLive(cart, new Date())) {
       if (await extendLiveLock(em, cart, scope, input.checkoutSessionId, lockTtlMs)) return extendedLockResult(cart)
     }
-    // §9: a locked cart's own re-lock attempt is itself a "client tries to mutate" case —
-    // the blanket 423 rule has no stated carve-out for `cart.lock` calling itself.
-    assertCartNotLocked(cart)
-    // Every OTHER non-active status (converted/merged/expired/abandoned) collapses to the
-    // same generic 404 `commands/lines.ts`'s `loadMutableCart` already uses for a
-    // `requireActive` caller — `cart.lock` only ever fires `active -> locked` (§9).
-    if (cart.status !== 'active') throw notFound('[internal] cart not found')
+    assertFreshLockable(cart, input.checkoutSessionId, new Date())
+    const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
@@ -238,6 +263,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     }
     // Taken again once the lock is held, so a wait for the lock never shortens the lock's TTL.
     let now = new Date()
+    let lockedFrom: LockAcquisitionSource = { status: 'active' }
     const locked: { plan?: CartRepricePlan; hasUnavailableLines: boolean } = { hasUnavailableLines: false }
 
     // §8.1 (rev 10.1 — I1): the re-price, the flagged-line check and the transition all run
@@ -250,9 +276,13 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       [
         async () => {
           now = new Date()
-          await em.refresh(cart)
-          assertCartNotLocked(cart)
-          if (cart.status !== 'active') throw notFound('[internal] cart not found')
+          if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
+          assertFreshLockable(cart, input.checkoutSessionId, now)
+          if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
+          lockedFrom =
+            cart.status === 'locked'
+              ? { ...lockHolderWhere(input.checkoutSessionId), lockExpiresAt: { $lte: now } }
+              : { status: 'active' }
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input: repriceInput, now, currencyDecimalPlaces })
           locked.plan = plan
@@ -265,16 +295,16 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
             locked.hasUnavailableLines = true
             return
           }
-          // Compare-and-set on `status = 'active'`: a writer that changes status without this
-          // lock (a sweeper, a concurrent unlock/convert path) still cannot be overwritten. A
-          // lost race rolls the whole attempt back, re-price included, and emits nothing.
+          // Compare-and-set on the status read under the lock (`active`, or this holder's lapsed
+          // lock): a writer that changes status without this lock still cannot be overwritten.
+          // A lost race rolls the whole attempt back, re-price included, and emits nothing.
           const lockExpiresAt = new Date(now.getTime() + lockTtlMs)
           const affected = await em.nativeUpdate(
             Cart,
-            { id: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: 'active' },
-            { status: 'locked', lockedAt: now, lockExpiresAt, checkoutSessionId: input.checkoutSessionId },
+            { id: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, ...lockedFrom },
+            { status: 'locked', lockedAt: now, lockExpiresAt, checkoutSessionId: input.checkoutSessionId, lockPurpose: purpose },
           )
-          if (affected === 0) await refuseLostLockAcquisition(em, cart)
+          if (affected === 0) await refuseLostLockAcquisition(em, cart, input.checkoutSessionId)
           await em.refresh(cart)
         },
       ],
