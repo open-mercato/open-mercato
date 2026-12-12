@@ -6,11 +6,18 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const findOneMock = jest.fn()
+const executeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
-      if (token === 'em') return { findOne: findOneMock }
+      if (token === 'em') {
+        return {
+          findOne: findOneMock,
+          getConnection: () => ({ execute: executeMock }),
+          getTransactionContext: () => undefined,
+        }
+      }
       return {}
     },
   })),
@@ -61,5 +68,76 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
 
     expect(response.status).toBe(404)
     expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: scheduleId, deletedAt: null })
+  })
+
+  it('serves PostgreSQL occurrence history without BullMQ when scheduler-execution is externally routed', async () => {
+    const prevStrategy = process.env.QUEUE_STRATEGY
+    const prevRoutes = process.env.QUEUE_ROUTES
+    process.env.QUEUE_STRATEGY = 'npm:@open-mercato/enterprise-queue-kafka'
+    process.env.QUEUE_ROUTES = JSON.stringify({
+      baseline: 'local',
+      queues: { 'scheduler-execution': { topic: 'sched.work', deadLetterTopic: 'sched.dlt' } },
+    })
+
+    const scheduleId = '44444444-4444-4444-8444-444444444444'
+    const occId = '55555555-5555-4555-8555-555555555555'
+    findOneMock.mockResolvedValueOnce({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId,
+    })
+    executeMock.mockResolvedValueOnce([
+      {
+        id: occId,
+        scheduled_job_id: scheduleId,
+        scheduled_at: new Date('2026-12-12T10:00:00.000Z'),
+        claimed_at: new Date('2026-12-12T10:00:01.000Z'),
+        settled_at: new Date('2026-12-12T10:00:02.000Z'),
+        delivery_state: 'accepted',
+        execution_state: 'completed',
+        trigger_source: 'manual',
+        triggered_by_user_id: userId,
+        attention_reason: null,
+        queue_job_id: `occ-${occId}`,
+        attempt_count: 1,
+        created_at: new Date('2026-12-12T10:00:00.000Z'),
+      },
+    ])
+
+    try {
+      const response = await GET(request(scheduleId), { params: { id: scheduleId } })
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(body).toEqual({
+        items: [
+          {
+            id: occId,
+            scheduleId,
+            startedAt: '2026-12-12T10:00:01.000Z',
+            finishedAt: '2026-12-12T10:00:02.000Z',
+            status: 'completed',
+            triggerType: 'manual',
+            triggeredByUserId: userId,
+            errorMessage: null,
+            errorStack: null,
+            durationMs: 1000,
+            queueJobId: `occ-${occId}`,
+            queueName: 'scheduler-execution',
+            attemptsMade: 1,
+            result: null,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    } finally {
+      if (prevStrategy === undefined) delete process.env.QUEUE_STRATEGY
+      else process.env.QUEUE_STRATEGY = prevStrategy
+      if (prevRoutes === undefined) delete process.env.QUEUE_ROUTES
+      else process.env.QUEUE_ROUTES = prevRoutes
+    }
   })
 })

@@ -94,7 +94,7 @@ const envelopeSchema = z.object({
 })
 
 const builtInQueueNames = ['events', 'scheduler-execution', 'scheduler-test', 'example-todos-bulk-dispatch'] as const
-const reservedQueueNames = ['scheduler-execution', 'scheduler-test', 'example-todos-bulk-dispatch'] as const
+const reservedQueueNames = ['scheduler-test', 'example-todos-bulk-dispatch'] as const
 const defaultPackageNames = {
   local: '@open-mercato/queue-provider-local',
   async: '@open-mercato/queue-provider-bullmq',
@@ -106,6 +106,7 @@ const defaultFallbacks = {
 const shippedQualifications: Readonly<Record<string, QueueRouteRequirements>> = Object.freeze({
   'example-todos-bulk-complete': { deadLetter: 'required' },
   events: { deadLetter: 'guaranteed' },
+  'scheduler-execution': { deadLetter: 'guaranteed' },
 })
 
 export type QueueProviderEnv = Record<string, string | undefined>
@@ -206,7 +207,7 @@ function objectRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function qualifiedRoute(name: string, custom: QueueProviderManifest['queueRouteQualifications']): QueueRouteRequirements {
-  if ((reservedQueueNames as readonly string[]).includes(name) || name.startsWith('scheduler-')) {
+  if ((reservedQueueNames as readonly string[]).includes(name) || (name.startsWith('scheduler-') && name !== 'scheduler-execution')) {
     throw new QueueDriverError('invalid_route', { queueName: name })
   }
   const input = Object.hasOwn(shippedQualifications, name) ? shippedQualifications[name] : custom && Object.hasOwn(custom, name) ? custom[name] : undefined

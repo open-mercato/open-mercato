@@ -1,4 +1,5 @@
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -6,8 +7,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
+import { listPostgresScheduleExecutionsInEm } from '../../../../lib/postgresTriggerStore.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
 import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
+import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -62,9 +65,20 @@ export async function GET(
       return NextResponse.json({ error: translate('scheduler.error.access_denied', 'Access denied') }, { status: 403 })
     }
 
-    // Check if using async strategy
+    const externalExecution = isExternalQueueSelected('scheduler-execution')
+    let triggerSelectionProviderId: string | null = null
+    try {
+      triggerSelectionProviderId = resolveSchedulerTriggerSelection().providerId
+    } catch {
+      triggerSelectionProviderId = null
+    }
+    const usesPostgresOccurrences = externalExecution
+      || triggerSelectionProviderId === 'open-mercato/postgres'
+      || triggerSelectionProviderId === '@open-mercato/scheduler-trigger-postgres'
+
+    // Check if using async strategy when on baseline BullMQ history
     const queueStrategy = resolveQueueStrategySetting()
-    if (queueStrategy !== 'async') {
+    if (!usesPostgresOccurrences && queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),
         message: translate('scheduler.error.async_strategy_hint', 'Please set QUEUE_STRATEGY=async to view execution history'),
@@ -78,7 +92,9 @@ export async function GET(
     })
     const limit = queryResult.success ? queryResult.data.pageSize : 20
 
-    const jobsWithState = await listScheduleExecutions({ scheduleId, limit })
+    const jobsWithState = usesPostgresOccurrences
+      ? await listPostgresScheduleExecutionsInEm(em, { scheduleId, limit })
+      : await listScheduleExecutions({ scheduleId, limit })
 
     return NextResponse.json({
       items: jobsWithState,

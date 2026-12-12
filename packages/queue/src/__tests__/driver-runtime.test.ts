@@ -211,6 +211,48 @@ test('qualifies events with guaranteed dead-letter requirement and rejects best-
   })
 })
 
+test('qualifies scheduler-execution with guaranteed dead-letter while keeping other scheduler-* queues reserved', async () => {
+  select({ 'scheduler-test': { source: 'sched-test', dlq: 'sched-test-dlq' } })
+  const blocked = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blocked.registration], { qualifications: { 'scheduler-test': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blocked.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-custom': { source: 'sched-custom', dlq: 'sched-custom-dlq' } })
+  const blockedPrefix = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blockedPrefix.registration], { qualifications: { 'scheduler-custom': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blockedPrefix.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const bestEffort = fixture()
+  await expect(host.initializeQueueProviders([bestEffort.registration])).rejects.toMatchObject({
+    code: 'incompatible_route',
+  })
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const guaranteed = fixture({
+    deadLetter: 'guaranteed',
+    deadLetterRetentionMs: 604_800_000,
+    statusMetrics: ['ready', 'deadLetterReady'],
+  })
+  await expect(host.initializeQueueProviders([guaranteed.registration])).resolves.toBeUndefined()
+  await expect(host.resolveExternalQueue('scheduler-execution')).resolves.toMatchObject({
+    queueName: 'scheduler-execution',
+    packageName,
+    capabilities: { deadLetter: 'guaranteed' },
+  })
+})
+
 test('requires a matching runtime version and rejects mismatches before startup', async () => {
   select()
   const runtime = fixture()
