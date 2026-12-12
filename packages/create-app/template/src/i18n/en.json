@@ -1052,6 +1052,8 @@
   "ui.inputs.tagsInput.placeholder": "Add tag and press Enter",
   "ui.inputs.tagsInput.removeTag": "Remove {label}",
   "ui.inputs.websiteInput.placeholder": "www.example.com",
+  "ui.jsonDisplay.copied": "Copied",
+  "ui.jsonDisplay.copy": "Copy",
   "ui.lookupSelect.change": "Change",
   "ui.lookupSelect.clearSelection": "Clear selection",
   "ui.lookupSelect.minQueryHint": "Minimum characters to search: {minQuery}. You can also paste an id.",

@@ -660,6 +660,7 @@
   "workflows.errors.executionAuthorRequired": "Nur der ursprüngliche Autor kann die Ausführung dieses Workflows ohne autorisierte Berechtigung ändern.",
   "workflows.errors.fetchFailed": "Workflow konnte nicht abgerufen werden",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Weisen Sie diesem Workflow die vom Agenten benötigten Berechtigungen zu, bevor Sie ihn über einen Ereignisauslöser ausführen.",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT konnte die Eingabereferenz \"{reference}\" nicht auflösen. Prüfen Sie den Workflow-Kontext und die Eingabezuordnung.",
   "workflows.errors.loadFailed": "Workflow konnte nicht geladen werden. Bitte versuchen Sie es erneut.",
   "workflows.errors.notFound": "Workflow nicht gefunden.",
   "workflows.errors.subWorkflowNesting": "Unterworkflows sind zu tief verschachtelt oder bilden einen Zyklus.",

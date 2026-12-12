@@ -1052,6 +1052,8 @@
   "ui.inputs.tagsInput.placeholder": "Agregar etiqueta y presionar Enter",
   "ui.inputs.tagsInput.removeTag": "Eliminar {label}",
   "ui.inputs.websiteInput.placeholder": "www.ejemplo.es",
+  "ui.jsonDisplay.copied": "Copiado",
+  "ui.jsonDisplay.copy": "Copiar",
   "ui.lookupSelect.change": "Cambiar",
   "ui.lookupSelect.clearSelection": "Borrar selección",
   "ui.lookupSelect.minQueryHint": "Caracteres mínimos para buscar: {minQuery}. También puedes pegar un id.",
