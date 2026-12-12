@@ -211,3 +211,45 @@ describe('field keys', () => {
     expect(resolveGovernedField('title', governed)).toBeNull()
   })
 })
+
+describe('custom-field containers', () => {
+  const customIndex = buildFieldBindingIndex([defineFieldBinding({ entityId: DEAL, fields: ['cf:margin', 'cf:notes'] })])
+  const governed = governedFields(customIndex, new Map([
+    ['cf:margin', policy('cf:margin', { maskRule: { kind: 'keep_last', count: 1 } })],
+    ['cf:notes', policy('cf:notes', { defaultAccess: 'hidden' })],
+  ]))
+  const locked = (rules: FieldPolicyRules, organizationId: string | null) => decidePolicyCell(rules, LOCKED, organizationId)
+
+  test('masks or drops governed entries of customValues and customFields next to the cf_ keys', () => {
+    const row = projectFieldRow({
+      id: 'd1',
+      organization_id: NORTH,
+      cf_margin: '12345',
+      cf_notes: 'secret',
+      cf_color: 'red',
+      customValues: { margin: '12345', notes: 'secret', color: 'red' },
+      customFields: [
+        { key: 'margin', label: 'Margin', value: '12345', kind: 'text', multi: false },
+        { key: 'notes', label: 'Notes', value: 'secret', kind: 'text', multi: false },
+        { key: 'color', label: 'Color', value: 'red', kind: 'text', multi: false },
+      ],
+    }, governed, locked)
+    expect(row.cf_margin).toBe(`${ACCESS_SCOPE_DEFAULT_MASK}5`)
+    expect(row).not.toHaveProperty('cf_notes')
+    expect(row.customValues).toEqual({ margin: `${ACCESS_SCOPE_DEFAULT_MASK}5`, color: 'red' })
+    expect(row.customFields).toEqual([
+      { key: 'margin', label: 'Margin', value: `${ACCESS_SCOPE_DEFAULT_MASK}5`, kind: 'text', multi: false },
+      { key: 'color', label: 'Color', value: 'red', kind: 'text', multi: false },
+    ])
+  })
+
+  test('projecting twice does not mask a container value again', () => {
+    const doubling = governedFields(customIndex, new Map([
+      ['cf:margin', policy('cf:margin', { maskRule: { kind: 'regex', pattern: '.', replacement: '##' } })],
+    ]))
+    const once = projectFieldRow({ organization_id: NORTH, customValues: { margin: '12' } }, doubling, locked)
+    expect(once.customValues).toEqual({ margin: '####' })
+    const twice = projectFieldRow(once, doubling, locked)
+    expect(twice.customValues).toEqual({ margin: '####' })
+  })
+})

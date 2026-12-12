@@ -181,6 +181,40 @@ function readExistingMeta(row: Record<string, unknown>): RecordAccessMeta {
   return existing && typeof existing === 'object' && !Array.isArray(existing) ? existing as RecordAccessMeta : {}
 }
 
+type CustomCell = { level: FieldAccessLevel; mask: AccessScopeMaskRule | null; alreadyMasked: boolean }
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function projectCustomValue(cell: CustomCell, value: unknown): unknown {
+  return cell.level === 'masked' && !cell.alreadyMasked ? applyMaskRule(cell.mask, value) : value
+}
+
+function projectCustomValues(values: Record<string, unknown>, cells: ReadonlyMap<string, CustomCell>): Record<string, unknown> {
+  const projected: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    const cell = cells.get(key)
+    if (cell?.level === 'hidden') continue
+    projected[key] = cell ? projectCustomValue(cell, value) : value
+  }
+  return projected
+}
+
+function projectCustomFieldEntries(entries: unknown[], cells: ReadonlyMap<string, CustomCell>): unknown[] {
+  const projected: unknown[] = []
+  for (const entry of entries) {
+    const cell = isPlainObject(entry) && typeof entry.key === 'string' ? cells.get(entry.key) : undefined
+    if (!cell || !isPlainObject(entry)) {
+      projected.push(entry)
+      continue
+    }
+    if (cell.level === 'hidden') continue
+    projected.push({ ...entry, value: projectCustomValue(cell, entry.value) })
+  }
+  return projected
+}
+
 /**
  * Projects one row: masks or removes governed fields per the row's organization and writes
  * `_access.fields` for the governed fields only, under every key form of the field (column and
@@ -200,6 +234,7 @@ export function projectFieldRow<T extends Record<string, unknown>>(
   const previous = existing.fields ?? {}
   const levels: Record<string, FieldAccessLevel> = { ...previous }
   const projected: Record<string, unknown> = { ...row }
+  const customCells = new Map<string, CustomCell>()
   for (const [field, combined] of governed) {
     const combinedDecision = combineCells(field, combined, (policy) => cellFor(policy, organizationId))
     const decision: FieldCellDecision = combinedDecision.level === 'editable' && (options.canEdit === false || options.derived?.has(field))
@@ -216,6 +251,14 @@ export function projectFieldRow<T extends Record<string, unknown>>(
       if (level === 'hidden') delete projected[key]
       else if (level === 'masked' && previous[key] !== 'masked') projected[key] = applyMaskRule(decision.mask, row[key])
     }
+    if (field.startsWith('cf:') || field.startsWith('cf_')) {
+      customCells.set(field.slice(3), { level, mask: decision.mask, alreadyMasked: keys.some((key) => previous[key] === 'masked') })
+    }
+  }
+  if (customCells.size > 0) {
+    if (isPlainObject(row.customValues)) projected.customValues = projectCustomValues(row.customValues, customCells)
+    if (Array.isArray(row.customFields)) projected.customFields = projectCustomFieldEntries(row.customFields, customCells)
+    else if (isPlainObject(row.customFields)) projected.customFields = projectCustomValues(row.customFields, customCells)
   }
   const meta: RecordAccessMeta = { ...existing, fields: levels }
   if (options.canEdit !== undefined) meta.canEdit = existing.canEdit === false ? false : options.canEdit
