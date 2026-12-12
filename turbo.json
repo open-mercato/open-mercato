@@ -35,7 +35,8 @@
     },
     "mcp:dev": {
       "cache": false,
-      "persistent": true
+      "persistent": true,
+      "passThroughEnv": ["OPEN_MERCATO_API_KEY"]
     },
     "mcp:serve": {
       "cache": false,
