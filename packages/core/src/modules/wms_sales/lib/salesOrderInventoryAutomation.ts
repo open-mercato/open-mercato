@@ -3,6 +3,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { E } from '#generated/entities.ids.generated'
 import {
   loadInventoryBalances,
@@ -138,6 +139,7 @@ async function loadOrderViaQueryEngine(
   const result = await queryEngine.query<SalesOrderRow>(E.sales.sales_order, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { id: { $eq: orderId } },
     fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
@@ -172,6 +174,7 @@ async function loadOrderLinesViaQueryEngine(
     const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
+      accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
       filters: { order_id: { $eq: orderId } },
       fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
       sort: [{ field: 'line_number', dir: 'asc' as never }],
@@ -399,6 +402,7 @@ export async function reevaluateReservationsAfterStockIncrease(
       const result = await queryEngine.query<SalesOrderRow>(E.sales.sales_order, {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
+        accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
         filters: { status: { $eq: 'confirmed' } },
         fields: ['id', 'status', 'fulfillment_status'],
         page: { page, pageSize: REEVAL_ORDER_PAGE_SIZE },
@@ -425,6 +429,7 @@ export async function reevaluateReservationsAfterStockIncrease(
             {
               tenantId: scope.tenantId,
               organizationId: scope.organizationId,
+              accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
               filters: {
                 product_variant_id: { $eq: payload.catalogVariantId },
                 order_id: { $in: reservableOrderIds },

@@ -37,6 +37,10 @@
       "types": "./src/helpers/integration/*.ts",
       "default": "./dist/helpers/integration/*.js"
     },
+    "./helpers/rasterImage": {
+      "types": "./src/helpers/rasterImage.ts",
+      "default": "./dist/helpers/rasterImage.js"
+    },
     "./modules/customers": {
       "types": "./src/modules/customers/index.ts",
       "default": "./dist/modules/customers/index.js"

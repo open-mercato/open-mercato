@@ -408,4 +408,34 @@ describe('executeScheduleWorker queue target payload contract', () => {
     expect(firstKey).toBe(`scheduler-${scheduleId}-worker-job-1`)
     expect(secondKey).toBe(firstKey)
   })
+
+  it('records last_run_at via scoped SQL without mutating updated_at or calling em.flush()', async () => {
+    const schedule = buildQueueSchedule()
+    const originalUpdatedAt = schedule.updatedAt
+    const { context, em, execute } = buildWorkerContext(schedule)
+
+    await executeScheduleWorker(
+      {
+        id: 'worker-job-bookkeeping',
+        payload: {
+          scheduleId,
+          scopeType: 'organization',
+          tenantId: 'tenant-a',
+          organizationId: 'org-a',
+        },
+        createdAt: new Date().toISOString(),
+      },
+      context,
+    )
+
+    expect(schedule.lastRunAt).toBeInstanceOf(Date)
+    expect(schedule.updatedAt).toEqual(originalUpdatedAt)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('set last_run_at = ?'),
+      [schedule.lastRunAt, scheduleId, 'tenant-a', 'org-a'],
+      'run',
+    )
+    expect(String(execute.mock.calls[0][0])).not.toMatch(/updated_at/i)
+  })
 })

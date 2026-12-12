@@ -59,10 +59,12 @@ export async function reserveCartPromotionAttempt(
       return { ok: false, response: storeLimited }
     }
 
+    let refunded = false
     return {
       ok: true,
       succeeded: async () => {
-        if (Math.floor(Date.now() / (WINDOW_SECONDS * 1000)) !== windowId) return
+        if (refunded || Math.floor(Date.now() / (WINDOW_SECONDS * 1000)) !== windowId) return
+        refunded = true
         try {
           await limiter.reward(storeKey, 1, storeLimit)
         } catch (error) {

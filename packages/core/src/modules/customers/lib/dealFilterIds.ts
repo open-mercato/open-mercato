@@ -3,6 +3,8 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
+import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
   const where = ['tenant_id = ?', 'deleted_at IS NULL']
@@ -64,6 +66,9 @@ export async function fetchDealIdsMatchingListFilters(
   filters: Record<string, unknown>,
 ): Promise<string[]> {
   const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
+  const accessSubject = getRecordAccess(ctx.container).isActive
+    ? resolveRouteAccessSubject({ request: ctx.request, auth: ctx.auth, effectiveOrganizationId: ctx.selectedOrganizationId ?? null })
+    : null
   const ids = new Set<string>()
   for (let page = 1; ; page += 1) {
     const result = await queryEngine.query(E.customers.customer_deal, {
@@ -75,6 +80,7 @@ export async function fetchDealIdsMatchingListFilters(
       organizationId: ctx.selectedOrganizationId ?? undefined,
       organizationIds: ctx.organizationIds ?? undefined,
       authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
+      ...(accessSubject ? { accessSubject } : {}),
     })
     const items = result.items ?? []
     for (const item of items) {

@@ -20,6 +20,8 @@ import {
   dealsBulkUpdateResponseSchema as responseSchema,
 } from '../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAccessSubject } from '@open-mercato/shared/lib/access/job'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 
@@ -158,7 +160,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
 
   const queue = getCustomersQueue(CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE)
   try {
-    await queue.enqueue({
+    await queue.enqueue(withAccessSubject({
       progressJobId: progressJob.id,
       ids,
       ownerUserId: parsed.data.ownerUserId,
@@ -167,7 +169,12 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
-    })
+    }, resolveRouteAccessSubject({
+      request: req,
+      auth,
+      requiredFeatures: metadata.POST.requireFeatures,
+      effectiveOrganizationId: auth.orgId,
+    })))
   } catch (error) {
     // See bulk-update-stage route for rationale: without this guard the progress
     // job hangs in `pending` because the worker will never pick it up after a
