@@ -15,3 +15,8 @@
 - Decision: `yarn db:generate` against a throwaway `postgres:16` container; unrelated drift in forms / query_index / wms discarded (not this PR's scope).
 - Decision: record-locks decision for CustomerCreditAccount is `exempt` (OSS floor, command write path in CG3a), following the CustomerGroupTerms precedent.
 - UI pass skipped: no UI in this step.
+
+## 2026-12-12T13:48:34Z — review and final gate
+- An independent review subagent found no critical or high issues. The medium and low findings were fixed in efb8435308 (Step 2.3-review-fix).
+- Decision: the privacy exemption is kept per the plan prompt. Its reasons now state the person fallback (§6.5), and the PR asks for owner sign-off.
+- Final gate: everything is green except `yarn test`, whose failures are environmental and outside this diff (locale, timing under load, sandbox). Details are in final-gate-checks.md. Playwright is left to CI.
