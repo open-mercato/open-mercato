@@ -61,6 +61,9 @@ async function ensureSchedules(ctx: {
       description: 'Resumes campaign runs whose wait elapsed but whose delayed job was lost.',
       scheduleValue: DUE_RUN_SCAN_INTERVAL,
       targetQueue: 'marketing-automation-resume',
+      // `workers/resume.ts` declares this queue with `schedulerSafe: true`, so
+      // `canDispatchScheduleQueueTarget` accepts it — the orphan-recovery scan actually runs.
+      isEnabled: true,
     },
     {
       key: `marketing_automation:sweep:${ctx.organizationId}`,
@@ -68,6 +71,11 @@ async function ensureSchedules(ctx: {
       description: 'Runs campaigns that start on a schedule: re-engagement and offer-expiry reminders.',
       scheduleValue: SWEEP_INTERVAL,
       targetQueue: 'marketing-automation-sweep',
+      // No worker in this module declares `marketing-automation-sweep` yet (unlike
+      // `marketing-automation-resume` above), so `canDispatchScheduleQueueTarget` would reject
+      // every tick. Registered disabled for visibility; flip to true in the phase that ships
+      // the sweep worker.
+      isEnabled: false,
     },
   ]
 
@@ -89,15 +97,16 @@ async function ensureSchedules(ctx: {
         targetPayload: { scope },
         sourceType: 'module',
         sourceModule: 'marketing_automation',
-        // No worker in this module declares `marketing-automation-resume`/`-sweep` yet, so
-        // `canDispatchScheduleQueueTarget` would reject every tick. Registered disabled for
-        // visibility; flip to true in the phase that ships the resume/sweep workers.
-        isEnabled: false,
+        isEnabled: schedule.isEnabled,
       })
     }
   } catch (error) {
     logger.warn('[internal] marketing_automation: failed to register schedules', { err: error })
-    reportError(error, { module: 'marketing_automation', code: 'marketing_automation.schedule_registration_failed' })
+    reportError(error, {
+      module: 'marketing_automation',
+      code: 'marketing_automation.schedule_registration_failed',
+      attributes: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    })
   }
 }
 
@@ -124,7 +133,11 @@ async function ensureSchedulesForNewTenant(ctx: { tenantId: string; organization
     })
   } catch (error) {
     logger.warn('[internal] marketing_automation: could not register schedules for a new tenant', { err: error })
-    reportError(error, { module: 'marketing_automation', code: 'marketing_automation.tenant_schedule_setup_failed' })
+    reportError(error, {
+      module: 'marketing_automation',
+      code: 'marketing_automation.schedule_registration_failed',
+      attributes: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    })
   }
 }
 

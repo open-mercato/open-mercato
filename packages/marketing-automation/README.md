@@ -8,25 +8,39 @@ Open Mercato had no marketing automation. Two analyses in this repository name t
 `ANALYSIS-002` ("Mercato has no marketing automation module"). This is an optional package that fills it without
 changing how any existing module behaves.
 
-## Enabling Phase 1a
+## Enabling it
 
-This phase ships the opt-in module, its 23 tables, migrations, and shared extension points. It does
-not yet ship marketing routes, screens, workers, or campaign execution. The capabilities below
-describe the planned full module; they are not available in this phase.
+Off by default, on purpose: it migrates 23 tables and, once the phase that adds them lands, will serve
+public unauthenticated routes (open/click tracking, unsubscribe, the survey answer page and inbound
+hooks) — this phase ships none of those routes yet (see the scope table below), which is why a shop
+should switch the module on deliberately rather than inherit it.
 
-Off by default, on purpose: the full module migrates 23 tables and will serve public unauthenticated
-routes, which a shop should switch on deliberately rather than inherit.
+Generate a signing secret first — a `.env` file is not a shell, so the command belongs in your
+terminal and its OUTPUT belongs in the file:
+
+```bash
+openssl rand -hex 32
+```
 
 ```bash
 # apps/mercato/.env
 OM_ENABLE_MARKETING_AUTOMATION=true
+
+# Signs every token the module issues: tracking, unsubscribe, survey, inbound hooks.
+# Paste the value printed above. There is no default, and no fallback to the platform's
+# encryption keys — those are published in .env.example, so a token signed with one could
+# be forged by anybody.
+OM_MARKETING_TRACKING_SECRET=<the 64 hex characters printed above>
 ```
 
-Then run `yarn generate` to include the module in discovery, and include its migrations in the
-normal database setup workflow. Marketing token configuration and integration-suite selection
-will arrive with the later phases that consume them.
+The secret is not optional in practice: it is also what builds the unsubscribe link, and a
+marketing send that cannot offer a way out is refused rather than delivered. `APP_URL` has to be
+set for the same reason. Both appear as a blocking item on the module's setup screen.
 
-## Planned merchant capabilities
+Then `yarn generate` — the app's route registry is emitted from the enabled-module list, so a stale
+registry keeps the module hidden however the flag reads.
+
+## What a merchant can do
 
 - **Author a journey visually** — triggers, an audience built with the platform's existing condition builder, and
   an ordered chain of steps, one of which may be an A/B split.
@@ -85,7 +99,7 @@ recorded as suppressed, never deferred, because deferring it only sends it later
 | tagging | the `customers.tags.assign` command. **No new tag storage** |
 | email | `sendEmail` from `@open-mercato/shared`; transports come from `communication_channels` |
 | triggers | the platform event bus, through convention subscribers |
-| canvas | `@xyflow/react` and `@dagrejs/dagre`, added with the canvas phase |
+| canvas | `@xyflow/react` and `@dagrejs/dagre`, already dependencies |
 | background work | `@open-mercato/queue`; `@open-mercato/scheduler` as an **optional** peer |
 | CRUD, tables, forms | `makeCrudRoute`, `DataTable`, `CrudForm` |
 
@@ -94,18 +108,25 @@ A dedicated engine rather than `workflows` or `business_rules` actions, for reas
 in production, and `business_rules`' action handler map has no extension point. Reusing either would have turned a
 self-contained package into a pull request that changes core.
 
-## Planned full-module inventory
+## What is in the box
 
-| | |
+The module ships in phases (`.ai/specs/2026-10-02-marketing-automation-phased-delivery.md`); this
+table is this PR's own scope — **phase 1c, the dispatch engine** — not the eventual full module.
+Numbers below were counted against this head, not carried over from an earlier draft.
+
+| | This phase (1c) |
 |---|---|
-| Entities / migrations | 23 / 23 |
+| Entities / migrations | 23 / 7 |
 | Step types | 10 — send email, wait, add tag, add points, assign owner, A/B split, notify a colleague, emit a signal, issue a referral code, ask an NPS question |
 | Triggers | 14 platform events, plus 5 periodic sweep sources |
-| API routes | 53, each with an OpenAPI block; 5 of them public and authorised only by a signed token |
-| Backend screens | 15, plus a customer-portal preference centre |
+| API routes | **0.** The engine, its commands and workers ship ahead of the public routes; `send_email` and `nps_survey` refuse a real send until `OM_MARKETING_PUBLIC_ROUTES_READY=true` confirms they exist |
+| Backend / portal screens | **0.** Nothing under `backend/`, `frontend/` or a portal path yet — campaigns and runs are only reachable through the command bus and the workers |
 | ACL features | 6, with publishing gated separately from editing |
-| Translations | 5 locales, 732 keys — zero missing, zero unused, zero hardcoded strings |
-| Tests | **1039 unit**, **256 integration**, 41 of them driving real screens in a browser |
+| Translations | 5 locales, 769 keys, zero hardcoded strings per `yarn i18n:check-hardcoded` |
+| Tests | **1092 unit**, plus **23 integration tests** (`*.pg.test.ts`, gated on `OM_MARKETING_AUTOMATION_PG_URL`) against a real PostgreSQL: claim races, the enable/delete/save_graph lock, `trigger_context` ciphertext on disk, score-event retry collisions, and the partial unique indexes on `marketing_campaign_runs` |
+
+Routes, backend/portal screens and the larger browser-driven suite are a later phase, not this
+one — see the phased-delivery spec for what ships when.
 
 ## Architecture rules that are checked, not just written
 
