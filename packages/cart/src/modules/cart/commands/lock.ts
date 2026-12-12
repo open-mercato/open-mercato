@@ -138,8 +138,13 @@ export type CartLockResult = {
   cart: CartSummary
   priceChanges: CartRepriceResult['priceChanges']
   warnings?: CartRepriceResult['warnings']
-  /** `true` when this call extended the session's live lock; `false` for a fresh lock. */
-  extended: boolean
+  /**
+   * `true` when this call extended the session's live lock; `false` for a fresh lock. The
+   * built-in `cart.lock` always sets it. Optional so a `cartService` replacement written for the
+   * Release 4 result (`{ cart, priceChanges }`) still type-checks (STABLE DI contract); callers
+   * read `extended === true`.
+   */
+  extended?: boolean
 }
 
 const TERMINAL_LOCK_STATUSES = new Set(['merged', 'expired', 'converted'])

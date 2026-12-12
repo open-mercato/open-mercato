@@ -25,7 +25,7 @@ Adds one nullable column, `carts.lock_purpose`, and a data migration that turns 
 | Same-session extend | A `lock` by the session that holds a live lock now extends `lock_expires_at` without re-pricing and returns `extended: true`, emitting the new event `cart.lock.extended` (`{ cartId, tenantId, organizationId, checkoutSessionId }`). Before, it answered `423 cart_locked`. |
 | `extendOnly` (new, optional) | Extends this session's live lock or answers `409 cart_lock_lost`; it never takes a fresh lock. |
 | `purpose` (new, optional) | `'order'` (default) or `'quote'`, stored in `lock_purpose`. `markConverted` with `salesOrderId` on a quote lock, or `salesQuoteId` on an order lock, answers `409 cart_lock_purpose_mismatch` and writes nothing. |
-| Result | `CartLockResult` gains `extended: boolean`. If you replace `cartService` or wrap `cart.lock`, return it. |
+| Result | `CartLockResult` gains optional `extended` (`true` for an extend, `false` for a fresh lock); the built-in command always sets it. A `cartService` replacement that returns the previous `{ cart, priceChanges }` still compiles; return `extended` when you can. Callers read `extended === true`. |
 | Abandoned basket | Reactivated and locked. Before: `404`. |
 | Merged, expired or converted cart | `409 cart_not_active` with `status`. Before: `404`. |
 | Lapsed lock of the same session | A fresh lock, run in full (re-price, visibility), never an extend. |
