@@ -32,6 +32,7 @@ type TaxRateRow = {
   regionCode: string | null
   postalCode: string | null
   city: string | null
+  customerGroupId: string | null
   updatedAt: string | null
 }
 
@@ -47,6 +48,7 @@ const taxRateFormSchema = z.object({
   regionCode: z.string().trim().optional(),
   postalCode: z.string().trim().optional(),
   city: z.string().trim().optional(),
+  customerGroupId: z.string().trim().optional(),
   isDefault: z.boolean().optional(),
 })
 
@@ -60,6 +62,7 @@ const DEFAULT_FORM_VALUES: TaxRateFormValues = {
   regionCode: '',
   postalCode: '',
   city: '',
+  customerGroupId: '',
   isDefault: false,
 }
 
@@ -102,6 +105,11 @@ export function TaxRatesSettings() {
       regionCode: t('sales.config.taxRates.form.regionCode', 'Region code'),
       postalCode: t('sales.config.taxRates.form.postalCode', 'Postal code'),
       city: t('sales.config.taxRates.form.city', 'City'),
+      customerGroupId: t('sales.config.taxRates.form.customerGroupId', 'Customer group ID'),
+      customerGroupIdHelp: t(
+        'sales.config.taxRates.form.customerGroupIdHelp',
+        'Optional customer group this tax rate applies to.'
+      ),
       isDefault: t('sales.config.taxRates.form.isDefault', 'Default tax class'),
       isDefaultHelp: t(
         'sales.config.taxRates.form.isDefaultHelp',
@@ -130,6 +138,12 @@ export function TaxRatesSettings() {
     { id: 'regionCode', label: translations.form.regionCode, type: 'text', layout: 'half' },
     { id: 'postalCode', label: translations.form.postalCode, type: 'text', layout: 'half' },
     { id: 'city', label: translations.form.city, type: 'text', layout: 'half' },
+    {
+      id: 'customerGroupId',
+      label: translations.form.customerGroupId,
+      type: 'text',
+      description: translations.form.customerGroupIdHelp,
+    },
     {
       id: 'isDefault',
       label: translations.form.isDefault,
@@ -166,6 +180,12 @@ export function TaxRatesSettings() {
             regionCode: typeof item.regionCode === 'string' && item.regionCode.length ? item.regionCode : null,
             postalCode: typeof item.postalCode === 'string' && item.postalCode.length ? item.postalCode : null,
             city: typeof item.city === 'string' && item.city.length ? item.city : null,
+            customerGroupId:
+              typeof item.customerGroupId === 'string' && item.customerGroupId.length
+                ? item.customerGroupId
+                : typeof item.customer_group_id === 'string' && item.customer_group_id.length
+                  ? item.customer_group_id
+                  : null,
             updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
           }
         }),
@@ -204,6 +224,7 @@ export function TaxRatesSettings() {
       regionCode: values.regionCode?.trim() || undefined,
       postalCode: values.postalCode?.trim() || undefined,
       city: values.city?.trim() || undefined,
+      customerGroupId: values.customerGroupId?.trim() || null,
       isDefault: Boolean(values.isDefault),
     }
     const method = dialog.mode === 'create' ? 'POST' : 'PUT'
@@ -305,6 +326,7 @@ export function TaxRatesSettings() {
       regionCode: dialog.entry.regionCode ?? '',
       postalCode: dialog.entry.postalCode ?? '',
       city: dialog.entry.city ?? '',
+      customerGroupId: dialog.entry.customerGroupId ?? '',
       isDefault: Boolean(dialog.entry.isDefault),
     }
   }, [dialog])
@@ -369,6 +391,7 @@ export function TaxRatesSettings() {
           </DialogHeader>
           <CrudForm<TaxRateFormValues>
             schema={taxRateFormSchema}
+            entityId="sales.sales_tax_rate"
             fields={fields}
             initialValues={dialogValues}
             optimisticLockUpdatedAt={dialog?.mode === 'edit' ? dialog.entry.updatedAt : null}
