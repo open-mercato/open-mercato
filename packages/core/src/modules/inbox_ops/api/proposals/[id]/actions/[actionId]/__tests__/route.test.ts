@@ -52,6 +52,14 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => ({
   getInboxAction: (...args: unknown[]) => mockGetInboxAction(...args),
 }))
 
+const ROUTE_MUTATION_GUARD_MODULE = '@open-mercato/shared/lib/crud/route-mutation-guard'
+const mockRunRouteMutationGuards = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/route-mutation-guard'),
+  runRouteMutationGuards: (...args: unknown[]) => mockRunRouteMutationGuards(...args),
+}))
+
 const OPTIMISTIC_LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 
 function makeRequest(body: Record<string, unknown>, headers: Record<string, string> = {}) {
@@ -68,6 +76,9 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.flush.mockResolvedValue(undefined)
     mockGetInboxAction.mockReturnValue(undefined)
+    mockRunRouteMutationGuards.mockImplementation(
+      jest.requireActual(ROUTE_MUTATION_GUARD_MODULE).runRouteMutationGuards,
+    )
   })
 
   it('merges payload and saves the action', async () => {
@@ -101,6 +112,61 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     expect(action.payload).toEqual(
       expect.objectContaining({ customerName: 'New Name', currencyCode: 'USD' }),
     )
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it.each(['Company', 'COMPANY'])('stores the edited contact type %p in its normalized form', async (type) => {
+    const action = {
+      id: 'action-1',
+      proposalId: 'proposal-1',
+      actionType: 'create_contact',
+      status: 'pending',
+      payload: { type: 'person', name: 'Acme Wholesale', source: 'inbox_ops' },
+    } as unknown as InboxProposalAction
+
+    const proposal = {
+      id: 'proposal-1',
+      isActive: true,
+    } as unknown as InboxProposal
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(proposal)
+
+    const response = await PATCH(makeRequest({ payload: { type } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' })
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it('stores a contact type rewritten by a mutation guard in its normalized form', async () => {
+    const action = {
+      id: 'action-1',
+      proposalId: 'proposal-1',
+      actionType: 'create_contact',
+      status: 'pending',
+      payload: { type: 'person', name: 'Acme Wholesale', source: 'inbox_ops' },
+    } as unknown as InboxProposalAction
+
+    const proposal = {
+      id: 'proposal-1',
+      isActive: true,
+    } as unknown as InboxProposal
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(proposal)
+    mockRunRouteMutationGuards.mockResolvedValueOnce({
+      ok: true,
+      modifiedPayload: { payload: { type: 'COMPANY' } },
+      runAfterSuccess: async () => undefined,
+    })
+
+    const response = await PATCH(makeRequest({ payload: { type: 'person' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' })
     expect(mockEm.flush).toHaveBeenCalled()
   })
 

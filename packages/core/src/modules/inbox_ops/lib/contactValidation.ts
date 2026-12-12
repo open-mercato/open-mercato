@@ -1,6 +1,21 @@
 import type { InboxActionType } from '../data/entities'
 
 /**
+ * Lowercase the contact-type fields of an action payload ("Person" / "Company" → "person" / "company").
+ * Shared by execution, permission checks and action edits so they all read the same contact type.
+ */
+export function normalizeContactTypeFields(payload: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...payload }
+  if (typeof normalized.type === 'string') {
+    normalized.type = normalized.type.toLowerCase()
+  }
+  if (typeof normalized.contactType === 'string') {
+    normalized.contactType = normalized.contactType.toLowerCase()
+  }
+  return normalized
+}
+
+/**
  * Check if a contact action has a name issue that prevents acceptance.
  * - create_contact (person): requires first+last name (2+ space-separated parts)
  * - link_contact: requires a non-empty contactName
