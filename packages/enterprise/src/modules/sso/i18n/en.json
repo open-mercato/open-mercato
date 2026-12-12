@@ -201,6 +201,7 @@
   "sso.errors.oidc_url.private_ip_literal": "OIDC endpoint must use a public IP address",
   "sso.errors.oidc_url.private_ip_resolved": "OIDC endpoint must resolve only to public IP addresses",
   "sso.errors.organizationRequired": "Select an organization to manage SSO.",
+  "sso.errors.profileEmailDomainManaged": "Email addresses in this domain are managed by your organization’s single sign-on. Ask an administrator to change your email address.",
   "sso.errors.providerUnavailable": "No SSO provider is available for the {protocol} protocol.",
   "sso.errors.roleMappingUnresolved": "The role mapping refers to \"{role}\", which does not match exactly one role in this tenant. Check the spelling, or rename the duplicate roles, then save again.",
   "sso.errors.scimBlockedByJit": "Cannot create SCIM tokens while JIT provisioning is enabled. Disable JIT first.",

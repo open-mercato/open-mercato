@@ -201,6 +201,7 @@
   "sso.errors.oidc_url.private_ip_literal": "El punto de conexión OIDC debe usar una dirección IP pública",
   "sso.errors.oidc_url.private_ip_resolved": "El punto de conexión OIDC debe resolverse solo a direcciones IP públicas",
   "sso.errors.organizationRequired": "Selecciona una organización para administrar SSO.",
+  "sso.errors.profileEmailDomainManaged": "Las direcciones de correo electrónico de este dominio se gestionan mediante el inicio de sesión único (SSO) de tu organización. Pide a un administrador que cambie tu dirección de correo electrónico.",
   "sso.errors.providerUnavailable": "No hay ningún proveedor de SSO disponible para el protocolo {protocol}.",
   "sso.errors.roleMappingUnresolved": "La asignación de roles hace referencia a \"{role}\", que no coincide exactamente con un rol de este inquilino. Revise la ortografía o cambie el nombre de los roles duplicados y vuelva a guardar.",
   "sso.errors.scimBlockedByJit": "No se pueden crear tokens SCIM mientras el aprovisionamiento JIT está habilitado. Deshabilita primero JIT.",

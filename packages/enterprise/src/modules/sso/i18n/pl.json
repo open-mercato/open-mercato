@@ -201,6 +201,7 @@
   "sso.errors.oidc_url.private_ip_literal": "Punkt końcowy OIDC musi używać publicznego adresu IP",
   "sso.errors.oidc_url.private_ip_resolved": "Punkt końcowy OIDC musi wskazywać wyłącznie na publiczne adresy IP",
   "sso.errors.organizationRequired": "Wybierz organizację, aby zarządzać SSO.",
+  "sso.errors.profileEmailDomainManaged": "Adresy e-mail w tej domenie są zarządzane przez logowanie jednokrotne (SSO) Twojej organizacji. Poproś administratora o zmianę adresu e-mail.",
   "sso.errors.providerUnavailable": "Brak dostawcy SSO dla protokołu {protocol}.",
   "sso.errors.roleMappingUnresolved": "Mapowanie ról wskazuje rolę „{role}”, która nie odpowiada dokładnie jednej roli w tym tenancie. Sprawdź pisownię lub zmień nazwy zduplikowanych ról, a następnie zapisz ponownie.",
   "sso.errors.scimBlockedByJit": "Nie można tworzyć tokenów SCIM, gdy provisioning JIT jest włączony. Najpierw wyłącz JIT.",
