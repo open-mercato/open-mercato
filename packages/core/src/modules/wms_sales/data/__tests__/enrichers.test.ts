@@ -311,7 +311,7 @@ describe('wms sales order enrichers', () => {
     )
 
     const balanceCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === InventoryBalance)
-    expect(balanceCall?.[3]).toEqual({ populate: ['location'] })
+    expect(balanceCall?.[3]).toEqual({ populate: ['location', 'lot'] })
     expect(result[0]?._wms?.stockSummary).toEqual([
       { catalogVariantId: 'variant-1', available: '10', reserved: '0' },
     ])
