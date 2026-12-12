@@ -109,7 +109,8 @@ export async function revealField(
   if (!access || !field) return { ok: false, status: 422, code: ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES.notProtected }
   if (access.derived.has(field)) return { ok: false, status: 422, code: ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES.notRevealable }
   const readFeature = deps.readFeatureOf(input.entityId)
-  const readSubject: PrincipalAccessSubject = { ...subject, requiredFeatures: readFeature ? [readFeature] : subject.requiredFeatures }
+  if (!readFeature) return { ok: false, status: 404, code: null }
+  const readSubject: PrincipalAccessSubject = { ...subject, requiredFeatures: [readFeature] }
   if (!(await deps.canReadRecord(container, readSubject, input.entityId, input.recordId))) {
     return { ok: false, status: 404, code: null }
   }

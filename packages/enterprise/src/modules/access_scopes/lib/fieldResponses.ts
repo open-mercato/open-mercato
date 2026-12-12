@@ -104,20 +104,30 @@ function readAccessMeta(record: Record<string, unknown>): RecordAccessMeta {
   return isRecord(meta) ? meta as RecordAccessMeta : {}
 }
 
+function findSiblingRecordKey(body: Record<string, unknown>, recordId: string | null): string | null {
+  if (!recordId) return null
+  return Object.keys(body).find((key) => isRecord(body[key]) && (body[key] as Record<string, unknown>).id === recordId) ?? null
+}
+
+/** True when the detail body is the record itself (`{ id: recordId, ... }`) rather than a wrapper with sibling keys. */
+export function isFlatRecordPayload(body: Record<string, unknown>, recordId: string | null): boolean {
+  return recordId !== null && body.id === recordId && findSiblingRecordKey(body, recordId) === null
+}
+
 /**
  * Projects a detail payload whose record and custom fields are siblings (`{ deal: {...}, customFields: {...} }`).
  * The record is the top-level object whose `id` is `recordId`; its organization decides every cell. The record
  * itself is projected (idempotent), custom-field containers are projected as `cf_<key>` cells, and their levels
- * are added to the record's `_access.fields` as `cf_<key>`. Returns only the changed top-level keys.
+ * are added to the record's `_access.fields` as `cf_<key>`. A flat body (`{ id: recordId, ... }`) is the record
+ * itself and the whole projected body is returned (apply it with `replace`, so hidden keys disappear); otherwise
+ * only the changed top-level keys are returned.
  */
 export function projectSiblingPayload(
   body: Record<string, unknown>,
   recordId: string | null,
   access: FieldReadAccess,
 ): Record<string, unknown> {
-  const recordKey = recordId
-    ? Object.keys(body).find((key) => isRecord(body[key]) && (body[key] as Record<string, unknown>).id === recordId) ?? null
-    : null
+  const recordKey = findSiblingRecordKey(body, recordId)
   const record = recordKey ? body[recordKey] as Record<string, unknown> : null
   const organizationId = readOrganizationId(record) ?? readOrganizationId(body)
   const cellFor = (policy: FieldPolicyRules, organizationId: string | null) => access.policyCell(policy, organizationId)
@@ -141,15 +151,18 @@ export function projectSiblingPayload(
     changes[containerKey] = projectedContainer
   }
 
-  if (record && recordKey) {
-    const projected = projectFieldRow(record, access.governed, cellFor, { organizationId, derived: access.derived })
+  const flatRecord = isFlatRecordPayload(body, recordId)
+  if ((record && recordKey) || flatRecord) {
+    const source = record ?? body
+    const projected = projectFieldRow(source, access.governed, cellFor, { organizationId, derived: access.derived })
     if (Object.keys(customLevels).length > 0) {
       const meta = readAccessMeta(projected)
       const fields: Record<string, FieldAccessLevel> = { ...(meta.fields ?? {}) }
       for (const [key, level] of Object.entries(customLevels)) fields[key] = fields[key] ? stricterLevel(fields[key]!, level) : level
       projected[RECORD_ACCESS_META_KEY] = { ...meta, fields }
     }
-    changes[recordKey] = projected
+    if (recordKey) changes[recordKey] = projected
+    else return { ...projected, ...changes }
   }
   return changes
 }

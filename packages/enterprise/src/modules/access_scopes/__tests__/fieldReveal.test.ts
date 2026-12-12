@@ -139,6 +139,14 @@ describe('field reveal', () => {
     await expect(revealField(container, subject, input(), withoutCompany.deps)).resolves.toMatchObject({ ok: true })
   })
 
+  test('answers 404 when the record type declares no read feature, before any value is loaded', async () => {
+    const { deps, emitted, loadTargets } = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: [NORTH] } })
+    await expect(revealField(container, subject, input(), { ...deps, readFeatureOf: () => null }))
+      .resolves.toEqual({ ok: false, status: 404, code: null })
+    expect(loadTargets).not.toHaveBeenCalled()
+    expect(emitted).toEqual([])
+  })
+
   test('answers 404 for a record that does not exist in the tenant', async () => {
     const { deps } = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, found: false })
     await expect(revealField(container, subject, input(), deps)).resolves.toMatchObject({ ok: false, status: 404 })

@@ -15,7 +15,7 @@ import type {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ACCESS_SCOPE_FIELD_QUERY_DENIED, fieldKeyVariants, resolveGovernedField } from '../lib/fieldAccess'
 import { compareCodeUnits } from '../lib/resolution'
-import { projectSiblingPayload } from '../lib/fieldResponses'
+import { isFlatRecordPayload, projectSiblingPayload } from '../lib/fieldResponses'
 import { matchDeclaredRoute } from '../lib/recordInterceptors'
 import { getAccessScopeRegistry, type AccessScopeRegistry } from '../lib/registry'
 import type { FieldAccessResolver } from './accessScopeFieldHook'
@@ -82,6 +82,7 @@ export function createDeclaredRouteFieldAfter(deps: FieldResponseDeps = defaultD
     const access = await deps.resolveFieldAccess(context.container, match.route.entityId, tenantId, subject)
     if (!access) return {}
     const merge = projectSiblingPayload(response.body, match.recordId, access)
+    if (isFlatRecordPayload(response.body, match.recordId)) return { replace: merge }
     return Object.keys(merge).length > 0 ? { merge } : {}
   }
 }

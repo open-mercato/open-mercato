@@ -182,6 +182,16 @@ describe('declared detail route: sibling custom fields', () => {
     expect(deal[RECORD_ACCESS_META_KEY]).toEqual({ fields: { value_amount: 'editable', valueAmount: 'editable', weighted_value: 'read_only', weightedValue: 'read_only' } })
   })
 
+  test('a flat detail body is the record itself and is replaced, so hidden keys disappear', async () => {
+    const { deps } = setup([policy('value_amount', { defaultAccess: 'hidden' }), policy('cf:margin')])
+    const after = createDeclaredRouteFieldAfter(deps)
+    const flat = { id: DEAL_ID, organizationId: NORTH, title: 'Deal', valueAmount: '1250.00', cf_margin: '0.31', customValues: { margin: '0.31' } }
+    const result = await after(request(`http://localhost/api/customers/deals/${DEAL_ID}`), response(flat), context())
+    expect(result.merge).toBeUndefined()
+    expect(result.replace).toMatchObject({ id: DEAL_ID, title: 'Deal', cf_margin: ACCESS_SCOPE_DEFAULT_MASK, customValues: { margin: ACCESS_SCOPE_DEFAULT_MASK } })
+    expect(result.replace).not.toHaveProperty('valueAmount')
+  })
+
   test('ignores undeclared routes and writes', async () => {
     const { deps, loadPolicies } = setup([policy('cf:margin')])
     const after = createDeclaredRouteFieldAfter(deps)
