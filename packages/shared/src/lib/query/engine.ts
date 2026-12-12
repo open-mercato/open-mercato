@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -449,7 +450,7 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveEncryptionService?: EncryptionResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
     }
   }
 
@@ -530,8 +531,10 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
-    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    const emWithKysely = this.em as { getKysely?: (options?: { type: 'read' }) => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') {
+      return isReadReplicaEligible() ? emWithKysely.getKysely({ type: 'read' }) : emWithKysely.getKysely()
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -551,8 +554,12 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    return this.executeQuery<T>(entity, opts)
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
@@ -744,13 +751,14 @@ export class BasicQueryEngine implements QueryEngine {
         ? (await ensureCfSearchMeta()).multilineKeys.has(field.slice(3))
         : undefined
       const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
+      const joinOrgScope = join?.organizationScoped === false ? null : orgScope
       return {
         entity: String(targetEntity), field: targetField,
         recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
         recordIdIsUuid,
         organizationIdColumn: await this.columnExists(join?.table ?? table, 'organization_id')
           ? join ? `${join.alias}.organization_id` : qualify('organization_id') : null,
-        tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+        tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
         searchEnabled: negationSearchEnabled,
         searchConfig: resolveSearchConfig(), encryptedFields,
         isLongTextField,
@@ -951,8 +959,9 @@ export class BasicQueryEngine implements QueryEngine {
       if (!filters.length) continue
       const join = joinMap.get(alias)
       if (!join?.entityId) continue
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
       const hasJoinedTokens = searchEnabled
-        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
         : false
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
       const fallbackFields = filters
@@ -1061,7 +1070,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!['like', 'ilike'].includes(filter.op)) return { applied: false, builder }
       if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return { applied: false, builder }
 
-      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
+      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
       if (!searchAvailable) return { applied: false, builder }
 
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
@@ -1103,7 +1113,7 @@ export class BasicQueryEngine implements QueryEngine {
         recordIdColumn: `${join.alias}.id`,
         recordIdIsUuid: joinedIdIsUuid,
         tenantId: opts.tenantId ?? null,
-        organizationScope: orgScope,
+        organizationScope: joinOrgScope,
         tokens: tokens.tokens,
         compactContext: joinedCompactContext,
       })
@@ -1117,7 +1127,7 @@ export class BasicQueryEngine implements QueryEngine {
       const targetTable = aliasTables.get(aliasName)
       if (!targetTable) return builder
       let next = builder
-      if (!skipAutoScope && orgScope && await this.columnExists(targetTable, 'organization_id')) {
+      if (!skipAutoScope && orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(targetTable, 'organization_id')) {
         next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
       }
       if (!skipAutoScope && opts.tenantId && await this.columnExists(targetTable, 'tenant_id')) {

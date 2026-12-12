@@ -86,6 +86,8 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'sales', from: '@open-mercato/core' },
   { id: 'warranty_claims', from: '@open-mercato/core' },
   { id: 'wms', from: '@open-mercato/core' },
+  { id: 'wms_sales', from: '@open-mercato/core' },
+  { id: 'wms_customers', from: '@open-mercato/core' },
   // Availability contract, policy module, and provider registry (Phase 1+2).
   // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
@@ -278,6 +280,7 @@ if (enterpriseModulesEnabled) {
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
+    { id: 'branding_profiles', from: '@open-mercato/enterprise' },
   )
 }
 

@@ -38,6 +38,10 @@ import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
+  resolveTenantBranding,
+  resolveTenantBrandingProvider,
+} from '@open-mercato/shared/lib/branding/tenantBranding'
+import {
   applySidebarPreference,
   findSidebarPreference,
   loadFirstRoleSidebarPreference,
@@ -93,6 +97,7 @@ type ResolveBackendChromePayloadArgs = {
   request?: Request
   selectedOrganizationId?: string | null
   selectedTenantId?: string | null
+  container?: AwilixContainer
 }
 
 /**
@@ -353,8 +358,9 @@ export async function resolveBackendChromePayload({
   request,
   selectedOrganizationId,
   selectedTenantId,
+  container: existingContainer,
 }: ResolveBackendChromePayloadArgs): Promise<BackendChromePayload> {
-  const container = await loadScopedContainer()
+  const container = existingContainer ?? await loadScopedContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as {
     getEffectiveFeatures: (userId: string, scope: { tenantId: string | null; organizationId: string | null }) => Promise<string[]>
@@ -557,7 +563,19 @@ export async function resolveBackendChromePayload({
     }
   }
 
-  return {
+  let hasTenantBrandingField = false
+  let tenantBranding: BackendChromePayload['tenantBranding']
+  if (resolveTenantBrandingProvider(container).id !== 'noop') {
+    hasTenantBrandingField = true
+    tenantBranding = await resolveTenantBranding(container, {
+      tenantId: scopedTenantId,
+      organizationId: brandOrganizationId,
+      surface: 'backend',
+      host: request?.headers?.get('host') ?? null,
+    })
+  }
+
+  const payload: BackendChromePayload = {
     groups: appliedGroups.map(({ weight: _weight, ...group }) => group),
     settingsSections,
     settingsPathPrefixes: computeSettingsPathPrefixes(buildSettingsSections(entries, settingsSectionOrder)),
@@ -570,4 +588,8 @@ export async function resolveBackendChromePayload({
     brand,
     currentOrganization,
   }
+  if (hasTenantBrandingField) {
+    payload.tenantBranding = tenantBranding ?? null
+  }
+  return payload
 }

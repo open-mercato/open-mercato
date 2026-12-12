@@ -134,7 +134,7 @@ const JsonNode = React.memo<JsonNodeProps>(({ data, depth, maxInitialDepth, them
 
   if (typeof data === 'string') {
     return (
-      <span className={themeClasses.string}>"{data}"</span>
+      <span className={themeClasses.string}>&quot;{data}&quot;</span>
     )
   }
 
@@ -230,7 +230,7 @@ const JsonNode = React.memo<JsonNodeProps>(({ data, depth, maxInitialDepth, them
             <br />
             {entries.map(([key, value], index) => (
               <div key={key} style={{ paddingLeft: `${indent + 16}px` }}>
-                <span className={themeClasses.key}>"{key}"</span>
+                <span className={themeClasses.key}>&quot;{key}&quot;</span>
                 <span className={themeClasses.punctuation}>: </span>
                 <JsonNode
                   data={value}

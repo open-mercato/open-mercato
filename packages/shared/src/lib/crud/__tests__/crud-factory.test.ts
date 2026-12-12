@@ -40,8 +40,12 @@ import {
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
+  type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
 import { registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
@@ -2258,6 +2262,141 @@ describe('CRUD Factory', () => {
           attributes: { requestId: 'req-unique-409', errorName: 'UniqueViolation', constraint: 'customer_interactions_email_dedupe_uq' },
         },
       )
+    } finally {
+      resetTelemetryRuntime()
+    }
+  })
+
+  it('emits om.crud.conflict once per 409 across stale PUT optimistic lock, FK violation, unique violation, and command conflict', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+
+    try {
+      // 1. Stale updatedAt on a CRUD PUT -> exactly one optimistic_lock / crud counter
+      const created = em.create(Todo, {
+        title: 'Initial',
+        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      }) as Rec
+      created.id = '123e4567-e89b-12d3-a456-426614174099'
+      await em.persist(created).flush()
+
+      const ossGuard = createOptimisticLockGuardService({
+        getEm: () => em as never,
+        envValue: 'all',
+        readers: { 'example.todo': async () => '2026-12-10T10:05:00.000Z' },
+      })
+      crudMutationGuardService = {
+        validateMutation: jest.fn((input) => ossGuard.validateMutation(input)),
+        afterMutationSuccess: jest.fn((input) => ossGuard.afterMutationSuccess(input)),
+      }
+
+      const stalePutRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id: created.id, title: 'Stale edit' }),
+        headers: {
+          'content-type': 'application/json',
+          [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-10T10:00:00.000Z',
+        },
+      }))
+      expect(stalePutRes.status).toBe(409)
+      const stalePutBody = await stalePutRes.json()
+      expect(stalePutBody.code).toBe(OPTIMISTIC_LOCK_CONFLICT_CODE)
+
+      // 2. FK violation (23503) -> exactly one foreign_key_violation / crud counter
+      crudMutationGuardService = null
+      setRecordCustomFields.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('fk violation'), { previous: { code: '23503', constraint: 'todo_fk' } })
+      })
+      const fkRes = await route.POST(new Request('http://x/api/example/todos', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'FK error', is_done: false, cf_priority: 1 }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(fkRes.status).toBe(409)
+
+      // 3. Unique violation (23505) -> exactly one unique_violation / crud counter
+      setRecordCustomFields.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('unique violation'), { previous: { code: '23505', constraint: 'todo_uq' } })
+      })
+      const uqRes = await route.POST(new Request('http://x/api/example/todos', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'Unique error', is_done: false, cf_priority: 1 }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(uqRes.status).toBe(409)
+
+      // 4. Command-level assertOptimisticLock thrown through makeCrudRoute -> handleError does NOT double-count
+      commandBus.execute.mockImplementationOnce(async () => {
+        assertOptimisticLock({
+          resourceKind: 'example.todo',
+          resourceId: created.id,
+          expected: '2026-12-10T10:00:00.000Z',
+          current: '2026-12-10T10:05:00.000Z',
+          envValue: 'all',
+        })
+        return { result: {}, logEntry: { id: 'log-1' } }
+      })
+      const cmdRoute = makeCrudRoute({
+        metadata: { PUT: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        events: { module: 'example', entity: 'todo', persistent: false },
+        actions: {
+          update: {
+            commandId: 'example.todo.update',
+            schema: z.object({ id: z.string(), title: z.string() }),
+            mapInput: ({ parsed }) => ({ body: parsed }),
+            response: ({ result }) => result,
+          },
+        },
+      })
+      const cmdRes = await cmdRoute.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id: created.id, title: 'Cmd stale' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(cmdRes.status).toBe(409)
+
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'foreign_key_violation', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'unique_violation', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'example.todo' },
+        },
+      ])
     } finally {
       resetTelemetryRuntime()
     }

@@ -5,10 +5,12 @@ import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-me
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 import { getBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getModuleSurfaceFingerprint } from '@open-mercato/shared/lib/modules/surfaceFingerprint'
+import { resolveTenantBrandingProvider } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { groupBackendRoutesByModule, resolveBackendChromePayload } from '../../lib/backendChrome'
 
@@ -81,13 +83,32 @@ const sectionGroupSchema = z.object({
   items: z.array(sectionItemSchema),
 })
 
+const brandLogoSchema = z.object({
+  src: z.string(),
+  alt: z.string().optional(),
+  preserveAspectRatio: z.boolean().optional(),
+})
+
+const tenantBrandingLogoSchema = z.object({
+  src: z.string(),
+  alt: z.string().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+})
+
 const adminNavResponseSchema = z.object({
   brand: z.object({
     name: z.string().optional(),
-    logo: z.object({
-      src: z.string(),
-      alt: z.string().optional(),
-    }).nullable().optional(),
+    logo: brandLogoSchema.nullable().optional(),
+    darkLogo: brandLogoSchema.nullable().optional(),
+  }).nullable().optional(),
+  tenantBranding: z.object({
+    productName: z.string().optional(),
+    logos: z.object({
+      light: tenantBrandingLogoSchema,
+      dark: tenantBrandingLogoSchema.optional(),
+    }).optional(),
+    style: z.record(z.string(), z.unknown()).optional(),
   }).nullable().optional(),
   groups: z.array(
     z.object({
@@ -173,10 +194,16 @@ export async function GET(req: Request) {
   // The fingerprint invalidates module-surface changes; the TTL bounds anything it cannot observe.
   const cacheVersion = `v8:${getModuleSurfaceFingerprint()}`
   const cacheSelection = cacheScopeSelectedOrganizationId ?? '__all__'
-  const cacheKey = `nav:sidebar:${cacheVersion}:${locale}:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${cacheSelection}`
+  let cacheKey: string | null = null
   try {
+    const brandingProvider = resolveTenantBrandingProvider(container)
+    const hostKey = brandingProvider.varyByHost
+      ? `:host:${encodeURIComponent(req.headers.get('host')?.trim().toLowerCase() ?? '')}`
+      : ''
+    const key = `nav:sidebar:${cacheVersion}:${locale}:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${cacheSelection}${hostKey}`
+    cacheKey = key
     if (cache?.get) {
-      const cached = await cache.get(cacheKey)
+      const cached = await runWithCacheTenant(cacheScopeTenantId, () => cache.get!(key))
       if (cached) return NextResponse.json(cached)
     }
   } catch {
@@ -191,13 +218,15 @@ export async function GET(req: Request) {
     request: req,
     selectedOrganizationId,
     selectedTenantId,
+    container,
   })
   const payload = hasEnabledModulesRegistry()
     ? { ...chrome, enabledModuleIds: getEnabledModuleIds() }
     : chrome
 
   try {
-    if (cache?.set) {
+    const key = cacheKey
+    if (cache?.set && key !== null) {
       const tags = [
         `rbac:user:${auth.sub}`,
         cacheScopeTenantId ? `rbac:tenant:${cacheScopeTenantId}` : undefined,
@@ -209,7 +238,9 @@ export async function GET(req: Request) {
         `nav:sidebar:scope:${auth.sub}:${cacheScopeTenantId || 'null'}:${cacheScopeOrganizationId || 'null'}:${locale}`,
         ...((Array.isArray(auth.roles) ? auth.roles : []).map((role) => `nav:sidebar:role:${role}`)),
       ].filter(Boolean) as string[]
-      await cache.set(cacheKey, payload, { tags, ttl: NAV_CACHE_TTL_MS })
+      await runWithCacheTenant(cacheScopeTenantId, () =>
+        cache.set!(key, payload, { tags, ttl: NAV_CACHE_TTL_MS }),
+      )
     }
   } catch {
     // ignore cache write failures

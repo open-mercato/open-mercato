@@ -4380,4 +4380,111 @@ describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
       else process.env.TENANT_DATA_ENCRYPTION = prevEnc
     }
   })
+
+  test('omits organization scope on joined table and search_tokens when join.organizationScoped is false', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    process.env.OM_SEARCH_ENABLED = 'true'
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos',
+        hasIndexAny: true,
+        baseCount: 1,
+        indexCount: 1,
+        columns: [
+          { table_name: 'todos', column_name: 'id', data_type: 'uuid' },
+          { table_name: 'todos', column_name: 'tenant_id', data_type: 'uuid' },
+          { table_name: 'todos', column_name: 'organization_id', data_type: 'uuid' },
+          { table_name: 'todos', column_name: 'price_kind_id', data_type: 'uuid' },
+          { table_name: 'todos', column_name: 'product_id', data_type: 'uuid' },
+          { table_name: 'todos', column_name: 'deleted_at', data_type: 'timestamptz' },
+          { table_name: 'catalog_price_kinds', column_name: 'id', data_type: 'uuid' },
+          { table_name: 'catalog_price_kinds', column_name: 'tenant_id', data_type: 'uuid' },
+          { table_name: 'catalog_price_kinds', column_name: 'organization_id', data_type: 'uuid' },
+          { table_name: 'catalog_price_kinds', column_name: 'title', data_type: 'text' },
+          { table_name: 'catalog_price_kinds', column_name: 'deleted_at', data_type: 'timestamptz' },
+          { table_name: 'catalog_products', column_name: 'id', data_type: 'uuid' },
+          { table_name: 'catalog_products', column_name: 'tenant_id', data_type: 'uuid' },
+          { table_name: 'catalog_products', column_name: 'organization_id', data_type: 'uuid' },
+          { table_name: 'catalog_products', column_name: 'title', data_type: 'text' },
+          { table_name: 'catalog_products', column_name: 'deleted_at', data_type: 'timestamptz' },
+        ],
+      })
+      const em = buildEm(db)
+      const fallback = new BasicQueryEngine(em)
+      const fallbackQuery = jest.spyOn(fallback, 'query')
+      const engine = new HybridQueryEngine(em, fallback)
+      const availability = (engine as any).searchAvailability()
+      jest.spyOn(availability, 'staticEnabled').mockResolvedValue(true)
+      const hasTokensSpy = jest.spyOn(availability, 'hasTokens').mockResolvedValue(true)
+      const applyTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+      const applyOrgScopeSpy = jest.spyOn(engine as any, 'applyOrganizationScope')
+
+      await engine.query('example:todo', {
+        tenantId: 't1',
+        organizationId: 'org-b',
+        fields: ['id'],
+        joins: [
+          {
+            alias: 'price_kind',
+            table: 'catalog_price_kinds',
+            entityId: 'catalog:catalog_price_kind',
+            from: { field: 'price_kind_id' },
+            to: { field: 'id' },
+            organizationScoped: false,
+          },
+          {
+            alias: 'price_product',
+            table: 'catalog_products',
+            entityId: 'catalog:catalog_product',
+            from: { field: 'product_id' },
+            to: { field: 'id' },
+          },
+        ],
+        filters: {
+          $or: [
+            { 'price_kind.title': { $ilike: '%wholesale%' } },
+            { 'price_product.title': { $ilike: '%wholesale%' } },
+          ],
+        },
+      })
+
+      expect(fallbackQuery).not.toHaveBeenCalled()
+
+      const priceKindChain = db._chains.find((c) => c.table === 'catalog_price_kinds')
+      expect(priceKindChain).toBeDefined()
+      expect(priceKindChain!.wheres).toContainEqual(['price_kind.tenant_id', '=', 't1'])
+
+      const productChain = db._chains.find((c) => c.table === 'catalog_products')
+      expect(productChain).toBeDefined()
+      expect(productChain!.wheres).toContainEqual(['price_product.tenant_id', '=', 't1'])
+
+      const scopedColumns = applyOrgScopeSpy.mock.calls.map((call) => call[1])
+      expect(scopedColumns).not.toContain('price_kind.organization_id')
+      expect(scopedColumns).toContain('price_product.organization_id')
+
+      expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_price_kind', 't1', null)
+      expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_product', 't1', { ids: ['org-b'], includeNull: false })
+      expect(applyTokensSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          entity: 'catalog:catalog_price_kind',
+          field: 'title',
+          tenantId: 't1',
+          organizationScope: null,
+        }),
+      )
+      expect(applyTokensSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          entity: 'catalog:catalog_product',
+          field: 'title',
+          tenantId: 't1',
+          organizationScope: { ids: ['org-b'], includeNull: false },
+        }),
+      )
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+    }
+  })
 })

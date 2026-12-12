@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -109,7 +110,7 @@ export async function POST(req: Request) {
       cache,
       resolveOptionalBaseCurrencyResolver(container),
     )
-    const result = await service.fetchWidgetData(requestData)
+    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })
