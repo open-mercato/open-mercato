@@ -1419,6 +1419,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const resetValues = buildCustomFieldResetMap(before.custom, undefined)
       let deal!: CustomerDeal
       await withAtomicFlush(em, [
+        () => lockDealCustomerReferences(em, { tenantId, organizationId }, id, [...before.people, ...before.companies]),
         async () => {
           const existing = await findOneWithDecryption(em, CustomerDeal, { id, tenantId, organizationId })
           if (existing) {
@@ -1450,7 +1451,6 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           })
           em.persist(deal)
         },
-        () => lockDealCustomerReferences(em, deal, deal.id, [...before.people, ...before.companies]),
         () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
         () => syncDealCompanies(em, deal, before.companies),
         () => deleteDealStageTransitions(em, deal),

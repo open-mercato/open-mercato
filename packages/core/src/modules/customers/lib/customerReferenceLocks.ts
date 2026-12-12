@@ -115,7 +115,7 @@ export async function lockDealCustomerReferences(
     const after = await readReferences()
     if (lockedIdSet(before, 'entity_id') === lockedIdSet(after, 'entity_id')) {
       const held = heldDealReferenceIds.get(em) ?? new Map<string, Set<string>>()
-      held.set(dealId, new Set([...(held.get(dealId) ?? []), ...ids.flatMap((id) => (id ? [id.toLowerCase()] : []))]))
+      held.set(dealId, new Set(ids.flatMap((id) => (id ? [id.toLowerCase()] : []))))
       heldDealReferenceIds.set(em, held)
       return
     }
