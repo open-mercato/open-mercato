@@ -18,8 +18,12 @@ describe('shouldEnableLoginDemoAccounts', () => {
     expect(shouldEnableLoginDemoAccounts({ env: {}, skipDemoUsers: false })).toBe(true)
   })
 
-  it('never enables it in production, without demo users or with self-service onboarding', () => {
+  it('never enables it in production, preview/QA, non-local URLs, without demo users or with self-service onboarding', () => {
     expect(shouldEnableLoginDemoAccounts({ env: { NODE_ENV: 'production' }, skipDemoUsers: false })).toBe(false)
+    expect(shouldEnableLoginDemoAccounts({ env: { OM_PREVIEW_DEPLOYMENT: '1' }, skipDemoUsers: false })).toBe(false)
+    expect(shouldEnableLoginDemoAccounts({ env: { OM_TEST_MODE: '1' }, skipDemoUsers: false })).toBe(false)
+    expect(shouldEnableLoginDemoAccounts({ env: { DEPLOY_ENV: 'qa' }, skipDemoUsers: false })).toBe(false)
+    expect(shouldEnableLoginDemoAccounts({ env: { APP_URL: 'https://qa1.openmercato.com' }, skipDemoUsers: false })).toBe(false)
     expect(shouldEnableLoginDemoAccounts({ env: {}, skipDemoUsers: true })).toBe(false)
     expect(shouldEnableLoginDemoAccounts({ env: { SELF_SERVICE_ONBOARDING_ENABLED: 'true' }, skipDemoUsers: false })).toBe(false)
   })
