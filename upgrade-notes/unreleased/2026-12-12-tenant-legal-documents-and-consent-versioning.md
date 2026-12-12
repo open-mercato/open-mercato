@@ -38,7 +38,7 @@ On unauthenticated `/privacy` and `/terms` requests, the scope is derived strict
 2. **Bound tenant domain** (`legal_document_domains`, managed from the **Public access** card by super administrators): resolves that tenant's published rows (`tenant_id = :t` only — never inheriting instance rows), else the neutral sample + banner.
 3. **Unknown host** (unbound, malformed, missing, or DB lookup failure): always renders the neutral sample + banner. Neither instance rows nor default-tenant rows ever leak to unknown hosts.
 
-For full operator guidance (including `mercato auth erase-consent-subject`, `v2:`/`cev1:` consent seals, and checkout defaults), see the [Legal Documents & Consent Versioning User Guide](apps/docs/docs/user-guide/legal-documents-and-consent.mdx).
+For full operator guidance (including `mercato auth erase-consent-subject`, `v2:`/`cev1:` consent seals, and checkout defaults), see the [Legal Documents & Consent Versioning User Guide](../../apps/docs/docs/user-guide/legal-documents-and-consent.mdx).
 
 ### Deprecations & Compatibility
 
