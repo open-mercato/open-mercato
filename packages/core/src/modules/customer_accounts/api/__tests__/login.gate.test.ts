@@ -152,7 +152,7 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual(interceptBody)
     expect(mockCreateSession).not.toHaveBeenCalled()
-    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalledWith('customer_accounts.login.success', expect.anything())
+    expect(mockEmitCustomerAccountsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_accounts.login.success')
     expect(res.cookies.get('customer_mfa_pending')).toMatchObject({
       value: 'pending-jwt',
       httpOnly: true,

@@ -29,6 +29,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
@@ -287,7 +288,7 @@ async function emitBalanceDriftIfNeeded(
     clampedValue: '0',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 export function enforceNonNegativeBalance(

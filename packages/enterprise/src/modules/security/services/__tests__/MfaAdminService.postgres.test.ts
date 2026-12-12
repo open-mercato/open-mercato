@@ -77,6 +77,7 @@ describeWithPostgres('MfaAdminService reset on PostgreSQL', () => {
     expect(emitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.reset',
       expect.objectContaining({ targetUserId: userId, tenantId, methodCount: 1, recoveryCodesInvalidated: 1 }),
+      { tenantId, organizationId },
     )
   })
 

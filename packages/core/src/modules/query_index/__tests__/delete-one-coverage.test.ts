@@ -124,7 +124,11 @@ describe('query_index delete_one coverage refresh throttling', () => {
     const completion = handleDeleteOne({ entityType: 'example:todo', recordId: 'lifetime-1', suppressCoverage: true }, ctx)
       .then(() => { settled = true })
     await flushFireAndForget()
-    expect(emitEvent).toHaveBeenCalledWith('search.delete_record', expect.anything())
+    expect(emitEvent).toHaveBeenCalledWith(
+      'search.delete_record',
+      { entityId: 'example:todo', recordId: 'lifetime-1', tenantId: null, organizationId: null },
+      { tenantId: null, organizationId: null },
+    )
     expect(settled).toBe(false)
     release()
     await completion
@@ -174,7 +178,7 @@ describe('query_index delete_one coverage refresh throttling', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       'search.delete_record',
       expect.objectContaining({ entityId: 'query_index:suppressed_consistent_entity', recordId: 'r1' }),
-      { rethrowHandlerErrors: true },
+      { rethrowHandlerErrors: true, tenantId: null, organizationId: null },
     )
   })
 
