@@ -1,4 +1,4 @@
-import { createKafkaBroadcastProducer } from '@open-mercato/enterprise-kafka-kit'
+import { createKafkaBroadcastProducer, createKafkaDirectFetchConsumer } from '@open-mercato/enterprise-kafka-kit'
 import { EventTransportError } from '@open-mercato/events/transport'
 import {
   KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
@@ -10,9 +10,12 @@ import {
 jest.mock('@open-mercato/enterprise-kafka-kit', () => ({
   ...jest.requireActual('@open-mercato/enterprise-kafka-kit'),
   createKafkaBroadcastProducer: jest.fn(),
+  createKafkaDirectFetchConsumer: jest.fn(),
+  loadKafkaSdk: jest.fn(async () => ({ ListOffsetTimestamps: { LATEST: -1n } })),
 }))
 
 const producerFactory = jest.mocked(createKafkaBroadcastProducer)
+const consumerFactory = jest.mocked(createKafkaDirectFetchConsumer)
 
 function mockProducer(verify: (signal: AbortSignal) => Promise<void>) {
   const producer = { close: jest.fn(async () => {}), send: jest.fn(async () => {}) }
@@ -39,6 +42,7 @@ describe('@open-mercato/enterprise-event-transport-kafka', () => {
 
   beforeEach(() => {
     producerFactory.mockReset()
+    consumerFactory.mockReset()
     process.env = { ...originalEnv }
   })
 
@@ -82,6 +86,63 @@ describe('@open-mercato/enterprise-event-transport-kafka', () => {
     expect(producer.send).not.toHaveBeenCalled()
     await expect(transport.publish('{}')).rejects.toMatchObject({ code: 'unavailable' })
     expect(producerFactory).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a subscription waiting on metadata and awaits consumer cleanup on shutdown', async () => {
+    const transport = createTestTransport()
+    const metadataStarted = Promise.withResolvers<void>()
+    const metadata = Promise.withResolvers<{
+      topics: Map<string, { id: string; partitions: { leader: number }[] }>
+    }>()
+    const closeStarted = Promise.withResolvers<void>()
+    const consumerClosed = Promise.withResolvers<void>()
+    const consumer = {
+      metadata: jest.fn(() => {
+        metadataStarted.resolve()
+        return metadata.promise
+      }),
+      listOffsets: jest.fn(async () => new Map([['om.dev.browser-events', [0n]]])),
+      fetch: jest.fn(async () => []),
+      on: jest.fn(),
+      topics: { track: jest.fn() },
+      close: jest.fn(() => {
+        closeStarted.resolve()
+        return consumerClosed.promise
+      }),
+    }
+    consumerFactory.mockResolvedValue({
+      consumer,
+    } as unknown as Awaited<ReturnType<typeof createKafkaDirectFetchConsumer>>)
+    const onMessage = jest.fn()
+    const onStateChange = jest.fn()
+    const subscription = expect(transport.subscribe({ onMessage, onStateChange }))
+      .rejects.toMatchObject({ code: 'unavailable' })
+
+    await Promise.race([
+      metadataStarted.promise,
+      subscription.then(() => { throw new Error('[internal] Subscription ended before metadata') }),
+    ])
+    const shutdown = transport.close()
+    await Promise.race([
+      closeStarted.promise,
+      shutdown.then(() => { throw new Error('[internal] Shutdown skipped the pending consumer') }),
+    ])
+    const secondShutdown = transport.close()
+    expect(secondShutdown).toBe(shutdown)
+    metadata.resolve({
+      topics: new Map([['om.dev.browser-events', { id: 'topic-id', partitions: [{ leader: 0 }] }]]),
+    })
+    consumerClosed.resolve()
+    await shutdown
+    await subscription
+
+    expect(consumer.close).toHaveBeenCalledTimes(1)
+    expect(consumer.metadata).toHaveBeenCalledTimes(1)
+    expect(consumer.listOffsets).not.toHaveBeenCalled()
+    expect(consumer.fetch).not.toHaveBeenCalled()
+    expect(onMessage).not.toHaveBeenCalled()
+    expect(onStateChange).not.toHaveBeenCalled()
+    expect(consumerFactory).toHaveBeenCalledTimes(1)
   })
 
   it('exposes contract v1 enterprise definition metadata', () => {

@@ -271,11 +271,9 @@ export function createKafkaEventTransport(
     }
 
     const subAbort = new AbortController()
-    const onExternalAbort = () => subAbort.abort()
-    if (options.signal) {
-      if (options.signal.aborted) subAbort.abort()
-      else options.signal.addEventListener('abort', onExternalAbort, { once: true })
-    }
+    const subSignal = AbortSignal.any(
+      options.signal ? [subAbort.signal, shutdown.signal, options.signal] : [subAbort.signal, shutdown.signal],
+    )
 
     let currentState: EventTransportState = 'unavailable'
     let consumer: Consumer<string, Buffer, string, string> | null = null
@@ -284,14 +282,12 @@ export function createKafkaEventTransport(
     const partitionOffsets = new Map<number, bigint>()
     const partitionLeaders = new Map<number, number>()
     let lastMetadataRefreshAt = 0
-    let stopped = false
-    let record: ActiveSubscription | null = null
 
     const setState = (next: EventTransportState, reasonCode?: string) => {
-      if (currentState === next && next === 'ready') return
+      if (subSignal.aborted || (currentState === next && next === 'ready')) return
       const changed = currentState !== next
       currentState = next
-      if (record) record.state = next
+      record.state = next
       if (changed || next === 'unavailable') {
         try {
           options.onStateChange(next, reasonCode)
@@ -302,8 +298,6 @@ export function createKafkaEventTransport(
         }
       }
     }
-
-    const { ListOffsetTimestamps } = await loadKafkaSdk()
 
     async function ensureConsumerClient(): Promise<{
       consumer: Consumer<string, Buffer, string, string>
@@ -327,9 +321,7 @@ export function createKafkaEventTransport(
       guard = created.guard
       consumer.topics.track(settings.topic)
       consumer.on('client:broker:disconnect', () => {
-        if (!stopped) {
-          setState('unavailable', 'broker_disconnected')
-        }
+        setState('unavailable', 'broker_disconnected')
       })
       return created
     }
@@ -355,7 +347,10 @@ export function createKafkaEventTransport(
       opSignal: AbortSignal,
       incrementalOnly: boolean,
     ): Promise<void> {
+      const { ListOffsetTimestamps } = await loadKafkaSdk()
+      opSignal.throwIfAborted()
       const { consumer: client, guard: activeGuard } = await ensureConsumerClient()
+      opSignal.throwIfAborted()
       if (activeGuard) {
         if (activeGuard.isPoisoned()) {
           throw new EventTransportError('unavailable', undefined, {
@@ -462,7 +457,7 @@ export function createKafkaEventTransport(
 
       if (Date.now() - lastMetadataRefreshAt >= settings.metadataRefreshMs) {
         const { signal: refreshSignal, cleanup } = buildCombinedSignal(
-          subAbort.signal,
+          subSignal,
           Math.max(settings.publishTimeoutMs, 3_000),
         )
         try {
@@ -484,7 +479,7 @@ export function createKafkaEventTransport(
 
       const fetchTimeoutMs = Math.max(settings.fetchMaxWaitMs + 2_500, settings.publishTimeoutMs)
       const { signal: fetchSignal, cleanup: cleanupFetch } = buildCombinedSignal(
-        subAbort.signal,
+        subSignal,
         fetchTimeoutMs,
       )
       let responses
@@ -557,6 +552,7 @@ export function createKafkaEventTransport(
               if ((batch.attributes & CONTROL_BATCH_FLAG) !== 0) continue
 
               for (const record of batch.records) {
+                if (subSignal.aborted) return
                 const recordOffset = batch.firstOffset + BigInt(record.offsetDelta)
                 if (recordOffset < requestedOffset) continue
                 if (!record.value) continue
@@ -584,53 +580,56 @@ export function createKafkaEventTransport(
       }
     }
 
-    // Attempt initial assignment + seekToEnd before returning the handle so
-    // ready deployments immediately open SSE streams, while broker outages
-    // return an unavailable handle and reconnect in the background.
+    const finished = Promise.withResolvers<void>()
+    const unsubscribe = async (): Promise<void> => {
+      subAbort.abort()
+      await finished.promise
+    }
+    const record: ActiveSubscription = { state: currentState, unsubscribe }
+    activeSubscriptions.add(record)
+
+    const finishSubscription = async (): Promise<void> => {
+      try {
+        await resetConsumerClient()
+      } finally {
+        currentState = 'unavailable'
+        activeSubscriptions.delete(record)
+        finished.resolve()
+      }
+    }
+
     let initialReady = false
     const initialTimeoutMs = Math.min(Math.max(settings.publishTimeoutMs, 2_000), 5_000)
-    const { signal: initSignal, cleanup: cleanupInit } = buildCombinedSignal(
-      subAbort.signal,
-      initialTimeoutMs,
-    )
+    const { signal: initSignal, cleanup: cleanupInit } = buildCombinedSignal(subSignal, initialTimeoutMs)
     try {
-      await assignAndSeekToEnd(initSignal, false)
-      initialReady = true
-    } catch {
-      initialReady = false
-      await resetConsumerClient()
+      try {
+        await assignAndSeekToEnd(initSignal, false)
+        initialReady = true
+      } catch {
+        await resetConsumerClient()
+      }
+      if (subSignal.aborted) {
+        throw new EventTransportError('unavailable', undefined, {
+          providerId: KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
+          packageName: KAFKA_EVENT_TRANSPORT_PACKAGE_NAME,
+        })
+      }
+    } catch (error) {
+      await finishSubscription()
+      throw error
     } finally {
       cleanupInit()
     }
 
-    let loopDoneResolve!: () => void
-    const loopDone = new Promise<void>((resolve) => {
-      loopDoneResolve = resolve
-    })
-
-    const unsubscribe = async (): Promise<void> => {
-      if (stopped) return
-      stopped = true
-      subAbort.abort()
-      options.signal?.removeEventListener('abort', onExternalAbort)
-      if (record) activeSubscriptions.delete(record)
-      await resetConsumerClient()
-      await loopDone
-    }
-
-    record = {
-      state: initialReady ? 'ready' : 'unavailable',
-      unsubscribe,
-    }
-    currentState = record.state
-    activeSubscriptions.add(record)
+    currentState = initialReady ? 'ready' : 'unavailable'
+    record.state = currentState
 
     // Start the continuous group-less manual partition fetch loop.
     void (async () => {
       let assigned = initialReady
       let backoffMs = RECONNECT_MIN_MS
       try {
-        while (!stopped && !subAbort.signal.aborted) {
+        while (!subSignal.aborted) {
           if (guard?.isPoisoned()) {
             setState('unavailable', 'cluster_mismatch')
             break
@@ -638,7 +637,7 @@ export function createKafkaEventTransport(
 
           if (!assigned) {
             const { signal: connectSignal, cleanup } = buildCombinedSignal(
-              subAbort.signal,
+              subSignal,
               Math.max(settings.publishTimeoutMs, 3_000),
             )
             try {
@@ -647,12 +646,13 @@ export function createKafkaEventTransport(
               backoffMs = RECONNECT_MIN_MS
               setState('ready')
             } catch {
+              if (subSignal.aborted) break
               assigned = false
               const reasonCode = guard?.isPoisoned() ? 'cluster_mismatch' : 'broker_unavailable'
               setState('unavailable', reasonCode)
               await resetConsumerClient()
               if (reasonCode === 'cluster_mismatch') break
-              await abortableSleep(backoffMs, subAbort.signal)
+              await abortableSleep(backoffMs, subSignal)
               backoffMs = Math.min(backoffMs * 2, RECONNECT_MAX_MS)
               continue
             } finally {
@@ -663,18 +663,18 @@ export function createKafkaEventTransport(
           try {
             await runFetchCycle()
           } catch {
-            if (stopped || subAbort.signal.aborted) break
+            if (subSignal.aborted) break
             assigned = false
             const reasonCode = guard?.isPoisoned() ? 'cluster_mismatch' : 'broker_disconnected'
             setState('unavailable', reasonCode)
             await resetConsumerClient()
             if (reasonCode === 'cluster_mismatch') break
-            await abortableSleep(backoffMs, subAbort.signal)
+            await abortableSleep(backoffMs, subSignal)
             backoffMs = Math.min(backoffMs * 2, RECONNECT_MAX_MS)
           }
         }
       } finally {
-        loopDoneResolve()
+        await finishSubscription()
       }
     })()
 
@@ -724,20 +724,22 @@ export function createKafkaEventTransport(
     }
   }
 
-  async function close(): Promise<void> {
-    if (closed) return
+  let closing: Promise<void> | undefined
+
+  function close(): Promise<void> {
+    if (closing) return closing
     closed = true
     shutdown.abort()
     const pendingProducer = producerInitPromise
     const subs = Array.from(activeSubscriptions)
-    activeSubscriptions.clear()
     const existingProducer = producerState?.producer
     producerState = null
-    await Promise.allSettled([
+    closing = Promise.allSettled([
       ...subs.map((sub) => sub.unsubscribe()),
       pendingProducer,
       existingProducer ? closeProducer(existingProducer) : undefined,
-    ])
+    ]).then(() => undefined)
+    return closing
   }
 
   return {

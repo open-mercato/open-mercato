@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   EVENT_TRANSPORT_CONTRACT_VERSION,
   EventTransportError,
@@ -590,23 +590,26 @@ export function closeEventTransports(): Promise<void> {
     for (const hook of Array.from(host.beforeCloseHooks)) {
       try {
         await hook()
-      } catch (error) {
-        logger.warn('Browser event transport before-close hook failed', {
-          lane: 'browser',
-          err: error,
-        })
+      } catch {
+        const message = 'Browser event transport before-close hook failed'
+        const code = 'events.browser_transport_before_close_failed'
+        logger.warn(message, { lane: 'browser', code })
+        reportTelemetryError(new Error(message), { module: 'events', code })
       }
     }
     const runtime = host.resolved?.runtime
     if (runtime) {
       try {
         await runtime.close()
-      } catch (error) {
-        logger.warn('Failed to close browser event transport', {
+      } catch {
+        const message = 'Failed to close browser event transport'
+        const code = 'events.browser_transport_close_failed'
+        logger.warn(message, {
           providerId: host.resolved?.providerId,
           lane: 'browser',
-          err: error,
+          code,
         })
+        reportTelemetryError(new Error(message), { module: 'events', code })
       }
     }
     host.resolved = null

@@ -362,11 +362,17 @@ async function closeBrowserSubscription(): Promise<void> {
   state.browserSubscription = null
   state.browserSubscribePromise = null
   clearBrowserEventTransportSubscriptionState()
-  if (!handle) return
+  if (handle) await unsubscribeBrowserTransport(handle)
+}
+
+async function unsubscribeBrowserTransport(handle: EventTransportSubscriptionHandle): Promise<void> {
   try {
     await handle.unsubscribe()
-  } catch (error) {
-    logger.warn('Failed to unsubscribe browser event transport', { lane: 'browser', err: error })
+  } catch {
+    const message = 'Failed to unsubscribe browser event transport'
+    const code = 'events.browser_transport_unsubscribe_failed'
+    logger.warn(message, { lane: 'browser', code })
+    reportTelemetryError(new Error(message), { module: 'events', code })
   }
 }
 
@@ -419,9 +425,10 @@ async function ensureBrowserTransportListener(): Promise<void> {
 
   ensureBeforeCloseHookRegistered()
 
-  state.browserSubscribePromise = (async () => {
+  const subscribePromise: Promise<void> = Promise.resolve().then(async () => {
     try {
       await ensureEventTransportsInitialized()
+      if (state.browserSubscribePromise !== subscribePromise) return
       const runtime = getActiveBrowserEventTransport()
       if (!runtime) {
         reportBrowserEventTransportSubscriptionState('unavailable', 'not_initialized')
@@ -429,7 +436,8 @@ async function ensureBrowserTransportListener(): Promise<void> {
       }
       if (!hasBrowserTransportListeners(getBridgeState())) return
 
-      const handle = await runtime.subscribe({
+      let handle: EventTransportSubscriptionHandle | undefined
+      handle = await runtime.subscribe({
         onMessage: async (serialized) => {
           try {
             const parsed = JSON.parse(serialized) as BridgeEnvelope
@@ -449,13 +457,19 @@ async function ensureBrowserTransportListener(): Promise<void> {
           }
         },
         onStateChange: (nextState, reasonCode) => {
-          reportBrowserEventTransportSubscriptionState(nextState, reasonCode)
+          if (state.browserSubscribePromise === subscribePromise || (handle && state.browserSubscription === handle)) {
+            reportBrowserEventTransportSubscriptionState(nextState, reasonCode)
+          }
         },
       })
 
       const currentState = getBridgeState()
+      if (currentState.browserSubscribePromise !== subscribePromise) {
+        await unsubscribeBrowserTransport(handle)
+        return
+      }
       if (!hasBrowserTransportListeners(currentState)) {
-        await handle.unsubscribe().catch(() => undefined)
+        await unsubscribeBrowserTransport(handle)
         clearBrowserEventTransportSubscriptionState()
         return
       }
@@ -465,24 +479,30 @@ async function ensureBrowserTransportListener(): Promise<void> {
         handle.state === 'unavailable' ? 'connecting' : undefined,
       )
     } catch (error) {
+      if (state.browserSubscribePromise !== subscribePromise) return
       const reasonCode = isEventTransportError(error) ? error.code : 'unavailable'
       reportBrowserEventTransportSubscriptionState('unavailable', reasonCode)
       const diagnostics = getBrowserEventTransportDiagnostics()
-      logger.warn('Browser event transport subscription failed', {
+      const message = 'Browser event transport subscription failed'
+      const code = 'events.browser_transport_subscription_failed'
+      logger.warn(message, {
+        code,
         providerId: diagnostics.providerId,
         lane: diagnostics.lane,
         state: diagnostics.state,
         reasonCode,
       })
+      reportTelemetryError(new Error(message), { module: 'events', code })
       if (!isPermanentBrowserTransportError(error)) {
         scheduleBrowserTransportSubscribeRetry()
       }
     }
-  })().finally(() => {
-    getBridgeState().browserSubscribePromise = null
+  }).finally(() => {
+    if (state.browserSubscribePromise === subscribePromise) state.browserSubscribePromise = null
   })
 
-  await state.browserSubscribePromise
+  state.browserSubscribePromise = subscribePromise
+  await subscribePromise
 }
 
 async function ensureCrossProcessListener(): Promise<void> {

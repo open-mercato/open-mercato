@@ -333,6 +333,34 @@ describe('OSS browser event transport host seam', () => {
     expect(stub.closeMock).toHaveBeenCalledTimes(1)
   })
 
+  it('discards a browser transport handle that finishes subscribing after shutdown', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/browser-transport'
+    const stub = createStubTransport()
+    const started = Promise.withResolvers<void>()
+    const unsubscribed = Promise.withResolvers<void>()
+    const unsubscribe = jest.fn(async () => { unsubscribed.resolve() })
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof stub.subscribeMock>>>()
+    stub.subscribeMock.mockImplementationOnce(() => {
+      started.resolve()
+      return pending.promise
+    })
+    await initializeEventTransports([stub.registration])
+    const unregister = registerCrossProcessEventListener(jest.fn(), { lane: 'browser' })
+
+    try {
+      await started.promise
+      await closeEventTransports()
+      pending.resolve({ state: 'ready', unsubscribe })
+      await unsubscribed.promise
+
+      expect(stub.closeMock).toHaveBeenCalledTimes(1)
+      expect(unsubscribe).toHaveBeenCalledTimes(1)
+      expect(getBrowserEventTransportState()).toBe('unavailable')
+    } finally {
+      unregister()
+    }
+  })
+
   it('bounds publish failures on alternate transport without throwing or falling back to PostgreSQL', async () => {
     process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/failing-pub'
     const stub = createStubTransport({
