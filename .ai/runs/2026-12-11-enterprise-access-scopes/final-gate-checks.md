@@ -48,9 +48,21 @@ Failures were rerun in isolation with access_scopes **on** (17 failed) and **off
 
 No test answers 503 `visit_availability_unavailable` any more. The remaining TC-CRM-028 failure is a different cause. `routes inbound todo completion through the canonical complete command` (line 835) waits for the interaction status `done` and still sees `planned`. The test failed on its retry too.
 - **Probable cause (hypothesis, not verified):** the inbound sync worker runs `customers.interactions.update`/`complete` with `buildExampleCustomersSyncCommandContext` (`apps/mercato/src/modules/example_customers_sync/lib/runtime.ts`). That context carries a synthetic principal, `auth.userId = 'system:example_customers_sync'`, not a system actor. The access_scopes declared-command interceptor (`lib/recordInterceptors.ts` `commandSubject`) builds a principal subject from it. That principal has no grants, so the read and write guard rejects the target interaction, and the sync marks the mapping as errored.
-- Masked earlier because the 503 stopped the suite first. Tracked as **Group D**: still open, not fixed in this step.
+- Masked earlier because the 503 stopped the suite first. Tracked as **Group D**; resolved in step 8.2-seam-fix-2 below.
 
 `.ai/qa/email-capture.jsonl` changes discarded.
+
+### 8.2-seam-fix-2 — Group D and the remaining subject-less callers (2026-12-12)
+
+**Group D resolved.** The hypothesis above was confirmed: the sync context's synthetic `system:<origin>` user became a grant-less principal subject. Fixed in #12151, merged here in `39bcef2b6f`. access_scopes was not taught to trust a `system:` userId prefix.
+
+| #12151 commit | Caller | Subject used | Why |
+|---|---|---|---|
+| `b158175259` | `example_customers_sync/lib/runtime.ts` sync command context | none on the command; `auth: null`, `systemActor: true` via `buildTrustedCommandContext({ actorType: 'system' })` → the interceptor maps it to `systemAccessSubject` | Automated work with no end-user actor. Tenant/org travel on an explicit `organizationScope`; `syncOrigin` stays its own field (echo-loop detection unchanged); trusted audit metadata (`reason = syncOrigin`) is passed with every command. Example todo commands now accept the tenant of a trusted system context |
+| `1466ab58d8` | `example/lib/visitBookingSerialization.ts` locked interaction reads | system, `visitAvailabilityAccessSubject` (`example-visit-availability`) | Same write-time integrity check as the guard. The engine stays bound to the locking transaction's EM but now gets the container's query/field hooks (`getRecordAccess`), so the seam is no longer bypassed |
+| `710e10f7aa` | `customers/search.ts` `loadRecord` (todo link → interaction) and `loadCustomerEntityBundle` (customer entity) | system, `customers-search` | Building a search document or presenter is system work; result visibility stays with the search access plan and presenter projection |
+| `5706c949e1` | `entities/api/relations/options.ts` | principal, `resolveRouteAccessSubject` (route features, scoped auth, effective org) | User-facing lookup. Tenant/org scope unchanged; the owner-policy path keeps `omitAutomaticTenantOrgScope` with explicit tenant/org filters, so a provider governing attachments/staff time targets would fail closed there |
+| `d473eb7dc0` | `search/ai-tools.ts` `search_get`, `search_aggregate` | principal, `buildAiToolAccessSubject` (`search.view`) | User-invoked tools. Without a derivable subject they answer like an out-of-scope caller instead of reading as system |
 
 ## Design system
 

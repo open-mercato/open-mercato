@@ -56,6 +56,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.1-ds-fix | Design-system pass over access-scopes UI | dispatch | done | 1faac213ec |
 | 8 | 8.2-gate-fix | Final gate: dimension values search uses shared `escapeLikePattern` (#2932 guard) | inline | done | 262c346777 |
 | 8 | 8.2-seam-fix | Final gate Group A: example visit-availability guard reads with a system access subject, fixed in #12151 (`30f0efb5f9`) and merged here | inline | done | f647a719f8 |
+| 8 | 8.2-seam-fix-2 | Final gate Group D + remaining subject-less callers, fixed in #12151 (`b158175259` sync runs as trusted system actor, `1466ab58d8` locked visit reads use the seam, `710e10f7aa` customers search callbacks, `5706c949e1` relation options, `d473eb7dc0` search AI tools) and merged here | inline | done | 39bcef2b6f |
 
 ## Goal
 
