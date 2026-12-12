@@ -22,11 +22,11 @@ Issue #12231 requests actual SQL evidence. The existing route regression measure
 
 ## Proposed Solution
 
-A test-owned PostgreSQL container holds only disposable CRM fixtures. The test invokes the existing GET handlers with a real scoped EntityManager and query engine. An ORM query logger counts successful database statements in a request-only window. Deterministic record IDs and timestamps let baseline and fixed runs compare exactly despite separate databases.
+A test-owned PostgreSQL container holds only disposable CRM fixtures. The test invokes the existing GET handlers with a real scoped EntityManager and query engine. PostgreSQL client instrumentation counts submitted database statements in a request-only window. Deterministic record IDs and timestamps let baseline and fixed runs compare exactly despite separate databases.
 
 ## Architecture
 
-Reuse MikroORM schema creation, existing CRM entities, query-index entities and PostgreSQL query engines. The harness replaces only framework entry plumbing (authenticated actor, organization scope and DI resolution) and external key-service transport. It exercises production route predicates, pagination, list transformation, association decoration and token-backed filtering. Report all mocked boundaries and the selected engine/storage mode alongside results.
+Reuse MikroORM schema creation, existing CRM entities, query-index entities and PostgreSQL query engines. The harness replaces only framework entry plumbing (authenticated actor, organization scope and DI resolution) and encrypted-field metadata. Synthetic ciphertext-shaped values and real scoped tokens exercise exclusion without a KMS or decryption round trip. It exercises production route predicates, pagination, list transformation, association decoration and token-backed filtering. Report all mocked boundaries and the selected engine/storage mode alongside results.
 
 ## Data Models
 
