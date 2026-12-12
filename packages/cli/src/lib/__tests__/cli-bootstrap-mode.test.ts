@@ -54,7 +54,7 @@ describe('CLI binary bootstrap', () => {
       '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
       '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
-      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
+      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false; export const getTelemetryRuntime = () => undefined; export const registerTelemetryMetricObserver = () => () => {}; export const readTelemetryMetricObserverErrorCount = () => 0',
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
         export const bootstrapFromAppRoot = async () => {

@@ -133,7 +133,7 @@ async function main(): Promise<number> {
       await initTelemetry()
     }
     const { isApmEnabled, isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
-    if (isApmEnabled()) {
+    if (isApmEnabled() && bootstrapMode !== 'server-start') {
       try {
         const { registerApm } = await import('@open-mercato/telemetry/perf/apm-runtime')
         registerApm('cli')
