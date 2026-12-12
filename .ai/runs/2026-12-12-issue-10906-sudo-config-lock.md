@@ -48,6 +48,8 @@ Security-sensitive writes require tenant/org scoping and unchanged MFA, mutation
 
 - [x] 2.2 Isolate editor MFA counters in stale-write browser coverage — 2b266580fb
 
+- [x] 2.3 Prove PostgreSQL lock contention and real audit predecessors across competing writes — 9c0d957317
+
 ### Phase 3: Verify and finalize
 
 - [x] 3.1 Run affected regression tests, scoped typechecks, and applicable static checks — 421c6001fd
@@ -86,3 +88,13 @@ At head 990aa6b972, all unit/timezone/CodeQL and Autopay checks passed. The secu
 The competing editor now enrolls its own MFA method using the existing isolated fixture's second user. The browser principal uses the next code after its enrollment, and the test asserts HTTP 200 on sudo verification before waiting for the intended 409. No runtime security control, expected conflict, or retry/timeout is weakened. The fixture already deletes every created user's MFA methods/challenges in cleanup. A fresh CI run must verify the corrected cases.
 
 The test-only correction passed TypeScript syntax transformation and normal commit hooks. Local Playwright `--list` produced no output before its 60-second timeout, so discovery is not claimed as a passing check. The current-head remote integration rerun remains the authoritative execution evidence. Production code did not change in this follow-up.
+
+## Independent review — deterministic PostgreSQL coverage
+
+Fresh read-only review task abeef381-0d66-437e-933a-3af0fc0a9e9c inspected the exact head e8f7d196ca and independently verified all current-head CI gates passed. It found no concrete production defect but requested changes because the Promise.all API test did not force contention, and the mocked command transaction did not prove real audit predecessors. The existing spec explicitly requires those cases.
+
+Added `TC-SEC-017-sudo-config-contention.spec.ts`: six real PostgreSQL scenarios (versioned, headerless and gate-off, each update/update and update/delete) use actual command bus, sudo service, ORM transactions and ActionLogService. An asynchronous ORM after-flush observer holds the first write before commit. PostgreSQL activity must show the second writer waiting on SELECT FOR UPDATE behind that transaction before release. Separate reads show no uncommitted write, audit or event escaped. After release, stale writes have exactly one successful predecessor/event/audit; successful legacy/gate-off writes persist before snapshots equal to the first writer's committed after snapshot. Test tables live in a unique disposable schema, dropped in finally, with test-process environment restored.
+
+The six scenarios passed against a dedicated disposable PostgreSQL instance; every schema was removed afterward. A controlled local mutation removing PESSIMISTIC_WRITE is used to prove the test rejects loss of the row lock; production source is restored before committing. Native independent GitHub approval remains a separate external gate.
+
+Validation: all six contention scenarios passed again after restoration (3.6 seconds), Enterprise typecheck passed, whitespace passed, and the controlled missing-row-lock mutation failed at the PostgreSQL blocking assertion as intended. No production source diff remains. Both local package builds passed.
