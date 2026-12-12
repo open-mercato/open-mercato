@@ -111,7 +111,7 @@ export type BatchSubjectErasurePreviewResult = {
   items: BatchSubjectErasurePreviewItem[]
 }
 
-export type PlanHashPurpose = 'submit' | 'approve' | 'batch'
+export type PlanHashPurpose = 'submit' | 'approve' | 'batch' | 'export'
 
 export type PlanHashPayload = {
   v: 1

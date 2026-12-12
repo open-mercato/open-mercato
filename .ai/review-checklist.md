@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search

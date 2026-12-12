@@ -202,4 +202,62 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     expect(stripForResources).toHaveBeenCalledTimes(2)
     expect(sleep).toHaveBeenCalledTimes(1)
   })
+
+  it('matches already-marked stripped_at rows with remaining snapshot fields and preserves stripped_at via coalesce', async () => {
+    const { em, selectWheres, updates } = createMockEm({
+      selectPages: [
+        [
+          {
+            id: 'log-cred-stripped',
+            execution_state: 'done',
+            resource_id: PERSON_ID,
+            parent_resource_id: null,
+            related_resource_id: null,
+          },
+        ],
+      ],
+      updateRows: 1,
+    })
+    const service = new ActionLogService(em)
+    const result = await service.stripForResources(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      [{ entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }],
+    )
+
+    expect(result.stripped).toBe(1)
+    // Filter must NOT exclude rows that already carry stripped_at from earlier credential cleanup
+    const hasStrippedAtNullWhere = selectWheres.some(
+      (args) => args[0] === 'action_logs.stripped_at' && args[1] === 'is' && args[2] === null,
+    )
+    expect(hasStrippedAtNullWhere).toBe(false)
+    // Snapshot/context clearing runs and uses coalesce(stripped_at, now)
+    expect(updates).toHaveLength(1)
+    expect(updates[0].set.snapshot_before).toBeNull()
+    expect(updates[0].set.context_json).toBeNull()
+    expect(updates[0].set.stripped_at).toBeDefined()
+  })
+
+  it('partitions org-scoped refs and null-scope refs into exact organization filters', async () => {
+    const secondId = '55555555-5555-4555-8555-555555555555'
+    const { em, selectWheres } = createMockEm({
+      selectPages: [[], []],
+    })
+    const service = new ActionLogService(em)
+    await service.stripForResources(
+      { tenantId: TENANT_ID, organizationId: null },
+      [
+        { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID },
+        { entityType: 'auth:user', recordId: secondId, organizationId: null },
+      ],
+    )
+
+    const orgExact = selectWheres.some(
+      (args) => args[0] === 'action_logs.organization_id' && args[1] === '=' && args[2] === ORG_ID,
+    )
+    const orgNull = selectWheres.some(
+      (args) => args[0] === 'action_logs.organization_id' && args[1] === 'is' && args[2] === null,
+    )
+    expect(orgExact).toBe(true)
+    expect(orgNull).toBe(true)
+  })
 })

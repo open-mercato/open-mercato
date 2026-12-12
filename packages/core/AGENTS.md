@@ -502,14 +502,12 @@ Grant new features per § ACL Grant Sync.
 - Only encrypt/decrypt when tenant data encryption is enabled
 - Query index: keep `entity_indexes.doc` encrypted at rest; use `decryptIndexDocCustomFields`, `decryptIndexDocForSearch`
 - Vector search: `result_title`/`result_subtitle`/`result_icon` encrypted at rest
-- GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps`; a deployed module also needs a `buildEncryptionMapBackfillSql` migration (empty `down()`), else existing tenants stay plaintext
+- GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps` (plus `buildEncryptionMapBackfillSql` migration with empty `down()` for deployed modules); register every new table in `privacy.ts` (`dataClasses` or `exemptTables` with a reason) so `privacy-table-coverage.test.ts` stays green
 
 ## Command Side Effects
 
-- Implement write operations via the Command pattern (don’t mutate domain state directly inside route handlers). Reference: `src/modules/customers/commands/*`.
-- Include `indexer: { entityType, cacheAliases }` in both `emitCrudSideEffects` and `emitCrudUndoSideEffects`
-- This ensures undo refreshes the query index and caches
-- Reference: customers commands at `src/modules/customers/commands/people.ts`
+- Implement writes via the Command pattern (never mutate domain state in route handlers); see `src/modules/customers/commands/people.ts`
+- Include `indexer: { entityType, cacheAliases }` in `emitCrudSideEffects` and `emitCrudUndoSideEffects` so undo refreshes indexes and caches
 
 ## Entity Update Safety — `withAtomicFlush`
 

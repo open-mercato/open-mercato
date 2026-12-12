@@ -29,6 +29,9 @@ Exports run in the background on the `data-exit-run` queue, so a worker process 
 | `data_exit.export_tenant` | Start an export of the whole tenant (all organizations). Superadmins can pick another tenant. |
 | `data_exit.export_plain` | Choose **Decrypt (plain)** mode, resume a plain run, and download plain archive parts for scope exports. |
 | `data_exit.subject_export` | Run [GDPR subject exports](./gdpr-subject-export) (lookup, dry run, and queue `kind: "subject"` runs). Subject runs are always plain and exempt from `data_exit.export_plain`; treat this as a plaintext-PII grant. |
+| `data_exit.subject_anonymize` | Preview and execute GDPR Art. 17 subject anonymization runs (`kind: "subject_anonymize"`). |
+| `data_exit.subject_delete` | Preview and execute GDPR Art. 17 permanent hard-deletion runs (`kind: "subject_delete"`). |
+| `data_exit.subject_erasure_approve` | Approve or reject another administrator's pending GDPR subject erasure request when two-person approval is enabled (self-approval is always forbidden). |
 | `data_exit.download` | Download archive parts. |
 
 Only the superadmin role receives `data_exit.*` by default. Grant the features to other roles explicitly — a regular administrator does not see the page until you do.
@@ -51,17 +54,26 @@ The run detail page shows overall progress with an ETA, the per-module status, a
 - **Resume** continues a failed, cancelled or abandoned run from its last checkpoint instead of starting over.
 - Only one export runs per tenant at a time; starting a second one returns `run_limit`.
 
-## GDPR subject export
+## GDPR subject export, anonymization, and permanent deletion
 
-To export all personal data held for a single person (GDPR Art. 15 / Art. 20) with masked candidate confirmation and per-module dry-run counts, open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`). See [GDPR subject export](./gdpr-subject-export) for the full workflow, custom-field identifier lookup, archive layout, and module `privacy.ts` contract.
+To export (GDPR Art. 15 / Art. 20), irreversibly anonymize, or permanently hard-delete (GDPR Art. 17) all personal data held for a person — with masked candidate confirmation, three-stage dry-run impact preview (`dependent` -> `root` -> `post_erase`), typed confirmation, optional two-person approval, and a PII-minimized SHA-256 Erasure Certificate — open **Settings → Data & compliance → GDPR subject export** (`/backend/config/data-exit/subject`). See [GDPR subject export & erasure](./gdpr-subject-export) for the full workflow, CLI parity, and module `privacy.ts` contract.
 
-## Run an export from the CLI
+## Run from the CLI
 
 ```sh
-mercato data_exit estimate --tenant <id> [--organization <id>] [--modules a,b] [--no-files] [--part-size 1GB]
-mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
+# Tenant / organization scope exports (standard or GDPR tenant return profile)
+mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]
+mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
 mercato data_exit status <runId>
 mercato data_exit resume <runId>
+
+# GDPR subject export (resolve & dry-run preview by default; explicit --apply with --plan-hash)
+mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --identifier email:anna@example.com
+mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --subject customers:person:<uuid> --apply --plan-hash <token>
+
+# GDPR subject anonymization & permanent hard deletion (dry-run preview by default)
+mercato data_exit subject-erase --tenant <id> [--organization <id>] [--actor <userId>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] --subject customers:person:<uuid>
+mercato data_exit subject-erase --tenant <id> [--actor <userId>] --mode anonymize --subject customers:person:<uuid> --apply --plan-hash <token> --confirm "ANONYMIZE 1 SUBJECT" --out certificate.json
 ```
 
 `--out <dir>` writes the parts to a local directory. `--store` writes them to the attachment storage, so they appear in the backend list and can be downloaded there. CLI runs have no requester, so no notification is sent.

@@ -9,6 +9,8 @@ import {
   parseSubjectExportArgs,
   parseSubjectPair,
 } from './lib/cliArgs'
+import { authorizeCliOperator } from './lib/cliAuth'
+import { requiredFeaturesForErasureMode } from './lib/apiContext'
 import { resolveDataExitConfig } from './lib/config'
 import { computeDataExitEstimate } from './lib/estimateService'
 import { moveIntoOutputDir, prepareFreshOutputDir } from './lib/localOutput'
@@ -31,11 +33,12 @@ import {
 
 const USAGE = [
   'Usage:',
-  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--modules a,b] [--no-files] [--part-size 1GB]',
-  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
-  '  mercato data_exit subject-export --tenant <id> [--organization <id>] --subject <kind:id> [--identifier <kind:value>] [--no-files] [--archive-password <password>]',
-  '  mercato data_exit subject-erase --tenant <id> [--organization <id>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
-  '  mercato data_exit subject-erase --tenant <id> (--approval-preview <runId> | --approve <runId> --plan-hash <token> --confirm <phrase> | --reject <runId> [--reason-code <code>] | --retry <runId> | --certificate <runId> --out <file>)',
+  '  mercato data_exit estimate --tenant <id> [--organization <id>] [--profile standard|gdpr_return] [--modules a,b] [--no-files] [--part-size 1GB]',
+  '  mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--profile standard|gdpr_return] [--no-files] [--part-size 1GB] [--modules a,b] [--archive-password <password>] (--out <dir> | --store)',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] (--subject <kind:id> | --identifier <kind:value>) [--apply --plan-hash <token>] [--no-files] [--archive-password <password>]',
+  '  mercato data_exit subject-export --tenant <id> [--organization <id>] [--actor <userId>] --status <runId>',
+  '  mercato data_exit subject-erase --tenant <id> [--organization <id>] [--actor <userId>] --mode anonymize|hard_delete [--policy strict|fallback_anonymize] (--subject <kind:id> | --identifier <kind:value> | --subjects-file <path>) [--apply --plan-hash <token> --confirm <phrase>] [--out <file>]',
+  '  mercato data_exit subject-erase --tenant <id> [--actor <userId>] (--approval-preview <runId> | --approve <runId> --plan-hash <token> --confirm <phrase> | --reject <runId> [--reason-code <code>] | --retry <runId> | --certificate <runId> --out <file>)',
   '  mercato data_exit status <runId>',
   '  mercato data_exit resume <runId>',
 ].join('\n')
@@ -281,35 +284,82 @@ const subjectExportCommand: ModuleCli = {
     }
     await withContainer(async (container) => {
       const em = container.resolve('em') as EntityManager
-      let run: DataExitRun
+      const requiredFeatures = args.statusRunId
+        ? ['data_exit.view', 'data_exit.subject_export']
+        : ['data_exit.subject_export']
       try {
-        run = await createRunRecord(em, {
+        await authorizeCliOperator(container, {
+          actorUserId: args.actorUserId,
           tenantId: args.tenantId,
           organizationId: args.organizationId,
-          kind: 'subject',
-          subjectRequest: {
-            subjects: args.subjects.map((s) => ({ kind: s.kind, id: s.id })),
-            ...(args.identifiers.length > 0 ? { identifiers: args.identifiers } : {}),
-          },
-          mode: 'plain',
+          requiredFeatures,
+        })
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
+      }
+
+      if (args.statusRunId) {
+        const run = await findRun(em, args.statusRunId)
+        if (
+          !run ||
+          run.tenantId !== args.tenantId ||
+          (args.organizationId && run.organizationId !== args.organizationId)
+        ) {
+          console.error('Subject export run not found in the authorized scope.')
+          process.exitCode = 1
+          return
+        }
+        await printStatus(em, run.id)
+        return
+      }
+
+      const service = createDataExitSubjectService({
+        container,
+        em,
+        enqueue: async () => undefined,
+      })
+      const operator = {
+        actorUserId: args.actorUserId,
+        tenantId: args.tenantId,
+        organizationId: args.organizationId,
+        via: 'cli' as const,
+      }
+
+      // Default: resolve + dry-run preview (nothing written)
+      if (!args.apply) {
+        const preview = await service.previewSubjectExport(operator, {
+          subjects: args.subjects,
+          identifiers: args.identifiers,
+          includeFiles: args.includeFiles,
+        })
+        console.log(JSON.stringify(preview, null, 2))
+        return
+      }
+
+      // Explicit apply with reviewed subjects + confirmed planHash
+      try {
+        const submitted = await service.submitSubjectExport(operator, {
+          subjects: args.subjects,
+          identifiers: args.identifiers,
+          planHash: args.planHash!,
           includeFiles: args.includeFiles,
           archivePassword: args.archivePassword,
           partSizeBytes: args.partSizeBytes,
-          moduleIds: null,
-          scheduledFor: null,
-          requestedByUserId: null,
         })
+        console.log(`Created subject export run ${submitted.runId}`)
+        await processInline(container, submitted.runId)
+        await printStatus(em, submitted.runId)
       } catch (error) {
         if (error instanceof DataExitError && error.code === 'run_limit') {
           console.error('A subject export for this scope is already active.')
           process.exitCode = 1
           return
         }
-        throw error
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
       }
-      console.log(`Created subject export run ${run.id}`)
-      await processInline(container, run.id)
-      await printStatus(em, run.id)
     })
   },
 }
@@ -329,6 +379,23 @@ const subjectEraseCommand: ModuleCli = {
 
     await withContainer(async (container) => {
       const em = container.resolve('em') as EntityManager
+      const requiredFeatures = args.certificateRunId
+        ? ['data_exit.view']
+        : args.approvalPreviewRunId || args.approveRunId || args.rejectRunId
+          ? ['data_exit.subject_erasure_approve']
+          : requiredFeaturesForErasureMode(args.mode, args.policy)
+      try {
+        await authorizeCliOperator(container, {
+          actorUserId: args.actorUserId,
+          tenantId: args.tenantId,
+          organizationId: args.organizationId,
+          requiredFeatures,
+        })
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exitCode = 1
+        return
+      }
       const service = createDataExitSubjectService({
         container,
         em,

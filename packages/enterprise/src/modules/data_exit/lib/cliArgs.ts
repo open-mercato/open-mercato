@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
+import { DATA_EXIT_PROFILES, type DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import {
   PRIVACY_ERASE_MODES,
   PRIVACY_HARD_DELETE_POLICIES,
@@ -46,6 +47,7 @@ export type ExportCliArgs = {
   tenantId: string
   organizationId: string | null
   mode: 'encrypted' | 'plain'
+  profile: DataExitProfile
   includeFiles: boolean
   partSizeBytes: number
   moduleIds: string[] | null
@@ -63,6 +65,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
       tenant: { type: 'string' },
       organization: { type: 'string' },
       mode: { type: 'string' },
+      profile: { type: 'string' },
       'no-files': { type: 'boolean' },
       'part-size': { type: 'string' },
       modules: { type: 'string' },
@@ -74,6 +77,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
   const mode = z.enum(['encrypted', 'plain']).parse(values.mode ?? 'encrypted')
+  const profile = z.enum(DATA_EXIT_PROFILES).parse(values.profile ?? 'standard')
   const partSizeBytes = partSizeSchema.parse(values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES)
   const moduleIds = values.modules ? parseCommaSeparatedList(values.modules) : null
   const archivePassword = values['archive-password']
@@ -88,6 +92,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
     tenantId,
     organizationId,
     mode,
+    profile,
     includeFiles: values['no-files'] !== true,
     partSizeBytes,
     moduleIds: moduleIds && moduleIds.length > 0 ? moduleIds : null,
@@ -269,8 +274,12 @@ export function parseSubjectEraseArgs(rest: string[]): SubjectEraseCliArgs {
 export type SubjectExportCliArgs = {
   tenantId: string
   organizationId: string | null
+  actorUserId: string
   subjects: PrivacySubject[]
   identifiers: PrivacyIdentifier[]
+  apply: boolean
+  planHash: string | null
+  statusRunId: string | null
   includeFiles: boolean
   archivePassword: string | null
   partSizeBytes: number
@@ -284,8 +293,12 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
     options: {
       tenant: { type: 'string' },
       organization: { type: 'string' },
+      actor: { type: 'string' },
       subject: { type: 'string', multiple: true },
       identifier: { type: 'string', multiple: true },
+      apply: { type: 'boolean' },
+      'plan-hash': { type: 'string' },
+      status: { type: 'string' },
       'no-files': { type: 'boolean' },
       'archive-password': { type: 'string' },
       'part-size': { type: 'string' },
@@ -293,11 +306,27 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
   })
   const tenantId = z.string().uuid().parse(values.tenant)
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
+  const actorUserId = values.actor ? z.string().trim().min(1).parse(values.actor) : 'cli-operator'
   const subjects = (values.subject ?? []).map(parseSubjectPair)
   const identifiers = (values.identifier ?? []).map(parseIdentifierPair)
-  if (subjects.length === 0) {
-    throw new Error('Provide at least one --subject <kind:id> to export.')
+  const apply = values.apply === true
+  const planHash = values['plan-hash'] ?? null
+  const statusRunId = values.status ? z.string().uuid().parse(values.status) : null
+
+  if (!statusRunId) {
+    if (subjects.length === 0 && identifiers.length === 0) {
+      throw new Error('Provide at least one --subject <kind:id> or --identifier <kind:value>.')
+    }
+    if (apply) {
+      if (subjects.length === 0) {
+        throw new Error('--apply requires reviewed --subject <kind:id> reference(s) from the preview.')
+      }
+      if (!planHash) {
+        throw new Error('--apply requires --plan-hash <token> from the dry-run preview.')
+      }
+    }
   }
+
   const partSizeBytes = partSizeSchema.parse(
     values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
   )
@@ -312,8 +341,12 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
   return {
     tenantId,
     organizationId,
+    actorUserId,
     subjects,
     identifiers,
+    apply,
+    planHash,
+    statusRunId,
     includeFiles: values['no-files'] !== true,
     archivePassword,
     partSizeBytes,

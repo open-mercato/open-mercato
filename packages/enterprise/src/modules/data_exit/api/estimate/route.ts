@@ -29,7 +29,11 @@ export async function POST(req: Request) {
       includeFiles: parsed.data.includeFiles,
       partSizeBytes: parsed.data.partSizeBytes,
     })
-    return NextResponse.json(result)
+    return NextResponse.json(
+      parsed.data.profile && parsed.data.profile !== 'standard'
+        ? { ...result, profile: parsed.data.profile }
+        : result,
+    )
   } catch (error) {
     logger.error('Data exit estimate failed', { err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.estimate_failed' })

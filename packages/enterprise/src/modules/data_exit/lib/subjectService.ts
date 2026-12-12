@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -17,7 +18,9 @@ import {
 import { emitDataExitEvent } from '../events'
 import { isTwoPersonErasureApprovalRequired } from './apiContext'
 import {
+  DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
   DATA_EXIT_ERASURE_APPROVAL_TTL_MS,
+  DATA_EXIT_ERASURE_PLAN_TTL_MS,
   isErasureRunKind,
   type DataExitErasureReasonCode,
   type DataExitErasureRejectReason,
@@ -26,19 +29,24 @@ import { enqueueDataExitRun } from './runService'
 import {
   approveErasureRun,
   createErasureRunRecord,
+  createRunRecord,
   rejectErasureRun,
   retryErasureRun,
 } from './runStore'
 import { recordSubjectDsrAction, recordSubjectErasureDsrAction } from './subjectAudit'
 import {
+  canonicalJson,
+  createPlanHashToken,
   previewBatchSubjectErasure,
   previewSubjectErasure,
+  sha256Hex,
   subjectKeyOf,
   verifyPlanHashToken,
   type BatchSubjectErasurePreviewResult,
   type ErasureTargetInput,
   type SubjectErasurePreviewResult,
 } from './subjectErasurePlanner'
+import { estimateSubjects, type SubjectEstimateResult } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
 import { buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
 import { resolveSubjects, type ResolveSubjectsResult } from './subjectResolver'
@@ -623,6 +631,191 @@ export function createDataExitSubjectService(deps: DataExitSubjectServiceDeps) {
         ok: true,
         report: run.erasureReport,
         sha256: run.erasureReport.certificateSha256,
+      }
+    },
+
+    async previewSubjectExport(
+      operator: DataExitSubjectOperator,
+      input: {
+        subjects?: PrivacySubject[]
+        identifiers?: PrivacyIdentifier[]
+        includeFiles?: boolean
+      },
+    ): Promise<{
+      previewId: string
+      planHash: string
+      planDigest: string
+      expiresAt: string
+      includeFiles: boolean
+      resolved: ResolveSubjectsResult | null
+      subjects: PrivacySubject[]
+      estimate: SubjectEstimateResult
+    }> {
+      const registry = getRegistry()
+      const scope: PrivacyScope = {
+        tenantId: operator.tenantId,
+        ...(operator.organizationId ? { organizationId: operator.organizationId } : {}),
+      }
+      const includeFiles = input.includeFiles !== false
+      let resolved: ResolveSubjectsResult | null = null
+      const subjectMap = new Map<string, PrivacySubject>()
+      for (const s of input.subjects ?? []) {
+        subjectMap.set(subjectKeyOf(s), { kind: s.kind, id: s.id })
+      }
+      if (input.identifiers && input.identifiers.length > 0) {
+        resolved = await resolveSubjects(
+          { container: deps.container, registry },
+          { scope, identifiers: input.identifiers },
+        )
+        await recordSubjectDsrAction(deps.container, {
+          action: 'resolve',
+          tenantId: scope.tenantId,
+          organizationId: operator.organizationId,
+          actorUserId: operator.isApiKey ? null : operator.actorUserId,
+          identifierKinds: input.identifiers.map((id) => id.kind),
+          subjectCount: resolved.subjects.length,
+        })
+        if (subjectMap.size === 0) {
+          for (const candidate of resolved.subjects) {
+            subjectMap.set(subjectKeyOf(candidate), { kind: candidate.kind, id: candidate.id })
+          }
+        }
+      }
+
+      const subjects = Array.from(subjectMap.values())
+      const estimate = await estimateSubjects(
+        { container: deps.container, registry },
+        { scope, subjects, identifiers: input.identifiers },
+      )
+      await recordSubjectDsrAction(deps.container, {
+        action: 'estimate',
+        tenantId: scope.tenantId,
+        organizationId: operator.organizationId,
+        actorUserId: operator.isApiKey ? null : operator.actorUserId,
+        identifierKinds: (input.identifiers ?? []).map((id) => id.kind),
+        subjectCount: subjects.length,
+      })
+
+      const subjectKeys = subjects.map(subjectKeyOf).sort((a, b) => a.localeCompare(b))
+      const planDigest = sha256Hex(
+        canonicalJson({
+          tenantId: scope.tenantId,
+          organizationId: operator.organizationId,
+          includeFiles,
+          subjectKeys,
+          classes: estimate.classes
+            .map((entry) => ({
+              classId: entry.classId,
+              records: entry.sections.reduce((acc, s) => acc + s.records, 0),
+              files: entry.files,
+            }))
+            .sort((a, b) => a.classId.localeCompare(b.classId)),
+        }),
+      )
+      const now = nowFn()
+      const exp = now.getTime() + DATA_EXIT_ERASURE_PLAN_TTL_MS
+      const planHash = createPlanHashToken(
+        {
+          purpose: 'export',
+          digest: planDigest,
+          tenantId: scope.tenantId,
+          organizationId: operator.organizationId,
+          actorUserId: operator.actorUserId,
+          mode: 'anonymize',
+          hardDeletePolicy: 'strict',
+          subjectKeys,
+          exp,
+        },
+        deps.secret,
+      )
+
+      return {
+        previewId: crypto.randomUUID(),
+        planHash,
+        planDigest,
+        expiresAt: new Date(exp).toISOString(),
+        includeFiles,
+        resolved,
+        subjects,
+        estimate,
+      }
+    },
+
+    async submitSubjectExport(
+      operator: DataExitSubjectOperator,
+      input: {
+        subjects: PrivacySubject[]
+        identifiers?: PrivacyIdentifier[]
+        planHash: string
+        includeFiles?: boolean
+        archivePassword?: string | null
+        partSizeBytes?: number
+      },
+    ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
+      if (!input.subjects || input.subjects.length === 0) {
+        throw new DataExitError('validation_failed', 'Provide at least one reviewed subject to export.')
+      }
+      const includeFiles = input.includeFiles !== false
+      const subjectKeys = input.subjects.map(subjectKeyOf).sort((a, b) => a.localeCompare(b))
+      const verified = verifyPlanHashToken(
+        input.planHash,
+        {
+          purpose: 'export',
+          tenantId: operator.tenantId,
+          organizationId: operator.organizationId,
+          actorUserId: operator.actorUserId,
+          mode: 'anonymize',
+          hardDeletePolicy: 'strict',
+          subjectKeys,
+        },
+        { now: nowFn(), secret: deps.secret },
+      )
+      if (!verified.ok) {
+        throw new DataExitError('plan_stale', `Export planHash ${verified.reason}`)
+      }
+
+      const fresh = await this.previewSubjectExport(operator, {
+        subjects: input.subjects,
+        identifiers: input.identifiers,
+        includeFiles,
+      })
+      if (fresh.planDigest !== verified.payload.digest) {
+        throw new DataExitError('plan_stale', 'Export plan changed since preview; re-run preview.')
+      }
+
+      const run = await createRunRecord(deps.em, {
+        tenantId: operator.tenantId,
+        organizationId: operator.organizationId,
+        kind: 'subject',
+        subjectRequest: toStoredSubjectRequest({
+          subjects: input.subjects,
+          verifiedIdentifiers: input.identifiers,
+        }),
+        mode: 'plain',
+        includeFiles,
+        archivePassword: input.archivePassword ?? null,
+        partSizeBytes: input.partSizeBytes ?? DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
+        moduleIds: null,
+        scheduledFor: null,
+        requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
+      })
+
+      await recordSubjectDsrAction(deps.container, {
+        action: 'export',
+        tenantId: operator.tenantId,
+        organizationId: operator.organizationId,
+        actorUserId: operator.isApiKey ? null : operator.actorUserId,
+        resourceId: run.id,
+        identifierKinds: (input.identifiers ?? []).map((id) => id.kind),
+        subjectCount: input.subjects.length,
+      })
+
+      await enqueue(run.id)
+
+      return {
+        runId: run.id,
+        status: 'queued',
+        progressJobId: run.progressJobId ?? null,
       }
     },
   }
