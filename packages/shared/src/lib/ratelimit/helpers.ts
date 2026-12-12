@@ -28,6 +28,10 @@ export type CheckRateLimitOptions = {
   unavailableMessage?: string
 }
 
+export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
+  return NextResponse.json({ error: message }, { status: 503 })
+}
+
 /**
  * Check rate limit for a request. Returns a 429 NextResponse if rate limited, or null if allowed.
  * Rate limit headers (X-RateLimit-*, Retry-After) are only included on 429 responses.
@@ -45,10 +49,7 @@ export async function checkRateLimit(
   const result = await rateLimiterService.consume(key, config)
 
   if (result.degraded && options.failClosed) {
-    return NextResponse.json(
-      { error: options.unavailableMessage ?? RATE_LIMIT_UNAVAILABLE_FALLBACK },
-      { status: 503 },
-    )
+    return rateLimitUnavailableResponse(options.unavailableMessage)
   }
 
   if (!result.allowed) {

@@ -26,6 +26,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
@@ -985,6 +986,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
@@ -997,6 +999,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
   ])
@@ -1045,6 +1048,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
@@ -1329,8 +1333,10 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           redis.on('error', () => {})
           try {
             await redis.connect()
-            await redis.flushall()
-            console.log('   Redis flushed.')
+            const reset = await resetRedisForReinstall(redis)
+            console.log(reset.kind === 'flushed'
+              ? '   Redis flushed.'
+              : `   Redis keys under REDIS_KEY_PREFIX "${reset.prefix}" cleared (${reset.deletedKeys}); other keys left untouched.`)
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
             console.log(`   Redis flush skipped (${message}).`)
@@ -1411,7 +1417,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1421,6 +1427,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
+      await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })

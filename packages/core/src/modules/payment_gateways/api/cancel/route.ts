@@ -1,6 +1,8 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { cancelSchema } from '../../data/validators'
@@ -32,11 +34,16 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const guardResult = await runPaymentGatewayMutationGuards(
     container,
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: parsed.data.transactionId,
@@ -60,12 +67,12 @@ export async function POST(req: Request) {
     const result = await service.cancelPayment(
       parsed.data.transactionId,
       parsed.data.reason,
-      { organizationId: auth.orgId as string, tenantId: auth.tenantId },
+      { organizationId, tenantId: auth.tenantId },
       parsed.data.operationId,
     )
     await runPaymentGatewayMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: parsed.data.transactionId,

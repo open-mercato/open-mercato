@@ -30,6 +30,8 @@ import {
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
+import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
+import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
 import { runWithContainerWritePin } from '@open-mercato/shared/lib/encryption/writeKeyPin'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
@@ -176,7 +178,18 @@ export async function POST(req: Request) {
 
         const signupScope = { tenantId, organizationId }
         const signup = await em.transactional(async (tx) => {
-          const defaultRole = await tx.findOne(CustomerRole, { tenantId, isDefault: true, deletedAt: null })
+          const defaultRoleFilter = { ...signupScope, isDefault: true, deletedAt: null }
+          let defaultRole = await tx.findOne(CustomerRole, defaultRoleFilter)
+          if (!defaultRole) {
+            const buyer = await tx.findOne(CustomerRole, {
+              ...signupScope,
+              slug: { $in: ['buyer', organizationCustomerRoleSlug('buyer', organizationId)] },
+            })
+            if (!buyer) {
+              await provisionDefaultCustomerRoles(tx, signupScope)
+              defaultRole = await tx.findOne(CustomerRole, defaultRoleFilter)
+            }
+          }
           const user = await customerUserService.createUser(email, null, displayName, signupScope)
           if (defaultRole) tx.persist(tx.create(CustomerUserRole, { user, role: defaultRole, createdAt: new Date() }))
           await tx.persist(user).flush()
