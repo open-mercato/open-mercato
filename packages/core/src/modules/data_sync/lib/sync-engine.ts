@@ -20,6 +20,8 @@ import {
 import { groupableCode } from '@open-mercato/shared/lib/telemetry/error-code'
 import { SyncRun } from '../data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { buildAccessSubject, systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('data_sync').child({ component: 'sync-engine' })
 
@@ -209,6 +211,18 @@ async function* withHeartbeat<T>(source: AsyncIterable<T>, tick: () => void, int
     clearInterval(timer)
     await iterator.return?.()
   }
+}
+
+export function resolveDataSyncExportAccessSubject(scope: SyncScope, carried?: AccessSubject | null): AccessSubject {
+  if (carried) return carried
+  const principal = scope.userId
+    ? buildAccessSubject({
+      auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+      requiredFeatures: [],
+      effectiveOrganizationId: scope.organizationId,
+    })
+    : null
+  return principal ?? systemAccessSubject(scope.tenantId, 'data-sync-export')
 }
 
 export function createSyncEngine(deps: EngineDeps) {
@@ -772,6 +786,7 @@ export function createSyncEngine(deps: EngineDeps) {
               mapping,
               scope: { organizationId: scope.organizationId, tenantId: scope.tenantId },
               runId: run.id,
+              requestedBy: scope.userId,
               parameters: (run.parameters ?? {}) as RunParameters,
               signal: cancellation.signal,
             }),
@@ -903,7 +918,12 @@ export function createSyncEngine(deps: EngineDeps) {
       await finalizeRun(run.id, 'completed', scope, undefined, operationalTelemetry)
     },
 
-    async runExport(runId: string, batchSize: number, scope: SyncScope): Promise<void> {
+    async runExport(
+      runId: string,
+      batchSize: number,
+      scope: SyncScope,
+      options: { accessSubject?: AccessSubject | null } = {},
+    ): Promise<void> {
       const run = await syncRunService.getRun(runId, scope)
       if (!run) {
         logger.warn('Skipping stale export job for missing run', { runId })
@@ -1007,6 +1027,7 @@ export function createSyncEngine(deps: EngineDeps) {
               runId: run.id,
               parameters: (run.parameters ?? {}) as RunParameters,
               signal: cancellation.signal,
+              accessSubject: resolveDataSyncExportAccessSubject(scope, options.accessSubject),
             }),
             // `finally` so a synchronous throw from the heartbeat cannot also stop cancellation
             // from being observed for the rest of the run.

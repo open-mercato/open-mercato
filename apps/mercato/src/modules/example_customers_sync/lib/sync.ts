@@ -1,24 +1,21 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely } from 'kysely'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  CustomerInteraction,
-  CustomerTodoLink,
-} from '@open-mercato/core/modules/customers/data/entities'
-import {
-  CUSTOMER_INTERACTION_TASK_TYPE,
-  CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
-  type InteractionRecord,
-} from '@open-mercato/core/modules/customers/lib/interactionCompatibility'
-import { hydrateCanonicalInteractions } from '@open-mercato/core/modules/customers/lib/interactionReadModel'
 const EXAMPLE_TODO_ENTITY_ID = 'example:todo' as const
 import { Todo } from '../../example/data/entities'
 import { ExampleCustomerInteractionMapping } from '../data/entities'
 import { emitExampleCustomersSyncEvent } from '../events'
+import {
+  CUSTOMER_INTERACTION_TASK_TYPE,
+  CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
+  EXAMPLE_TODO_LINK_SOURCE,
+  resolveCustomerInteractionReader,
+  type CustomerInteractionReader,
+  type CustomerTodoLinkRow,
+} from './customerInteractions'
 import {
   buildExampleTodoCustomValuesFromInteraction,
   buildInteractionUpdateFromExampleTodo,
@@ -28,7 +25,7 @@ import {
   upsertExampleCustomerInteractionMapping,
 } from './mappings'
 import {
-  buildExampleCustomersSyncCommandContext,
+  buildExampleCustomersSyncCommandOptions,
   createScopedSyncContainer,
   EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
   EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -61,14 +58,6 @@ type ExampleTodoSnapshot = {
   isDone: boolean
   updatedAt: Date | null
   customValues: Record<string, unknown> | null
-}
-
-type LegacyExampleTodoLinkRow = {
-  id: string
-  entityId: string
-  todoId: string
-  createdByUserId: string | null
-  createdAt: Date | string
 }
 
 export type ExampleCustomersSyncReconcileItem = {
@@ -268,40 +257,6 @@ export function resolveMappingTodoIdForSyncFailure(input: {
     : input.interactionId
 }
 
-async function loadCanonicalInteractionRecord(
-  container: ContainerLike,
-  scope: ExampleCustomersSyncScope,
-  interactionId: string,
-): Promise<InteractionRecord | null> {
-  const em = (container.resolve('em') as EntityManager).fork()
-  const interaction = await findOneWithDecryption(
-    em,
-    CustomerInteraction,
-    {
-      id: interactionId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  if (!interaction) return null
-  const [record] = await hydrateCanonicalInteractions({
-    em,
-    container,
-    auth: {
-      tenantId: scope.tenantId,
-      orgId: scope.organizationId,
-      sub: `system:${EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN}`,
-    },
-    selectedOrganizationId: scope.organizationId,
-    interactions: [interaction],
-    enrich: false,
-  })
-  return record ?? null
-}
-
 async function loadExampleTodoSnapshot(
   em: EntityManager,
   scope: ExampleCustomersSyncScope,
@@ -341,7 +296,7 @@ async function deleteMappedExampleTodo(params: {
   mapping: ExampleCustomerInteractionMapping
 }): Promise<void> {
   const commandBus = params.container.resolve('commandBus') as CommandBus
-  const commandContext = buildExampleCustomersSyncCommandContext(
+  const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
     params.container,
     params.scope,
     EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -350,6 +305,7 @@ async function deleteMappedExampleTodo(params: {
     await commandBus.execute<{ id: string }, Todo>('example.todos.delete', {
       input: { id: params.mapping.todoId },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
   } catch (error) {
     if (!isNotFoundError(error)) throw error
@@ -362,53 +318,25 @@ async function deleteMappedExampleTodo(params: {
   }
 }
 
-function resolveLegacyLinkEntityId(
-  link: CustomerTodoLink,
-): string | null {
-  const entityRef = link.entity as { id?: string } | string | null | undefined
-  if (typeof entityRef === 'string' && entityRef.trim().length > 0) return entityRef
-  if (entityRef && typeof entityRef === 'object' && typeof entityRef.id === 'string' && entityRef.id.trim().length > 0) {
-    return entityRef.id
-  }
-  return null
-}
-
 async function loadLegacyExampleTodoLinkRow(
+  reader: CustomerInteractionReader,
   em: EntityManager,
   scope: ExampleCustomersSyncScope,
   todoId: string,
-): Promise<LegacyExampleTodoLinkRow | null> {
-  const link = await findOneWithDecryption(
-    em,
-    CustomerTodoLink,
-    {
-      todoId,
-      todoSource: 'example:todo',
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    undefined,
-    scope,
-  )
-  if (!link) return null
-  const entityId = resolveLegacyLinkEntityId(link)
-  if (!entityId) return null
-  return {
-    id: link.id,
-    entityId,
-    todoId: link.todoId,
-    createdByUserId: link.createdByUserId ?? null,
-    createdAt: link.createdAt,
-  }
+): Promise<CustomerTodoLinkRow | null> {
+  const link = await reader.findTodoLink(em, scope, { todoId, todoSource: EXAMPLE_TODO_LINK_SOURCE })
+  if (!link?.entityId) return null
+  return { ...link, entityId: link.entityId }
 }
 
 async function waitForLegacyExampleTodoLinkRow(
+  reader: CustomerInteractionReader,
   em: EntityManager,
   scope: ExampleCustomersSyncScope,
   todoId: string,
-): Promise<LegacyExampleTodoLinkRow | null> {
+): Promise<CustomerTodoLinkRow | null> {
   for (let attempt = 0; attempt < LEGACY_INBOUND_BOOTSTRAP_ATTEMPTS; attempt += 1) {
-    const link = await loadLegacyExampleTodoLinkRow(em, scope, todoId)
+    const link = await loadLegacyExampleTodoLinkRow(reader, em, scope, todoId)
     if (link) return link
     if (attempt < LEGACY_INBOUND_BOOTSTRAP_ATTEMPTS - 1) {
       await sleep(LEGACY_INBOUND_BOOTSTRAP_DELAY_MS)
@@ -435,22 +363,15 @@ async function waitForExampleTodoSnapshot(
 }
 
 async function ensureLegacyExampleMapping(
+  reader: CustomerInteractionReader,
   em: EntityManager,
   scope: ExampleCustomersSyncScope,
   interactionId: string,
 ): Promise<ExampleCustomerInteractionMapping | null> {
-  const legacyLink = await findOneWithDecryption(
-    em,
-    CustomerTodoLink,
-    {
-      todoId: interactionId,
-      todoSource: 'example:todo',
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    undefined,
-    scope,
-  )
+  const legacyLink = await reader.findTodoLink(em, scope, {
+    todoId: interactionId,
+    todoSource: EXAMPLE_TODO_LINK_SOURCE,
+  })
   if (!legacyLink) return null
   return await updateMappingAfterSync(em, {
     ...scope,
@@ -467,6 +388,8 @@ export async function syncCustomerInteractionToExampleTodo(
   const scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
   const flags = await resolveExampleCustomersSyncFlags(rawContainer, scope.tenantId)
   if (!flags.enabled) return
+  const reader = resolveCustomerInteractionReader(rawContainer)
+  if (!reader) return
 
   // Worker's own fork — used for reads (findMappingByInteractionId,
   // loadExampleTodoSnapshot, ensureLegacyExampleMapping) and for the
@@ -482,7 +405,11 @@ export async function syncCustomerInteractionToExampleTodo(
   let mapping = await findMappingByInteractionId(em, scope, payload.interactionId)
 
   try {
-    const interaction = await loadCanonicalInteractionRecord(container, scope, payload.interactionId)
+    const interaction = await reader.loadInteractionSnapshot(
+      (container.resolve('em') as EntityManager).fork(),
+      scope,
+      payload.interactionId,
+    )
 
     if (!interaction) {
       if (mapping) {
@@ -493,7 +420,7 @@ export async function syncCustomerInteractionToExampleTodo(
     if (interaction.interactionType !== CUSTOMER_INTERACTION_TASK_TYPE) return
 
     if (!mapping && interaction.source === CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE) {
-      mapping = await ensureLegacyExampleMapping(em, scope, interaction.id)
+      mapping = await ensureLegacyExampleMapping(reader, em, scope, interaction.id)
     }
 
     if (interaction.status === 'canceled' || payload.eventId === 'customers.interaction.deleted') {
@@ -504,7 +431,7 @@ export async function syncCustomerInteractionToExampleTodo(
     }
 
     const commandBus = container.resolve('commandBus') as CommandBus
-    const commandContext = buildExampleCustomersSyncCommandContext(
+    const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
       container,
       scope,
       EXAMPLE_CUSTOMERS_SYNC_OUTBOUND_ORIGIN,
@@ -528,6 +455,7 @@ export async function syncCustomerInteractionToExampleTodo(
             ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
           },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
         await updateMappingAfterSync(em, {
           ...scope,
@@ -550,6 +478,7 @@ export async function syncCustomerInteractionToExampleTodo(
           ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
 
       await updateMappingAfterSync(em, {
@@ -570,6 +499,7 @@ export async function syncCustomerInteractionToExampleTodo(
           ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
       await updateMappingAfterSync(em, {
         ...scope,
@@ -609,6 +539,8 @@ export async function syncExampleTodoToCanonicalInteraction(
   const scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
   const flags = await resolveExampleCustomersSyncFlags(container, scope.tenantId)
   if (!flags.enabled || !flags.bidirectional) return
+  const reader = resolveCustomerInteractionReader(container)
+  if (!reader) return
 
   // Inbound sync never hit the outbound duplicate-key bug (it creates/updates
   // canonical interactions, not same-id Todos), so it keeps the original
@@ -618,7 +550,7 @@ export async function syncExampleTodoToCanonicalInteraction(
   let mapping = await findMappingByTodoId(em, scope, payload.todoId)
   let todo: ExampleTodoSnapshot | null = null
   if (!mapping && payload.eventId !== 'example.todo.deleted') {
-    mapping = await ensureMappingForLegacyExampleTodo(container, scope, payload.todoId)
+    mapping = await ensureMappingForLegacyExampleTodo(reader, container, scope, payload.todoId)
   }
   if (!mapping) return
   if (
@@ -629,7 +561,7 @@ export async function syncExampleTodoToCanonicalInteraction(
 
   try {
     const commandBus = container.resolve('commandBus') as CommandBus
-    const commandContext = buildExampleCustomersSyncCommandContext(
+    const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
       container,
       scope,
       EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
@@ -640,6 +572,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         await commandBus.execute<Record<string, unknown>, { interactionId: string }>('customers.interactions.delete', {
           input: { body: { id: mapping.interactionId } },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
       } catch (error) {
         if (!isNotFoundError(error)) throw error
@@ -657,6 +590,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         await commandBus.execute<Record<string, unknown>, { interactionId: string }>('customers.interactions.delete', {
           input: { body: { id: mapping.interactionId } },
           ctx: commandContext,
+          metadata: commandMetadata,
         })
       } catch (error) {
         if (!isNotFoundError(error)) throw error
@@ -668,18 +602,7 @@ export async function syncExampleTodoToCanonicalInteraction(
       return
     }
 
-    const interaction = await findOneWithDecryption(
-      em,
-      CustomerInteraction,
-      {
-        id: mapping.interactionId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
+    const interaction = await reader.findInteractionStatus(em, scope, mapping.interactionId)
     if (!interaction) {
       const deleted = await deleteExampleCustomerInteractionMapping(em, mapping)
       if (deleted) {
@@ -717,6 +640,7 @@ export async function syncExampleTodoToCanonicalInteraction(
         } : {}),
       },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
 
     if (strategy.lifecycleCommandId === 'customers.interactions.complete') {
@@ -726,6 +650,7 @@ export async function syncExampleTodoToCanonicalInteraction(
           ...(patch.occurredAt ? { occurredAt: patch.occurredAt } : {}),
         },
         ctx: commandContext,
+        metadata: commandMetadata,
       })
     }
 
@@ -773,42 +698,19 @@ function decodeCursor(token: string | undefined): CursorPayload | null {
 }
 
 async function loadLegacyExampleTodoLinks(
+  reader: CustomerInteractionReader,
   container: ContainerLike,
   scope: ExampleCustomersSyncScope,
   limit: number,
   cursor?: string,
-): Promise<{ rows: LegacyExampleTodoLinkRow[]; nextCursor?: string }> {
+): Promise<{ rows: CustomerTodoLinkRow[]; nextCursor?: string }> {
   const em = (container.resolve('em') as EntityManager).fork()
-  const db = (em as any).getKysely() as Kysely<any>
   const parsedCursor = decodeCursor(cursor)
-  let query = db
-    .selectFrom('customer_todo_links')
-    .select([
-      'id',
-      'entity_id as entityId',
-      'todo_id as todoId',
-      'created_by_user_id as createdByUserId',
-      'created_at as createdAt',
-    ])
-    .where('tenant_id', '=', scope.tenantId)
-    .where('organization_id', '=', scope.organizationId)
-    .where('todo_source', '=', 'example:todo')
-    .orderBy('created_at', 'asc')
-    .orderBy('id', 'asc')
-    .limit(limit + 1)
-
-  if (parsedCursor) {
-    const cursorDate = new Date(parsedCursor.createdAt)
-    query = query.where(eb => eb.or([
-      eb('created_at', '>', cursorDate),
-      eb.and([
-        eb('created_at', '=', cursorDate),
-        eb('id', '>', parsedCursor.id),
-      ]),
-    ]))
-  }
-
-  const rows = (await query.execute()) as LegacyExampleTodoLinkRow[]
+  const rows = await reader.listTodoLinks(em, scope, {
+    todoSource: EXAMPLE_TODO_LINK_SOURCE,
+    limit: limit + 1,
+    after: parsedCursor ? { createdAt: new Date(parsedCursor.createdAt), id: parsedCursor.id } : null,
+  })
   const pageRows = rows.slice(0, limit)
   const next = rows.length > limit ? pageRows[pageRows.length - 1] : null
   return {
@@ -818,23 +720,13 @@ async function loadLegacyExampleTodoLinks(
 }
 
 async function ensureCanonicalInteractionForLegacyLink(
+  reader: CustomerInteractionReader,
   container: ContainerLike,
   scope: ExampleCustomersSyncScope,
-  link: LegacyExampleTodoLinkRow,
+  link: CustomerTodoLinkRow,
 ): Promise<{ interactionId: string; created: boolean } | null> {
   const em = (container.resolve('em') as EntityManager).fork()
-  const existing = await findOneWithDecryption(
-    em,
-    CustomerInteraction,
-    {
-      id: link.todoId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
+  const existing = await reader.findInteractionStatus(em, scope, link.todoId)
   if (existing) {
     return { interactionId: existing.id, created: false }
   }
@@ -850,7 +742,7 @@ async function ensureCanonicalInteractionForLegacyLink(
   })
 
   const commandBus = container.resolve('commandBus') as CommandBus
-  const commandContext = buildExampleCustomersSyncCommandContext(
+  const { ctx: commandContext, metadata: commandMetadata } = buildExampleCustomersSyncCommandOptions(
     container as never,
     scope,
     EXAMPLE_CUSTOMERS_SYNC_INBOUND_ORIGIN,
@@ -873,36 +765,27 @@ async function ensureCanonicalInteractionForLegacyLink(
         ...(Object.keys(patch.customValues).length > 0 ? { customValues: patch.customValues } : {}),
       },
       ctx: commandContext,
+      metadata: commandMetadata,
     })
     return { interactionId: result.result.interactionId, created: true }
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error
-    const existingAfterDuplicate = await findOneWithDecryption(
-      em,
-      CustomerInteraction,
-      {
-        id: link.todoId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
+    const existingAfterDuplicate = await reader.findInteractionStatus(em, scope, link.todoId)
     if (!existingAfterDuplicate) throw error
     return { interactionId: existingAfterDuplicate.id, created: false }
   }
 }
 
 async function ensureMappingForLegacyExampleTodo(
+  reader: CustomerInteractionReader,
   container: ContainerLike,
   scope: ExampleCustomersSyncScope,
   todoId: string,
 ): Promise<ExampleCustomerInteractionMapping | null> {
   const em = (container.resolve('em') as EntityManager).fork()
-  const legacyLink = await waitForLegacyExampleTodoLinkRow(em, scope, todoId)
+  const legacyLink = await waitForLegacyExampleTodoLinkRow(reader, em, scope, todoId)
   if (!legacyLink) return null
-  const canonical = await ensureCanonicalInteractionForLegacyLink(container, scope, legacyLink)
+  const canonical = await ensureCanonicalInteractionForLegacyLink(reader, container, scope, legacyLink)
   if (!canonical) return null
   const todo = await waitForExampleTodoSnapshot(em, scope, todoId)
   return await updateMappingAfterSync(em, {
@@ -919,8 +802,10 @@ export async function reconcileLegacyExampleTodoLinks(
 ): Promise<ExampleCustomersSyncReconcileResult> {
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
   const limit = Math.min(Math.max(input.limit ?? 100, 1), 500)
+  const reader = resolveCustomerInteractionReader(container)
+  if (!reader) return { items: [], processed: 0, mapped: 0, createdInteractions: 0, failed: 0 }
   const em = (container.resolve('em') as EntityManager).fork()
-  const { rows, nextCursor } = await loadLegacyExampleTodoLinks(container, scope, limit, input.cursor)
+  const { rows, nextCursor } = await loadLegacyExampleTodoLinks(reader, container, scope, limit, input.cursor)
   const items: ExampleCustomersSyncReconcileItem[] = []
   let mapped = 0
   let createdInteractions = 0
@@ -931,7 +816,7 @@ export async function reconcileLegacyExampleTodoLinks(
       const mapping =
         await findMappingByTodoId(em, scope, row.todoId)
         ?? await findMappingByInteractionId(em, scope, row.todoId)
-      const canonical = await ensureCanonicalInteractionForLegacyLink(container, scope, row)
+      const canonical = await ensureCanonicalInteractionForLegacyLink(reader, container, scope, row)
       if (!canonical) {
         items.push({
           linkId: row.id,

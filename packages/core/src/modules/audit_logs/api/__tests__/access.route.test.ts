@@ -112,6 +112,12 @@ describe('GET /api/audit_logs/audit-logs/access', () => {
       },
     ])
     expect(data.canViewTenant).toBe(false)
+    expect(data.retention).toEqual({
+      coreRetentionDays: 7,
+      nonCoreRetentionHours: 8,
+      coreResourceKinds: ['auth.user', 'auth.role'],
+    })
+    expect(data.retention.rotateIntervalMs).toBeUndefined()
     expect(mockAccess.list).toHaveBeenCalledWith(expect.objectContaining({
       tenantId: 'tenant-1',
       organizationId: 'org-1',
@@ -119,6 +125,39 @@ describe('GET /api/audit_logs/audit-logs/access', () => {
       page: 2,
       pageSize: 25,
     }))
+  })
+
+  it('reflects configured access log retention env overrides without exposing rotateIntervalMs', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const prevDays = process.env.AUDIT_LOGS_CORE_RETENTION_DAYS
+    const prevHours = process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS
+    const prevExtra = process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
+    process.env.AUDIT_LOGS_CORE_RETENTION_DAYS = '14'
+    process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS = '24'
+    process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA = 'ai_assistant.mcp_tool_call, catalog.product'
+    try {
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.retention).toEqual({
+        coreRetentionDays: 14,
+        nonCoreRetentionHours: 24,
+        coreResourceKinds: ['auth.user', 'auth.role', 'ai_assistant.mcp_tool_call', 'catalog.product'],
+      })
+      expect(data.retention.rotateIntervalMs).toBeUndefined()
+    } finally {
+      if (prevDays === undefined) delete process.env.AUDIT_LOGS_CORE_RETENTION_DAYS
+      else process.env.AUDIT_LOGS_CORE_RETENTION_DAYS = prevDays
+      if (prevHours === undefined) delete process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS
+      else process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS = prevHours
+      if (prevExtra === undefined) delete process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
+      else process.env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA = prevExtra
+    }
   })
 
   it('returns 400 (not 500) when a filter fails uuid validation', async () => {

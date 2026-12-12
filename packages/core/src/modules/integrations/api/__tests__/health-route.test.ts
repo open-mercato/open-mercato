@@ -1,5 +1,8 @@
 /** @jest-environment node */
 
+import { z } from 'zod'
+import { makeClientConfigHealthCheck } from '@open-mercato/core/modules/communication_channels/lib/provider-health'
+import { createHealthService } from '../../lib/health-service'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
@@ -189,5 +192,66 @@ describe('integrations health POST route — mutation guard contract', () => {
     runHealthCheckMock.mockRejectedValue(new Error('boom'))
 
     await expect(POST(buildRequest(), { params: { id: 'sync_akeneo' } })).rejects.toThrow('boom')
+  })
+})
+
+describe('integrations health POST route — OAuth readiness consumer', () => {
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => {
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  })
+
+  it.each([
+    { requireOAuthStateSecret: true, status: 'unhealthy', details: { reason: 'missing_oauth_state_secret' } },
+    { requireOAuthStateSecret: false, status: 'healthy', details: { clientIdConfigured: true } },
+    { requireOAuthStateSecret: undefined, status: 'healthy', details: { clientIdConfigured: true } },
+  ])('persists and returns the provider-selected health policy: $status', async ({ requireOAuthStateSecret, status, details }) => {
+    jest.replaceProperty(process, 'env', { NODE_ENV: 'production' })
+    const scope = { organizationId: 'o1', tenantId: 't1' }
+    const stateService = { upsert: jest.fn() }
+    const logger = { info: jest.fn(), warn: jest.fn() }
+    const logService = { scoped: jest.fn(() => logger) }
+    const checker = makeClientConfigHealthCheck({
+      schema: z.object({ clientId: z.string(), clientSecret: z.string() }),
+      providerLabel: 'Test provider',
+      requireOAuthStateSecret,
+    })
+    const credentialsService = { resolve: jest.fn().mockResolvedValue({ clientId: 'fixture-id', clientSecret: 'fixture-secret' }) }
+    const container = {
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') return credentialsService
+        if (key === 'testProviderHealthCheck') return checker
+        throw new Error(`[internal] Unexpected service ${key}`)
+      },
+    } as unknown as Parameters<typeof createHealthService>[0]
+    const healthService = createHealthService(
+      container,
+      stateService as unknown as Parameters<typeof createHealthService>[1],
+      logService as unknown as Parameters<typeof createHealthService>[2],
+    )
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'test_provider', healthCheck: { service: 'testProviderHealthCheck' } })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationHealthService') return healthService
+        if (key === 'rbacService') return { loadAcl: async () => ({ organizations: [scope.organizationId] }) }
+        if (key === 'em') return { find: async () => [{ id: scope.organizationId }] }
+        throw new Error(`[internal] Unexpected service ${key}`)
+      },
+    })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
+
+    const response = await POST(buildRequest(), { params: { id: 'test_provider' } })
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ status, details })
+    expect(credentialsService.resolve).toHaveBeenCalledWith('test_provider', scope)
+    expect(stateService.upsert).toHaveBeenCalledWith('test_provider', expect.objectContaining({ lastHealthStatus: status }), scope)
+    expect(logService.scoped).toHaveBeenCalledWith('test_provider', scope)
+    expect(status === 'healthy' ? logger.info : logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining(details),
+    )
   })
 })

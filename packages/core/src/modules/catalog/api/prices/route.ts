@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { EntityManager } from "@mikro-orm/postgresql";
-import { makeCrudRoute } from "@open-mercato/shared/lib/crud/factory";
+import { makeCrudRoute, type CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
 import {
   buildCustomFieldFiltersFromQuery,
   extractAllCustomFieldEntries,
 } from "@open-mercato/shared/lib/crud/custom-fields";
+import { parseBooleanFromUnknown } from "@open-mercato/shared/lib/boolean";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import {
   CatalogProduct,
@@ -15,7 +16,10 @@ import {
 } from "../../data/entities";
 import { priceCreateSchema, priceUpdateSchema } from "../../data/validators";
 import { parseScopedCommandInput, resolveCrudRecordId } from "../utils";
+import { sanitizeSearchTerm } from "../helpers";
 import { withExactAmounts } from "@open-mercato/shared/lib/decimal";
+import type { QueryJoinEdge } from "@open-mercato/shared/lib/query/types";
+import { escapeLikePattern } from "@open-mercato/shared/lib/db/escapeLikePattern";
 import { E } from "#generated/entities.ids.generated";
 import * as FP from "#generated/entities/catalog_product_price";
 import {
@@ -38,6 +42,7 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
+    search: z.string().optional(),
     productId: z.string().uuid().optional(),
     variantId: z.string().uuid().optional(),
     offerId: z.string().uuid().optional(),
@@ -51,7 +56,7 @@ const listSchema = z
     customerGroupId: z.string().uuid().optional(),
     quantity: z.coerce.number().min(1).max(100000).optional(),
     quantityUnit: z.string().trim().max(50).optional(),
-    withDeleted: z.coerce.boolean().optional(),
+    withDeleted: z.union([z.boolean(), z.string()]).optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(["asc", "desc"]).optional(),
   })
@@ -175,6 +180,122 @@ export async function buildPriceFilters(
   return filters;
 }
 
+const priceSearchJoins: QueryJoinEdge[] = [
+  {
+    alias: "price_product",
+    entityId: E.catalog.catalog_product,
+    from: { field: "product_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_variant",
+    entityId: E.catalog.catalog_product_variant,
+    from: { field: "variant_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_variant_product",
+    entityId: E.catalog.catalog_product,
+    from: { alias: "price_variant", field: "product_id" },
+    to: { field: "id" },
+  },
+  {
+    alias: "price_kind",
+    entityId: E.catalog.catalog_price_kind,
+    from: { field: "price_kind_id" },
+    to: { field: "id" },
+    organizationScoped: false,
+  },
+];
+
+const priceSearchFields = [
+  ["price_product", ["title", "sku", "handle"]],
+  ["price_variant", ["name", "sku", "barcode"]],
+  ["price_variant_product", ["title", "sku", "handle"]],
+  ["price_kind", ["code", "title"]],
+] as const;
+
+export function buildPriceSearchFilter(
+  search?: string,
+  withDeleted?: boolean,
+): Array<Record<string, unknown>> | null {
+  const term = sanitizeSearchTerm(search);
+  if (!term) return null;
+  const like = { $ilike: `%${escapeLikePattern(term)}%` };
+  return [
+    { [FP.kind]: like },
+    { [FP.currency_code]: like },
+    ...priceSearchFields.flatMap(([alias, fields]) =>
+      fields.map((field) => ({
+        ...(!withDeleted && { [`${alias}.deleted_at`]: null }),
+        ...(!withDeleted && alias === "price_variant_product" && { "price_variant.deleted_at": null }),
+        [`${alias}.${field}`]: like,
+      })),
+    ),
+  ];
+}
+
+export async function buildPriceListFilters(
+  query: PriceQuery,
+  ctx: Pick<
+    CrudCtx,
+    "auth" | "selectedOrganizationId" | "container" | "listFieldPolicy"
+  >,
+): Promise<Record<string, unknown>> {
+  const filters = await buildPriceFilters(query);
+  const tenantId = ctx.auth?.tenantId ?? null;
+  const organizationId =
+    ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null;
+  const em = ctx.container.resolve("em") as EntityManager;
+  try {
+    const cfFilters = await buildCustomFieldFiltersFromQuery({
+      entityIds: [E.catalog.catalog_product_price],
+      query,
+      em,
+      tenantId,
+      allowsField: ctx.listFieldPolicy?.allows,
+    });
+    Object.assign(filters, cfFilters);
+  } catch (err) {
+    // Custom field filter parsing may fail for non-existent or misconfigured fields.
+    logger.debug('catalog.prices custom field filter error', { err });
+  }
+  const searchOrClauses = buildPriceSearchFilter(
+    query.search,
+    parseBooleanFromUnknown(query.withDeleted) === true,
+  );
+  if (searchOrClauses && searchOrClauses.length > 0) {
+    if (Array.isArray(filters.$or)) {
+      const existingOr = filters.$or;
+      delete filters.$or;
+      const existingAnd = Array.isArray(filters.$and) ? filters.$and : [];
+      filters.$and = [
+        ...existingAnd,
+        { $or: existingOr },
+        { $or: searchOrClauses },
+      ];
+    } else {
+      filters.$or = searchOrClauses;
+    }
+  }
+  if (
+    typeof query.quantity === "number" &&
+    Number.isFinite(query.quantity) &&
+    query.quantity > 0
+  ) {
+    await resolveNormalizedQuantityForFilter({
+      em,
+      organizationId,
+      tenantId,
+      productId: query.productId,
+      variantId: query.variantId,
+      quantity: query.quantity,
+      quantityUnit: query.quantityUnit,
+    });
+  }
+  return filters;
+}
+
 const PRICE_AMOUNT_FIELDS = ["unitPriceNet", "unitPriceGross"] as const;
 
 const crud = makeCrudRoute({
@@ -225,42 +346,9 @@ const crud = makeCrudRoute({
       createdAt: FP.created_at,
       updatedAt: FP.updated_at,
     },
-    buildFilters: async (query, ctx) => {
-      const filters = await buildPriceFilters(query);
-      const tenantId = ctx.auth?.tenantId ?? null;
-      const organizationId =
-        ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null;
-      const em = ctx.container.resolve("em") as EntityManager;
-      try {
-        const cfFilters = await buildCustomFieldFiltersFromQuery({
-          entityIds: [E.catalog.catalog_product_price],
-          query,
-          em,
-          tenantId,
-          allowsField: ctx.listFieldPolicy?.allows,
-        });
-        Object.assign(filters, cfFilters);
-      } catch (err) {
-        // Custom field filter parsing may fail for non-existent or misconfigured fields.
-        logger.debug('catalog.prices custom field filter error', { err });
-      }
-      if (
-        typeof query.quantity === "number" &&
-        Number.isFinite(query.quantity) &&
-        query.quantity > 0
-      ) {
-        await resolveNormalizedQuantityForFilter({
-          em,
-          organizationId,
-          tenantId,
-          productId: query.productId,
-          variantId: query.variantId,
-          quantity: query.quantity,
-          quantityUnit: query.quantityUnit,
-        });
-      }
-      return filters;
-    },
+    joins: priceSearchJoins,
+    allowWithDeleted: true,
+    buildFilters: (query, ctx) => buildPriceListFilters(query, ctx),
     transformItem: (item: Record<string, unknown> | null | undefined) => {
       if (!item) return item;
       const normalized = { ...item };

@@ -129,6 +129,8 @@
   "configs.optionalRequires.payment_gateways": "Payment gateway upgrade actions",
   "configs.optionalRequires.phone_calls": "Phone call data upgrade actions",
   "configs.optionalRequires.promotions": "Promotion upgrade actions",
+  "configs.queuesStatus.agedDelayed.columns.age": "Delayed for",
+  "configs.queuesStatus.agedDelayed.title": "Scheduled / delayed",
   "configs.queuesStatus.agedWaiting.columns.age": "Queued for",
   "configs.queuesStatus.agedWaiting.title": "Oldest queued",
   "configs.queuesStatus.counts.active": "active",
