@@ -335,6 +335,7 @@
   "customer_accounts.notifications.user.locked.title": "Customer account locked",
   "customer_accounts.notifications.user.signup.body": "A new customer account was created.",
   "customer_accounts.notifications.user.signup.title": "New customer signup",
+  "customer_accounts.optionalRequires.feature_toggles": "Verfügbarkeit des Kundenportals pro Mandant",
   "customer_accounts.passwordReset.email.body": "Wir haben eine Anfrage zum Zurücksetzen des Passworts für Ihr Portalkonto erhalten. Verwenden Sie diesen sicheren Link, um ein neues festzulegen.",
   "customer_accounts.passwordReset.email.cta": "Passwort zurücksetzen",
   "customer_accounts.passwordReset.email.hint": "Dieser Link ist 60 Minuten gültig und kann einmal verwendet werden. Wenn Sie kein Zurücksetzen angefordert haben, können Sie diese E-Mail ignorieren.",

@@ -335,6 +335,7 @@
   "customer_accounts.notifications.user.locked.title": "Customer account locked",
   "customer_accounts.notifications.user.signup.body": "A new customer account was created.",
   "customer_accounts.notifications.user.signup.title": "New customer signup",
+  "customer_accounts.optionalRequires.feature_toggles": "Per-tenant customer portal availability",
   "customer_accounts.passwordReset.email.body": "We received a request to reset the password for your portal account. Use this secure link to choose a new one.",
   "customer_accounts.passwordReset.email.cta": "Reset password",
   "customer_accounts.passwordReset.email.hint": "This link expires in 60 minutes and can be used once. If you did not request a password reset, you can ignore this email.",

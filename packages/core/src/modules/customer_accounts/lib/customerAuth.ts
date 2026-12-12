@@ -1,5 +1,7 @@
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { NextResponse } from 'next/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireCustomerPortalEnabled } from './portalAccess'
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -114,6 +116,8 @@ export async function validateUserState(
     return { valid: false }
   }
 
+  await requireCustomerPortalEnabled(container, currentTenantId)
+
   const { CustomerRbacService } = await import(
     '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
   )
@@ -215,12 +219,13 @@ async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthCo
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
+          if (isCrudHttpError(error)) throw error
           throw new CustomerAuthUnavailableError(error)
         }
       },
     )
   } catch (error) {
-    if (error instanceof CustomerAuthUnavailableError) throw error
+    if (isCrudHttpError(error) || error instanceof CustomerAuthUnavailableError) throw error
     // Invalid or expired JWT — treat as unauthenticated
     return null
   }
@@ -242,7 +247,8 @@ export async function resolveCustomerAuthFromRequestDetailed(req: Request): Prom
   try {
     const auth = await readCustomerAuthFromRequest(req)
     return { auth, status: auth ? 'authenticated' : 'unauthenticated' }
-  } catch {
+  } catch (error) {
+    if (isCrudHttpError(error)) throw error
     return { auth: null, status: 'error' }
   }
 }

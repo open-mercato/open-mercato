@@ -335,6 +335,7 @@
   "customer_accounts.notifications.user.locked.title": "고객 계정 잠김",
   "customer_accounts.notifications.user.signup.body": "새 고객 계정이 생성되었습니다.",
   "customer_accounts.notifications.user.signup.title": "새 고객 가입",
+  "customer_accounts.optionalRequires.feature_toggles": "테넌트별 고객 포털 사용 가능 여부",
   "customer_accounts.passwordReset.email.body": "포털 계정의 비밀번호 재설정 요청을 받았습니다. 이 보안 링크를 사용하여 새 비밀번호를 설정하세요.",
   "customer_accounts.passwordReset.email.cta": "비밀번호 재설정",
   "customer_accounts.passwordReset.email.hint": "이 링크는 60분 후에 만료되며 한 번만 사용할 수 있습니다. 비밀번호 재설정을 요청하지 않았다면 이 이메일을 무시하셔도 됩니다.",

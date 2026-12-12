@@ -335,6 +335,7 @@
   "customer_accounts.notifications.user.locked.title": "Konto klienta zablokowane",
   "customer_accounts.notifications.user.signup.body": "Utworzono nowe konto klienta.",
   "customer_accounts.notifications.user.signup.title": "Nowa rejestracja klienta",
+  "customer_accounts.optionalRequires.feature_toggles": "Dostępność portalu klienta dla poszczególnych dzierżawców",
   "customer_accounts.passwordReset.email.body": "Otrzymaliśmy prośbę o zresetowanie hasła do Twojego konta w portalu. Użyj tego bezpiecznego linku, aby ustawić nowe.",
   "customer_accounts.passwordReset.email.cta": "Zresetuj hasło",
   "customer_accounts.passwordReset.email.hint": "Ten link wygasa po 60 minutach i można go użyć tylko raz. Jeśli nie prosiłeś o reset hasła, zignoruj tę wiadomość.",

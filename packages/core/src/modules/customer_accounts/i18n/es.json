@@ -335,6 +335,7 @@
   "customer_accounts.notifications.user.locked.title": "Customer account locked",
   "customer_accounts.notifications.user.signup.body": "A new customer account was created.",
   "customer_accounts.notifications.user.signup.title": "New customer signup",
+  "customer_accounts.optionalRequires.feature_toggles": "Disponibilidad del portal de clientes por inquilino",
   "customer_accounts.passwordReset.email.body": "Recibimos una solicitud para restablecer la contraseña de tu cuenta del portal. Usa este enlace seguro para elegir una nueva.",
   "customer_accounts.passwordReset.email.cta": "Restablecer contraseña",
   "customer_accounts.passwordReset.email.hint": "Este enlace caduca en 60 minutos y solo se puede usar una vez. Si no solicitaste restablecer la contraseña, puedes ignorar este correo.",
