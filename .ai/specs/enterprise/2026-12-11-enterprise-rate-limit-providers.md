@@ -10,7 +10,7 @@ Enterprise deployments running Open Mercato on AWS, GCP, Azure, Cloudflare, or V
 
 | # | Question | Applied default | Why | Confirm? |
 | --- | --- | --- | --- | --- |
-| Q1 | Should all five cloud vendors stay in one umbrella Enterprise spec with independent per-provider phases, or be split into separate specs? | Keep one umbrella Enterprise spec with a shared kit (Phase 1) and five independent per-vendor delivery workstreams (Phases 2A–2E), each shipped as its own npm package and PR. **Note from fresh-context scope review:** AWS, GCP, Azure, and Vercel Upstash share the single-key Lua engine against vendor-managed stores, whereas Cloudflare Durable Objects introduces a Mercato-authored companion Worker, custom authenticated HTTP RPC protocol, SQLite + alarm GC state machine, and Vitest Worker test harness; the reviewer recommended splitting Phase 2D into its own spec before implementation. | Matches repository precedent (`2026-11-24-managed-cloud-cache-providers.md`, `2026-12-09-enterprise-fulltext-search-providers.md`) and answers all five requested vendors in one reviewable PR, while isolating Phase 2D cleanly so it can be split into a standalone spec with zero impact on Phases 1, 2A–2C, or 2E. | ⚠ NEEDS HUMAN CONFIRMATION |
+| Q1 | Should all five cloud vendors stay in one umbrella Enterprise spec with independent per-provider phases, or be split into separate specs? | **Confirmed (umbrella spec, independent Phases 2A–2E):** Keep one umbrella Enterprise spec with a shared kit (Phase 1) and five independent per-vendor delivery workstreams (Phases 2A–2E), each shipped as its own npm package and PR. Phase 2D (Cloudflare Durable Objects) stays cleanly isolated on kit root `.` (zero `ioredis`), isolated `worker/tsconfig.json`, and isolated `test:worker`, so its implementation PR never blocks or couples with Phases 1, 2A–2C, or 2E. | Matches repository precedent (`2026-11-24-managed-cloud-cache-providers.md`, `2026-12-09-enterprise-fulltext-search-providers.md`) and delivers the full five-vendor roadmap in one reviewable spec PR while keeping Phase 2D independently shippable and reversible to a separate file if ever needed. | confirmed (reversible) |
 | Q2 | Which AWS backing service(s) should be in scope: ElastiCache, DynamoDB, or both? | **Amazon ElastiCache** (Valkey and Redis OSS — Node-based and Serverless, IAM SigV4 + TLS) in v1 (`@open-mercato/enterprise-rate-limit-aws-elasticache`); defer an optional zero-VPC DynamoDB package to a follow-up spec. | Smallest scope with sub-millisecond atomic Lua execution, direct parity with `@open-mercato/enterprise-cache-provider-aws-elasticache`, and no DynamoDB hot-partition WCU throttling or 48 h asynchronous TTL lag. Adding a separate DynamoDB package later is purely additive. | reversible |
 | Q3 | Which Cloudflare backing architecture should implement the store contract? | **Cloudflare Durable Objects** accessed via a bundled, pre-built companion Worker over authenticated HTTPS RPC (`@open-mercato/enterprise-rate-limit-cloudflare-durable-objects`). | Cloudflare KV is eventually consistent (~60 s lag — unsafe for brute-force auth and fail-closed mutations) and the Workers Rate Limiting binding is per-PoP, Worker-only, and `limit()`-only (lacks `get`, `delete`, `penalty`, `reward`, `block`). Per-bucket Durable Objects are the only Cloudflare primitive with strong global consistency and full v1 contract parity. | reversible |
 | Q4 | Which Vercel backing service(s) should the Vercel provider target? | **Vercel Marketplace Upstash Redis** over HTTPS REST (`@open-mercato/enterprise-rate-limit-vercel-upstash`), reading dedicated `OM_RATE_LIMIT_VERCEL_UPSTASH_*` env vars targeting a dedicated single-region Upstash database (with documented opt-in registration fallback only when a project's Marketplace Redis DB is dedicated to rate limiting). | Vercel sunset first-party Vercel KV in favor of Vercel Marketplace Upstash Redis; `@vercel/firewall` (`checkRateLimit`) is per-region edge WAF and cannot implement `get`, `delete`, `penalty`, `reward`, or dynamic `block`. Upstash REST runs the same single-key atomic Lua scripts with zero TCP connection pool overhead on Vercel Serverless/Fluid Compute. | reversible |
@@ -280,7 +280,7 @@ To guarantee compatibility across AWS ElastiCache (Node-based & Serverless), Goo
 
 ### Provider 4: Cloudflare Durable Objects (`@open-mercato/enterprise-rate-limit-cloudflare-durable-objects`)
 
-> **Scope note (see Q1):** If the maintainer approves splitting Cloudflare Durable Objects out of this umbrella before implementation, this section and Phase 2D lift cleanly into `.ai/specs/enterprise/2026-12-11-enterprise-rate-limit-cloudflare-durable-objects.md` without altering Phases 1, 2A–2C, or 2E.
+> **Scope note (see Q1):** Confirmed to remain in this umbrella specification as an independently shippable workstream (Phase 2D) isolated on kit root `.`, `worker/tsconfig.json`, and `test:worker` with zero coupling to Phases 1, 2A–2C, or 2E.
 
 - **Provider ID:** `open-mercato/cloudflare-durable-objects`
 - **Architecture — Client adapter + pre-bundled companion Worker:**
@@ -435,7 +435,7 @@ Every implementation PR MUST ship self-contained tests that create and clean up 
 2. **Phase 2A — AWS ElastiCache (`@open-mercato/enterprise-rate-limit-aws-elasticache`):** Independently shippable; first release profile is Node-based Valkey (cluster mode disabled, IAM + TLS), followed incrementally by cluster-mode, Serverless, Redis OSS, and ACL profiles.
 3. **Phase 2B — Google Cloud Memorystore (`@open-mercato/enterprise-rate-limit-google-memorystore`):** Independently shippable; first release profile is Memorystore for Valkey (cluster mode enabled, IAM/ADC + required CA TLS), followed incrementally by Valkey standalone, Redis Cluster, and standalone Redis AUTH profiles.
 4. **Phase 2C — Azure Managed Redis (`@open-mercato/enterprise-rate-limit-azure-managed-redis`):** Independently shippable; first release profile is Non-clustered with Microsoft Entra ID + TLS, followed incrementally by OSS Cluster, Enterprise Proxy, and access-key rotation profiles.
-5. **Phase 2D — Cloudflare Durable Objects (`@open-mercato/enterprise-rate-limit-cloudflare-durable-objects`):** Independently shippable (candidate to split into its own spec per Q1); ships both the Node.js HTTPS RPC client adapter and the pre-bundled companion Worker (`MercatoRateLimitBucketDO`) + Wrangler/IaC & WAF runbook.
+5. **Phase 2D — Cloudflare Durable Objects (`@open-mercato/enterprise-rate-limit-cloudflare-durable-objects`):** Independently shippable; ships both the Node.js HTTPS RPC client adapter and the pre-bundled companion Worker (`MercatoRateLimitBucketDO`) + Wrangler/IaC & WAF runbook.
 6. **Phase 2E — Vercel Marketplace Upstash Redis (`@open-mercato/enterprise-rate-limit-vercel-upstash`):** Independently shippable; ships the zero-retry HTTPS REST adapter over `@upstash/redis` reusing the kit's root single-key Lua scripts + Vercel Marketplace runbook.
 
 No Phase 2 vendor workstream depends on any other Phase 2 vendor's code, sandbox, or release schedule.
@@ -512,10 +512,10 @@ No Phase 2 vendor workstream depends on any other Phase 2 vendor's code, sandbox
 | Risks cover all external calls, auth refresh, DO concurrency/billing, licensing, and rollback paths | Pass | Covered in Edge Cases, Risks & Impact Review, and Migration & Backward Compatibility |
 
 ### Non-Compliant Items
-None (merge of this PR is gated on human confirmation of Q1 — whether to keep Cloudflare Durable Objects in this umbrella spec or split Phase 2D into its own spec).
+None.
 
 ### Verdict
-- **Compliant (draft pending Q1 confirmation)**: All technical, security, and repository compliance findings from the fresh-context review are resolved; awaiting maintainer confirmation on Q1 scope split before merge.
+- **Compliant — ready for implementation (after OSS PR #11890 Phase 1–2 merges)**: All technical, security, grounding, and scope-resolution items (including Q1) are resolved.
 
 ## Changelog
 
@@ -533,6 +533,13 @@ None (merge of this PR is gated on human confirmation of Q1 — whether to keep 
   - Updated Cloudflare DO `bucket_state` expiry columns to nullable (`NULL` unset, `-1` indefinite, positive epoch ms finite) with `deleteAlarm()` on indefinite timers and `op: 'delete'`, plus `test:worker` coverage.
   - Aligned Azure Entra field name (`clientId`) with `enterprise-cache-provider-azure-managed-redis` and recorded `REDIS_KEY_PREFIX` (PR #11933, `4c5daac609`) isolation semantics in Prior spec drift.
   - Kept Q1 (`⚠ NEEDS HUMAN CONFIRMATION`) open pending maintainer decision before merge.
+
+- 2026-12-12: Confirmed Q1 (keep all five vendors in this umbrella Enterprise spec with Phase 2D isolated into its own independent package/PR), cleared the draft-gate wording, and finalized PR #12310 specification review.
+
+### Review — 2026-12-12
+- **Reviewer**: Agent (`om-auto-review-pr` specification review)
+- **Findings resolved**: Dual-expiry Lua sentinel separation (`-1` unset vs `-2` indefinite) and `PTTL == -1` mixed-timer rule; Cloudflare DO nullable/sentinel `bucket_state` expiry columns and `deleteAlarm()` on indefinite timers and `op: 'delete'`; Azure `clientId` alignment with `enterprise-cache-provider-azure-managed-redis`; `REDIS_KEY_PREFIX` (PR #11933) namespace isolation note; Q1 umbrella confirmation.
+- **Verdict**: Approved (ready for merge once CI is green and an independent reviewer approves on GitHub).
 
 ### Review — 2026-12-11
 - **Reviewer**: Agent (fresh-context subagent `db0974a6-6cd5-4690-bdb6-0c2ee63e7592`)
