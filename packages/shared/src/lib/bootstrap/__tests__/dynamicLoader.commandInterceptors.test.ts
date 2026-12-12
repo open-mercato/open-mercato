@@ -34,7 +34,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { createLogger } from '../../logger'
 import crypto from 'node:crypto'
+import { getApiInterceptorsForRoute, registerApiInterceptors } from '../../crud/interceptor-registry'
 import { loadBootstrapData } from '../dynamicLoader'
+import { createBootstrap, resetBootstrapState, waitForAsyncRegistration } from '../factory'
 
 const mockedLogger = createLogger('shared') as unknown as {
   debug: jest.Mock
@@ -106,17 +108,17 @@ function createAppRoot(overrides: Record<string, { ts: string; compiled: string 
   return appRoot
 }
 
+afterAll(() => {
+  for (const root of createdAppRoots) {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap (#4327)', () => {
   let appRoot: string
 
   beforeAll(() => {
     appRoot = createAppRoot()
-  })
-
-  afterAll(() => {
-    for (const root of createdAppRoots) {
-      fs.rmSync(root, { recursive: true, force: true })
-    }
   })
 
   beforeEach(() => {
@@ -193,6 +195,7 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
     const data = await loadBootstrapData(appRoot)
 
     expect(data.commandInterceptorEntries).toEqual([])
+    expect(data.interceptorEntries).toEqual([])
     expect(data.commandLoaderEntries).toEqual([])
     expect(data.crudFormSectionServerModules).toEqual([])
     expect(data.eventModuleConfigs).toBeUndefined()
@@ -215,5 +218,51 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
     expect(message).toContain('Failed to load generated registry')
     expect(fields.file).toBe('command-interceptors.generated.ts')
     expect((fields.err as Error).message).toContain('command-interceptors.generated is broken')
+  })
+})
+
+describe('Node API interceptor bootstrap', () => {
+  afterEach(() => {
+    registerApiInterceptors([])
+    resetBootstrapState()
+  })
+
+  it('registers hooks from the generated API interceptor manifest', async () => {
+    const root = createAppRoot({
+      'interceptors.generated': {
+        ts: 'export const interceptorEntries = []',
+        compiled: `module.exports = { interceptorEntries: [{ moduleId: 'example', interceptors: [{
+          id: 'example.items-policy', targetRoute: 'example/items', methods: ['GET'],
+          before: async () => ({ ok: true, query: { status: 'active' } }),
+        }] }] }`,
+      },
+    })
+
+    createBootstrap(await loadBootstrapData(root), { skipUiRegistries: true })()
+    await waitForAsyncRegistration()
+
+    expect(getApiInterceptorsForRoute('example/items', 'GET')).toEqual([
+      expect.objectContaining({
+        moduleId: 'example',
+        interceptor: expect.objectContaining({ id: 'example.items-policy', before: expect.any(Function) }),
+      }),
+    ])
+  })
+
+  it.each([
+    ["throw new Error('API interceptor import failed')", 'API interceptor import failed'],
+    ['module.exports = {}', 'must export an interceptorEntries array'],
+    [
+      `module.exports = { interceptorEntries: [{ moduleId: 'example', interceptors: [{
+        id: 'example.incomplete', targetRoute: 'example/items', before: async () => ({ ok: false }),
+      }] }] }`,
+      'Invalid generated API interceptor registry entry at interceptorEntries.0.interceptors.0.methods',
+    ],
+  ])('refuses to load a broken API interceptor manifest (%s)', async (compiled, expectedError) => {
+    const root = createAppRoot({
+      'interceptors.generated': { ts: 'export const interceptorEntries = []', compiled },
+    })
+
+    await expect(loadBootstrapData(root)).rejects.toThrow(expectedError)
   })
 })

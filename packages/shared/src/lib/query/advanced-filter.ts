@@ -156,7 +156,7 @@ export function deserializeAdvancedFilter(query: Record<string, unknown>): Advan
   for (let i = 0; i < 20; i++) {
     const field = query[`filter[conditions][${i}][field]`]
     const op = query[`filter[conditions][${i}][op]`]
-    if (typeof field !== 'string' || typeof op !== 'string') break
+    if (typeof field !== 'string' || typeof op !== 'string') continue
     if (!isValidOperator(op) || !isUsableFilterField(field)) continue
     const value = query[`filter[conditions][${i}][value]`]
     const join = i === 0

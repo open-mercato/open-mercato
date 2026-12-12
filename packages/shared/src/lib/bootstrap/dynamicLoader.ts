@@ -1,4 +1,5 @@
 import { asValue } from 'awilix'
+import { z } from 'zod'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
 import { defineProcessDiRegistrar } from '../di/process-registrar'
@@ -75,6 +76,21 @@ let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
 const logger = createLogger('shared').child({ component: 'bootstrap' })
+
+const apiInterceptorEntriesSchema = z.array(z.object({
+  moduleId: z.string().min(1),
+  interceptors: z.array(z.object({
+    id: z.string().min(1),
+    targetRoute: z.string().min(1),
+    methods: z.array(z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])),
+    scope: z.enum(['route', 'request']).optional(),
+    features: z.array(z.string()).optional(),
+    priority: z.number().optional(),
+    timeoutMs: z.number().optional(),
+    before: z.function().optional(),
+    after: z.function().optional(),
+  })),
+}))
 
 async function getEsbuildRuntime(): Promise<typeof import('esbuild')> {
   if (esbuildStopPromise) await esbuildStopPromise
@@ -1144,6 +1160,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     searchModule,
     commandLoadersModule,
     webResearchModule,
+    apiInterceptorsModule,
     commandInterceptorsModule,
     workflowsModule,
     eventsModule,
@@ -1155,6 +1172,10 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-loaders.generated.ts'), { commandLoaderEntries: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'web-research-adapters.generated.ts'), {
       webResearchAdapterEntries: [],
+    }),
+    compileAndImport(path.join(generatedDir, 'interceptors.generated.ts')).catch((error: unknown) => {
+      if (error instanceof GeneratedFileNotFoundError) return { interceptorEntries: [] }
+      throw error
     }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-interceptors.generated.ts'), {
       commandInterceptorEntries: [],
@@ -1168,6 +1189,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
     : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+  if (!Array.isArray(apiInterceptorsModule.interceptorEntries)) {
+    throw new TypeError('[internal] interceptors.generated.ts must export an interceptorEntries array')
+  }
+  const parsedApiInterceptors = apiInterceptorEntriesSchema.safeParse(apiInterceptorsModule.interceptorEntries)
+  if (!parsedApiInterceptors.success) {
+    const invalidPath = parsedApiInterceptors.error.issues[0]?.path.join('.')
+    throw new TypeError(`[internal] Invalid generated API interceptor registry entry at interceptorEntries.${invalidPath}`)
+  }
   const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
   const entityOwnershipEntries = (
     crudFormSectionModule.crudFormSectionOrmEntityOwnership
@@ -1186,6 +1215,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     // Search configs are needed by workers for indexing
     searchModuleConfigs: (searchModule.searchModuleConfigs ?? []) as BootstrapData['searchModuleConfigs'],
     commandLoaderEntries: (commandLoadersModule.commandLoaderEntries ?? []) as BootstrapData['commandLoaderEntries'],
+    interceptorEntries: apiInterceptorsModule.interceptorEntries as BootstrapData['interceptorEntries'],
     // Command interceptors must apply in worker/CLI processes too — the
     // interceptor registry is per-process, so relying on the Next.js runtime's
     // registration silently no-ops every interceptor for queued/CLI commands
@@ -1200,7 +1230,6 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
     injectionTables: [],
-    interceptorEntries: [],
     componentOverrideEntries: [],
   }
 }
