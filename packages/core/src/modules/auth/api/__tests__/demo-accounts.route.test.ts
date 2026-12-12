@@ -1,5 +1,9 @@
 /** @jest-environment node */
 
+import fs from 'node:fs/promises'
+
+const runtimeAccessSpy = jest.spyOn(fs, 'access')
+
 const tenantId = 'c0d21744-50e1-46ac-bf86-f3e2ab6b78a1'
 const organizationId = '701ab616-9386-4476-add3-bd58020ffaa1'
 const mockFindWithDecryption = jest.fn()
@@ -45,6 +49,7 @@ describe('GET /api/auth/demo-accounts', () => {
     process.env.OM_LOGIN_DEMO_TENANT_ID = tenantId
     process.env.OM_LOGIN_DEMO_ORGANIZATION_ID = organizationId
     jest.clearAllMocks()
+    runtimeAccessSpy.mockResolvedValue(undefined)
     authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }) => user.email !== 'employee@acme.com')
     mockFindWithDecryption.mockResolvedValue([
       { email: 'superadmin@acme.com' },
@@ -55,6 +60,7 @@ describe('GET /api/auth/demo-accounts', () => {
 
   afterAll(() => {
     process.env = originalEnv
+    runtimeAccessSpy.mockRestore()
   })
 
   it('returns only accounts that still accept the default password along with local guidance', async () => {
@@ -122,6 +128,7 @@ describe('GET /api/auth/demo-accounts', () => {
     process.env.NODE_ENV = 'production'
     const { GET } = await loadRoute()
     expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(runtimeAccessSpy).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
 
     process.env.NODE_ENV = 'development'

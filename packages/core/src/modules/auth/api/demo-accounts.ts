@@ -1,4 +1,4 @@
-import fs from 'node:fs'
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -22,10 +22,13 @@ const demoScopeSchema = z.object({
   organizationId: z.string().uuid(),
 })
 
-function detectMonorepoRuntime(): boolean {
+async function detectMonorepoRuntime(): Promise<boolean> {
   const cwd = process.cwd().replace(/\\/g, '/')
   if (cwd.endsWith('/apps/mercato')) return true
-  return fs.existsSync(path.join(process.cwd(), 'apps', 'mercato', '.env.example'))
+  return fs.access(path.join(process.cwd(), 'apps', 'mercato', '.env.example')).then(
+    () => true,
+    () => false,
+  )
 }
 
 function buildLocalDevContext(request?: Request): LocalDevContextOptions {
@@ -33,7 +36,6 @@ function buildLocalDevContext(request?: Request): LocalDevContextOptions {
     host: request?.headers?.get('host') ?? undefined,
     forwardedHost: request?.headers?.get('x-forwarded-host') ?? undefined,
     requestUrl: request?.url ?? undefined,
-    isMonorepo: detectMonorepoRuntime(),
   }
 }
 
@@ -42,6 +44,7 @@ export async function GET(request?: Request) {
   const context = buildLocalDevContext(request)
   const localDevGuidance = resolveLocalDevLoginGuidance(process.env, context)
   if (!localDevGuidance) return Response.json({ accounts: [] }, options)
+  if (await detectMonorepoRuntime()) localDevGuidance.envFile = 'apps/mercato/.env'
 
   const candidates = resolveDemoAccountCandidates(process.env, context)
   const scope = demoScopeSchema.safeParse({

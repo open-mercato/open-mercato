@@ -162,12 +162,14 @@ Create `.env.preview` in the repo root with unique per-environment values (never
 ```dotenv
 PREVIEW_POSTGRES_PASSWORD=<generate with: openssl rand -hex 24>
 JWT_SECRET=<generate with: openssl rand -hex 32>
+FORMS_ENCRYPTION_MASTER_KEY=<generate with: openssl rand -hex 32; retain with database>
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<generate with: openssl rand -hex 32; retain with database>
 OM_INIT_SUPERADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 OM_INIT_ADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 OM_INIT_EMPLOYEE_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 ```
 
-Setting only `NEXTAUTH_SECRET` is not enough — the preview entrypoint fails closed unless `JWT_SECRET` and all three `OM_INIT_*_PASSWORD` variables are supplied and pass policy checks. Optional signing/encryption secrets (`OM_SECURITY_MFA_SETUP_SECRET`, `FORMS_ENCRYPTION_MASTER_KEY`, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `OM_HUB_OAUTH_STATE_KEY`) are generated freshly per container boot when left unset. `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` and `OM_TEST_MODE` stay disabled in preview deployments.
+Setting only `NEXTAUTH_SECRET` is not enough — the preview entrypoint fails closed unless `JWT_SECRET` and all three `OM_INIT_*_PASSWORD` variables are supplied and pass policy checks. `FORMS_ENCRYPTION_MASTER_KEY` and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` must also be supplied whenever `DATABASE_URL` is configured, including Compose. Retain both keys across app restarts and redeployments for the lifetime of that database; changing them without a key migration makes stored encrypted data unreadable. Other optional signing secrets (`OM_SECURITY_MFA_SETUP_SECRET`, `OM_HUB_OAUTH_STATE_KEY`) are generated freshly per container boot when left unset. Per-boot encryption keys are generated only for disposable databases started by the integration harness. `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` and `OM_TEST_MODE` stay disabled in preview deployments.
 
 Any other app-specific secrets your tenant configuration requires can be added here too (see `apps/mercato/.env.example`).
 

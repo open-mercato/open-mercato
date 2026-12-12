@@ -50,6 +50,11 @@ const PUBLISHED_SECONDARY_SECRETS = {
   ]),
 }
 
+const PERSISTENT_ENCRYPTION_KEYS = new Set([
+  'FORMS_ENCRYPTION_MASTER_KEY',
+  'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+])
+
 const REQUIRED_PASSWORDS = [
   'OM_INIT_SUPERADMIN_PASSWORD',
   'OM_INIT_ADMIN_PASSWORD',
@@ -137,6 +142,10 @@ export function validatePreviewEnvironment(
   for (const key of Object.keys(PUBLISHED_SECONDARY_SECRETS)) {
     const current = normalize(env[key])
     if (!current) {
+      if (normalize(env.DATABASE_URL) && PERSISTENT_ENCRYPTION_KEYS.has(key)) {
+        errors.push(`${key} must be supplied and retained with a persistent preview database.`)
+        continue
+      }
       exportsMap[key] = randomSource(32)
       continue
     }
@@ -173,6 +182,7 @@ function runCli(argv) {
   if (!result.ok) {
     console.error('[preview] Refusing to start preview container due to missing or unsafe credentials/settings:')
     console.error('  Check JWT_SECRET (NEXTAUTH_SECRET alone is not read by JWT signing), OM_INIT_SUPERADMIN_PASSWORD, OM_INIT_ADMIN_PASSWORD, and OM_INIT_EMPLOYEE_PASSWORD.')
+    console.error('  With DATABASE_URL, retain FORMS_ENCRYPTION_MASTER_KEY and TENANT_DATA_ENCRYPTION_FALLBACK_KEY with the database.')
     console.error('  Check optional preview keys and ensure OM_WEBHOOKS_ALLOW_PRIVATE_URLS is disabled.')
     console.error('[preview] Provide per-environment secrets (see .github/QA-DEPLOYMENT.md) and restart.')
     process.exit(1)
