@@ -3,7 +3,7 @@
 Gives operators and performance engineers per-command OpenTelemetry spans and duration histograms for every resolved `CommandBus.execute()`, redo, and `CommandBus.undo()` call without per-module instrumentation.
 
 ## Requirement: CommandBus span and duration histogram for execute, redo, and undo
-When a telemetry runtime is active, the system SHALL emit an internal telemetry span named `command <commandId>` with attributes `command.id` and `command.mode` (`execute`, `redo`, or `undo`), record the `om.command.duration` histogram in seconds with labels `command.id`, `command.mode`, and `outcome` (`ok` or `error`), and attach a bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, `Error.name`, or `unknown_error`) on the span only when a resolved `CommandBus.execute()` or `CommandBus.undo()` throws. When telemetry is disabled (no active runtime), the system SHALL execute commands with no span allocation and no metric emission.
+When a telemetry runtime is active, the system SHALL emit an internal telemetry span named `command <commandId>` with attributes `command.id` and `command.mode` (`execute`, `redo`, or `undo`), record the `om.command.duration` histogram in seconds with labels `command.id`, `command.mode`, and `outcome` (`ok` or `error`), and attach a bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, an allowlisted standard error name, or `unknown_error`) on the span only when a resolved `CommandBus.execute()` or `CommandBus.undo()` throws. When telemetry is disabled (no active runtime), the system SHALL execute commands with no span allocation and no metric emission.
 
 ### Scenario: Successful command execution
 - WHEN telemetry is active and `CommandBus.execute('customers.people.create', options)` runs without `options.redoLogEntry` and succeeds
@@ -23,7 +23,7 @@ When a telemetry runtime is active, the system SHALL emit an internal telemetry 
 
 ### Scenario: Throwing command preserves error and records error outcome
 - WHEN telemetry is active and a resolved command handler, interceptor, or write guard throws an error (including `CrudHttpError` or `CommandInterceptorError`)
-- THEN `om.command.duration` is recorded with `outcome = 'error'` and no `error.type` label, the span receives the bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, `Error.name`, or `unknown_error`), and the original error is rethrown unchanged
+- THEN `om.command.duration` is recorded with `outcome = 'error'` and no `error.type` label, the span receives the bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, an allowlisted standard error name, or `unknown_error`), and the original error is rethrown unchanged
 
 ### Scenario: Telemetry disabled
 - WHEN no telemetry runtime is registered
@@ -45,20 +45,20 @@ The system SHALL NOT emit a `command <id>` span or an `om.command.duration` hist
 Source: .ai/specs/2026-12-10-command-bus-telemetry.md
 
 ## Requirement: Re-entrant nesting and deferred post-commit annotation
-The system SHALL nest spans for re-entrant `CommandBus` calls under the active parent span while recording independent histogram points (with outer duration including synchronous child commands), and SHALL mark spans with `command.post_commit = 'deferred'` while excluding deferred `runPostCommit()` work from span lifetime and `om.command.duration`.
+The system SHALL nest spans for re-entrant `CommandBus` calls under the active parent span while recording independent histogram points (with outer duration including awaited child commands), and SHALL mark spans with `command.post_commit = 'deferred'` while excluding deferred `runPostCommit()` work from span lifetime and `om.command.duration`.
 
 ### Scenario: Nested command invocation
 - WHEN an outer command invokes an inner command via `CommandBus.execute()`
-- THEN the inner span runs inside the outer span's active scope, both commands emit their own `om.command.duration` histogram points, and the outer duration includes the inner synchronous execution
+- THEN the inner span runs inside the outer span's active scope, both commands emit their own `om.command.duration` histogram points, and the outer duration includes the inner awaited execution
 
 ### Scenario: Ambient or joined atomic-replay deferred post-commit
 - WHEN `execute()` or `undo()` defers `runPostCommit()` to `onTransactionLifetimeComplete`
-- THEN the span receives attribute `command.post_commit = 'deferred'`, the span and `om.command.duration` finish when the synchronous `execute()`/`undo()` call returns, and subsequent deferred `runPostCommit()` execution is excluded from both
+- THEN the span receives attribute `command.post_commit = 'deferred'`, the span and `om.command.duration` finish when the `execute()`/`undo()` invocation settles, and subsequent deferred `runPostCommit()` execution is excluded from both
 
 Source: .ai/specs/2026-12-10-command-bus-telemetry.md
 
 ## Requirement: Telemetry fault isolation
-The system SHALL isolate histogram recording and span-attribute mutation failures inside `CommandBus` so throwing `recordHistogram` or `span.setAttributes` hooks never fail a succeeding command or mask a failing command's error, logging at most one warning per command ID per 30-second window for metric failures.
+The system SHALL run each command exactly once and preserve its original result or rejection across telemetry failures. Log at most one warning per command ID per 30-second window for metric failures.
 
 ### Scenario: Histogram recording throws on a succeeding command
 - WHEN `recordHistogram` throws during a successful command execution
@@ -75,5 +75,9 @@ The system SHALL isolate histogram recording and span-attribute mutation failure
 ### Scenario: Span attribute setter throws or is absent
 - WHEN `span.setAttributes` throws (or is absent on an older/custom runtime span)
 - THEN command return values and thrown command errors are unaffected
+
+### Scenario: Span provider fails
+- WHEN the provider throws before callback entry, or throws or rejects after callback entry during exception recording or teardown
+- THEN the command runs once and its original successful result or rejection reaches the caller
 
 Source: .ai/specs/2026-12-10-command-bus-telemetry.md

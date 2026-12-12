@@ -19,12 +19,25 @@ export type DekCacheLayer = 'service' | 'derived'
 /** @internal */
 export type DekCacheOutcome = 'hit' | 'miss' | 'coalesced'
 
-const reportedMetricFailures = new Set<string>()
+const METRIC_FAILURE_GUARD_KEY = Symbol.for('@open-mercato/shared/encryption-metric-failure-guard')
+
+function getReportedMetricFailures(): Set<string> {
+  const globalState = globalThis as typeof globalThis & {
+    [METRIC_FAILURE_GUARD_KEY]?: Set<string>
+  }
+  let failures = globalState[METRIC_FAILURE_GUARD_KEY]
+  if (!failures) {
+    failures = new Set<string>()
+    globalState[METRIC_FAILURE_GUARD_KEY] = failures
+  }
+  return failures
+}
 
 function recordEncryptionMetric(point: TelemetryMetricPoint): void {
+  const reportedMetricFailures = getReportedMetricFailures()
   try {
     recordTelemetryMetric(point)
-    reportedMetricFailures.delete(point.name)
+    if (reportedMetricFailures.size > 0) reportedMetricFailures.delete(point.name)
   } catch (err) {
     if (reportedMetricFailures.has(point.name)) return
     reportedMetricFailures.add(point.name)
@@ -78,5 +91,5 @@ export function recordDecryptDurationMetric(durationSeconds: number): void {
 
 /** @internal Test-only reset for the warn-once metric failure guard. */
 export function resetEncryptionMetricsFailureGuardForTests(): void {
-  reportedMetricFailures.clear()
+  getReportedMetricFailures().clear()
 }

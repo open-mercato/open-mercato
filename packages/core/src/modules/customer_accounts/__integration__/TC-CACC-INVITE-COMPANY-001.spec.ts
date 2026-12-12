@@ -5,21 +5,45 @@ import { expectGenericRefusal, fillInvitation, inviteThroughPersonCard, openInvi
 
 export const integrationMeta = { dependsOnModules: ['customers', 'portal', 'customer_accounts'] }
 
+test.use({ invitationActorModes: ['manager'] })
+
 test('a genuine person-card invitation preserves every field after its company is unlinked and deleted', async ({ page, invitationCompany: fixture }, testInfo) => {
   const invitationId = await inviteThroughPersonCard(page, fixture)
   await page.getByRole('tab', { name: /^Companies/ }).click()
-  await page.getByRole('button', { name: 'Unlink', exact: true }).click()
-  await page.getByRole('alertdialog', { name: 'Unlink company' }).getByRole('button', { name: 'Unlink', exact: true }).click()
+  const unlinkButton = page.getByRole('button', { name: 'Unlink', exact: true })
+  await expect(unlinkButton).toBeVisible({ timeout: 10_000 })
+  await unlinkButton.click()
+  const unlinkDialog = page.getByRole('alertdialog', { name: 'Unlink company' })
+  await expect(unlinkDialog).toBeVisible({ timeout: 5_000 })
+  const unlinkResponse = page.waitForResponse(
+    (response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname.includes('/companies'),
+    { timeout: 10_000 },
+  )
+  await unlinkDialog.getByRole('button', { name: 'Unlink', exact: true }).click()
+  expect((await unlinkResponse).ok()).toBe(true)
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Unlink', exact: true })).toHaveCount(0)
-  await page.goto(`/backend/customers/companies-v2/${fixture.companyId}`)
-  await page.getByRole('button', { name: 'Delete company', exact: true }).click()
-  await page.getByRole('alertdialog', { name: 'Delete company?' }).getByRole('button', { name: 'Delete company', exact: true }).click()
-  await expect(page).toHaveURL(/\/backend\/customers\/companies$/)
-  const company = await withClient(async (client) => client.query<{ id: string }>('select id from customer_entities where id = $1 and deleted_at is null', [fixture.companyId]))
+  await expect(unlinkButton).toHaveCount(0)
+
+  await page.goto(`/backend/customers/companies-v2/${fixture.companyId}`, { waitUntil: 'domcontentloaded' })
+  const deleteCompanyButton = page.getByRole('button', { name: 'Delete company', exact: true })
+  await expect(deleteCompanyButton).toBeVisible({ timeout: 10_000 })
+  await deleteCompanyButton.click()
+  const deleteDialog = page.getByRole('alertdialog', { name: 'Delete company?' })
+  await expect(deleteDialog).toBeVisible({ timeout: 5_000 })
+  const deleteResponse = page.waitForResponse(
+    (response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === '/api/customers/companies',
+    { timeout: 10_000 },
+  )
+  await deleteDialog.getByRole('button', { name: 'Delete company', exact: true }).click()
+  expect((await deleteResponse).ok()).toBe(true)
+  await expect(page).toHaveURL(/\/backend\/customers\/companies$/, { timeout: 10_000 })
+
+  const [company, before, accountsBefore] = await Promise.all([
+    withClient(async (client) => client.query<{ id: string }>('select id from customer_entities where id = $1 and deleted_at is null', [fixture.companyId])),
+    invitationSnapshot(invitationId),
+    accountSnapshot(fixture),
+  ])
   expect(company.rows).toHaveLength(0)
-  const before = await invitationSnapshot(invitationId)
-  const accountsBefore = await accountSnapshot(fixture)
   expect(accountsBefore.users).toHaveLength(0)
   expect(accountsBefore.sessions).toHaveLength(0)
   await page.context().clearCookies()
@@ -31,12 +55,14 @@ test('a genuine person-card invitation preserves every field after its company i
     for (let attempt = 0; attempt < 2; attempt += 1) {
       expect((await submitInvitation(page, locale, true)).status()).toBe(400)
       await expectGenericRefusal(page, locale)
-      expectRecordPreserved(await invitationSnapshot(invitationId), before)
-      expectRecordPreserved(await accountSnapshot(fixture), accountsBefore)
+      const [invNow, accNow] = await Promise.all([invitationSnapshot(invitationId), accountSnapshot(fixture)])
+      expectRecordPreserved(invNow, before)
+      expectRecordPreserved(accNow, accountsBefore)
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-    await page.getByLabel(locale === 'pl' ? 'Nazwa wyświetlana' : 'Display Name', { exact: true }).focus()
-    await expect(page.getByLabel(locale === 'pl' ? 'Nazwa wyświetlana' : 'Display Name', { exact: true })).toBeFocused()
+    const displayNameField = page.getByLabel(locale === 'pl' ? 'Nazwa wyświetlana' : 'Display Name', { exact: true })
+    await displayNameField.focus()
+    await expect(displayNameField).toBeFocused()
     await page.screenshot({ path: testInfo.outputPath(`deleted-company-refusal-${locale}.png`), fullPage: true })
   }
 })
@@ -45,14 +71,14 @@ for (const mode of ['organization', 'tenant', 'kind'] as const) {
   test(`a stored company with stale ${mode} scope refuses acceptance without side effects and recovers after repair`, async ({ page, invitationCompany: fixture }) => {
     const invitationId = await fixture.invite({ customerEntityId: fixture.companyId, personEntityId: fixture.personId })
     await fixture.staleCompany(mode)
-    const before = await invitationSnapshot(invitationId)
-    const accountsBefore = await accountSnapshot(fixture)
+    const [before, accountsBefore] = await Promise.all([invitationSnapshot(invitationId), accountSnapshot(fixture)])
     await openInvitation(page, fixture)
     await fillInvitation(page, fixture)
     expect((await submitInvitation(page)).status()).toBe(400)
     await expectGenericRefusal(page)
-    expectRecordPreserved(await invitationSnapshot(invitationId), before)
-    expectRecordPreserved(await accountSnapshot(fixture), accountsBefore)
+    const [invAfterRefusal, accAfterRefusal] = await Promise.all([invitationSnapshot(invitationId), accountSnapshot(fixture)])
+    expectRecordPreserved(invAfterRefusal, before)
+    expectRecordPreserved(accAfterRefusal, accountsBefore)
     expect(accountsBefore.users).toHaveLength(0)
     await fixture.restoreCompany()
     expect((await submitInvitation(page)).status()).toBe(201)

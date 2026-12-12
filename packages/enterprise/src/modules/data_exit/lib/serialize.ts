@@ -44,6 +44,8 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     totals: run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 },
     estimate: run.estimate ?? null,
     subjectSummary,
+    originKey: run.originKey ?? null,
+    originRef: run.originRef ?? null,
     attempt: run.attempt,
     lastHeartbeatAt: iso(run.lastHeartbeatAt),
     errorCode: run.errorCode ?? null,

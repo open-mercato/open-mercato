@@ -150,6 +150,8 @@
   "catalog.categorySuggestions.trigger.bulk": "Massenlauf",
   "catalog.categorySuggestions.trigger.manual": "Manuell",
   "catalog.categorySuggestions.trigger.on_create": "Bei Produkterstellung",
+  "catalog.commercialLookups.error": "Optionen für Vertrieb und Kunden konnten nicht geladen werden.",
+  "catalog.commercialLookups.loading": "Optionen für Vertrieb und Kunden werden geladen …",
   "catalog.config.nav.catalog": "Katalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus-Einstellungen können nicht gespeichert werden, da das Modul configs nicht aktiviert ist.",
   "catalog.errors.id_required": "Datensatzkennung ist erforderlich.",

@@ -3,9 +3,9 @@ import type { Module } from '@open-mercato/shared/modules/registry'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { z } from 'zod'
 import {
-  CustomerRole,
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { findCustomerRolesForGrant } from './customerRoleSlugs'
 
 const declaredCustomerRoleFeaturesSchema = z.record(
   z.string().trim().min(1),
@@ -25,7 +25,7 @@ export type CustomerRoleAclSyncEntry = {
  * poisoning the whole sync.
  */
 export function collectDefaultCustomerRoleFeatures(modules: Module[]): Record<string, string[]> {
-  const featuresByRole: Record<string, string[]> = {}
+  const featuresByRole = new Map<string, Set<string>>()
   for (const mod of modules) {
     const declared = mod.setup?.defaultCustomerRoleFeatures
     if (!declared) continue
@@ -33,15 +33,20 @@ export function collectDefaultCustomerRoleFeatures(modules: Module[]): Record<st
     if (!parsed.success) continue
     for (const [roleSlug, features] of Object.entries(parsed.data)) {
       if (!features.length) continue
-      const bucket = featuresByRole[roleSlug] ?? []
-      bucket.push(...features)
-      featuresByRole[roleSlug] = bucket
+      const bucket = featuresByRole.get(roleSlug) ?? new Set<string>()
+      for (const feature of features) bucket.add(feature)
+      featuresByRole.set(roleSlug, bucket)
     }
   }
-  for (const roleSlug of Object.keys(featuresByRole)) {
-    featuresByRole[roleSlug] = Array.from(new Set(featuresByRole[roleSlug]))
+  return Object.fromEntries(Array.from(featuresByRole, ([slug, features]) => [slug, [...features]] as const))
+}
+
+export function collectMissingCustomerRoleFeatures(current: string[], declared: string[]): string[] {
+  const added: string[] = []
+  for (const feature of declared) {
+    if (!hasFeature(current, feature) && !hasFeature(added, feature)) added.push(feature)
   }
-  return featuresByRole
+  return added
 }
 
 /**
@@ -61,6 +66,7 @@ export async function syncDefaultCustomerRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
+  organizationId?: string,
 ): Promise<CustomerRoleAclSyncEntry[]> {
   const featuresByRole = collectDefaultCustomerRoleFeatures(modules)
   const roleSlugs = Object.keys(featuresByRole)
@@ -68,23 +74,18 @@ export async function syncDefaultCustomerRoleAcls(
 
   const applied: CustomerRoleAclSyncEntry[] = []
   for (const roleSlug of roleSlugs) {
-    const role = await em.findOne(CustomerRole, { tenantId, slug: roleSlug, deletedAt: null })
-    if (!role) continue
-    const acl = await em.findOne(CustomerRoleAcl, { role, tenantId })
-    if (!acl) continue
+    for (const role of await findCustomerRolesForGrant(em, tenantId, roleSlug, organizationId)) {
+      const acl = await em.findOne(CustomerRoleAcl, { role, tenantId })
+      if (!acl) continue
 
-    const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
-    const addedFeatures: string[] = []
-    for (const feature of featuresByRole[roleSlug]) {
-      if (hasFeature(currentFeatures, feature)) continue
-      if (hasFeature(addedFeatures, feature)) continue
-      addedFeatures.push(feature)
+      const currentFeatures = Array.isArray(acl.featuresJson) ? acl.featuresJson : []
+      const addedFeatures = collectMissingCustomerRoleFeatures(currentFeatures, featuresByRole[roleSlug])
+      if (!addedFeatures.length) continue
+
+      acl.featuresJson = [...currentFeatures, ...addedFeatures]
+      em.persist(acl)
+      applied.push({ roleSlug: role.slug, roleName: role.name, addedFeatures })
     }
-    if (!addedFeatures.length) continue
-
-    acl.featuresJson = [...currentFeatures, ...addedFeatures]
-    em.persist(acl)
-    applied.push({ roleSlug, roleName: role.name, addedFeatures })
   }
 
   if (applied.length) await em.flush()
