@@ -279,8 +279,47 @@ describe('Forms public attachment routes', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/octet-stream')
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it('downgrades client-declared JavaScript MIME types and normalizes inline-safe types on participant downloads', async () => {
+    resolveRuntimePrincipal.mockResolvedValue(principal)
+    readUpload.mockResolvedValueOnce({
+      id: 'attachment-1',
+      filename: 'evil.js',
+      contentType: 'text/javascript',
+      sizeBytes: 14,
+      bytes: Buffer.from('console.log(1)'),
+    })
+
+    const jsResponse = await downloadAttachment(
+      new Request('http://test/api/forms/public/submissions/sub-1/attachments/attachment-1') as never,
+      { params: { id: 'sub-1', attachmentId: 'attachment-1' } },
+    )
+
+    expect(jsResponse.status).toBe(200)
+    expect(jsResponse.headers.get('content-type')).toBe('application/octet-stream')
+    expect(jsResponse.headers.get('content-disposition')).toBe('attachment; filename="evil.js"')
+    expect(jsResponse.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    expect(jsResponse.headers.get('x-content-type-options')).toBe('nosniff')
+
+    readUpload.mockResolvedValueOnce({
+      id: 'attachment-1',
+      filename: 'logo.png',
+      contentType: ' IMAGE/PNG\r\n',
+      sizeBytes: 9,
+      bytes: Buffer.from('png-bytes'),
+    })
+
+    const pngResponse = await downloadAttachment(
+      new Request('http://test/api/forms/public/submissions/sub-1/attachments/attachment-1') as never,
+      { params: { id: 'sub-1', attachmentId: 'attachment-1' } },
+    )
+
+    expect(pngResponse.status).toBe(200)
+    expect(pngResponse.headers.get('content-type')).toBe('image/png')
   })
 
   it('sets the same download policy on generated PDF snapshots', async () => {
