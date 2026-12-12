@@ -12,4 +12,3 @@ Tenant `appUrl` must use the operator-configured HTTP(S) origin without URL cred
 Settings writes also return `400` when `strategies.database.enabled` is `false` or From/Reply-To contains a malformed mailbox or CR/LF. Clients must keep the in-app channel enabled and send valid addresses (named mailboxes remain supported). Legacy stored values are normalized without resetting unrelated settings.
 
 No migration, new environment variable, startup command, or provider setup is required. Before deploying, operators should audit the existing global appUrl, from/replyTo, subject prefix and channel switches for changes made by tenant administrators; this fix preserves existing data and does not repair previously compromised values automatically. See `.ai/specs/2026-11-18-notification-delivery-tenant-isolation.md`.
-
