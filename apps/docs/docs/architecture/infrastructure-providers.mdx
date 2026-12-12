@@ -11,7 +11,7 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
 | Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
 | Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
-| Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/bullmq` or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
+| Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/local`, `open-mercato/bullmq`, or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
 
 The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token and scheduler trigger registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
@@ -38,10 +38,11 @@ Claude API mode and the other OCR providers do not require Bubblewrap.
 
 ### Scheduler trigger providers
 
-Two MIT OSS trigger providers are registered in `src/providers/scheduler.ts`:
+Three MIT OSS trigger providers are registered in `src/providers/scheduler.ts`:
 
-- `open-mercato/bullmq` (`@open-mercato/scheduler-trigger-bullmq`) — Push-backed BullMQ job schedulers on Redis. Requires `QUEUE_STRATEGY=async` (or an async queue baseline).
-- `open-mercato/postgres` (`@open-mercato/scheduler-trigger-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims, worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Requires `QUEUE_STRATEGY=async` (or an async queue baseline) and at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
+- `open-mercato/local` (`@open-mercato/scheduler-provider-local`) — Single-process local database polling trigger provider for development. Requires `QUEUE_STRATEGY=local` (or unset).
+- `open-mercato/bullmq` (`@open-mercato/scheduler-provider-bullmq`) — Push-backed BullMQ job schedulers on Redis. Requires `QUEUE_STRATEGY=async` (or an async queue baseline).
+- `open-mercato/postgres` (`@open-mercato/scheduler-provider-postgres`) — Active-clock PostgreSQL controller using `FOR UPDATE SKIP LOCKED` reservations, `scheduled_job_occurrences` outbox claims, worker-side revision/claim fencing, and `global` `scheduler_trigger_heartbeats`. Requires `QUEUE_STRATEGY=async` (or an async queue baseline) and at least one running `mercato scheduler start` controller (or `AUTO_SPAWN_SCHEDULER=true`).
 
 #### Cutover and rollback
 

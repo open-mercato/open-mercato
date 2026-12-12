@@ -3,9 +3,9 @@
   "generatedNote": "Derived asset — the app-facing projection of the repository source-link inventory, regenerated with `yarn workspace create-mercato-app harness:generate-source-link-inventory`. Never hand-edit. Harness cases resolve `context.sourceReferenceIds` against `referenceId` here; a record with `readStatus: \"qa-only\"` is validation evidence only and is refused as a case reference.",
   "derived": {
     "ownerCount": 34,
-    "recordCount": 170,
-    "sourceRequiredCount": 144,
-    "readableCount": 170,
+    "recordCount": 171,
+    "sourceRequiredCount": 145,
+    "readableCount": 171,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -671,6 +671,29 @@
       "targetKind": "local-owner",
       "readStatus": "readable",
       "resolvedPath": "src/providers/queue.example.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "referenceId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "href": "../../src/providers/scheduler.ts",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/scheduler.ts",
       "moduleId": null,
       "capabilityIds": [],
       "presets": [

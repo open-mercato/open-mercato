@@ -1,0 +1,48 @@
+{
+  "name": "@open-mercato/scheduler-provider-local",
+  "version": "0.11.0",
+  "description": "Default local polling scheduler trigger provider for Open Mercato",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "schedulerTriggerProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/local",
+      "edition": "oss"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-mercato/scheduler": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.1.11"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "ts-jest": "^29.4.12",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/scheduler-provider-local"
+  }
+}

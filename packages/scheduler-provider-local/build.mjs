@@ -5,7 +5,7 @@ import { buildPackage } from '../../scripts/build-package.mjs'
 const packageDir = dirname(fileURLToPath(import.meta.url))
 
 await buildPackage(packageDir, {
-  name: 'scheduler-trigger-bullmq',
+  name: 'scheduler-provider-local',
   entryPoints: 'src/**/*.ts',
   target: 'node22',
 })

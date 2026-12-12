@@ -1,4 +1,4 @@
-# @open-mercato/scheduler-trigger-bullmq
+# @open-mercato/scheduler-provider-bullmq
 
 BullMQ recurring trigger provider for Open Mercato (`open-mercato/bullmq`).
 

@@ -9,9 +9,9 @@
   },
   "derived": {
     "ownerCount": 34,
-    "recordCount": 170,
-    "sourceRequiredCount": 144,
-    "renderedLinkCount": 146,
+    "recordCount": 171,
+    "sourceRequiredCount": 145,
+    "renderedLinkCount": 147,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -1468,6 +1468,37 @@
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../src/providers/queue.example.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/scheduler.ts",
+      "targetAuthoringPath": "template/src/providers/scheduler.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/scheduler.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",

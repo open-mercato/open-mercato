@@ -9,7 +9,7 @@ import {
   POSTGRES_TRIGGER_PROVIDER_ID,
 } from '../index'
 
-describe('@open-mercato/scheduler-trigger-postgres conformance', () => {
+describe('@open-mercato/scheduler-provider-postgres conformance', () => {
   it('satisfies the v1 scheduler trigger provider contract', async () => {
     const provider = createPostgresSchedulerTriggerProvider({
       deploymentId: 'test-deployment',
@@ -26,7 +26,7 @@ describe('@open-mercato/scheduler-trigger-postgres conformance', () => {
   })
 })
 
-describe('@open-mercato/scheduler-trigger-postgres active-clock lifecycle', () => {
+describe('@open-mercato/scheduler-provider-postgres active-clock lifecycle', () => {
   it('validates settings and rejects invalid configuration with stable code', () => {
     expect(() => createPostgresSchedulerTriggerProvider({ pollIntervalMs: 1 })).toThrow(SchedulerTriggerProviderError)
     try {
