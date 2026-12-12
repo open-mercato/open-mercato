@@ -108,6 +108,9 @@ export type PayLinkPayload = {
     terms?: { title?: string; markdown?: string; required?: boolean }
     privacyPolicy?: { title?: string; markdown?: string; required?: boolean }
   }
+  legalEntity?: {
+    name: string
+  } | null
   requiresPassword?: boolean
   available?: boolean
   preview?: boolean
@@ -1436,6 +1439,11 @@ export function PayPageFooter({ payload, themeTokens }: PayPageFooterProps) {
         <div>
           <div className="font-medium" style={{ color: themeTokens.text }}>{payload.title ?? payload.name}</div>
           <div>{t('checkout.payPage.footer.subtitle', 'Public payment page configured in checkout.')}</div>
+          {payload.legalEntity?.name ? (
+            <div className="mt-0.5 text-xs" style={{ color: themeTokens.mutedText }}>
+              {t('checkout.payPage.footer.operatedBy', 'Operated by {name}', { name: payload.legalEntity.name })}
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-3 sm:justify-end">
           <div className="flex items-center gap-2 text-xs" style={{ color: themeTokens.mutedText }}>

@@ -25,6 +25,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './authorizationStateLocks'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
+  ConsentEvent,
+  ConsentSubject,
   PasswordReset,
   Role,
   Session,
@@ -35,7 +37,7 @@ import {
   UserRole,
   UserSidebarPreference,
 } from '../data/entities'
-import { computeConsentIntegrityHash } from './consentIntegrity'
+import { computeConsentIntegrityHash, deriveConsentSubjectRef } from './consentIntegrity'
 import { computeEmailHash, emailHashLookupValues } from './emailHash'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -286,7 +288,7 @@ export function createAuthPrivacyHandler(
             : []),
         ],
       }
-      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
+      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
         em.count(UserRole, { user: userId }),
         em.count(UserAcl, { user: userId, tenantId }),
         em.count(UserConsent, consentWhere),
@@ -294,13 +296,32 @@ export function createAuthPrivacyHandler(
         em.count(PasswordReset, { user: userId }),
         em.count(UserSidebarPreference, sidebarPrefWhere),
         em.count(SidebarVariant, sidebarVariantWhere),
+        findOneWithDecryption(
+          em,
+          ConsentSubject,
+          { userId, tenantId } as FilterQuery<ConsentSubject>,
+          undefined,
+          { tenantId, organizationId: request.scope.organizationId },
+        ),
       ])
+      const subjectRef = consentSubject?.subjectSalt
+        ? deriveConsentSubjectRef(consentSubject.subjectSalt, userId)
+        : null
+      const consentEvents = subjectRef
+        ? await em.count(
+            ConsentEvent,
+            (request.scope.organizationId
+              ? { subjectRef, tenantId, $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
+              : { subjectRef, tenantId }) as FilterQuery<ConsentEvent>,
+          )
+        : 0
 
       const sections = [
         { key: 'users', records: 1 },
         ...(roles > 0 ? [{ key: 'user_roles', records: roles }] : []),
         ...(acls > 0 ? [{ key: 'user_acls', records: acls }] : []),
         ...(consents > 0 ? [{ key: 'user_consents', records: consents }] : []),
+        ...(consentEvents > 0 ? [{ key: 'consent_events', records: consentEvents }] : []),
         ...(sessions > 0 ? [{ key: 'sessions', records: sessions }] : []),
         ...(resets > 0 ? [{ key: 'password_resets', records: resets }] : []),
         ...(sidebarPrefs > 0 ? [{ key: 'user_sidebar_preferences', records: sidebarPrefs }] : []),
@@ -341,7 +362,7 @@ export function createAuthPrivacyHandler(
         ],
       }
 
-      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
+      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
         findWithDecryption(em, UserRole, { user: userId }, { populate: ['role'] }, decryptScope),
         findWithDecryption(em, UserAcl, { user: userId, tenantId }, undefined, decryptScope),
         findWithDecryption(em, UserConsent, consentWhere, undefined, decryptScope),
@@ -349,7 +370,22 @@ export function createAuthPrivacyHandler(
         findWithDecryption(em, PasswordReset, { user: userId }, undefined, decryptScope),
         findWithDecryption(em, UserSidebarPreference, sidebarPrefWhere, undefined, decryptScope),
         findWithDecryption(em, SidebarVariant, sidebarVariantWhere, undefined, decryptScope),
+        findOneWithDecryption(em, ConsentSubject, { userId, tenantId } as FilterQuery<ConsentSubject>, undefined, decryptScope),
       ])
+      const subjectRef = consentSubject?.subjectSalt
+        ? deriveConsentSubjectRef(consentSubject.subjectSalt, userId)
+        : null
+      const consentEvents = subjectRef
+        ? await findWithDecryption(
+            em,
+            ConsentEvent,
+            (request.scope.organizationId
+              ? { subjectRef, tenantId, $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
+              : { subjectRef, tenantId }) as FilterQuery<ConsentEvent>,
+            { orderBy: { occurredAt: 'DESC' } },
+            decryptScope,
+          )
+        : []
 
       const sections: PrivacyExportResult['sections'] = [
         {
@@ -412,9 +448,33 @@ export function createAuthPrivacyHandler(
             withdrawnAt: toIso(entry.withdrawnAt),
             source: entry.source ?? null,
             ipAddress: entry.ipAddress ?? null,
+            documentId: entry.documentId ?? null,
+            documentKind: entry.documentKind ?? null,
+            documentVersion: entry.documentVersion ?? null,
+            documentContentHash: entry.documentContentHash ?? null,
             createdAt: toIso(entry.createdAt),
             updatedAt: toIso(entry.updatedAt),
             deletedAt: toIso(entry.deletedAt),
+          })),
+        })
+      }
+
+      if (consentEvents.length > 0) {
+        sections.push({
+          key: 'consent_events',
+          records: consentEvents.map((entry) => ({
+            id: entry.id,
+            consentType: entry.consentType,
+            action: entry.action,
+            occurredAt: toIso(entry.occurredAt),
+            source: entry.source ?? null,
+            ipAddress: entry.ipAddress ?? null,
+            documentId: entry.documentId ?? null,
+            documentKind: entry.documentKind ?? null,
+            documentVersion: entry.documentVersion ?? null,
+            documentContentHash: entry.documentContentHash ?? null,
+            anonymizedAt: toIso(entry.anonymizedAt),
+            createdAt: toIso(entry.createdAt),
           })),
         })
       }
