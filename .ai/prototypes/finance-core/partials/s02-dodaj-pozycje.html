@@ -1,0 +1,21 @@
+<!--meta
+{
+  "id": "s02-dodaj-pozycje", "order": 2.1, "label": "02a Nowy zapis — dodaj pozycję",
+  "task": "„+ Dodaj pozycję” otwiera dialog nowej pozycji: konto, opis, centrum kosztów i kwoty Winien/Ma.",
+  "base": "s02", "overlay": "modal",
+  "refs": ["Figma 14:39973"],
+  "notes": ["Po zatwierdzeniu pozycja trafia na koniec tabeli, a pasek sum przelicza różnicę. Cmd/Ctrl+Enter zatwierdza, Escape zamyka."]
+}
+meta-->
+<div class="fin-modal s02-modal">
+  <div class="fin-modal-head"><div><b>Dodaj pozycję</b><small>Nowa pozycja zapisu</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s02"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Konto *</label><button class="fin-select" type="button"><span>402-10 Usługi obce</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Opis pozycji</label><div class="fin-input">Dodatkowa pozycja</div></div>
+    <div class="fin-field"><label>Centrum kosztów</label><button class="fin-select" type="button"><span>Dział IT</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Winien (PLN)</label><div class="fin-input num">500,00</div></div>
+    <div class="fin-field"><label>Ma (PLN)</label><div class="fin-input num">0,00</div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s02">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s02">Dodaj pozycję</button></div>
+</div>

@@ -1,0 +1,15 @@
+<!--meta
+{
+  "id": "s22-szkic", "order": 22.1, "label": "22b Wniosek — szkic zapisany",
+  "task": "Po kliknięciu \"Zapisz szkic\" kierownik widzi potwierdzenie, że wniosek został zachowany, ale nie trafił jeszcze do akceptacji.",
+  "base": "s22", "overlay": "modal",
+  "refs": ["Figma 14:39929"],
+  "notes": ["Dialog zamyka się przyciskiem, krzyżykiem lub klawiszem Escape i wraca do edycji wniosku (ekran 22). Szkic pozostaje widoczny na liście budżetów ze stanem \"Szkic\"."]
+}
+meta-->
+<div class="fin-modal" role="dialog" aria-labelledby="s22-szkic-title">
+  <div class="fin-modal-head"><div><b id="s22-szkic-title">Szkic zapisany</b><small>Wniosek ZK/2026/221</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s22"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body"><p>Wniosek nie został wysłany do akceptacji. Możesz wrócić do edycji i przesłać go później.</p></div>
+  <div class="fin-modal-foot"><button class="btn btn-primary" type="button" data-goto="s22">Wróć do wniosku</button></div>
+</div>

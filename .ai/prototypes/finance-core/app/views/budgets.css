@@ -1,0 +1,62 @@
+/* Budgets and approvals. Every rule is scoped under .v-budgets (page wrapper and dialog bodies). */
+.v-budgets { display: contents; }
+
+/* Shared */
+.v-budgets .fin-hero { flex: none; }
+.v-budgets .fin-hero-delta .hl { color: var(--fin-accent-text); margin-right: 0.375rem; }
+.v-budgets .fin-bars .x .hl { color: var(--foreground); }
+.v-budgets .fin-list .r .a { display: block; font-size: 0.875rem; }
+.v-budgets .fin-list .vb-state { margin-top: 0.5rem; }
+.v-budgets .fin-foot-card .t { display: block; }
+.v-budgets .fin-table th.right .sort { justify-content: flex-end; }
+.v-budgets .fin-table th.act, .v-budgets .fin-table td.act { width: 0; white-space: nowrap; text-align: right; }
+.v-budgets .fin-table td.act .fin-row { justify-content: flex-end; gap: 0.5rem; }
+.v-budgets .fin-textarea.native { resize: vertical; line-height: 1.45; }
+.v-budgets .fin-textarea.native.invalid { border-color: var(--status-error-icon); }
+.v-budgets .fin-textarea.vb-short { min-height: 5rem; }
+.v-budgets p { font-size: 0.875rem; line-height: 1.45; }
+
+/* Purchase request: form, budget aside and over-limit bar */
+.v-budgets .vb-head { align-items: flex-start; }
+.v-budgets .vb-head .fin-head-actions { padding-top: 0.125rem; }
+.v-budgets .vb-request .fin-section > .fin-section-title { margin-bottom: -0.25rem; }
+.v-budgets .vb-form { gap: 1.375rem; }
+.v-budgets .vb-kv > div { padding: 0.5rem 0; }
+.v-budgets .vb-kv .vb-note { text-align: right; max-width: 60%; }
+.v-budgets .vb-result .t { font-size: 0.875rem; }
+.v-budgets .vb-result .big { font-size: 1.875rem; line-height: 1.2; }
+.v-budgets .vb-result small { font-size: 0.75rem; color: var(--muted-foreground); }
+.v-budgets .vb-after { display: flex; flex-direction: column; gap: 0.75rem; }
+.v-budgets .vb-bar { display: flex; }
+.v-budgets .vb-bar > i { border-radius: 0; }
+.v-budgets .vb-bar > i:first-child { border-radius: 9999px 0 0 9999px; }
+.v-budgets .vb-bar > i.solo { border-radius: 9999px; }
+.v-budgets .vb-bar > i.over { border-radius: 0 9999px 9999px 0; background: color-mix(in oklab, var(--fin-accent) 72%, var(--foreground)); }
+.v-budgets .vb-static .fin-form-grid { gap: 1.25rem; }
+.v-budgets .vb-static .fin-field { gap: 0.25rem; }
+.v-budgets .vb-static .fin-field > .label { font-size: 0.75rem; }
+.v-budgets .vb-static .fin-field .static { padding: 0; font-size: 0.9375rem; }
+
+/* Approvals: tabs, rules grid with inline selects, approval path, queue */
+.v-budgets .vb-tabs { align-self: flex-start; }
+.v-budgets .vb-tabs > button { gap: 0.5rem; }
+.v-budgets .vb-filters { gap: 1.5rem; }
+.v-budgets .vb-rules .c-doc { width: 29.5%; }
+.v-budgets .vb-rules .c-limit { width: 17%; }
+.v-budgets .vb-rules .c-who { width: 33.5%; }
+.v-budgets .vb-rules .c-state { width: 20%; }
+.v-budgets .vb-rules td { padding: 0.5rem; border-bottom: 0; }
+.v-budgets .vb-rules td:first-child { padding-left: 0.75rem; }
+.v-budgets .vb-rules tbody tr:first-child td { padding-top: 0.875rem; }
+.v-budgets .vb-rules tbody tr:last-child td { padding-bottom: 0.25rem; }
+.v-budgets .vb-rules tr.is-current td:first-child { color: var(--fin-accent-text); }
+.v-budgets .vb-foot .fin-note i { font-style: normal; margin: 0 0.375rem; }
+.v-budgets .vb-path > div { padding-right: 1.5rem; }
+.v-budgets .vb-path > div:not(:last-child)::after {
+  content: ""; position: absolute; right: 0; top: 0.625rem; width: 1.25rem; height: 1px;
+  background: var(--border);
+}
+.v-budgets .vb-history { max-height: 24rem; overflow-y: auto; }
+.v-budgets .vb-date { position: relative; }
+.v-budgets .vb-date .fin-select { cursor: pointer; }
+.v-budgets .vb-date-native { position: absolute; left: 0; bottom: 0; width: 100%; height: 2.5rem; opacity: 0; pointer-events: none; }

@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s21-roznica", "order": 21.1, "label": "21a Blokada — różnica obrotów i sald",
+  "task": "Raport różnic wskazuje zapis, który nie bilansuje się po stronie Ma, i konto do sprawdzenia; księgowa otwiera zapis, żeby go poprawić.",
+  "base": "s21", "overlay": "modal",
+  "refs": ["Figma 14:40234"],
+  "notes": ["\"Otwórz zapis\" prowadzi do edycji zapisu PK/08/2026/039 (ekran 02). Po zapisaniu poprawki kontrola obrotów uruchamia się ponownie."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Różnica obrotów i sald</b><small>Sierpień 2026 / <span class="num">8 400,00 PLN</span></small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s21"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-option"><div><b>Zapis PK/08/2026/039</b><small>Brak <span class="num">8 400,00 PLN</span> po stronie Ma</small></div></div>
+    <div class="fin-option"><div><b>Konto rozrachunkowe</b><small>Sprawdź dekret i powiązaną wpłatę</small></div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s21">Anuluj</button><a class="btn btn-primary" href="#s02" data-goto="s02">Otwórz zapis</a></div>
+</div>

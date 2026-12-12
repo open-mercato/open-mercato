@@ -1,0 +1,16 @@
+<!--meta
+{
+  "id": "s25", "order": 25, "label": "25 Zapis księgowy — wybór konta",
+  "task": "Kliknięcie pola „Konto” w pozycji otwiera listę z wyszukiwaniem po numerze lub nazwie; na górze ostatnio używane konta.",
+  "base": "s02", "overlay": "popover",
+  "refs": ["SPEC-024 §Chart of Accounts", "Figma 14:35798"],
+  "notes": ["Lista pokazuje tylko aktywne konta z planu kont; wpisanie tekstu filtruje po numerze i nazwie. Strzałki i Enter wybierają konto, Escape zamyka listę."]
+}
+meta-->
+<div class="fin-combo" style="top:44.25rem;left:23rem;width:18.75rem">
+  <div class="fin-input ph sm"><span>Szukaj numeru lub nazwy</span></div>
+  <div class="label">Ostatnio używane</div>
+  <button type="button" aria-selected="true" data-goto="s02">402-10 Usługi obce</button>
+  <button type="button" data-goto="s02">402-20 Usługi doradcze</button>
+  <button type="button" data-goto="s02">202-04 Dostawcy</button>
+</div>

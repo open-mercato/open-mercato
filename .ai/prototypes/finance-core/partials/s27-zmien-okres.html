@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s27-zmien-okres", "order": 27.1, "label": "27a Okres zamknięty — zmień okres księgowania",
+  "task": "„Zmień okres” pozwala przenieść księgowanie do najbliższego otwartego okresu; data zdarzenia pozostaje bez zmian.",
+  "base": "s27", "overlay": "modal",
+  "refs": ["Figma 14:39851"],
+  "notes": ["Lista okresów zawiera tylko otwarte okresy; data księgowania musi mieścić się w wybranym okresie. Po zastosowaniu baner znika i „Zaksięguj” jest aktywne (ekran 27b)."]
+}
+meta-->
+<div class="fin-modal s02-modal pad-bottom">
+  <div class="fin-modal-head"><div><b>Zmień okres księgowania</b><small>Sierpień 2026 jest zamknięty</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s27"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Okres *</label><button class="fin-select" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Data księgowania *</label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s27">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s27-po-zmianie">Zastosuj</button></div>
+</div>

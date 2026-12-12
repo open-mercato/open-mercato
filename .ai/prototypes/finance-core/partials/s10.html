@@ -1,0 +1,60 @@
+<!--meta
+{
+  "id": "s10", "order": 10, "label": "10 Paczka płatności",
+  "title": "Paczka płatności",
+  "task": "Księgowa przygotowuje paczkę przelewów do zatwierdzonych faktur, sprawdza dostępne środki i przekazuje ją do akceptacji skarbnika.",
+  "nav": "payments", "crumb": "Paczka płatności", "url": "/backend/finance/payments/PP-2026-0925",
+  "refs": ["SPEC-024 §Payments", "Figma 14:33908"],
+  "notes": [
+    "Rachunki odbiorców są zweryfikowane z białą listą VAT (stąd maskowany numer). Kwoty w kolumnie \"Kwota (PLN)\" można zmniejszyć (płatność częściowa), ale nie zwiększyć ponad kwotę faktury.",
+    "\"Przekaż do akceptacji\" uruchamia obieg (17); \"Pobierz podgląd\" generuje plik przelewów w formacie banku bez wysyłki."
+  ],
+  "height": 1016
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Paczka płatności</h1><p>PP/2026/0925, 12 przelewów</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Do akceptacji</span>
+    <button class="btn btn-outline" type="button">Pobierz podgląd</button>
+    <a class="btn btn-primary" href="#s17" data-goto="s17">Przekaż do akceptacji</a>
+  </div>
+</div>
+
+<div class="fin-form-grid c3">
+  <div class="fin-field"><label>Rachunek źródłowy *</label><button class="fin-select" type="button"><span>131-01 Rachunek PLN</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><label>Data realizacji *</label><button class="fin-select" type="button"><span>30 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><label>Akceptujący *</label><button class="fin-select" type="button"><span>Skarbnik</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+</div>
+
+<section class="fin-section s10-transfers">
+  <div class="fin-section-head">
+    <h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Przelewy</h2>
+    <div class="fin-section-actions"><button class="btn btn-outline" type="button">Dodaj faktury</button></div>
+  </div>
+  <table class="fin-table edit">
+    <thead><tr>
+      <th><span class="sort">Odbiorca / faktura <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th><span class="sort">Rachunek odbiorcy <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th><span class="sort">Termin <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right w-in"><span class="sort">Kwota (PLN) * <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+    </tr></thead>
+    <tbody>
+      <tr><td><a class="link" href="#s03" data-goto="s03">TechNova / FV/88/09/2026</a></td><td class="num">PL … 1482</td><td class="num">30 wrz 2026</td><td class="w-in"><div class="fin-input right num">12 300,00</div></td></tr>
+      <tr><td><a class="link" href="#s03" data-goto="s03">Cloud Services / FV/219</a></td><td class="num">PL … 6701</td><td class="num">28 wrz 2026</td><td class="w-in"><div class="fin-input right num">48 250,00</div></td></tr>
+      <tr><td><a class="link" href="#s03" data-goto="s03">LogiTrans / FV/412</a></td><td class="num">PL … 4099</td><td class="num">29 wrz 2026</td><td class="w-in"><div class="fin-input right num">24 960,00</div></td></tr>
+      <tr><td><a class="link" href="#s03" data-goto="s03">Office Partner / FV/091</a></td><td class="num">PL … 5713</td><td class="num">30 wrz 2026</td><td class="w-in"><div class="fin-input right num">18 900,00</div></td></tr>
+      <tr><td><a class="link" href="#s03" data-goto="s03">Market Supply / FV/580</a></td><td class="num">PL … 8120</td><td class="num">30 wrz 2026</td><td class="w-in"><div class="fin-input right num">87 600,00</div></td></tr>
+      <tr><td><a class="link" href="#s03" data-goto="s03">Data Systems / FV/144</a></td><td class="num">PL … 3931</td><td class="num">30 wrz 2026</td><td class="w-in"><div class="fin-input right num">15 480,00</div></td></tr>
+    </tbody>
+  </table>
+  <div class="fin-table-foot"><span class="muted">1–6 z 12 przelewów</span><button class="btn btn-outline" type="button">Następne 6</button></div>
+</section>
+
+<div class="fin-grid-3">
+  <div class="fin-kpi"><div class="h"><span>Do zapłaty</span><svg><use href="#ic-file-text"/></svg></div><div class="v num">342 870,00 PLN</div><div class="s">Paczka 12 przelewów</div></div>
+  <div class="fin-kpi"><div class="h"><span>Dostępne środki</span><svg><use href="#ic-landmark"/></svg></div><div class="v num">824 180,00 PLN</div><div class="s">Na rachunku źródłowym</div></div>
+  <div class="fin-kpi"><div class="h"><span>Saldo po realizacji</span><svg><use href="#ic-wallet-cards"/></svg></div><div class="v num">481 310,00 PLN</div><div class="s">Po wykonaniu paczki</div></div>
+</div>
+
+<p class="muted s10-footnote"><span>12 rachunków zweryfikowanych</span></p>

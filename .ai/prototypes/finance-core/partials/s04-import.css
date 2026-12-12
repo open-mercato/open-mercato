@@ -1,0 +1,3 @@
+/* Import / submit dialogs with strong field labels (s04-import, s05-przekaz) */
+.s04-import .fin-field > label { font-size: 0.9375rem; font-weight: 400; color: var(--foreground); }
+.s04-import .fin-modal-body { gap: 1.25rem; }

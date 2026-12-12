@@ -1,0 +1,3 @@
+/* 11b Eksportuj raport — option tiles are buttons; keep their content left-aligned like the Figma frame. */
+.s11-export .fin-option { width: 100%; text-align: left; }
+.s11-export .fin-option > span:last-child { flex: 1; min-width: 0; }
