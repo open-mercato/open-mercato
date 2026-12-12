@@ -25,6 +25,7 @@ import {
   requestQueryIndexReindex,
   type AppliedMigration,
 } from './migration-reindex'
+import { grantNewModuleRoleFeaturesAfterMigrate, isAutoGrantModuleRoleFeaturesEnabled } from './module-role-features'
 
 const QUIET_MODE = process.env.OM_CLI_QUIET === '1' || process.env.MERCATO_QUIET === '1'
 const PROGRESS_EMOJI = ''
@@ -561,6 +562,51 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
       await dischargeQueryIndexReindexRequests(appliedMigrations, () => resolver.getAppDir())
     }
   }
+  await applyNewModuleDefaultRoleFeatures(modules, resolver)
+}
+
+async function countActiveTenants(): Promise<number> {
+  const { Client } = await import('pg')
+  const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+  await client.connect()
+  try {
+    const table = await client.query(`select to_regclass('tenants') is not null as "exists"`)
+    if (!table.rows[0]?.exists) return 0
+    const result = await client.query(`select count(*)::int as "count" from "tenants" where "deleted_at" is null`)
+    return Number(result.rows[0]?.count ?? 0)
+  } finally {
+    try {
+      await client.end()
+    } catch { }
+  }
+}
+
+async function applyNewModuleDefaultRoleFeatures(modules: ModuleEntry[], resolver: PackageResolver): Promise<void> {
+  if (!isAutoGrantModuleRoleFeaturesEnabled()) return
+  await grantNewModuleRoleFeaturesAfterMigrate({
+    enabledModuleIds: modules.map((entry) => entry.id),
+    countTenants: countActiveTenants,
+    applyForAllTenants: async () => {
+      const { bootstrapFromAppRoot } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+      const bootstrapData = await bootstrapFromAppRoot(resolver.getAppDir())
+      const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+      const { applyNewModuleDefaultRoleFeaturesForAllTenants } = await import('@open-mercato/core/modules/auth/lib/moduleRoleFeatureLedger')
+      const container = await createRequestContainer()
+      try {
+        return await applyNewModuleDefaultRoleFeaturesForAllTenants({
+          em: container.resolve('em'),
+          resolve: (name) => container.resolve(name),
+          modules: bootstrapData.modules,
+        })
+      } finally {
+        await container.dispose()
+      }
+    },
+    onInfo: (message) => {
+      if (!QUIET_MODE) console.log(message)
+    },
+    onWarn: (message) => console.warn(message),
+  })
 }
 
 /**

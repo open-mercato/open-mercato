@@ -11,6 +11,7 @@ import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_HEADER_NAME,
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+  RECORD_LOCK_CONFLICT_CODE,
   type OptimisticLockConflictBody,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
@@ -93,10 +94,11 @@ export function extractOptimisticLockConflict(
 }
 
 /**
- * The enterprise `record_locks` 409 conflict code. Kept as a literal here so
- * core/UI stays enterprise-free (no import from `@open-mercato/enterprise`).
+ * Re-exported from `@open-mercato/shared/lib/crud/optimistic-lock-headers` to
+ * preserve the stable UI import path without duplicating the literal or
+ * importing from `@open-mercato/enterprise`.
  */
-export const RECORD_LOCK_CONFLICT_CODE = 'record_lock_conflict' as const
+export { RECORD_LOCK_CONFLICT_CODE }
 
 export type RecordLockConflictBody = {
   code: typeof RECORD_LOCK_CONFLICT_CODE

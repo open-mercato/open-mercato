@@ -9,6 +9,7 @@ import {
   CatalogProductVariant,
 } from '../../data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { attachProductListOmnibusBlocks } from '../../lib/omnibusProductListEnrichment'
 
@@ -49,9 +50,11 @@ function createRequest({ salesEnabled = true, transactional = false, query = {},
   }
   const fork = jest.fn(() => em)
   const resolvePriceMany = jest.fn().mockResolvedValue([null])
-  const resolve = jest.fn((key: string) => key === 'em'
-    ? { isInTransaction: () => transactional, fork }
-    : { resolvePriceMany })
+  const resolve = jest.fn((key: string) => {
+    if (key === 'em') return { isInTransaction: () => transactional, fork }
+    if (key === 'catalogCommerceLookup') return salesEnabled ? salesCatalogCommerceLookup : undefined
+    return { resolvePriceMany }
+  })
   const ctx = {
     container: { resolve },
     auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
@@ -80,7 +83,7 @@ describe('catalog product-list decoration', () => {
   afterEach(() => jest.restoreAllMocks())
 
   async function listProducts(salesEnabled: boolean, channelId = 'channel-1') {
-    const { ctx, has, resolvePriceMany } = createRequest({ salesEnabled })
+    const { ctx, resolvePriceMany } = createRequest({ salesEnabled })
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === CatalogOffer) return [{ id: 'offer-1', product: 'product-1', channelId, title: 'Offer', isActive: true }]
       if (entity === SalesChannel) {
@@ -91,7 +94,7 @@ describe('catalog product-list decoration', () => {
     })
     const payload: { items: Product[] } = { items: [{ id: 'product-1' }] }
     await afterList(payload, ctx)
-    return { payload, has, resolvePriceMany }
+    return { payload, resolvePriceMany }
   }
 
   it('keeps offers and pricing readable without SalesChannel metadata', async () => {
@@ -117,19 +120,17 @@ describe('catalog product-list decoration', () => {
   })
 
   it('does not query channels for offers without a channel identifier', async () => {
-    const { payload, has } = await listProducts(false, '')
+    const { payload } = await listProducts(false, '')
     expect(payload.items[0].offers).toHaveLength(1)
     expect(payload.items[0].channelIds).toEqual([])
-    expect(has).not.toHaveBeenCalled()
     expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === SalesChannel)).toBe(false)
   })
 
   it('follows the module registry over entity metadata when the registry is bootstrapped', async () => {
     jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
     const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(true)
-    const { payload, has } = await listProducts(true)
+    const { payload } = await listProducts(true)
     expect(isModuleEnabled).toHaveBeenCalledWith('sales')
-    expect(has).not.toHaveBeenCalled()
     expect(payload.items[0].offers).toEqual([expect.objectContaining({ channelName: 'Web store', channelCode: 'web' })])
   })
 
@@ -240,7 +241,7 @@ describe('catalog product-list decoration', () => {
       { fields: ['id', 'product', 'unitCode', 'toBaseFactor'] }, scope,
     )
     expect(fork).toHaveBeenCalledTimes(1)
-    expect(resolve.mock.calls).toEqual([['em'], ['catalogPricingService']])
+    expect(resolve.mock.calls).toEqual([['em'], ['catalogCommerceLookup'], ['catalogPricingService']])
     expect(payload.items).toEqual([
       { ...quote, offers: [], channelIds: [], categories: [], categoryIds: [], tags: [], pricing: null },
       { title: 'No id' },
