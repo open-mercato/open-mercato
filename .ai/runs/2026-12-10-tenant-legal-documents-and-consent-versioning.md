@@ -46,7 +46,7 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 
 ### Phase 2: Data-Controller Identity Configuration
 
-- [ ] 2.1 Directory `legalEntityService` (scope-exact + own cache), settings API (`GET/PUT /api/directory/legal-entity`), settings UI, and `set-legal-entity` CLI
+- [x] 2.1 Directory `legalEntityService` (scope-exact + own cache), settings API (`GET/PUT /api/directory/legal-entity`), settings UI, and `set-legal-entity` CLI — 638fa23eda
 - [ ] 2.2 Consumer wiring across content token baking, onboarding labels/disclosure, checkout pay-page footer, and root `legal:import` script
 
 ### Phase 3: Append-Only Consent Evidence
