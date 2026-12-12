@@ -149,6 +149,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
@@ -339,6 +340,7 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/

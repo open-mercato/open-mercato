@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
@@ -893,6 +894,7 @@ export default function CustomersPeoplePage() {
     <Page>
       <PageBody>
         <DataTableWithFieldDefinitions<PersonRow>
+          tourAnchor={{ anchor: 'customers.people.row' }}
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
@@ -903,7 +905,7 @@ export default function CustomersPeoplePage() {
             onRefresh: () => { setSearch(''); setPage(1); handleRefresh() },
           }}
           actions={canManagePeople ? (
-            <Button asChild>
+            <Button asChild {...tourAnchorProps('customers.people.create-button')}>
               <Link href="/backend/customers/people/create">
                 {t('customers.people.list.actions.new')}
               </Link>

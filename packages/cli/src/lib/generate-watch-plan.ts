@@ -51,7 +51,7 @@ const REGISTRY_ORDER = [
   'registry.translatable-fields', 'registry.enrichers', 'registry.interceptors',
   'registry.component-overrides', 'registry.inbox-actions', 'registry.guards',
   'registry.command-interceptors', 'registry.page-middleware', 'registry.dashboard-widgets',
-  'registry.injection-widgets', 'registry.workflows',
+  'registry.injection-widgets', 'registry.workflows', 'registry.tour-anchors', 'registry.guided-tours',
 ] as const
 
 const EXTENSION_IDS: readonly string[] = REGISTRY_ORDER.filter((id) => id.startsWith('registry.'))
