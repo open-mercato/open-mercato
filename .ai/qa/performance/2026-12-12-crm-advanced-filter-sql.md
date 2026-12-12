@@ -19,12 +19,14 @@ Each value below was identical across all three measured requests after one warm
 |---|---|---|---|---|
 | People | Ordinary | 8 → 4 | 6 → 2 | 108 |
 | People | Encrypted exclusion | 8 → 4 | 6 → 2 | 105 |
-| Companies | Ordinary | 8 → 4 | 6 → 2 | 108 |
-| Companies | Encrypted exclusion | 8 → 4 | 6 → 2 | 105 |
+| Companies | Ordinary | 7 → 3 | 6 → 2 | 108 |
+| Companies | Encrypted exclusion | 7 → 3 | 6 → 2 | 105 |
 | Deals | Ordinary | 9 → 5 | 6 → 2 | 108 |
 | Deals | Encrypted exclusion | 9 → 5 | 6 → 2 | 105 |
 
 The baseline's preliminary ID scan traverses two 100-row batches before the page query. Removing those two page/count pairs explains the four-statement reduction. Remaining request statements include real list decoration and association queries; an empty page avoids those reads.
+
+The current implementation-branch rerun measures 4 statements for populated Company pages because the newer route also reads `customer_company_relationship_types`. That later decoration is outside the historical repair comparison; the exact historical counts above remain 7 → 3. People and Deals current-branch counts match the fixed revision.
 
 The [machine-readable report](2026-12-12-crm-advanced-filter-sql.json) records every sample's counts by table and a SHA-256 digest of each page's ordered IDs. Both revisions pass the same deterministic expected-ID and total assertions.
 
