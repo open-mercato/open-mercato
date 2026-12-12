@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -228,6 +229,28 @@ test('the template ignores raw agent session exports', () => {
 
   assert.match(gitignore, /^\.ai\/sessions\*\.json$/m)
   assert.match(gitignore, /^\.ai\/session-exports\/$/m)
+})
+
+test('the template ignores the mail capture written by ephemeral integration tests', () => {
+  const integrationRunner = fs.readFileSync(
+    new URL('../../../cli/src/lib/testing/integration.ts', import.meta.url),
+    'utf8',
+  )
+  assert.match(
+    integrationRunner,
+    /EPHEMERAL_EMAIL_CAPTURE_PATH = path\.join\(projectRootDirectory, '\.ai', 'qa', 'email-capture\.jsonl'\)/,
+    'the ephemeral runner writes captured mail to .ai/qa/email-capture.jsonl in the app root',
+  )
+
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'template-gitignore-'))
+  try {
+    fs.copyFileSync(new URL('gitignore', TEMPLATE_DIR), path.join(repoDir, '.gitignore'))
+    assert.equal(spawnSync('git', ['init', '-q'], { cwd: repoDir }).status, 0)
+    const check = spawnSync('git', ['check-ignore', '-q', '.ai/qa/email-capture.jsonl'], { cwd: repoDir })
+    assert.equal(check.status, 0, 'captured test mail must not show up as a new file in the app repository')
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true })
+  }
 })
 
 test('the template predeclares Next type outputs under the configured build directory', () => {
