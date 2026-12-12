@@ -246,7 +246,7 @@ export function computeCanonicalPlanDigest(input: {
           anonymized: entry.anonymized,
           retainedCount: entry.retained.reduce((acc, r) => acc + r.count, 0),
           filesToDelete: entry.filesToDelete,
-          blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.table}:${b.count}`).sort(),
+          blockerReasons: entry.blockers.map((b) => `${b.reason}:${b.table}:${b.count}`).sort((a, b) => a.localeCompare(b)),
         }))
         .sort((a, b) => a.classId.localeCompare(b.classId)),
       notCovered: input.notCovered.map((entry) => entry.moduleId).sort((a, b) => a.localeCompare(b)),
