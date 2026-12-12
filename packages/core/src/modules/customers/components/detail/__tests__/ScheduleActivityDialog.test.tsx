@@ -371,6 +371,25 @@ describe('ScheduleActivityDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('applies explicitly selected visibility when the previous note visibility was null', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={jest.fn()}
+        entityId="owned-customer"
+        entityType="person"
+        editData={{ id: 'note-id', interactionType: 'note', title: 'Existing note', visibility: null }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Team only'), { target: { value: 'public' } })
+    fireEvent.change(screen.getByDisplayValue('Public'), { target: { value: 'team' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.visibility).toBe('team')
+  })
+
   describe('custom activity edits (#8026)', () => {
     function renderCustomActivity(baseKind: 'note' | 'task' | 'meeting', endTime = false, durationMinutes: number | null = null) {
       const baseline = calendarEventTypes.find((definition) => definition.key === baseKind)!
