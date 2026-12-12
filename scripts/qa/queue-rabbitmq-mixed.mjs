@@ -284,7 +284,9 @@ try {
     }),
   }
   const routingCommand = [cli, 'queue', 'routing']
-  const routing = parseRouting(await run(routingCommand, env))
+  const routingOutput = await run(routingCommand, env)
+  assert(routingOutput.includes(`Verify producers for external queues (${executionQueue}) before cutover.`))
+  const routing = parseRouting(routingOutput)
   const routeFor = (report, queue) => report.routes.find(({ queueName }) => queueName === queue)
   assert.equal(routeFor(routing, executionQueue)?.transport, rabbitPackage)
   assert.equal(routeFor(routing, recoveryQueue)?.transport, localPackage)

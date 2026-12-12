@@ -9,6 +9,7 @@ import metadata from '../package.json' with { type: 'json' }
 const metrics = ['waiting', 'active', 'delayed'] as const
 const maxPayloadBytes = 256 * 1024
 const maxDelaySeconds = 900
+const delayGranularityMs = 1000
 const minDeadLetterRetentionSeconds = 86_400
 const routeSchema = z.object({
   region: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/),
@@ -51,7 +52,8 @@ function prepareRoute(input: { settings: unknown }) {
     exclusiveIdentities: [quarantine.resource],
     capabilities: {
       maxPayloadBytes,
-      maxDelayMs: maxDelaySeconds * 1000,
+      maxDelayMs: maxDelaySeconds * delayGranularityMs,
+      delayGranularityMs,
       leaseRenewal: true,
       abandonment: false,
       deadLetter: 'guaranteed' as const,
@@ -75,7 +77,7 @@ function sqsOperations(sdk: SqsSdk, client: SQSClient, settings: Settings, timeo
   const send = async (queueUrl: string, encoded: string, delayMs: number, signal: AbortSignal) => {
     try {
       const result = await client.send(new sdk.SendMessageCommand({
-        QueueUrl: queueUrl, MessageBody: encoded, DelaySeconds: Math.ceil(delayMs / 1000),
+        QueueUrl: queueUrl, MessageBody: encoded, DelaySeconds: Math.ceil(delayMs / delayGranularityMs),
       }), { abortSignal: operationSignal(signal, timeoutMs) })
       if (!result.MessageId) throw new QueueDriverError('publish_uncertain')
     } catch {
@@ -85,7 +87,7 @@ function sqsOperations(sdk: SqsSdk, client: SQSClient, settings: Settings, timeo
   const attributes = async (queueUrl: string, signal: AbortSignal) => (
     await client.send(new sdk.GetQueueAttributesCommand({
       QueueUrl: queueUrl,
-      AttributeNames: ['QueueArn', 'RedrivePolicy', 'FifoQueue', 'MessageRetentionPeriod',
+      AttributeNames: ['QueueArn', 'RedrivePolicy', 'MessageRetentionPeriod',
         'ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'],
     }), { abortSignal: operationSignal(signal, timeoutMs) })
   ).Attributes ?? {}
@@ -137,7 +139,6 @@ export const queueDriver = defineQueueDriver<Settings>({
         }).parse(JSON.parse(source.RedrivePolicy ?? 'null'))
         const unique = new Set([source.QueueArn, deadLetter.QueueArn, quarantine.QueueArn])
         if (unique.has(undefined) || unique.size !== 3
-          || [source, deadLetter, quarantine].some((attributes) => attributes.FifoQueue === 'true')
           || policy.deadLetterTargetArn !== deadLetter.QueueArn
           || !(Number(source.MessageRetentionPeriod) > maxDelaySeconds)
           || !(Number(deadLetter.MessageRetentionPeriod) >= Number(source.MessageRetentionPeriod) + minDeadLetterRetentionSeconds)) {

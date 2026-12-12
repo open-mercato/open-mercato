@@ -8,6 +8,12 @@
 import { NextResponse } from 'next/server'
 
 const mockResolveReportRequestContext = jest.fn()
+const mockProjectAccess = jest.fn(async () => ({ canManageAll: false, projectIds: ['project'], staffMemberId: 'member' }))
+
+jest.mock('../../../../../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
+}))
+
 const mockFindOne = jest.fn()
 const mockFind = jest.fn()
 const mockBuildReportSheet = jest.fn()
@@ -29,7 +35,7 @@ jest.mock('../../../../_shared/withTimesheetInterceptors', () => ({
 }))
 
 jest.mock('../../../../../../commands/timesheets-reports', () => ({
-  loadReportProjectIds: jest.fn(async () => []),
+  loadReportProjectIds: jest.fn(async () => ['project']),
 }))
 
 jest.mock('../../../../../../lib/timesheets-reports/buildReportSheet', () => ({
@@ -165,4 +171,13 @@ describe('report history money visibility', () => {
     ])
     expect(body.events[1].reason).toBe('Correction')
   })
+})
+
+
+it('does not build the report sheet when the viewer cannot access its projects', async () => {
+  mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: 'member' })
+  mockFindOne.mockResolvedValue(reportRow('2026-08-01', '2026-08-31'))
+  const response = await getHandler(new Request(`http://localhost/api/staff/timesheets/reports/${REPORT_ID}/sheet`))
+  expect(response.status).toBe(404)
+  expect(mockBuildReportSheet).not.toHaveBeenCalled()
 })

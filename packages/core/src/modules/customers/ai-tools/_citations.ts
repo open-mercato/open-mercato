@@ -1,6 +1,7 @@
 import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { emitCitations, toRecordCitation, type AiCitationCandidate } from '@open-mercato/shared/lib/ai/citations'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { reportError } from '@open-mercato/telemetry'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CustomerCompanyProfile, CustomerPersonProfile } from '../data/entities'
@@ -79,6 +80,7 @@ export async function loadCustomerProfileIds(
     }
     return profileIdByCustomerId
   } catch (error) {
+    if (isEncryptionUnavailableError(error)) throw error
     reportError(error, { module: 'customers', code: 'customers.ai_citations.profile_lookup_failed' })
     return new Map<string, string>()
   }

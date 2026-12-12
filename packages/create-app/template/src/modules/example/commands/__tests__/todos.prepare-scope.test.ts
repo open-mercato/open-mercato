@@ -14,6 +14,7 @@ import '../todos'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 
 const TODO_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -25,7 +26,7 @@ function getCommand(id: string): CommandHandler<unknown, unknown> {
   return handler as CommandHandler<unknown, unknown>
 }
 
-function createCtx() {
+function createCtx(overrides: Partial<CommandRuntimeContext> = {}) {
   const findOne = jest.fn().mockResolvedValue({
     id: TODO_ID,
     title: 'Scoped todo',
@@ -46,6 +47,7 @@ function createCtx() {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
     organizationScope: null,
+    ...overrides,
   } as unknown as CommandRuntimeContext
 
   return { ctx, findOne }
@@ -77,5 +79,33 @@ describe('example todo prepare snapshot scoping (#3863)', () => {
       }),
       undefined,
     )
+  })
+
+  it('scopes pre-image reads to the tenant of a trusted system context', async () => {
+    const { ctx: trusted } = buildTrustedCommandContext({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      actorType: 'system',
+      reason: 'test',
+    })
+    const { ctx, findOne } = createCtx(trusted)
+
+    await getCommand('example.todos.update').prepare?.({ id: TODO_ID }, ctx)
+
+    expect(findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: TODO_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+      undefined,
+    )
+  })
+
+  it('still requires a tenant when an authless context is not a system actor', async () => {
+    const { ctx, findOne } = createCtx({
+      auth: null,
+      organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+    })
+
+    await expect(getCommand('example.todos.update').prepare?.({ id: TODO_ID }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(findOne).not.toHaveBeenCalled()
   })
 })

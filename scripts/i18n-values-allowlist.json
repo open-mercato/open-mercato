@@ -1,0 +1,45 @@
+{
+  "values": {
+    "channel_apns.credentials.bundleId.placeholder": "com.example.app",
+    "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+    "channel_imap.credentials.fromAddress.placeholder": "name@example.com",
+    "channel_imap.credentials.imapHost.placeholder": "imap.fastmail.com",
+    "channel_imap.credentials.smtpHost.placeholder": "smtp.fastmail.com",
+    "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
+    "channel_ms365.credentials.tenantId.placeholder": "organizations",
+    "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+    "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
+    "channel_ses.credentials.region.placeholder": "eu-west-2",
+    "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
+    "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+    "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "sales.recurring.totalLabel": "{label} ({interval})",
+    "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
+    "storage_s3.credentials.region.placeholder": "eu-central-1",
+    "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"
+  },
+  "locales": {
+    "de": {
+      "auth.audit.resources.role.fields.name": "Name",
+      "auth.audit.resources.user.fields.name": "Name",
+      "catalog.products.compliance.omnibus.title": "Omnibus (EU 2019/2161)",
+      "data_exit.list.columns.status": "Status",
+      "security.admin.portalMfa.enforcement.optional": "Optional",
+      "security.admin.portalMfa.fields.status": "Status",
+      "security.admin.portalMfa.methods.passkey": "Passkey",
+      "security.portal.methods.passkey": "Passkey"
+    },
+    "es": {
+      "auth.audit.resources.user.fields.roles": "Roles",
+      "data_exit.common.no": "No"
+    },
+    "pl": {
+      "auth.audit.resources.user.fields.email": "Email",
+      "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
+      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
+      "data_exit.form.tenant": "Tenant",
+      "data_exit.list.columns.status": "Status",
+      "security.admin.portalMfa.fields.status": "Status"
+    }
+  }
+}

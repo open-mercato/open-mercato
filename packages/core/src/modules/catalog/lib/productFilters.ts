@@ -302,6 +302,7 @@ export async function buildProductFilters(
         query,
         em: scopedEm,
         tenantId,
+        allowsField: ctx.listFieldPolicy?.allows,
         fieldset: customFieldset ?? undefined,
       });
     } catch (err) {

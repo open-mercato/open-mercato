@@ -258,8 +258,8 @@ Legacy tables:
 ### Security & Validation Contract
 1. Every request body/query for canonical and compatibility endpoints is validated with zod before business logic.
 2. Route metadata uses declarative guards:
-   - read: `requireAuth`, `requireFeatures: ['customers.view']`
-   - write: `requireAuth`, `requireFeatures: ['customers.create'|'customers.edit'|'customers.delete']` as applicable
+   - Interaction and task reads require authentication and `customers.interactions.view`. Only the legacy todos GET accepts `customers.view` as a scoped `legacyRequireFeatures` alternative (`earliest-removal=0.13.0`).
+   - interaction and task writes: `requireAuth`, `requireFeatures: ['customers.interactions.manage']` on the canonical interactions and legacy todos CRUD routes
 3. Custom write handlers (non-CRUD factory routes like `complete`/`cancel`) must run mutation guard hooks before/after success.
 4. Interaction titles and unmarked bodies are displayed as plaintext. Activity previews parse only explicitly marked Markdown bodies and render the resulting text with React. Existing bodies are never inferred or backfilled by pattern because a literal plaintext entity can have the same stored bytes as a Markdown escape.
 5. Integration secrets/tokens are never stored in interaction payloads and never logged by customers module routes/commands.
@@ -605,6 +605,10 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
+### 2026-12-09
+
+- Declared `customers.interactions.view` on the legacy todos reader and preserved `customers.view` there for existing roles, user ACLs and API keys through 0.12.x (#11192). Migrate principals intended to read CRM interactions before 0.13.0.
+
 ### 2026-11-25
 - Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
 

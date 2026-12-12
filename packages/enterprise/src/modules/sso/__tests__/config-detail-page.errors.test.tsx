@@ -43,7 +43,7 @@ jest.mock('@open-mercato/ui/backend/forms', () => ({
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
   ErrorMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  RecordNotFoundState: ({ label }: { label: string }) => <div>{label}</div>,
+  RecordNotFoundState: jest.requireActual('@open-mercato/ui/backend/detail/RecordNotFoundState').RecordNotFoundState,
 }))
 
 const apiCallMock = apiCall as jest.Mock
@@ -99,6 +99,16 @@ describe('SSO config detail page error surfacing', () => {
   })
 
   afterEach(dismissRecordConflict)
+
+  it('shows the configuration list recovery link for a missing ID', async () => {
+    apiCallMock.mockResolvedValueOnce(respond({ error: 'SSO configuration not found.' }, 404))
+    renderWithProviders(<SsoConfigDetailPage params={{ id: 'invalid-id' }} />)
+
+    expect(await screen.findByText('SSO configuration not found.')).toBeTruthy()
+    const recoveryLink = screen.getByRole('link', { name: 'Back to SSO configurations' })
+    expect(recoveryLink.getAttribute('href')).toBe('/backend/sso')
+    expect(apiCallMock).toHaveBeenCalledWith('/api/sso/config/invalid-id')
+  })
 
   it('shows the translated refusal when role mappings are rejected and keeps the edit marked unsaved', async () => {
     renderPage()

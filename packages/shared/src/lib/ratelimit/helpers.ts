@@ -3,11 +3,15 @@ import { z } from 'zod'
 import type { RateLimitConfig } from './types'
 import type { RateLimiterService } from './service'
 
-export const RATE_LIMIT_ERROR_KEY = 'api.errors.rateLimit'
-export const RATE_LIMIT_ERROR_FALLBACK = 'Too many requests. Please try again later.'
-export const RATE_LIMIT_FALLBACK_KEY = 'global'
-export const RATE_LIMIT_UNAVAILABLE_KEY = 'api.errors.rateLimitUnavailable'
-export const RATE_LIMIT_UNAVAILABLE_FALLBACK = 'Service temporarily unavailable. Please try again later.'
+import { RATE_LIMIT_UNAVAILABLE_FALLBACK } from './messages'
+
+export {
+  RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_FALLBACK_KEY,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+} from './messages'
 
 export const rateLimitErrorSchema = z.object({
   error: z.string().describe('Rate limit exceeded message'),
@@ -22,6 +26,10 @@ export type CheckRateLimitOptions = {
   failClosed?: boolean
   /** Body message for the 503 emitted by `failClosed`. */
   unavailableMessage?: string
+}
+
+export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
+  return NextResponse.json({ error: message }, { status: 503 })
 }
 
 /**
@@ -41,10 +49,7 @@ export async function checkRateLimit(
   const result = await rateLimiterService.consume(key, config)
 
   if (result.degraded && options.failClosed) {
-    return NextResponse.json(
-      { error: options.unavailableMessage ?? RATE_LIMIT_UNAVAILABLE_FALLBACK },
-      { status: 503 },
-    )
+    return rateLimitUnavailableResponse(options.unavailableMessage)
   }
 
   if (!result.allowed) {

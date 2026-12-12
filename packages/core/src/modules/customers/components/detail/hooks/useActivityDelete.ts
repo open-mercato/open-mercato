@@ -8,7 +8,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { InteractionSummary } from '../types'
 import type { GuardedMutationRunner } from './useInteractionMutations'
 import { useActivityDeleteAccess } from './useActivityDeleteAccess'
@@ -35,7 +35,7 @@ function resolveDeleteTarget(activity: InteractionSummary): { endpoint: string; 
 
 function reportActivityDeleteProblem(err: unknown, code: string, attributes: Record<string, string>): void {
   try {
-    getTelemetryRuntime()?.reportError(err, { module: 'customers', code, attributes })
+    reportTelemetryError(err, { module: 'customers', code, attributes })
   } catch (reportingErr) {
     logger.warn('Activity delete problem could not be reported', { code, err: reportingErr })
   }

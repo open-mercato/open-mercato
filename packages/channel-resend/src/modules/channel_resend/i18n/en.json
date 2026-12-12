@@ -1,0 +1,7 @@
+{
+  "channel_resend.credentials.apiKey.helpText": "Resend API key used for outbound transactional email.",
+  "channel_resend.credentials.apiKey.label": "API key",
+  "channel_resend.credentials.fromAddress.helpText": "Verified sender address or domain identity in Resend.",
+  "channel_resend.credentials.fromAddress.label": "From address",
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+}

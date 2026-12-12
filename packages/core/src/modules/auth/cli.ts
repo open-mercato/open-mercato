@@ -259,7 +259,7 @@ const rotateEncryptionKey: ModuleCli = {
     const container = await createRequestContainer()
     const { resolve } = container
     const em = resolve<EntityManager>('em')
-    const encryptionService = new TenantDataEncryptionService(em as any, { kms: createKmsService() })
+    const encryptionService = new TenantDataEncryptionService(em as any, { kms: createKmsService(), strictProvider: true })
     const oldKms = rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
     if (debug) {
       console.log('[rotate-encryption-key]', {
@@ -322,7 +322,7 @@ const rotateEncryptionKey: ModuleCli = {
           printedDek.add(scopeTenantId)
           const [oldDek, newDek] = await Promise.all([
             oldKms?.getTenantDek(scopeTenantId) ?? Promise.resolve(null),
-            encryptionService.getDek(scopeTenantId),
+            encryptionService.getWriteDek(scopeTenantId),
           ])
           console.log('[rotate-encryption-key] dek fingerprints', {
             tenantId: scopeTenantId,
@@ -367,7 +367,7 @@ const rotateEncryptionKey: ModuleCli = {
             }
             const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
             if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) {
-              if (currentDek === undefined) currentDek = await encryptionService.getDek(scopeTenantId)
+              if (currentDek === undefined) currentDek = await encryptionService.getWriteDek(scopeTenantId)
               if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key) !== null) continue
               unrecoverableRows.push({ rowId: row.id, tenantId: scopeTenantId, organizationId: scopeOrganizationId })
               continue
@@ -453,7 +453,14 @@ const addOrganization: ModuleCli = {
     const { resolve } = await createRequestContainer()
     const em = resolve('em') as EntityManager
     const eventBus = resolve('eventBus') as EventBus
-    const tenant = em.create(Tenant, { name: `${name} Tenant` }, { partial: true })
+    const tenantId = crypto.randomUUID()
+    if (isTenantDataEncryptionEnabled()) {
+      const kms = createKmsService()
+      if (kms.provisionNewScopeDek) {
+        await new TenantDataEncryptionService(em, { kms }).provisionNewScopeDek(tenantId)
+      }
+    }
+    const tenant = em.create(Tenant, { id: tenantId, name: `${name} Tenant` }, { partial: true })
     await em.persist(tenant).flush()
     await eventBus.emit('directory.tenant.created', {
       id: String(tenant.id), tenantId: null, organizationId: null,
@@ -468,7 +475,7 @@ const addOrganization: ModuleCli = {
   },
 }
 
-const SETUP_USAGE = 'Usage: mercato auth setup --orgName <name> --email <email> --password <password> [--orgSlug <slug>] [--roles superadmin,admin,employee] [--skip-password-policy] [--include-demo-users] [--with-examples] [--json]'
+const SETUP_USAGE = 'Usage: mercato auth setup --orgName <name> --email <email> --password <password> [--orgSlug <slug>] [--roles superadmin,admin,employee] [--skip-password-policy] [--include-demo-users] [--with-examples] [--new-system-scope <entity-id>] [--json]'
 
 const setupApp: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
@@ -482,6 +489,7 @@ const setupApp: ModuleCli = {
         : undefined
     const email = typeof args.email === 'string' ? args.email : undefined
     const password = typeof args.password === 'string' ? args.password : undefined
+    const newSystemScope = args['new-system-scope']
     const orgSlugRaw = typeof args.orgSlug === 'string'
       ? args.orgSlug
       : typeof args.slug === 'string'
@@ -518,7 +526,7 @@ const setupApp: ModuleCli = {
     const jsonMode = typeof jsonModeRaw === 'boolean'
       ? jsonModeRaw
       : parseBooleanToken(typeof jsonModeRaw === 'string' ? jsonModeRaw : null) ?? false
-    if (!orgName || !email || !password) {
+    if (!orgName || !email || !password || (newSystemScope !== undefined && typeof newSystemScope !== 'string')) {
       process.stderr.write(`${SETUP_USAGE}\n`)
       process.exitCode = 2
       return
@@ -586,6 +594,7 @@ const setupApp: ModuleCli = {
         // signal — silent reuse of an existing user's tenant defeats the point
         // of slugging the new tenant for downstream tooling.
         failIfUserExists: orgSlug !== undefined,
+        operatorSystemScopeProvisioning: { entityId: newSystemScope },
         modules,
       })
 
