@@ -16,8 +16,13 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AttachmentService } from '../../../../../../services/attachment-service'
 import { resolveRuntimePrincipal } from '../../../../../../lib/runtime-principal'
 import {
+  buildAttachmentDownloadResponse,
   mapAttachmentError,
+<<<<<<< HEAD
   SANDBOXED_DOWNLOAD_HEADERS,
+=======
+  resolveAttachmentRolePolicy,
+>>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 } from '../../../../../attachment-helpers'
 import { buildPublicRateLimitKey, enforcePublicRateLimit } from '../../../../rate-limit'
 
@@ -53,15 +58,7 @@ export async function GET(
       submissionId,
       attachmentId,
     })
-    const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
-    return new NextResponse(result.bytes as unknown as BodyInit, {
-      status: 200,
-      headers: {
-        'content-type': result.contentType || 'application/octet-stream',
-        'content-disposition': `attachment; filename="${safeName}"`,
-        ...SANDBOXED_DOWNLOAD_HEADERS,
-      },
-    })
+    return buildAttachmentDownloadResponse(result)
   } catch (error) {
     return mapAttachmentError(error)
   }
