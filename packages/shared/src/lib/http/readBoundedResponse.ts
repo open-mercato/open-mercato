@@ -1,0 +1,72 @@
+export class ResponseBodyTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`[internal] Response body exceeds the ${maxBytes}-byte limit`)
+    this.name = 'ResponseBodyTooLargeError'
+  }
+}
+
+export async function readBoundedResponse(
+  response: Response,
+  { maxBytes, signal, truncate = false }: { maxBytes: number; signal?: AbortSignal; truncate?: boolean },
+): Promise<Uint8Array> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError('[internal] Response byte limit must be a non-negative safe integer')
+  }
+
+  signal?.throwIfAborted()
+  if (!response.body) return new Uint8Array(0)
+  if (truncate && maxBytes === 0) {
+    void response.body.cancel().catch(() => undefined)
+    return new Uint8Array(0)
+  }
+
+  const declaredLength = response.headers.get('content-length')
+  if (!truncate && declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
+    void response.body.cancel().catch(() => undefined)
+    throw new ResponseBodyTooLargeError(maxBytes)
+  }
+
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const abort = () => {
+    void reader.cancel(signal?.reason).catch(() => undefined)
+  }
+  signal?.addEventListener('abort', abort, { once: true })
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      if (value.byteLength === 0) continue
+
+      const remaining = maxBytes - total
+      if (value.byteLength > remaining) {
+        void reader.cancel().catch(() => undefined)
+        if (!truncate) throw new ResponseBodyTooLargeError(maxBytes)
+        if (remaining > 0) chunks.push(value.slice(0, remaining))
+        total = maxBytes
+        break
+      }
+
+      chunks.push(value)
+      total += value.byteLength
+      if (truncate && total === maxBytes) {
+        void reader.cancel().catch(() => undefined)
+        break
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', abort)
+    reader.releaseLock()
+  }
+
+  const body = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return body
+}
