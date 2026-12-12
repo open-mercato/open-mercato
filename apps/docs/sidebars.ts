@@ -227,6 +227,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/database-usage",
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
+        "enterprise/privacy-request-inbox",
         {
           type: "category",
           label: "Security",
