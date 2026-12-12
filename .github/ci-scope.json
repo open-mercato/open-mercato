@@ -92,10 +92,15 @@
         "@open-mercato/channel-discord",
         "@open-mercato/checkout",
         "@open-mercato/webhooks",
-        "@open-mercato/queue"
+        "@open-mercato/queue",
+        "@open-mercato/availability",
+        "@open-mercato/cart",
+        "@open-mercato/customer-groups",
+        "@open-mercato/ecommerce",
+        "@open-mercato/promotions"
       ],
       "modules": {
-        "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "directory", "ecommerce", "entities", "eudr", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
+        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "progress", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
       },
       "paths": [
         "package.json",

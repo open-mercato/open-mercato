@@ -49,6 +49,7 @@ for (const filename of [...productionFiles, ...developmentFiles]) {
     const settings = {
       OM_KMS_DRIVER: 'open-mercato/vault', OM_KMS_DRIVER_PROBE_TIMEOUT_MS: '1200',
       VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
     }
     const selected = rendered(filename, settings)
     const legacy = rendered(filename)
@@ -105,6 +106,17 @@ for (const filename of productionFiles) {
       assert.match(result.stderr, /VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR/)
       assert.ok(!result.stderr.includes(keys.TENANT_DATA_ENCRYPTION_FALLBACK_KEY))
     }
+  })
+
+  test(`${filename}: a Vault token file is a configured source without a static token`, { skip: !dockerAvailable }, () => {
+    const settings = {
+      VAULT_ADDR: 'https://vault.example.test',
+      VAULT_TOKEN_FILE: '/run/secrets/fixture-vault-token',
+      LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex'),
+    }
+    const config = rendered(filename, settings)
+    assert.equal(preflight(config).status, 0)
+    for (const name of consumers) assert.equal(config.services[name].environment.VAULT_TOKEN_FILE, settings.VAULT_TOKEN_FILE)
   })
 
   for (const variable of ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']) {
@@ -205,6 +217,40 @@ for (const filename of productionFiles) {
     }
   })
 
+  test(`${filename}: dedicated lookup pepper opt-in validates explicit separation`, { skip: !dockerAvailable }, () => {
+    const fallback = randomBytes(32).toString('hex')
+    const legacy = randomBytes(32).toString('hex')
+    const pepper = randomBytes(32).toString('hex')
+    const keys = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: fallback, TENANT_DATA_ENCRYPTION_KEY: legacy }
+    const flag = 'OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER'
+
+    assert.equal(preflight(rendered(filename, keys)).status, 0)
+    assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'false', LOOKUP_HASH_PEPPER: fallback })).status, 0)
+    assert.equal(preflight(rendered(filename, { ...keys, [flag]: 'true', LOOKUP_HASH_PEPPER: pepper })).status, 0)
+    assert.equal(preflight(rendered(filename, {
+      OM_KMS_DRIVER: 'example/test', [flag]: 'true', LOOKUP_HASH_PEPPER: pepper,
+    })).status, 0)
+
+    const failures = [
+      [{}, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: " '' " }, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: 'short-synthetic-value' }, /requires a high-entropy LOOKUP_HASH_PEPPER/],
+      [{ LOOKUP_HASH_PEPPER: ` '${fallback}' ` }, /must differ from both/],
+      [{ LOOKUP_HASH_PEPPER: legacy, TENANT_DATA_ENCRYPTION: 'false' }, /must differ from both/],
+      [{ [flag]: 'treu', LOOKUP_HASH_PEPPER: pepper }, /must be true or false/],
+    ]
+    for (const [overrides, message] of failures) {
+      const result = preflight(rendered(filename, { ...keys, [flag]: 'true', ...overrides }))
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /^Tenant encryption configuration:/)
+      assert.match(result.stderr, message)
+      assert.equal(result.stdout, '')
+      for (const value of [fallback, legacy, pepper, 'short-synthetic-value']) {
+        assert.ok(!result.stderr.includes(value))
+      }
+    }
+  })
+
   test(`${filename}: remote Vault requires TLS even when an encryption fallback is supplied`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_TOKEN: randomBytes(32).toString('hex'), LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     for (const key of ['', randomBytes(32).toString('hex')]) {
@@ -228,6 +274,7 @@ test('shipped env examples contain no tenant encryption key value', () => {
     const text = fs.readFileSync(path.join(root, filename), 'utf8')
     assert.match(text, /^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=$/m)
     assert.match(text, /^TENANT_DATA_ENCRYPTION_KEY=$/m)
+    assert.match(text, /^# OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=false$/m)
   }
 })
 

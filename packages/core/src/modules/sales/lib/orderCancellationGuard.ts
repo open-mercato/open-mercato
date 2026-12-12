@@ -4,6 +4,8 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesPayment, SalesShipment, type SalesOrder } from '../data/entities'
 
+export { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
+
 type Amount = string | number | null | undefined
 
 export type CancellationShipmentState = {
@@ -32,11 +34,6 @@ function normalizeStatus(status: string | null | undefined): string | null {
 function toAmount(value: Amount): number {
   const numeric = typeof value === 'number' ? value : Number(value ?? 0)
   return Number.isFinite(numeric) ? numeric : 0
-}
-
-export function isCancelledOrderStatus(status: string | null | undefined): boolean {
-  const normalized = normalizeStatus(status)
-  return normalized === 'canceled' || normalized === 'cancelled'
 }
 
 export function isBlockingShipment(shipment: CancellationShipmentState): boolean {

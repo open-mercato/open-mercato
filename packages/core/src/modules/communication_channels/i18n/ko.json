@@ -43,6 +43,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "채널 재인증이 필요합니다. 프로필 → 통신 채널에서 다시 연결하세요.",
   "communication_channels.errors.reactionFailed": "반응 처리에 실패했습니다",
   "communication_channels.errors.reactionNotFound": "반응을 찾을 수 없습니다",
+  "communication_channels.errors.reassignRedoConflict": "이 재할당을 안전하게 다시 실행할 수 없었습니다. 현재 할당을 유지했습니다.",
   "communication_channels.errors.reassignUndoConflict": "이 변경 이후 이 대화가 다시 재할당되었습니다. 최신 할당을 유지하기 위해 실행 취소가 거부되었습니다.",
   "communication_channels.errors.sendAdapterUnavailable": "이 채널의 제공업체를 사용할 수 없습니다.",
   "communication_channels.errors.sendBodyRequired": "body.plain 또는 body.html에 메시지 본문을 입력하세요.",

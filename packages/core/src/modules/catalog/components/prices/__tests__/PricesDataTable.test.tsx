@@ -72,6 +72,11 @@ jest.mock('next/link', () => ({
   default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }))
 
+const mockUseCatalogCommercialLookups = jest.fn()
+jest.mock('../../useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => mockUseCatalogCommercialLookups(),
+}))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   usePathname: () => '/backend/catalog/prices',
@@ -89,6 +94,13 @@ const rows = [
 describe('PricesDataTable customer labels (#8107)', () => {
   beforeEach(() => {
     capturedColumns = []
+    mockReadApiResultOrThrow.mockReset()
+    mockUseCatalogCommercialLookups.mockReturnValue({
+      loading: false,
+      error: null,
+      customersPath: '/api/customers/people',
+      customerPaths: ['/api/customers/people', '/api/customers/companies'],
+    })
     mockUseQuery.mockReturnValue({
       data: { items: rows, total: rows.length, page: 1, pageSize: 50, totalPages: 1 },
       isLoading: false,
@@ -142,5 +154,14 @@ describe('PricesDataTable customer labels (#8107)', () => {
         unmount()
       }
     })
+  })
+
+  it('skips customer label fetches when Customers lookups are absent', async () => {
+    mockUseCatalogCommercialLookups.mockReturnValue({ loading: false, error: null })
+
+    render(<PricesDataTable />)
+
+    await waitFor(() => expect(capturedColumns.length).toBeGreaterThan(0))
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
 })

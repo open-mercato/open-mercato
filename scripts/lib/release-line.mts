@@ -382,9 +382,14 @@ export function changelogEntryDate(heading: string): string | null {
   return /^# \S+ \((\d{4}-\d{2}-\d{2})\)$/.exec(heading.trim())?.[1] ?? null
 }
 
-// A minor ships with an `UPGRADE_NOTES.md` window `from → to` whose marker is the release date the
-// changelog entry carries. Stamping it at release time keeps the two in step however long the
-// line was stabilised. Returns how many windows matched, so callers can insist on exactly one.
+export function upgradeNotesVersionPath(from: string, to: string): string {
+  return `upgrade-notes/versions/${from}-to-${to}.md`
+}
+
+// A minor ships with an `upgrade-notes/versions/<from>-to-<to>.md` window `from → to` whose marker
+// is the release date the changelog entry carries. Stamping it at release time keeps the two in
+// step however long the line was stabilised. Returns how many windows matched, so callers can
+// insist on exactly one.
 export function stampUpgradeWindow(
   notes: string,
   from: string,
@@ -399,4 +404,20 @@ export function stampUpgradeWindow(
     return `## ${from} → ${to} (${date})`
   })
   return { text: lines.join('\n'), matches }
+}
+
+export function stampUpgradeIndexDate(
+  index: string,
+  from: string,
+  to: string,
+  date: string,
+): string {
+  return index
+    .split('\n')
+    .map((line) => {
+      const match = /^(\|\s*`([^`]+)`\s*\|\s*)(?:`[^`]+`|[^|`\s][^|`]*?)(\s*\|.*)$/.exec(line)
+      if (!match || match[2] !== `${from} → ${to}`) return line
+      return `${match[1]}\`${date}\`${match[3]}`
+    })
+    .join('\n')
 }
