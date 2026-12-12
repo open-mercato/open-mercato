@@ -254,6 +254,8 @@ export interface LogicalRankedSearchInput {
   keyDeps?: SearchTokenKeyDeps
   buildEligibilityPredicate: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
   buildIndexDocPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
+  /** Row access predicate (additive, 2026-12-10), ANDed next to the index-doc predicate before LIMIT/OFFSET. */
+  buildAccessPredicate?: (projection: SearchTokenLogicalProjection) => RawBuilder<boolean>
 }
 
 export interface RankedTokenCandidate {

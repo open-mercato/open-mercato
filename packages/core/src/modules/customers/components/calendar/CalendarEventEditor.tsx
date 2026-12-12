@@ -210,7 +210,7 @@ const EditorBody = React.memo(function EditorBody({
     [update],
   )
   const deal = React.useMemo(
-    () => form.dealId && form.dealLabel ? { id: form.dealId, label: form.dealLabel } : null,
+    () => form.dealId ? { id: form.dealId, label: form.dealLabel } : null,
     [form.dealId, form.dealLabel],
   )
   const capabilities = React.useMemo(() => ({ resourcesEnabled, staffEnabled }), [resourcesEnabled, staffEnabled])
@@ -539,7 +539,7 @@ export function CalendarEventEditor({
       if (!form.title.trim()) {
         fieldErrors.title = t('customers.calendar.editor.validation.titleRequired', 'Title is required')
       }
-      if (!form.relatedTo) {
+      if ((selectedKey === 'email' || (isEdit && initialTypeKey === 'email')) && !form.relatedTo) {
         fieldErrors.relatedTo = t('customers.calendar.editor.validation.relatedToRequired', 'Select a person or company to link this event')
       }
       if (!fieldErrors.ends && !fieldErrors.startTime && !fieldErrors.date && config.hasEnd && !form.allDay && computeDurationMinutes(form) === null) {
@@ -574,6 +574,10 @@ export function CalendarEventEditor({
         payload.scheduledAt = (form.allDay && applicable.allDay ? calendarDayStartInstant(form.date, timezone) : calendarWallTimeToInstant(form.date, time, timezone))!.toISOString()
         payload.timezone = timezone
         payload.allDay = applicable.allDay ? form.allDay : null
+        if (isEdit && item && selectedKey === initialTypeKey) {
+          if (item.raw.timezone == null && timezone === initialValues.timezone) delete payload.timezone
+          if (item.raw.allDay == null && form.allDay === initialValues.allDay) delete payload.allDay
+        }
         payload.durationMinutes = applicable.endTime && !(form.allDay && applicable.allDay) ? computeDurationMinutes(form) : null
         payload.location = applicable.location === 'none' ? null : form.location.trim() || null
         const recurrenceRule = applicable.recurrence ? buildRecurrenceRule(form) : null
@@ -652,7 +656,7 @@ export function CalendarEventEditor({
         setSaving(false)
       }
     },
-    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, isEdit, item?.id, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
