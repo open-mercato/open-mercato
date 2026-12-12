@@ -822,7 +822,9 @@ organization posts until an admin turns it on (see Migration & Deployment).
   Input shape is validated against a zod schema (`data/validators.ts`)
   before any business-rule check below runs. Everything below runs in one
   transaction opened by `withAdvisoryXactLock` with the per-invoice key
-  `sales_invoices_gl_posting:post:<tenantId>:<organizationId>:<salesInvoiceId>`:
+  `sales_invoices_gl_posting:invoice:<salesInvoiceId>` (`lib/postingLock.ts`;
+  the posted-invoice guard takes the same key, and an invoice id is a UUID, so
+  the key needs no tenant or organization):
   a second post of the same invoice waits and then fails the pre-check with
   409 instead of building a second entry, and a lock that cannot be acquired
   in time answers 503. The unique index stays the guarantee. It first reads the active
@@ -832,11 +834,14 @@ organization posts until an admin turns it on (see Migration & Deployment).
   unset it answers 422 `ACCOUNTS_NOT_CONFIGURED`. Rejects with 409
   `ALREADY_POSTED` if a
   `SalesInvoiceGlPosting` already exists for
-  `salesInvoiceId` (idempotency — see Invariants). Loads the
-  `SalesInvoice` and its lines directly via `entityManager`
-  (`sales.SalesInvoice`/`SalesInvoiceLine`, scoped by
-  `tenantId`/`organizationId`). The invoice is read `for share` and must have
-  `deletedAt: null` (else 404 `INVOICE_NOT_FOUND`); invoice lines have no
+  `salesInvoiceId` (idempotency — see Invariants). Reads the invoice and its
+  lines through the query engine by entity id (`sales:sales_invoice`,
+  `sales:sales_invoice_line`, resolved with `getEntityIds()`; 503
+  `SALES_MODULE_UNAVAILABLE` without `sales`), scoped to exactly one
+  `tenantId`/`organizationId`; this module imports no `sales` ORM entity. The
+  read happens while the per-invoice lock is held, but not on the posting
+  transaction's connection and without a row lock (no `for share`). The invoice
+  must have `deletedAt: null` (else 404 `INVOICE_NOT_FOUND`); invoice lines have no
   `deleted_at` column, so they are read by invoice and scope only, ordered by
   `lineNumber`. Validates, in order, rejecting with a
   readable error on the first failure: `issueDate` is not null (422
@@ -1713,15 +1718,22 @@ changes (#7202).
   checks for a posting record in `beforeExecute`, outside the `sales`
   transaction. A `sales.invoices.update` that passes the check just before a
   posting commits, and writes just after it, changes an invoice that is
-  already posted. The posting reads the invoice `for share`, which covers only
-  the opposite order (an update that already holds its `for update` lock
-  finishes first and the posting sees its result). Severity: medium (the
+  already posted. The guard takes the posting lock (`postingLockKey`) before
+  it checks, so an edit that arrives while a posting is in flight waits for it
+  and is then refused, and an edit that cannot get the lock in time answers
+  503 instead of passing (TC-SIGP-006, first two cases). The posting reads the
+  invoice through the query engine without a row lock, so the remaining window
+  is an edit checked before the posting starts and written after it commits
+  (TC-SIGP-006, third case, kept as `test.fail`). Severity: medium (the
   ledger and the invoice disagree); likelihood: low (two actions on the same
   invoice within milliseconds). Residual risk: the posted amounts stay intact
   in the journal entry and in the append-only posting rows, so the disagreement
   is detectable by comparing the invoice with its entry.
-  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): accept and document,
-  > as decided for the first implementation, or close the window. Options: a
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): working decision for the
+  > first implementation: accepted risk, documented here and pinned by the
+  > `test.fail` case, so a fix shows up as a test that starts passing. Target:
+  > an extension point in `sales` called inside the `sales` write transaction.
+  > Other options considered: a
   > check inside the `sales` transaction (needs a `sales` hook, which the sales
   > maintainers declined to require), a re-read of the invoice after posting,
   > or a lock that the interceptor cannot hold past `beforeExecute`.
@@ -2424,3 +2436,9 @@ Not yet re-reviewed after these edits.
 ### 2026-12-10 — `configs` is an optional dependency (PR 11389)
 
 - Module Dependency: `configs` moves from `requires` to `optionalRequires`. A hard `requires: ['configs']` fails `yarn generate` with the `configs` module omitted ("Module dependency check failed"), which the CI step "Verify Entities settings with Configs omitted" exercises. `assertConfigsEnabled` guards the settings `GET`/`PUT`, which answer a translated 503 `SETTINGS_STORAGE_UNAVAILABLE` when `configs` is disabled; the guard satisfies `check:module-coupling` rule R2. Cross-module integration lists `configs` as an optional peer.
+
+### 2026-12-12 — Read path, lock key, composed calls
+
+- Commands: the invoice and its lines are read through the query engine by entity id while the per-invoice lock is held, without a row lock; the lock key is `sales_invoices_gl_posting:invoice:<salesInvoiceId>`, shared with the posted-invoice guard.
+- Risks: the interceptor/posting race now names the remaining check-before, write-after window as the accepted first-implementation risk (TC-SIGP-006 third case, `test.fail`), with an extension point in `sales` as the target.
+- Confirmation flags name the area (domain, architecture) only.
