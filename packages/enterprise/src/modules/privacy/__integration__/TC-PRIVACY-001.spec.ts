@@ -16,7 +16,7 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
 }) => {
   const token = await getAuthToken(request, 'superadmin')
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
-  const controllerRef = `DSAR-E2E-${suffix}`
+  const controllerRef = `DSAR-E2E-${suffix}`.padEnd(160, 'X')
   let createdRequestId: string | null = null
   let createdRunId: string | null = null
   let subjectId: string | null = null
@@ -57,6 +57,13 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     await page.getByTestId('privacy-toggle-evidence').click()
     await expect(page.getByTestId('privacy-evidence-panel')).toBeVisible()
     await expect(page.getByTestId('privacy-evidence-panel')).toContainText(controllerRef)
+    const desktopViewport = page.viewportSize()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const evidencePanel = page.getByTestId('privacy-evidence-panel')
+    await expect(evidencePanel.getByText(controllerRef, { exact: true })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+    await expect.poll(() => evidencePanel.evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBeLessThanOrEqual(0)
+    if (desktopViewport) await page.setViewportSize(desktopViewport)
     await page.getByTestId('privacy-toggle-evidence').click()
     await expect(page.getByTestId('privacy-evidence-panel')).toHaveCount(0)
 
@@ -71,6 +78,14 @@ test('TC-PRIVACY-001: staff privacy inbox intake, verify, impact preview, Escape
     await page.getByTestId('privacy-verify-id').fill(subjectId)
     await page.getByTestId('privacy-verify-submit').click()
     await expect(page.getByTestId('privacy-preview-btn')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+    await page.getByTestId('privacy-toggle-evidence').click()
+    await expect(evidencePanel.getByText(controllerRef, { exact: true })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+    await expect.poll(() => evidencePanel.evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBeLessThanOrEqual(0)
+    await page.getByTestId('privacy-toggle-evidence').click()
+    if (desktopViewport) await page.setViewportSize(desktopViewport)
 
     // Preview impact
     await page.getByTestId('privacy-preview-btn').click()

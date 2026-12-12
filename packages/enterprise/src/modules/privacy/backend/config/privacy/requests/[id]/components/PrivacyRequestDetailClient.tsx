@@ -263,12 +263,12 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
             <h2 className="text-sm font-semibold">{t('privacy.detail.evidenceCard', 'Restricted intake evidence')}</h2>
             <p className="text-muted-foreground">{t('privacy.detail.evidenceAuditNote', 'Viewing restricted intake evidence records an audit entry without storing evidence values.')}</p>
             <div>{t('privacy.detail.evidenceSourceIp', 'Source IP')}: <span className="font-mono">{evidence.sourceIp ?? '—'}</span> ({evidence.sourceIpAttribution})</div>
-            <div>{t('privacy.detail.evidenceControllerRef', 'Controller reference')}: <span className="font-mono">{evidence.controllerReference ?? '—'}</span></div>
+            <div>{t('privacy.detail.evidenceControllerRef', 'Controller reference')}: <span className="break-all font-mono">{evidence.controllerReference ?? '—'}</span></div>
             <div>{t('privacy.detail.evidenceRecordedBy', 'Recorded by')}: <span className="font-mono">{evidence.recordedByUserId ?? '—'}</span> ({evidence.recorderActorKind})</div>
           </div>
         ) : null}
 
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <section className="rounded-lg border bg-card p-4 space-y-3">
             <h2 className="text-sm font-semibold">{t('privacy.detail.verificationCard', 'Subject verification')}</h2>
             {!detail.verifiedSubject ? (
