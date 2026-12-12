@@ -78,6 +78,9 @@ export async function GET(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.string().uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
