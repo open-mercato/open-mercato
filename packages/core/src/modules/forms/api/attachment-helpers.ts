@@ -8,6 +8,11 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
+=======
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
+>>>>>>> 6ff36ab4d1 (fix(forms): downgrade non-inline-safe attachment MIME types on staff download (#12385))
 import { FormSubmission, FormVersion } from '../data/entities'
 import { AttachmentServiceError, isAttachmentServiceError } from '../services/attachment-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'
@@ -18,6 +23,27 @@ export const SANDBOXED_DOWNLOAD_HEADERS = {
   'content-security-policy': "default-src 'none'; sandbox",
   'x-content-type-options': 'nosniff',
 } as const
+
+export function resolveSafeAttachmentContentType(contentType: string | null | undefined): string {
+  const normalized = String(contentType ?? '').trim().toLowerCase()
+  return canRenderInlineAttachment(normalized) ? normalized : 'application/octet-stream'
+}
+
+export function buildAttachmentDownloadResponse(result: {
+  filename: string
+  contentType: string
+  bytes: Buffer
+}): NextResponse {
+  const safeName = result.filename.replace(/["\\\r\n]/g, '_') || 'attachment'
+  return new NextResponse(result.bytes as unknown as BodyInit, {
+    status: 200,
+    headers: {
+      'content-type': resolveSafeAttachmentContentType(result.contentType),
+      'content-disposition': `attachment; filename="${safeName}"`,
+      ...SANDBOXED_DOWNLOAD_HEADERS,
+    },
+  })
+}
 
 export type FieldUploadConfig = {
   fieldKey: string
