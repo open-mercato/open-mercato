@@ -523,8 +523,10 @@ class DerivedKmsService implements KmsService {
  */
 export class HashicorpVaultKmsService extends VaultKmsClient implements KmsService {
   constructor(opts: VaultClientOpts = {}) {
+    const vaultAddr = opts.vaultAddr || process.env.VAULT_ADDR || ''
     super({
-      vaultAddr: opts.vaultAddr || process.env.VAULT_ADDR || '',
+      vaultAddr,
+      dekCacheTtlMs: vaultAddr.trim() ? process.env.VAULT_DEK_CACHE_TTL_MS : undefined,
       vaultToken: opts.vaultToken || process.env.VAULT_TOKEN || '',
       vaultTokenFile: opts.vaultTokenFile ?? process.env.VAULT_TOKEN_FILE,
       mountPath: opts.mountPath || process.env.VAULT_KV_PATH || undefined,
@@ -859,6 +861,7 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
     process.env.VAULT_KV_PATH ?? '',
     resolveVaultRequestTimeoutMs(),
     resolveVaultRecoveryCooldownMs(),
+    process.env.VAULT_DEK_CACHE_TTL_MS ?? '',
     derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
   ])
 }

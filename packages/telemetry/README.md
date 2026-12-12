@@ -393,11 +393,14 @@ Under an OTLP backend, every histogram recorded in seconds
 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can compute percentiles. The SDK
 default is millisecond-scaled and would put every realistic latency in its
 first bucket. These boundaries cover fast HTTP and database operations as well
-as multi-minute background jobs. For
-`om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
-inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
-while normal sub-millisecond per-call averages and total decrypt CPU time derive
-from `_sum` and `_count`.
+as multi-minute background jobs. For `om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
+inside `decryptEntityPayload`, deterministically sampled at 1 in 16 decrypted
+rows to keep hot-path overhead minimal), the 1 ms floor surfaces `>= 1 ms` tail
+spikes while normal sub-millisecond per-call averages derive from `_sum / _count`
+(multiply `_sum` by 16 for estimated total decrypt CPU time).
+`om.encryption.dek_cache` coalesces increments locally per `(cache, outcome)`
+and flushes every 256 lookups, on periodic runtime collection, and on telemetry
+shutdown so exported totals remain exact.
 
 ### Long-lived jobs: root spans
 
@@ -482,7 +485,10 @@ consumer.
   (`PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, 64 KB): every string, numeric, and
   boolean literal is replaced with `?`, comments are dropped, `IN (...)`,
   `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
-  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, and statements exceeding 64 KB
+  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, `IN`/`ARRAY` lists of `$N`
+  bind placeholders collapse the same way (later `$n` placeholders are
+  renumbered after lists with consecutive ascending bind indices that follow earlier shifted ranges, so a `$n` in the exported
+  statement is a shape marker, not the bind index), and statements exceeding 64 KB
   stop at a complete token boundary with ` /* truncated */` instead of failing
   closed. A statement that cannot be tokenized before the scan limit is exported
   as `[redacted]` rather than as-is.

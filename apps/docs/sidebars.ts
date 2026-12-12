@@ -85,6 +85,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
@@ -221,11 +222,13 @@ const sidebars: SidebarsConfig = {
       label: "Enterprise Edition",
       items: [
         "enterprise/overview",
+        "enterprise/per-tenant-branding",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
+        "enterprise/privacy-request-inbox",
         {
           type: "category",
           label: "Security",
