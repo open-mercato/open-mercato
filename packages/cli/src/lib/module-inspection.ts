@@ -34,10 +34,23 @@ function inspectFiles(manifest: Record<string, unknown>, packageName: string, fi
   return { moduleIds, ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}) }
 }
 
+// GNU tar and bsdtar match member operands as globs; a bracket class keeps `[id]`, `*` and `?` literal in both.
+function archiveMember(relativePath: string): string {
+  return `package/${relativePath}`.replace(/[*?[]/g, '[$&]')
+}
+
+// TAR_OPTIONS=--no-wildcards (GNU tar) would make the bracket classes literal again.
+function tarEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  delete env.TAR_OPTIONS
+  return env
+}
+
 function inspectArchive(archive: string, packageName: string, requiredModuleIds: readonly string[]): ArtifactInspection {
-  const manifest = record(JSON.parse(execFileSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8', timeout: 15_000 })))
-  const files = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }).split('\n').filter((file) => file.startsWith('package/')).map((file) => file.slice('package/'.length))
-  return inspectFiles(manifest, packageName, files, requiredModuleIds, (relativePath) => execFileSync('tar', ['-xOf', archive, `package/${relativePath}`], { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024 }))
+  const env = tarEnv()
+  const manifest = record(JSON.parse(execFileSync('tar', ['-xOf', archive, archiveMember('package.json')], { encoding: 'utf8', timeout: 15_000, env })))
+  const files = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024, env }).split('\n').filter((file) => file.startsWith('package/')).map((file) => file.slice('package/'.length))
+  return inspectFiles(manifest, packageName, files, requiredModuleIds, (relativePath) => execFileSync('tar', ['-xOf', archive, archiveMember(relativePath)], { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024, env }))
 }
 
 function packageFiles(packageRoot: string, relativeDir = ''): string[] {
