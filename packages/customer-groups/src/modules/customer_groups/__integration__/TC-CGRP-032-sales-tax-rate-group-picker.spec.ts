@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { readJsonSafe as parseJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe';
 import {
   createCustomerGroupFixture,
   deleteCustomerGroupIfExists,
@@ -68,6 +69,7 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
     const searchStamp = stamp.split('_')[0];
     const groupName = `QA Tax Rate Group ${stamp}`;
     const rateName = `QA Tax Rate ${stamp}`;
+    const rateCode = `qa-tax-${searchStamp}`;
 
     let customerGroupId: string | null = null;
     let taxRateId: string | null = null;
@@ -82,18 +84,24 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
       await page.getByRole('button', { name: 'Add tax rate' }).click();
 
       await page.locator('[data-crud-field-id="name"] input').fill(rateName);
-      await page.locator('[data-crud-field-id="code"] input').fill(`qa-tax-${searchStamp}`);
+      await page.locator('[data-crud-field-id="code"] input').fill(rateCode);
       await page.locator('[data-crud-field-id="rate"] input').fill('21');
       await pickComboboxByText(page, 'customerGroupId', searchStamp, new RegExp(groupName));
 
+      const createResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === TAX_RATES_PATH && response.request().method() === 'POST',
+      );
       await page.getByRole('button', { name: 'Save' }).click();
-      await page.waitForTimeout(1_000);
+      const saved = await createResponse;
+      expect(saved.status()).toBe(201);
+      const savedBody = await parseJsonSafe<{ id?: string }>(await saved.text());
+      taxRateId = expectId(savedBody?.id, 'created tax rate should have an id');
 
       // The list route returns `customerGroupId` in camelCase.
       const listResponse = await apiRequest(
         request,
         'GET',
-        `${TAX_RATES_PATH}?search=${encodeURIComponent(rateName)}&pageSize=100`,
+        `${TAX_RATES_PATH}?search=${encodeURIComponent(rateCode)}&pageSize=100`,
         { token },
       );
       expect(listResponse.status(), `list tax rates failed: ${listResponse.status()}`).toBe(200);
@@ -104,12 +112,12 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
         return name === rateName && cg === customerGroupId;
       });
       expect(created, 'the UI-created tax rate should be findable via the API with the picked group').toBeTruthy();
-      taxRateId = expectId(created?.id, 'created tax rate should have an id');
+      expect(created?.id).toBe(taxRateId);
 
       const raw = await apiRequest(
         request,
         'GET',
-        `${TAX_RATES_PATH}?ids=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${TAX_RATES_PATH}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         { token },
       );
       expect(raw.status(), `read-back tax rate failed: ${raw.status()}`).toBe(200);

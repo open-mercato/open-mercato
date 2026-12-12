@@ -13,7 +13,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow, apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
-import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -48,7 +48,7 @@ const taxRateFormSchema = z.object({
   regionCode: z.string().trim().optional(),
   postalCode: z.string().trim().optional(),
   city: z.string().trim().optional(),
-  customerGroupId: z.string().trim().optional(),
+  customerGroupId: z.string().trim().nullish(),
   isDefault: z.boolean().optional(),
 })
 
@@ -106,10 +106,6 @@ export function TaxRatesSettings() {
       postalCode: t('sales.config.taxRates.form.postalCode', 'Postal code'),
       city: t('sales.config.taxRates.form.city', 'City'),
       customerGroupId: t('sales.config.taxRates.form.customerGroupId', 'Customer group ID'),
-      customerGroupIdHelp: t(
-        'sales.config.taxRates.form.customerGroupIdHelp',
-        'Optional customer group this tax rate applies to.'
-      ),
       isDefault: t('sales.config.taxRates.form.isDefault', 'Default tax class'),
       isDefaultHelp: t(
         'sales.config.taxRates.form.isDefaultHelp',
@@ -142,7 +138,6 @@ export function TaxRatesSettings() {
       id: 'customerGroupId',
       label: translations.form.customerGroupId,
       type: 'text',
-      description: translations.form.customerGroupIdHelp,
     },
     {
       id: 'isDefault',
@@ -224,33 +219,18 @@ export function TaxRatesSettings() {
       regionCode: values.regionCode?.trim() || undefined,
       postalCode: values.postalCode?.trim() || undefined,
       city: values.city?.trim() || undefined,
-      customerGroupId: values.customerGroupId?.trim() || null,
+      customerGroupId: values.customerGroupId || undefined,
       isDefault: Boolean(values.isDefault),
     }
-    const method = dialog.mode === 'create' ? 'POST' : 'PUT'
+    const options = { errorMessage: translations.errors.save }
     if (dialog.mode === 'edit') {
-      payload.id = dialog.entry.id
+      await updateCrud('sales/tax-rates', { ...payload, id: dialog.entry.id }, options)
+    } else {
+      await createCrud('sales/tax-rates', payload, options)
     }
-    try {
-      const saveTaxRate = () => apiCall('/api/sales/tax-rates', {
-        method,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-      const headers = buildOptimisticLockHeader(dialog.mode === 'edit' ? dialog.entry.updatedAt : null)
-      const call = await withScopedApiRequestHeaders(headers, saveTaxRate)
-      if (!call.ok) {
-        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
-        await raiseCrudError(call.response, translations.errors.save)
-        return
-      }
-      flash(translations.messages.saved, 'success')
-      closeDialog()
-      await loadEntries()
-    } catch (err) {
-      logger.error('sales.tax-rates.save failed', { err })
-      flash(translations.errors.save, 'error')
-    }
+    flash(translations.messages.saved, 'success')
+    closeDialog()
+    await loadEntries()
   }, [dialog, translations.errors.save, translations.messages.saved, closeDialog, loadEntries])
 
   const deleteEntry = React.useCallback(async (entry: TaxRateRow) => {
@@ -316,9 +296,11 @@ export function TaxRatesSettings() {
     },
   ], [translations.table])
 
-  const dialogValues: TaxRateFormValues = React.useMemo(() => {
+  const dialogValues = React.useMemo(() => {
     if (!dialog || dialog.mode === 'create') return { ...DEFAULT_FORM_VALUES }
     return {
+      id: dialog.entry.id,
+      updatedAt: dialog.entry.updatedAt,
       name: dialog.entry.name ?? '',
       code: dialog.entry.code ?? '',
       rate: dialog.entry.rate ?? 0,
@@ -394,7 +376,6 @@ export function TaxRatesSettings() {
             entityId="sales.sales_tax_rate"
             fields={fields}
             initialValues={dialogValues}
-            optimisticLockUpdatedAt={dialog?.mode === 'edit' ? dialog.entry.updatedAt : null}
             submitLabel={translations.form.save}
             cancelHref={undefined}
             embedded
