@@ -97,23 +97,6 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
       const savedBody = await parseJsonSafe<{ id?: string }>(await saved.text());
       taxRateId = expectId(savedBody?.id, 'created tax rate should have an id');
 
-      // The list route returns `customerGroupId` in camelCase.
-      const listResponse = await apiRequest(
-        request,
-        'GET',
-        `${TAX_RATES_PATH}?search=${encodeURIComponent(rateCode)}&pageSize=100`,
-        { token },
-      );
-      expect(listResponse.status(), `list tax rates failed: ${listResponse.status()}`).toBe(200);
-      const listBody = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(listResponse);
-      const created = (listBody?.items ?? []).find((item) => {
-        const name = (item.name ?? item.Name) as string | undefined;
-        const cg = (item.customerGroupId ?? item.customer_group_id) as string | undefined;
-        return name === rateName && cg === customerGroupId;
-      });
-      expect(created, 'the UI-created tax rate should be findable via the API with the picked group').toBeTruthy();
-      expect(created?.id).toBe(taxRateId);
-
       const raw = await apiRequest(
         request,
         'GET',
@@ -124,6 +107,8 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
       const rawBody = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(raw);
       const row = (rawBody?.items ?? [])[0];
       expect(row, 'read-back tax rate should be present').toBeTruthy();
+      expect(row?.id).toBe(taxRateId);
+      expect(row?.name ?? row?.Name).toBe(rateName);
       expect(row?.customerGroupId ?? row?.customer_group_id).toBe(customerGroupId);
     } finally {
       await deleteTaxRateIfExists(request, token, taxRateId);
