@@ -1,7 +1,16 @@
 import { enrichers } from '../enrichers'
 import { CommunicationChannel, ExternalConversation, MessageChannelLink } from '../entities'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
-import { applyMessageParticipantScope } from '../../../messages/lib/participantScope'
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+} from 'kysely'
+import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
+import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)
@@ -158,7 +167,7 @@ describe('communication_channels enrichers — no duplicate MessageChannelLink l
   // findWithDecryption is a thin wrapper over em.find(entity, where, options),
   // so each entity passed to findWithDecryption surfaces here as call[0].
   function makeFind() {
-    return jest.fn(async (entity: unknown) => {
+    return jest.fn(async (entity: unknown, _where: unknown) => {
       if (entity === MessageChannelLink) {
         return [
           {
@@ -363,6 +372,72 @@ describe('message-channel enricher — participant scope agrees with the list ro
         ['r.message_id', 'is not', null],
       ],
     })
+  })
+})
+
+describe('message-channel enricher — channel-inbox widening follows the list route (#6106)', () => {
+  function run(options: { granted: boolean; hub?: boolean }) {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
+    })
+    const rbac = { userHasAllFeatures: jest.fn(async () => options.granted) }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return rbac
+        if (name === 'communicationChannelsBuildChannelInboxPredicate') {
+          return options.hub === false ? undefined : buildChannelInboxPredicate
+        }
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    return enricher
+      .enrichMany!([{ id: 'm1' }], {
+        organizationId: 'org',
+        tenantId: 'tenant',
+        userId: 'user-1',
+        em: { find: jest.fn(async () => []), getKysely: () => db },
+        container,
+      })
+      .then(() => ({ recorded, rbac }))
+  }
+
+  it('gates channel data on the same channel-inbox predicate the list applies', async () => {
+    const { recorded, rbac } = await run({ granted: true })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['messages.view'], {
+      tenantId: 'tenant',
+      organizationId: 'org',
+    })
+    expect(text).toContain('"mcl"."direction" = $')
+    expect(text).toContain('"ctm"."assigned_user_id" is null')
+    expect(text).toMatch(/not exists \(select 1 as "one" from "message_recipients" as "rx"/)
+    expect(recorded[0]!.parameters).toEqual(
+      expect.arrayContaining(['public', 'communication_channels.external_conversation', 'inbound']),
+    )
+  })
+
+  it('stays participant-only for a caller without messages.view', async () => {
+    const { recorded } = await run({ granted: false })
+
+    expect(recorded[0]!.sql).not.toContain('message_channel_links')
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('stays participant-only when the predicate is not registered', async () => {
+    const { recorded } = await run({ granted: true, hub: false })
+
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
   })
 })
 
