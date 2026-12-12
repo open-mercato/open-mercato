@@ -1152,6 +1152,8 @@
   "ui.timePicker.scrollLeft": "Desplazar a la izquierda",
   "ui.timePicker.scrollRight": "Desplazar a la derecha",
   "ui.timePicker.statusLabel": "Seleccionar estado",
+  "ui.timePicker.typedEntryInvalid": "Introduce una hora, por ejemplo 14:45 o 2:45 PM",
+  "ui.timePicker.typedEntryLabel": "Escribe una hora",
   "ui.userMenu.changePassword": "Cambiar contraseña",
   "ui.userMenu.loggedInAs": "Conectado como:",
   "ui.userMenu.logout": "Cerrar sesión",

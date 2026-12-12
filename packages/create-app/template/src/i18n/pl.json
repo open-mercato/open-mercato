@@ -1152,6 +1152,8 @@
   "ui.timePicker.scrollLeft": "Przewiń w lewo",
   "ui.timePicker.scrollRight": "Przewiń w prawo",
   "ui.timePicker.statusLabel": "Wybierz status",
+  "ui.timePicker.typedEntryInvalid": "Wpisz godzinę, np. 14:45 lub 2:45 PM",
+  "ui.timePicker.typedEntryLabel": "Wpisz godzinę",
   "ui.userMenu.changePassword": "Zmiana hasła",
   "ui.userMenu.loggedInAs": "Zalogowany jako:",
   "ui.userMenu.logout": "Wyloguj",

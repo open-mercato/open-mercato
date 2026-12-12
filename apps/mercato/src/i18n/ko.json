@@ -1152,6 +1152,8 @@
   "ui.timePicker.scrollLeft": "왼쪽으로 스크롤",
   "ui.timePicker.scrollRight": "오른쪽으로 스크롤",
   "ui.timePicker.statusLabel": "상태 선택",
+  "ui.timePicker.typedEntryInvalid": "14:45 또는 2:45 PM과 같은 시간을 입력하세요",
+  "ui.timePicker.typedEntryLabel": "시간 입력",
   "ui.userMenu.changePassword": "비밀번호 변경",
   "ui.userMenu.loggedInAs": "로그인 계정:",
   "ui.userMenu.logout": "로그아웃",

@@ -2113,6 +2113,7 @@ Common options:
 - `cancelLabel` / `applyLabel` — footer button labels (default: `useT('ui.timePicker.cancelButton'|'applyButton')`)
 - `statusLabel` — caption above the status chip row (default: `useT('ui.timePicker.statusLabel')`)
 - `pinnedTopActions` — sticky quick-action rows above the slot list (used for legacy "Now")
+- `allowTypedEntry` — shows a text field in the popover so a time can be typed (`1445`, `14:45`, `2:45 PM`); Enter or blur commits a valid time through the same path as a slot click, an invalid entry leaves the value untouched. Default `false`.
 - `legacyFooterActions` — link-style buttons rendered to the LEFT of Cancel/Apply
 - `format: '12h' | '24h'` — default `'12h'`
 - `trigger` — wraps the card in `Popover`; without it the card renders inline

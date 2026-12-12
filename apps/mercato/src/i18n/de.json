@@ -1152,6 +1152,8 @@
   "ui.timePicker.scrollLeft": "Nach links scrollen",
   "ui.timePicker.scrollRight": "Nach rechts scrollen",
   "ui.timePicker.statusLabel": "Status auswählen",
+  "ui.timePicker.typedEntryInvalid": "Geben Sie eine Uhrzeit ein, z. B. 14:45 oder 2:45 PM",
+  "ui.timePicker.typedEntryLabel": "Uhrzeit eingeben",
   "ui.userMenu.changePassword": "Passwort ändern",
   "ui.userMenu.loggedInAs": "Angemeldet als:",
   "ui.userMenu.logout": "Abmelden",

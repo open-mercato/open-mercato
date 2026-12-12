@@ -1152,6 +1152,8 @@
   "ui.timePicker.scrollLeft": "Scroll left",
   "ui.timePicker.scrollRight": "Scroll right",
   "ui.timePicker.statusLabel": "Select status",
+  "ui.timePicker.typedEntryInvalid": "Enter a time such as 14:45 or 2:45 PM",
+  "ui.timePicker.typedEntryLabel": "Type a time",
   "ui.userMenu.changePassword": "Change password",
   "ui.userMenu.loggedInAs": "Logged in as:",
   "ui.userMenu.logout": "Logout",
