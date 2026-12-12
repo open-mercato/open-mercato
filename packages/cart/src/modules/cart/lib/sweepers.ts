@@ -4,6 +4,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Cart, CartMergeLog } from '../data/entities'
 import { emitCartEvent } from '../events'
+import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from './lineMutationLock'
 import { DAY_MS, PURGE_RETENTION_DAYS, resolveCartInactivityWindowMs } from './sweepConfig'
 
 const logger = createLogger('cart')
@@ -19,7 +20,7 @@ const MAX_PAGES_PER_TICK = 1000
 export type CartSweepScope = { tenantId: string }
 export type CartSweepResult = { transitioned: number }
 
-type CartLifecycleEventId = 'cart.cart.abandoned' | 'cart.cart.expired' | 'cart.cart.purged'
+type CartLifecycleEventId = 'cart.cart.abandoned' | 'cart.cart.expired' | 'cart.cart.purged' | 'cart.lock.timed_out'
 
 // Best-effort, same reasoning as every other background sweep in this codebase (e.g.
 // warranty_claims' `logClaimSweepError`): the DB transition already committed by the time this
@@ -179,14 +180,13 @@ export async function sweepExpiredCarts(
 
 /**
  * §12 `release-stale-locks` (every 5 min): `status = 'locked' AND lockExpiresAt < now()` →
- * `status = 'active'`, clearing `lockedAt`/`lockExpiresAt`/`checkoutSessionId` — §9's
- * `locked → active` row: "a lock timeout ... clearing locked_at/lock_expires_at". No `kind`
- * filter: a proposal is never locked, so it never matches regardless. No event: `events.ts`
- * declares none for this transition and neither does the spec's §11 event table.
+ * `status = 'active'`, clearing every lock column. No `kind` filter: a proposal is never
+ * locked, so it never matches regardless.
  *
- * TODO(Step 7.5): once `cartService.unlock` / command `cart.unlock` ships, this sweep should
- * delegate to it per row instead of transitioning the row directly, so a timeout-driven unlock
- * gets the same command side effects (audit log, events) a caller-initiated unlock gets.
+ * Rev 10.1 (D-R5-CA11): each cart is released under its cart lock (§8.1) after re-reading
+ * `lock_expires_at`, so a sweep and an extend serialize: an extend that wins moves the expiry
+ * and the sweep skips the row. A cart whose lock is busy is skipped without waiting; the next
+ * tick retries it. `cart.lock.timed_out` is emitted once per released cart, after its commit.
  */
 export async function releaseStaleCartLocks(
   em: EntityManager,
@@ -194,30 +194,76 @@ export async function releaseStaleCartLocks(
   now: Date = new Date(),
 ): Promise<CartSweepResult> {
   let transitioned = 0
+  let cursor: string | null = null
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
-    const candidates = await findWithDecryption(
+    const candidates: Cart[] = await findWithDecryption(
       em,
       Cart,
-      { tenantId: scope.tenantId, status: 'locked' as const, lockExpiresAt: { $lt: now } },
+      {
+        tenantId: scope.tenantId,
+        status: 'locked' as const,
+        lockExpiresAt: { $lt: now },
+        ...(cursor ? { id: { $gt: cursor } } : {}),
+      },
       { limit: SWEEP_PAGE_SIZE, orderBy: { id: 'ASC' } },
       { tenantId: scope.tenantId },
     )
     if (!candidates.length) break
 
-    const ids = candidates.map((cart) => cart.id)
-    const affected = await em.nativeUpdate(
-      Cart,
-      { id: { $in: ids }, tenantId: scope.tenantId, status: 'locked' },
-      { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, updatedAt: now },
-    )
-    if (affected === 0) break
+    for (const cart of candidates) {
+      if (await releaseStaleCartLock(em, cart, now)) transitioned += 1
+    }
 
-    transitioned += affected
+    cursor = candidates[candidates.length - 1].id
     if (candidates.length < SWEEP_PAGE_SIZE) break
   }
 
   return { transitioned }
+}
+
+async function releaseStaleCartLock(em: EntityManager, cart: Cart, now: Date): Promise<boolean> {
+  let releasedSessionId: string | null | undefined
+  try {
+    await withCartLineMutationLock(
+      em,
+      cart.id,
+      [
+        async () => {
+          if (!(await em.refresh(cart))) return
+          if (cart.status !== 'locked' || !cart.lockExpiresAt || cart.lockExpiresAt >= now) return
+          const checkoutSessionId = cart.checkoutSessionId ?? null
+          const affected = await em.nativeUpdate(
+            Cart,
+            {
+              id: cart.id,
+              tenantId: cart.tenantId,
+              organizationId: cart.organizationId,
+              status: 'locked',
+              checkoutSessionId,
+              lockExpiresAt: { $lt: now },
+            },
+            { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, lockPurpose: null, updatedAt: now },
+          )
+          if (affected > 0) releasedSessionId = checkoutSessionId
+        },
+      ],
+      'cart.release-stale-locks',
+      0,
+    )
+  } catch (error) {
+    if (isCartLineMutationLockTimeoutError(error)) return false
+    throw error
+  }
+  if (releasedSessionId === undefined) return false
+
+  await emitCartLifecycleEvent(
+    'cart.lock.timed_out',
+    { cartId: cart.id, tenantId: cart.tenantId, organizationId: cart.organizationId, checkoutSessionId: releasedSessionId },
+    { tenantId: cart.tenantId, organizationId: cart.organizationId },
+    'cart:release-stale-locks',
+  )
+  return true
 }
 
 type PurgeCursor = { resolvedAt: Date; id: string } | null

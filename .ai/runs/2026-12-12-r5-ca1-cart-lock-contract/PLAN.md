@@ -20,7 +20,7 @@
 | 2 | 2.1 | cart.lock TTL bounds, same-holder extend and extendOnly under the cart lock | inline | done | 0d9c22b823 |
 | 2 | 2.2 | cart.lock status answers, lapsed-lock fresh lock and lock purpose | inline | done | e8eccdf4a9 |
 | 2 | 2.3 | Session-bound cart.unlock and cart.markConverted with purpose check | inline | done | 315373a4b8 |
-| 2 | 2.4 | release-stale-locks under the cart lock with cart.lock.timed_out | inline | todo | — |
+| 2 | 2.4 | release-stale-locks under the cart lock with cart.lock.timed_out | inline | done | b074c0358f |
 | 3 | 3.1 | Real-PostgreSQL races TC-CART-LOCK-09 and TC-CART-LOCK-12 | inline | todo | — |
 | 3 | 3.2 | Upgrade note and spec changelog for CA1 | inline | todo | — |
 
