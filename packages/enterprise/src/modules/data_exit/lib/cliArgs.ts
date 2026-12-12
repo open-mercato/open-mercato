@@ -56,6 +56,21 @@ export type ExportCliArgs = {
   archivePassword: string | null
 }
 
+type DataExitExportCliArgumentErrorCode =
+  | 'profileUnavailable'
+  | 'conflictingModes'
+  | 'missingTarget'
+  | 'missingReviewedSubject'
+  | 'missingPlanHash'
+  | 'missingActor'
+  | 'unresolvedTargets'
+
+export class DataExitExportCliArgumentError extends Error {
+  constructor(readonly code: DataExitExportCliArgumentErrorCode) {
+    super(`data_exit.export.cli.${code}`)
+  }
+}
+
 export function parseExportArgs(rest: string[]): ExportCliArgs {
   const { values } = parseArgs({
     args: rest,
@@ -78,7 +93,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   const organizationId = values.organization ? z.string().uuid().parse(values.organization) : null
   const mode = z.enum(['encrypted', 'plain']).parse(values.mode ?? 'encrypted')
   const profile = z.enum(DATA_EXIT_PROFILES).parse(values.profile ?? 'standard')
-  if (profile !== 'standard') throw new Error('The gdpr_return profile is unavailable.')
+  if (profile !== 'standard') throw new DataExitExportCliArgumentError('profileUnavailable')
   const partSizeBytes = partSizeSchema.parse(values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES)
   const moduleIds = values.modules ? parseCommaSeparatedList(values.modules) : null
   const archivePassword = values['archive-password']
@@ -331,25 +346,25 @@ export function parseSubjectExportArgs(rest: string[]): SubjectExportCliArgs {
   const planHash = values['plan-hash'] ?? null
   const statusRunId = values.status ? z.string().uuid().parse(values.status) : null
 
-  if (preview && apply) throw new Error('Use either --preview or --apply.')
+  if (preview && apply) throw new DataExitExportCliArgumentError('conflictingModes')
 
   if (!statusRunId) {
     if (subjects.length === 0 && identifiers.length === 0) {
-      throw new Error('Provide at least one --subject <kind:id> or --identifier <kind:value>.')
+      throw new DataExitExportCliArgumentError('missingTarget')
     }
     if (apply) {
       if (subjects.length === 0) {
-        throw new Error('--apply requires reviewed --subject <kind:id> reference(s) from the preview.')
+        throw new DataExitExportCliArgumentError('missingReviewedSubject')
       }
       if (!planHash) {
-        throw new Error('--apply requires --plan-hash <token> from the dry-run preview.')
+        throw new DataExitExportCliArgumentError('missingPlanHash')
       }
-      if (!values.actor) throw new Error('--apply requires --actor <userUuid>.')
+      if (!values.actor) throw new DataExitExportCliArgumentError('missingActor')
     }
   }
 
   if (!statusRunId && !preview && subjects.length === 0) {
-    throw new Error('Provide at least one --subject <kind:id> or use --preview to resolve identifiers.')
+    throw new DataExitExportCliArgumentError('unresolvedTargets')
   }
 
   const partSizeBytes = partSizeSchema.parse(

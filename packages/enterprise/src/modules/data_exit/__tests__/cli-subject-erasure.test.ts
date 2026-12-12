@@ -156,14 +156,18 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
   it('rejects the unavailable minimized export profile', () => {
     expect(parseExportArgs(['--tenant', tenantId, '--store']).profile).toBe('standard')
     expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store']))
-      .toThrow('The gdpr_return profile is unavailable.')
+      .toThrow('data_exit.export.cli.profileUnavailable')
   })
 
   it('preserves the original subject-export invocation and requires a UUID for confirmed apply', () => {
     const argv = ['--tenant', tenantId, '--subject', `customers:person:${personId}`]
     expect(parseSubjectExportArgs(argv)).toMatchObject({ preview: false, apply: false })
     expect(() => parseSubjectExportArgs([...argv, '--apply', '--plan-hash', 'confirmed-plan']))
-      .toThrow(/requires --actor/)
+      .toThrow('data_exit.export.cli.missingActor')
+    expect(() => parseSubjectExportArgs([...argv, '--preview', '--apply']))
+      .toThrow('data_exit.export.cli.conflictingModes')
+    expect(() => parseSubjectExportArgs(['--tenant', tenantId, '--identifier', 'email:user@example.com']))
+      .toThrow('data_exit.export.cli.unresolvedTargets')
   })
 
   it('enforces scoped operator RBAC grants in authorizeCliOperator', async () => {

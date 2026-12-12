@@ -8,6 +8,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
+  DataExitExportCliArgumentError,
   parseExportArgs,
   parseSubjectEraseArgs,
   parseSubjectExportArgs,
@@ -63,6 +64,14 @@ async function withContainer<T>(run: (container: AwilixContainer) => Promise<T>)
   return run(container)
 }
 
+async function formatExportArgumentError(error: unknown): Promise<string> {
+  if (error instanceof DataExitExportCliArgumentError) {
+    const { translate } = await resolveTranslations()
+    return translate(`data_exit.export.cli.${error.code}`, error.message)
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
 const estimateCommand: ModuleCli = {
   command: 'estimate',
   async run(rest) {
@@ -71,7 +80,7 @@ const estimateCommand: ModuleCli = {
       args = parseExportArgs(rest.filter((token) => token !== '--out' && token !== '--store'))
     } catch (error) {
       console.error(USAGE)
-      console.error(error instanceof Error ? error.message : String(error))
+      console.error(await formatExportArgumentError(error))
       process.exitCode = 1
       return
     }
@@ -100,7 +109,7 @@ const exportCommand: ModuleCli = {
       args = parseExportArgs(rest)
     } catch (error) {
       console.error(USAGE)
-      console.error(error instanceof Error ? error.message : String(error))
+      console.error(await formatExportArgumentError(error))
       process.exitCode = 1
       return
     }
@@ -285,7 +294,7 @@ const subjectExportCommand: ModuleCli = {
       args = parseSubjectExportArgs(rest)
     } catch (error) {
       console.error(USAGE)
-      console.error(error instanceof Error ? error.message : String(error))
+      console.error(await formatExportArgumentError(error))
       process.exitCode = 1
       return
     }
@@ -298,7 +307,8 @@ const subjectExportCommand: ModuleCli = {
         statusRun.tenantId !== args.tenantId ||
         (args.organizationId !== null && (statusRun.organizationId ?? null) !== args.organizationId)
       )) {
-        console.error('Subject export run not found in the authorized scope.')
+        const { translate } = await resolveTranslations()
+        console.error(translate('data_exit.export.cli.runNotFound'))
         process.exitCode = 1
         return
       }
@@ -412,7 +422,8 @@ const subjectEraseCommand: ModuleCli = {
         (args.organizationId !== null && (run.organizationId ?? null) !== args.organizationId) ||
         !isErasureRunKind(run.kind)
       )) {
-        console.error('Erasure run not found in the authorized scope.')
+        const { translate } = await resolveTranslations()
+        console.error(translate('data_exit.erasure.cli.runNotFound'))
         process.exitCode = 1
         return
       }

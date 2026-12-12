@@ -29,7 +29,7 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
       clientUrl: resolveIntegrationDatabaseUrl(),
       schema,
       driverOptions: { options: `-c search_path=${schema},pg_catalog` },
-      entities: [DataExitRun, DataExitPart, DataExitRunItem],
+      entities: [DataExitRun, DataExitPart, DataExitPartFile, DataExitRunItem],
     })
   }
 
