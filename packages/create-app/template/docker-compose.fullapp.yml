@@ -10,8 +10,10 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
   OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
   LOOKUP_HASH_PEPPER: ${LOOKUP_HASH_PEPPER:-}
+  OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER: ${OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER:-false}
   VAULT_ADDR: ${VAULT_ADDR:-}
   VAULT_TOKEN: ${VAULT_TOKEN:-}
+  VAULT_TOKEN_FILE: ${VAULT_TOKEN_FILE:-}
   VAULT_KV_PATH: ${VAULT_KV_PATH:-secret/data}
   VAULT_REQUEST_TIMEOUT_MS: ${VAULT_REQUEST_TIMEOUT_MS:-1000}
   VAULT_RECOVERY_COOLDOWN_MS: ${VAULT_RECOVERY_COOLDOWN_MS:-30000}
@@ -56,13 +58,13 @@ services:
         const legacy = normalize(process.env.TENANT_DATA_ENCRYPTION_KEY)
         const secret = fallback || legacy
         const address = normalize(process.env.VAULT_ADDR)
-        const token = normalize(process.env.VAULT_TOKEN)
+        const token = normalize(process.env.VAULT_TOKEN_FILE) || normalize(process.env.VAULT_TOKEN)
         if (secret && unsafe(secret)) fail('supply a unique high-entropy key of at least 32 bytes; do not replace an existing key before migrating ciphertext and lookup hashes')
         const selectedDriver = normalize(process.env.OM_KMS_DRIVER)
         if (process.env.OM_KMS_DRIVER !== undefined && !selectedDriver) fail('OM_KMS_DRIVER is set but empty. Remove it or name a registered driver id such as open-mercato/vault.')
         const requiresLegacyOrVault = !selectedDriver || selectedDriver === 'open-mercato/vault'
-        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN')
-        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR')
+        if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN (or VAULT_TOKEN_FILE)')
+        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR (VAULT_TOKEN_FILE also works)')
         if (address && token) {
           try {
             const url = new URL(address)
@@ -70,7 +72,14 @@ services:
             if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail('VAULT_ADDR must use HTTPS except for explicit loopback hosts')
           } catch { fail('VAULT_ADDR must be a valid HTTP(S) URL') }
         }
-        const lookupSecret = normalize(process.env.LOOKUP_HASH_PEPPER) || secret
+        const pepper = normalize(process.env.LOOKUP_HASH_PEPPER)
+        const dedicated = normalize(process.env.OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER).toLowerCase()
+        if (!['', 'false', 'true'].includes(dedicated)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER must be true or false')
+        if (dedicated === 'true') {
+          if (!pepper || unsafe(pepper)) fail('OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER requires a high-entropy LOOKUP_HASH_PEPPER of at least 32 bytes; migrate existing hashes before changing it')
+          if (pepper === fallback || pepper === legacy) fail('LOOKUP_HASH_PEPPER must differ from both TENANT_DATA_ENCRYPTION_FALLBACK_KEY and TENANT_DATA_ENCRYPTION_KEY when OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER is true; migrate existing hashes before changing it')
+        }
+        const lookupSecret = pepper || secret
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   app:

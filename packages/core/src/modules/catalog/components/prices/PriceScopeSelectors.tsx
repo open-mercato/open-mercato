@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -170,8 +171,6 @@ export function PriceVariantSelect({
   )
 }
 
-const CUSTOMER_PATHS = ['/api/customers/people', '/api/customers/companies']
-
 export function PriceCustomerSelect({
   value,
   onChange,
@@ -180,6 +179,11 @@ export function PriceCustomerSelect({
   onChange: (next: string) => void
 }) {
   const t = useT()
+  const { customersPath, customerPaths } = useCatalogCommercialLookups()
+  const resolvedCustomerPaths = React.useMemo(
+    () => (customerPaths?.length ? customerPaths : (customersPath ? [customersPath] : [])),
+    [customerPaths, customersPath],
+  )
   const mapItem = React.useCallback((item: RemoteItem): ComboboxOption | null => {
     const id = pickString(item, 'id')
     if (!id) return null
@@ -191,11 +195,20 @@ export function PriceCustomerSelect({
     <ComboboxInput
       value={value}
       onChange={onChange}
+      disabled={resolvedCustomerPaths.length === 0}
       allowCustomValues={false}
       clearable
       placeholder={t('catalog.prices.select.customer.placeholder', 'Search customers…')}
-      loadSuggestions={(query) => loadOptionsAcrossPaths(CUSTOMER_PATHS, buildLookupParams(query, '10'), mapItem)}
-      resolveLabel={(id) => resolveAcrossPaths(CUSTOMER_PATHS, 'id', id, mapItem)}
+      loadSuggestions={(query) =>
+        resolvedCustomerPaths.length
+          ? loadOptionsAcrossPaths(resolvedCustomerPaths, buildLookupParams(query, '10'), mapItem)
+          : Promise.resolve([])
+      }
+      resolveLabel={(id) =>
+        resolvedCustomerPaths.length
+          ? resolveAcrossPaths(resolvedCustomerPaths, 'id', id, mapItem)
+          : Promise.resolve(id)
+      }
     />
   )
 }
@@ -210,6 +223,7 @@ export function PriceChannelSelect({
   disabled?: boolean
 }) {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const mapItem = React.useCallback((item: RemoteItem): ComboboxOption | null => {
     const id = pickString(item, 'id')
     if (!id) return null
@@ -221,12 +235,12 @@ export function PriceChannelSelect({
     <ComboboxInput
       value={value}
       onChange={onChange}
-      disabled={disabled}
+      disabled={disabled || !channelsPath}
       allowCustomValues={false}
       clearable
       placeholder={t('catalog.prices.select.channel.placeholder', 'Select a channel…')}
-      loadSuggestions={(query) => loadOptions('/api/sales/channels', buildLookupParams(query, '50'), mapItem)}
-      resolveLabel={(id) => resolveOne('/api/sales/channels', 'id', id, mapItem)}
+      loadSuggestions={(query) => channelsPath ? loadOptions(channelsPath, buildLookupParams(query, '50'), mapItem) : Promise.resolve([])}
+      resolveLabel={(id) => channelsPath ? resolveOne(channelsPath, 'id', id, mapItem) : Promise.resolve(id)}
     />
   )
 }

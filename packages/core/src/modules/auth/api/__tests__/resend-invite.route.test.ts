@@ -12,6 +12,7 @@ const mockNativeUpdate = jest.fn()
 const mockValidateMutation = jest.fn()
 const mockAfterMutationSuccess = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
+const mockTranslate = jest.fn((key: string, fallback: string) => fallback)
 
 const mockEm: any = {
   findOne: mockFindOne,
@@ -19,6 +20,7 @@ const mockEm: any = {
   persist: mockPersist,
   flush: mockFlush,
   nativeUpdate: mockNativeUpdate,
+  transactional: (run: (em: typeof mockEm) => unknown): unknown => run(mockEm),
 }
 mockPersist.mockImplementation(function persist(this: any) { return mockEm })
 
@@ -45,7 +47,7 @@ jest.mock('@open-mercato/shared/lib/email/send', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    translate: (key: string, fallback: string) => fallback,
+    translate: mockTranslate,
   })),
 }))
 
@@ -74,7 +76,8 @@ jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
 
 const mockFindOneWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((em: unknown, entity: unknown, where: unknown, options?: { refresh?: boolean }, scope?: unknown) =>
+    options?.refresh ? mockFindOne(entity, where, options) : mockFindOneWithDecryption(em, entity, where, options, scope)),
   findWithDecryption: jest.fn(async () => []),
 }))
 
@@ -192,7 +195,7 @@ describe('POST /api/auth/users/resend-invite', () => {
 
   test('superadmin can resend for any tenant user (no tenant filter)', async () => {
     mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
-    mockFindOne.mockResolvedValueOnce(makeUser({ tenantId: tenantB }))
+    mockFindOne.mockResolvedValue(makeUser({ tenantId: tenantB }))
 
     const res = await POST(makeRequest({ id: userId }))
     expect(res.status).toBe(200)
@@ -208,6 +211,21 @@ describe('POST /api/auth/users/resend-invite', () => {
     expect(res.status).toBe(409)
     const body = await res.json()
     expect(body.error).toMatch(/password/i)
+  })
+
+  test.each([
+    { lockedUser: null, status: 404, key: 'auth.users.errors.notFound' },
+    { lockedUser: makeUser({ passwordHash: '$2a$10$somehash' }), status: 409, key: 'auth.users.errors.alreadyHasPassword' },
+  ])('translates a rejection after reloading the user in the transaction ($status)', async ({ lockedUser, status, key }) => {
+    mockFindOne.mockResolvedValueOnce(makeUser()).mockResolvedValueOnce(lockedUser)
+    mockTranslate.mockReturnValueOnce('Localized invitation error')
+
+    const res = await POST(makeRequest({ id: userId }))
+
+    expect(res.status).toBe(status)
+    expect(await res.json()).toEqual({ error: 'Localized invitation error' })
+    expect(mockTranslate).toHaveBeenCalledWith(key, expect.any(String))
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 
   test('invalidates prior unused tokens before creating new one', async () => {

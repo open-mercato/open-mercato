@@ -26,5 +26,5 @@ backfill in #6726.
 requirement. Dropping the backfilled policy data is not a supported security rollback.
 
 This intentional tightening uses the Emergency Security Exception described in
-`BACKWARD_COMPATIBILITY.md` and [spec `2026-11-19-sync-excel-attachment-access.md`](../../.ai/specs/2026-11-19-sync-excel-attachment-access.md).
+`BACKWARD_COMPATIBILITY.md` ([record](../security-exceptions/2026-11-19-sync-excel-attachment-access.md)) and [spec `2026-11-19-sync-excel-attachment-access.md`](../../.ai/specs/2026-11-19-sync-excel-attachment-access.md).
 Named human maintainer waiver of steps 1–3: **PENDING**.

@@ -1,6 +1,8 @@
 import { BasicQueryEngine, clearColumnExistsCache } from '../engine'
 import { normalizeFilters } from '../join-utils'
 import { SortDir } from '../types'
+import { clearSearchTokenPresenceCache } from '../../search/availability'
+import { setSearchTokenStorageModeForTests } from '../../search/storageMode'
 
 // The column-existence answer is memoized on the module, not the instance (#5605), and
 // the fixtures below declare mutually contradictory `information_schema.columns` shapes
@@ -659,5 +661,126 @@ describe('BasicQueryEngine — custom-field overlap as a per-record EXISTS (#745
     const orEntry = baseCall._ops.wheres.find((w: any) => Array.isArray(w) && w[0] === 'or')
     expect(orEntry).toBeTruthy()
     expect(orEntry[1].some((part: any) => part?.kind === 'exists')).toBe(true)
+  })
+})
+
+describe('BasicQueryEngine — join organizationScoped: false', () => {
+  const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    clearSearchTokenPresenceCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
+    clearSearchTokenPresenceCache()
+    if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+  })
+
+  function buildJoinScopeDb() {
+    return createFakeKysely({
+      catalog_product_prices: [],
+      catalog_price_kinds: [],
+      catalog_products: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'catalog_product_prices', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'kind', data_type: 'text' },
+        { table_name: 'catalog_product_prices', column_name: 'price_kind_id', data_type: 'uuid' },
+        { table_name: 'catalog_product_prices', column_name: 'product_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_price_kinds', column_name: 'title', data_type: 'text' },
+        { table_name: 'catalog_products', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'catalog_products', column_name: 'title', data_type: 'text' },
+      ],
+    })
+  }
+
+  test('omits organization scope on joined table and search_tokens when organizationScoped is false while keeping org scope on default joins', async () => {
+    const fakeDb = buildJoinScopeDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const availability = (engine as any).searchAvailability()
+    const hasTokensSpy = jest.spyOn(availability, 'hasTokens').mockResolvedValue(true)
+    const applyTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+
+    await engine.query('catalog:catalog_product_price', {
+      tenantId: 't1',
+      organizationId: 'org-b',
+      fields: ['id'],
+      joins: [
+        {
+          alias: 'price_kind',
+          table: 'catalog_price_kinds',
+          entityId: 'catalog:catalog_price_kind',
+          from: { field: 'price_kind_id' },
+          to: { field: 'id' },
+          organizationScoped: false,
+        },
+        {
+          alias: 'price_product',
+          table: 'catalog_products',
+          entityId: 'catalog:catalog_product',
+          from: { field: 'product_id' },
+          to: { field: 'id' },
+        },
+      ],
+      filters: {
+        $or: [
+          { 'price_kind.title': { $ilike: '%wholesale%' } },
+          { 'price_product.title': { $ilike: '%wholesale%' } },
+        ],
+      },
+    })
+
+    const priceKindCall = fakeDb._calls.find((b: any) => b._ops.table === 'catalog_price_kinds')
+    expect(priceKindCall).toBeTruthy()
+    expect(priceKindCall._ops.wheres).toContainEqual(['price_kind.tenant_id', '=', 't1'])
+    const priceKindCmps = priceKindCall._ops.wheres.flatMap((w: any) =>
+      Array.isArray(w) && (w[0] === 'expr' || w[0] === 'and' || w[0] === 'or')
+        ? flattenCmps(w[0] === 'expr' ? w[1] : { kind: w[0], parts: w[1] })
+        : [],
+    )
+    expect(priceKindCmps.some((c) => c.column === 'price_kind.organization_id')).toBe(false)
+
+    const productCall = fakeDb._calls.find((b: any) => b._ops.table === 'catalog_products')
+    expect(productCall).toBeTruthy()
+    expect(productCall._ops.wheres).toContainEqual(['price_product.tenant_id', '=', 't1'])
+    const productCmps = productCall._ops.wheres.flatMap((w: any) =>
+      Array.isArray(w) && (w[0] === 'expr' || w[0] === 'and' || w[0] === 'or')
+        ? flattenCmps(w[0] === 'expr' ? w[1] : { kind: w[0], parts: w[1] })
+        : [],
+    )
+    expect(productCmps).toContainEqual({ kind: 'cmp', column: 'price_product.organization_id', op: 'in', value: ['org-b'] })
+
+    expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_price_kind', 't1', null)
+    expect(hasTokensSpy).toHaveBeenCalledWith('catalog:catalog_product', 't1', { ids: ['org-b'], includeNull: false })
+    expect(applyTokensSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        entity: 'catalog:catalog_price_kind',
+        field: 'title',
+        tenantId: 't1',
+        organizationScope: null,
+      }),
+    )
+    expect(applyTokensSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        entity: 'catalog:catalog_product',
+        field: 'title',
+        tenantId: 't1',
+        organizationScope: { ids: ['org-b'], includeNull: false },
+      }),
+    )
   })
 })

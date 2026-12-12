@@ -315,7 +315,7 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     )
   })
 
-  it('defaults to approval in production and invalidates cached mutation mode when NODE_ENV changes', async () => {
+  it('defaults to approval across environments when OM_MCP_MUTATION_MODE is unset and honors explicit direct override', async () => {
     delete process.env.OM_MCP_MUTATION_MODE
     getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
     executeToolMock.mockResolvedValue({ success: true, result: {} })
@@ -326,7 +326,7 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
       'customers.get_person',
       {},
       expect.any(Object),
-      expect.objectContaining({ mutationMode: 'direct' }),
+      expect.objectContaining({ mutationMode: 'approval' }),
     )
 
     ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
@@ -336,6 +336,15 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
       {},
       expect.any(Object),
       expect.objectContaining({ mutationMode: 'approval' }),
+    )
+
+    process.env.OM_MCP_MUTATION_MODE = 'direct'
+    await POST(buildRequest({ toolName: 'customers.get_person', args: {} }))
+    expect(executeToolMock).toHaveBeenLastCalledWith(
+      'customers.get_person',
+      {},
+      expect.any(Object),
+      expect.objectContaining({ mutationMode: 'direct' }),
     )
   })
 
