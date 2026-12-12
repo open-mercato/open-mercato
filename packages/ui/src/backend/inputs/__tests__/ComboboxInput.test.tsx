@@ -895,3 +895,43 @@ describe('ComboboxInput labelling and validation attributes', () => {
     expect(input).not.toHaveAttribute('aria-describedby')
   })
 })
+
+describe('ComboboxInput — long option labels', () => {
+  const longSuggestions = [
+    { value: 'a', label: 'Some long legal act name (art. 123) — variant A' },
+    { value: 'b', label: 'Some long legal act name (art. 123) — variant B' },
+  ]
+
+  it('lets option labels wrap instead of clipping them on one line', () => {
+    const { container } = render(<Harness suggestions={longSuggestions} />)
+    fireEvent.focus(getInput(container))
+
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(2)
+    for (const option of options) {
+      expect(option).toHaveClass('whitespace-normal')
+      expect(option).toHaveClass('wrap-anywhere')
+      expect(option).not.toHaveClass('whitespace-nowrap')
+    }
+    expect(options[0]).toHaveTextContent('Some long legal act name (art. 123) — variant A')
+    expect(options[1]).toHaveTextContent('Some long legal act name (art. 123) — variant B')
+  })
+
+  it('applies per-instance optionClassName and listClassName', () => {
+    const { container } = render(
+      <Harness
+        suggestions={longSuggestions}
+        optionClassName="truncate"
+        listClassName="gap-0"
+      />
+    )
+    fireEvent.focus(getInput(container))
+
+    const listbox = screen.getByRole('listbox')
+    expect(listbox).toHaveClass('gap-0')
+    expect(listbox).not.toHaveClass('gap-1')
+    for (const option of within(listbox).getAllByRole('option')) {
+      expect(option).toHaveClass('truncate')
+    }
+  })
+})

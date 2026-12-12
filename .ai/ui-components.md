@@ -4943,7 +4943,7 @@ const [value, setValue] = React.useState<string>('')
 - **Inner element**: deliberately a raw `<input>` (not the `Input` primitive) — the focus / suggestion-popup interplay relies on a plain input. The raw element is styled to *match* the DS `Input` visual contract (`h-9 rounded-md border-input shadow-xs`, `focus-visible:shadow-focus focus-visible:border-foreground`, `placeholder:text-muted-foreground`). Do not "fix" by swapping to the DS `Input` wrapper.
 - **Popup placement**: the suggestion list is rendered through the DS [`Popover`](#popover) (`PopoverAnchor` + `PopoverContent`), so it is portaled to `<body>` and cannot be clipped by a scrolling ancestor such as a `Dialog` (`overflow-y-auto`). Query it from the document, not from the field wrapper, in tests — and by `role="option"`, since the items are not exposed as buttons. Focus stays on the `<input>` — `onOpenAutoFocus` / `onCloseAutoFocus` are prevented, and `aria-owns` keeps the portaled listbox a logical descendant so `aria-activedescendant` stays valid.
 - **MUST NOT** place a `ComboboxInput` inside a `<DialogContent elevated>`. Because the popup is portaled it no longer inherits the dialog's stacking context, and `z-popover` (45) is below `z-modal-elevated` (55) — the list would render behind that dialog and its overlay. Regular (non-`elevated`) dialogs, drawers and side panels are fine: `z-popover` sits above `z-modal` (40).
-- **Popup visual**: `PopoverContent` container (`rounded-md border-input bg-popover shadow-md`, `z-popover`) sized to the trigger via `--radix-popover-trigger-width`, `p-2`, items `rounded-lg p-2` with `bg-muted` for the keyboard-highlighted row — matches the DS `SelectContent` / `SelectItem` token contract.
+- **Popup visual**: `PopoverContent` container (`rounded-md border-input bg-popover shadow-md`, `z-popover`) sized to the trigger via `--radix-popover-trigger-width`, `p-2`, items `rounded-lg p-2 whitespace-normal wrap-anywhere` (long labels wrap instead of being clipped) with `bg-muted` for the keyboard-highlighted row — matches the DS `SelectContent` / `SelectItem` token contract.
 
 ### Props
 
@@ -4959,6 +4959,8 @@ const [value, setValue] = React.useState<string>('')
 | `autoFocus` | `boolean` | — | — |
 | `disabled` | `boolean` | `false` | — |
 | `allowCustomValues` | `boolean` | `true` | When `false`, blur / `Enter` on an unmatched value reverts. |
+| `listClassName` | `string` | — | Extra classes for the portaled `role="listbox"` element of this instance (merged with `cn`). |
+| `optionClassName` | `string` | — | Extra classes for each `role="option"` row of this instance (e.g. `truncate` to force single-line labels). |
 
 ### MUST rules
 

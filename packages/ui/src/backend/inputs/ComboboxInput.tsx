@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '../../primitives/button'
 import { IconButton } from '../../primitives/icon-button'
 import { Popover, PopoverAnchor, PopoverContent } from '../../primitives/popover'
@@ -34,6 +35,8 @@ export type ComboboxInputProps = {
   allowCustomValues?: boolean
   clearable?: boolean
   clearLabel?: string
+  listClassName?: string
+  optionClassName?: string
   'aria-describedby'?: string
   'aria-invalid'?: boolean
   'aria-required'?: boolean
@@ -84,6 +87,8 @@ export function ComboboxInput({
   allowCustomValues = true,
   clearable = false,
   clearLabel,
+  listClassName,
+  optionClassName,
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
   'aria-required': ariaRequired,
@@ -548,7 +553,11 @@ export function ComboboxInput({
           ) : touched && !filteredSuggestions.length ? (
             <div className="px-2 py-1.5 text-xs text-muted-foreground" role="status">{noMatchesLabel}</div>
           ) : (
-            <div id={listboxId} role="listbox" className="flex flex-col gap-1">
+            <div
+              id={listboxId}
+              role="listbox"
+              className={cn('flex flex-col gap-1', listClassName)}
+            >
               {filteredSuggestions.map((option, index) => (
                 <Button
                   key={option.value}
@@ -559,8 +568,9 @@ export function ComboboxInput({
                   role="option"
                   aria-selected={index === selectedIndex}
                   className={[
-                    'w-full h-auto justify-start font-normal text-left flex flex-col items-start rounded-lg p-2',
+                    'w-full h-auto justify-start font-normal text-left flex flex-col items-start rounded-lg p-2 whitespace-normal wrap-anywhere',
                     index === selectedIndex ? 'bg-muted' : '',
+                    optionClassName,
                   ]
                     .filter(Boolean)
                     .join(' ')}
