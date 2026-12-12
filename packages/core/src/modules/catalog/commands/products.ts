@@ -2261,21 +2261,25 @@ const updateProductCommand = {
           },
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
+          ...(Object.keys(custom).length
+            ? [
+                () =>
+                  setCustomFieldsIfAny({
+                    dataEngine,
+                    entityId: E.catalog.catalog_product,
+                    recordId: record.id,
+                    organizationId: record.organizationId,
+                    tenantId: record.tenantId,
+                    values: custom,
+                    transactionalEm: em,
+                  }),
+              ]
+            : []),
         ],
         { transaction: true },
       );
     } catch (error) {
       await rethrowProductUniqueConstraint(error);
-    }
-    if (custom && Object.keys(custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine,
-        entityId: E.catalog.catalog_product,
-        recordId: record.id,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        values: custom,
-      });
     }
     await emitProductCrudChange({
       dataEngine,
