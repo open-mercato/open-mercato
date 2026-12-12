@@ -89,6 +89,7 @@ describe('PortalMfaSetupPage', () => {
 
     const secret = await screen.findByTestId('portal-mfa-totp-secret')
     expect(secret).toHaveValue('JBSWY3DPEHPK3PXP')
+    expect(mockApiCall).toHaveBeenCalledWith('/api/security/portal/mfa/challenge', { cache: 'no-store' })
     expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/security/portal/mfa/provider/totp')
 
     fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
