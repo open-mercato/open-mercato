@@ -1737,6 +1737,16 @@ changes (#7202).
   > check inside the `sales` transaction (needs a `sales` hook, which the sales
   > maintainers declined to require), a re-read of the invoice after posting,
   > or a lock that the interceptor cannot hold past `beforeExecute`.
+- **A composed posting call is refused.** `postSalesInvoiceToLedger` always
+  owns its transaction: the per-invoice advisory lock opens a transaction of its
+  own and `ledger.journal_entry.posted` is published after that commit. A call
+  that passes a caller transaction (`ctx.transactionalEm`) is refused with an
+  internal error before any read or write, instead of running outside the
+  caller's transaction and publishing the event before the caller commits. No
+  module composes this command today.
+  > ⚠ NEEDS HUMAN CONFIRMATION (architecture): revisit when a module needs to
+  > post a sales invoice inside its own transaction (the advisory lock would
+  > then have to be taken on the caller's transaction).
 - **The posting day of an invoice issued with a time of day.**
   `sales_invoices.issue_date` is a `timestamptz`, while the ledger stores the
   operation and document dates as `date` and takes the UTC day of the instant
@@ -2441,4 +2451,5 @@ Not yet re-reviewed after these edits.
 
 - Commands: the invoice and its lines are read through the query engine by entity id while the per-invoice lock is held, without a row lock; the lock key is `sales_invoices_gl_posting:invoice:<salesInvoiceId>`, shared with the posted-invoice guard.
 - Risks: the interceptor/posting race now names the remaining check-before, write-after window as the accepted first-implementation risk (TC-SIGP-006 third case, `test.fail`), with an extension point in `sales` as the target.
+- Risks: new entry, a composed posting call (`ctx.transactionalEm`) is refused before any read or write.
 - Confirmation flags name the area (domain, architecture) only.
