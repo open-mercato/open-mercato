@@ -1611,6 +1611,16 @@ The `UPGRADE_NOTES.md` entries are written with the slices that make the change,
 
 ## 18) Changelog
 
+### 2026-12-12 (rev 10.10 — slice CA1 implemented)
+
+Records how slice CA1 (#12389) answers the points the CA1 row left to implementation. Migrations: `carts.lock_purpose` and the `cart:cart` encryption backfill.
+
+- **Extend (§9.1).** The extend writes only `lock_expires_at` and `updated_at`, under the cart lock, with a conditional write on status `locked`, the holding session and `lock_expires_at > now()`; a write that matches no row emits nothing. The holder check is one predicate in `commands/lock.ts`, which CA3 widens to the `(checkoutSessionId, checkoutAttempt)` pair.
+- **`markConverted` (§9.1).** With a session id it requires a live lock (a lapsed one is the uniform `404`) and keeps the lock columns and `lock_purpose` on the converted row. A `null` `lock_purpose` (a lock taken before the column existed) converts either way.
+- **Deprecation (§16a).** `checkoutSessionId` on `unlock`/`markConverted` carries `@deprecated` with `earliest-removal=0.13.0`. The warning's caller module is the first `modules/<id>/` stack frame outside `cart`, else `unknown`. Upgrade note `2026-12-12-cart-lock-contract.md`, compatibility record `2026-12-12-cart-session-binding.md`.
+- **`release-stale-locks` (§12).** Takes each cart lock with no wait and skips a busy cart until the next tick, walking the backlog by id. `cart.lock.timed_out` carries `{ cartId, tenantId, organizationId, checkoutSessionId }`, the released holder, like `cart.lock.extended`.
+- **Out of this slice.** The attempt fence, `getSalesSnapshot`, `lineMap`, conversion replay and `lock({ request })` stay with CA3; the approval gate in `TC-CART-LOCK-07` stays with CA6. Proofs: `commands/__tests__/lock.test.ts`, `lib/__tests__/sweepers.test.ts`, `__tests__/session-binding-callers.test.ts` (the `TC-CART-LOCK-03` static guard), `commands/__tests__/lockContract.realCommands.integration.test.ts` (`TC-CART-LOCK-09`/`12` on PostgreSQL) and `migrations/__tests__/Migration20261212123500_cart.integration.test.ts` (`TC-CART-ENC-01`).
+
 ### 2026-12-11 (rev 10.9 — slice CA0b implemented)
 
 Records how slice CA0b answers the questions rev 10.7 and 10.8 left open. No migration.
