@@ -156,6 +156,7 @@
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus-Einstellungen können nicht gespeichert werden, da das Modul configs nicht aktiviert ist.",
   "catalog.errors.id_required": "Datensatzkennung ist erforderlich.",
   "catalog.errors.organization_required": "Organisationskontext ist erforderlich.",
+  "catalog.errors.redoConflict": "Dieses Produkt wurde nach dem Rückgängigmachen der Aktualisierung in einem Feld geändert, das die Aktualisierung ebenfalls ändert. Die Wiederholung wurde abgelehnt und die aktuelle Version beibehalten. Laden Sie das Produkt neu und nehmen Sie Ihre Änderung erneut vor.",
   "catalog.errors.tenant_required": "Mandantenkontext ist erforderlich.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Texte entwerfen, Attribute vereinheitlichen und Preisänderungen für die aktuelle Auswahl vorschlagen.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Merchandising-Assistent",

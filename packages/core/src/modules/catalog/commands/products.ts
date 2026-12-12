@@ -948,6 +948,84 @@ function resolveOfferReplay(
   return { before: before.offers, after: after.offers };
 }
 
+const REDO_CONFLICT_CODE = "catalog.errors.redoConflict";
+
+// Fields that an update copies straight from the input to the product row, so the row
+// value can be compared with the snapshots taken around the original update.
+const REDO_KEPT_FIELDS = [
+  "title",
+  "subtitle",
+  "description",
+  "sku",
+  "handle",
+  "productType",
+  "statusEntryId",
+  "primaryCurrencyCode",
+  "customFieldsetCode",
+  "isConfigurable",
+  "isActive",
+  "countryOfOriginCode",
+  "pkwiuCode",
+  "cnCode",
+  "hsCode",
+  "taxClassificationCode",
+  "ageMin",
+  "isExciseGood",
+  "exciseCategory",
+  "requiresPrescription",
+  "hazmatClass",
+  "unNumber",
+  "hazmatPackingGroup",
+  "containsLithiumBattery",
+  "minOrderQty",
+  "maxOrderQty",
+  "orderQtyIncrement",
+  "requiresShipping",
+  "isQuoteOnly",
+  "seoTitle",
+  "seoDescription",
+  "canonicalUrl",
+] as const satisfies readonly (keyof ProductSnapshot & keyof ProductUpdateInput)[];
+
+function sameFieldValue(left: unknown, right: unknown): boolean {
+  return isDeepStrictEqual(left ?? null, right ?? null);
+}
+
+/**
+ * Redo replays the whole form that was saved, so a field the original update did not
+ * change would overwrite an edit made after the undo. Such a field keeps its current
+ * value. A field that the update changed and that was also edited after the undo
+ * cannot keep both, so the redo is refused.
+ */
+async function keepEditsMadeAfterUndo(
+  parsed: ProductUpdateInput,
+  record: CatalogProduct,
+  logEntry: CommandUndoLogEntry,
+): Promise<void> {
+  const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
+  const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
+  const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
+  if (!before || !after || before.id !== record.id || after.id !== record.id) return;
+  const input = parsed as Record<string, unknown>;
+  const current = record as unknown as Record<string, unknown>;
+  for (const field of REDO_KEPT_FIELDS) {
+    if (input[field] === undefined) continue;
+    if (sameFieldValue(current[field], before[field])) continue;
+    if (sameFieldValue(before[field], after[field])) {
+      input[field] = undefined;
+      continue;
+    }
+    const { translate } = await resolveTranslations();
+    throw new CrudHttpError(409, {
+      error: translate(
+        REDO_CONFLICT_CODE,
+        "This product changed after the update was undone, in a field the update also changes. Redo was refused and the current version was kept. Reload the product and apply your change again.",
+      ),
+      code: REDO_CONFLICT_CODE,
+    });
+  }
+}
+
 async function syncOffers(
   em: EntityManager,
   product: CatalogProduct,
@@ -1955,6 +2033,7 @@ const updateProductCommand = {
     const offerReplay = redoLogEntry
       ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
       : null;
+    if (redoLogEntry) await keepEditsMadeAfterUndo(parsed, record, redoLogEntry);
     // Re-validate range constraints against the merged record state: a partial
     // update may carry only one half of a (min, max) or (from, until) pair
     // while the other half is stored — payload-level zod cannot see it.

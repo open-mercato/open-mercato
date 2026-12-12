@@ -100,12 +100,22 @@ function loadUpdateCommand(): ProductUpdateHandler {
   return command
 }
 
-function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
+function createHarness(
+  current: OfferRow[],
+  elsewhere: OfferRow[] = [],
+  recordOverrides: Record<string, unknown> = {},
+) {
   const rows: OfferRow[] = current.map((entry) => ({ ...entry }))
   const removed: OfferRow[] = []
   const created: OfferRow[] = []
   const events: string[] = []
-  const record = { ...productSnapshot([]), optionSchemaTemplate: null, createdAt: new Date(), updatedAt: new Date() }
+  const record = {
+    ...productSnapshot([]),
+    optionSchemaTemplate: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...recordOverrides,
+  }
   const em = {
     findOne: jest.fn().mockResolvedValue(record),
     find: jest.fn().mockImplementation(async (entity: unknown) => {
@@ -158,7 +168,7 @@ function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
     return [...rows, ...elsewhere].filter((row) => ids.includes(row.id))
   })
   const byId = (id: string) => rows.find((row) => row.id === id)
-  return { ctx, em, removed, created, byId, events }
+  return { ctx, em, removed, created, byId, events, record }
 }
 
 async function undoUpdate(
@@ -521,5 +531,46 @@ describe('catalog.products.update redo — offers', () => {
     expect(undoHarness.removed.map((entry) => entry.id)).toEqual(['added'])
     expect(undoHarness.created.map((entry) => entry.id)).toEqual(['deleted'])
     expect(undoHarness.byId('edited')?.title).toBe('Before edit')
+  })
+})
+
+describe('catalog.products.update redo — fields edited after the undo', () => {
+  const before = { ...productSnapshot([]), description: 'Original description' }
+  const after = { ...before, title: 'New title' }
+  const logEntry = { commandPayload: { undo: { before, after } } } as unknown as CommandUndoLogEntry
+  const input = { id: productId, title: 'New title', description: 'Original description' }
+
+  function redo(harness: ReturnType<typeof createHarness>) {
+    const handler = loadUpdateCommand()
+    const ctx = harness.ctx as unknown as CommandRuntimeContext
+    if (!handler.redo) throw new Error('Expected a redo handler')
+    return handler.redo({ input, ctx, logEntry })
+  }
+
+  it('reapplies the update and keeps a field edited after the undo', async () => {
+    const harness = createHarness([], [], { description: 'Edited after the undo' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Edited after the undo')
+  })
+
+  it('reapplies every field when nothing changed after the undo', async () => {
+    const harness = createHarness([], [], { description: 'Original description' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Original description')
+  })
+
+  it('refuses the redo when a field the update changes was also edited after the undo', async () => {
+    const harness = createHarness([], [], {
+      title: 'Renamed after the undo',
+      description: 'Original description',
+    })
+    await expect(redo(harness)).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(harness.record.title).toBe('Renamed after the undo')
+    expect(harness.em.flush).not.toHaveBeenCalled()
   })
 })

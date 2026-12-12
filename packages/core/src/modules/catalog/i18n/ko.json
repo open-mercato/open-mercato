@@ -156,6 +156,7 @@
   "catalog.config.omnibus.errors.storageUnavailable": "configs 모듈이 활성화되어 있지 않아 Omnibus 설정을 저장할 수 없습니다.",
   "catalog.errors.id_required": "레코드 식별자가 필요합니다.",
   "catalog.errors.organization_required": "조직 컨텍스트가 필요합니다.",
+  "catalog.errors.redoConflict": "업데이트를 실행 취소한 후 이 업데이트가 변경하는 필드에서 제품이 변경되었습니다. 다시 실행이 거부되었으며 현재 버전이 유지되었습니다. 제품을 다시 불러온 후 변경 사항을 다시 적용하세요.",
   "catalog.errors.tenant_required": "테넌트 컨텍스트가 필요합니다.",
   "catalog.merchandising_assistant.agents.merchandising.description": "초안 사본을 작성하고, 속성을 정규화하고, 현재 선택 사항에 대한 가격 변경을 제안합니다.",
   "catalog.merchandising_assistant.agents.merchandising.label": "머천다이징 어시스턴트",

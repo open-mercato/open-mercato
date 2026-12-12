@@ -156,6 +156,7 @@
   "catalog.config.omnibus.errors.storageUnavailable": "Nie można zapisać ustawień Omnibus, ponieważ moduł configs nie jest włączony.",
   "catalog.errors.id_required": "Wymagany jest identyfikator rekordu.",
   "catalog.errors.organization_required": "Wymagany jest kontekst organizacji.",
+  "catalog.errors.redoConflict": "Ten produkt został zmieniony po cofnięciu aktualizacji, w polu, które ta aktualizacja również zmienia. Ponowienie zostało odrzucone i zachowano bieżącą wersję. Odśwież produkt i wprowadź zmianę ponownie.",
   "catalog.errors.tenant_required": "Wymagany jest kontekst dzierżawy.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Przygotuj treści, uporządkuj atrybuty i zaproponuj zmiany cen dla bieżącego wyboru.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Asystent merchandisingu",

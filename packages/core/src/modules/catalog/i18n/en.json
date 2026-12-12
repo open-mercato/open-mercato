@@ -156,6 +156,7 @@
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus settings cannot be saved because the configs module is not enabled.",
   "catalog.errors.id_required": "Record identifier is required.",
   "catalog.errors.organization_required": "Organization context is required.",
+  "catalog.errors.redoConflict": "This product changed after the update was undone, in a field the update also changes. Redo was refused and the current version was kept. Reload the product and apply your change again.",
   "catalog.errors.tenant_required": "Tenant context is required.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Draft copy, normalize attributes, and propose price changes for the current selection.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Merchandising Assistant",
