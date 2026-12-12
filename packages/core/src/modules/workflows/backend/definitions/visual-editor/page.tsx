@@ -2370,31 +2370,25 @@ export default function VisualEditorPage() {
   // guard: it is the way out of any focus, which is the whole point of a palette.
   useEffect(() => {
     if (isMobile) return
+    // Docking is a SPATIAL change, not a keyboard one: an open inspector
+    // still owns the shortcuts, because it holds a form with unsaved values
+    // and every canvas binding here either mutates the document under it
+    // (undo, delete, paste) or would save a graph that omits the edit sitting
+    // in the rail. What docking buys is that the canvas stays visible and
+    // clickable — re-targeting is a click, and Escape closes the rail.
+    const isInspectorOpen = showNodeDialog || showEdgeDialog
+    const isDialogOpen = isInspectorOpen || showAnnotationDialog || showClearConfirm || startOpen || showCodeView
+    // The details drawer is a modal overlay, so the canvas bindings must not
+    // fire behind it. Cmd+S is the deliberate exception: the drawer has no
+    // submit of its own to protect — saving the workflow IS its primary
+    // action — so the shortcut keeps working while it is open.
+    const isOverlayOpen = isDialogOpen || metadataOpen || showAiDraft
     const onKeyDown = (event: KeyboardEvent) => {
       const active = document.activeElement as HTMLElement | null
       const tag = (active?.tagName || '').toLowerCase()
       const isEditing = tag === 'input' || tag === 'textarea' || tag === 'select' || !!active?.isContentEditable
-      // Docking is a SPATIAL change, not a keyboard one: an open inspector
-      // still owns the shortcuts, because it holds a form with unsaved values
-      // and every canvas binding here either mutates the document under it
-      // (undo, delete, paste) or would save a graph that omits the edit sitting
-      // in the rail. What docking buys is that the canvas stays visible and
-      // clickable — re-targeting is a click, and Escape closes the rail.
-      const isInspectorOpen = showNodeDialog || showEdgeDialog
-      const isDialogOpen = isInspectorOpen || showAnnotationDialog || showClearConfirm || startOpen || showCodeView
-      // The details drawer is a modal overlay, so the canvas bindings must not
-      // fire behind it. Cmd+S is the deliberate exception: the drawer has no
-      // submit of its own to protect — saving the workflow IS its primary
-      // action — so the shortcut keeps working while it is open.
-      const isOverlayOpen = isDialogOpen || metadataOpen || showAiDraft
       const isCommandKey = (event.metaKey || event.ctrlKey) && !event.altKey
 
-      if (isCommandKey && (event.key === 'k' || event.key === 'K')) {
-        if (isOverlayOpen) return
-        event.preventDefault()
-        setShowCommandPalette((open) => !open)
-        return
-      }
       if (isCommandKey && !event.shiftKey && (event.key === 's' || event.key === 'S')) {
         if (isDialogOpen || isCodeOnly) return
         event.preventDefault()
@@ -2464,8 +2458,22 @@ export default function VisualEditorPage() {
         toggleFocus()
       }
     }
+    // The palette listens in the capture phase so it runs before the global
+    // search's window listener, which skips a Cmd+K that was already handled.
+    // Without this, one press opens the palette and the global search together.
+    const onPaletteKey = (event: KeyboardEvent) => {
+      const isCommandKey = (event.metaKey || event.ctrlKey) && !event.altKey
+      if (!isCommandKey || (event.key !== 'k' && event.key !== 'K')) return
+      if (isOverlayOpen) return
+      event.preventDefault()
+      setShowCommandPalette((open) => !open)
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onPaletteKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onPaletteKey, true)
+    }
   }, [
     isMobile, focusMode, inspectorsDocked, showNodeDialog, showEdgeDialog, showAnnotationDialog, showClearConfirm, startOpen,
     showCodeView, metadataOpen, showAiDraft, showCommandPalette, toggleFocus, setFocusMode, handleUndo, handleRedo, handleCopySelection, handlePaste,
