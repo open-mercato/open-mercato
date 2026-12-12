@@ -16,7 +16,6 @@ import {
   accessScopeRecordAssignmentListQuerySchema,
   accessScopeRecordAssignmentListResponseSchema,
   accessScopeRecordAssignmentRelationSchema,
-  type AccessScopeRecordAssignmentItem,
 } from '../../data/validators'
 import {
   assignmentBindingOf,
@@ -28,7 +27,7 @@ import {
   ACCESS_SCOPE_RECORD_ASSIGNMENT_RESOURCE_KIND,
   type RecordAssignmentChangeResult,
 } from '../../commands/recordAssignments'
-import { compareCodeUnits } from '../../lib/resolution'
+import type { ReadableRecordFilter } from '../../services/readableListing'
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -49,20 +48,13 @@ async function invalidInput(issues: z.ZodIssue[]): Promise<NextResponse> {
   })
 }
 
-async function filterReadableItems(
+function readableRecordFilter(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   auth: RouteAuth,
-  items: AccessScopeRecordAssignmentItem[],
-): Promise<AccessScopeRecordAssignmentItem[]> {
+): ReadableRecordFilter | undefined {
   const guard = createRecordReadGuard(container, buildAccessSubject({ auth, requiredFeatures: [], effectiveOrganizationId: null }))
-  if (!guard.isActive) return items
-  const readable = new Set<string>()
-  const entityIds = Array.from(new Set(items.map((item) => item.entityId))).sort(compareCodeUnits)
-  for (const entityId of entityIds) {
-    const ids = items.filter((item) => item.entityId === entityId).map((item) => item.recordId)
-    for (const id of await guard.filterIds(entityId, ids)) readable.add(`${entityId}:${id}`)
-  }
-  return items.filter((item) => readable.has(`${item.entityId}:${item.recordId}`))
+  if (!guard.isActive) return undefined
+  return (entityId, recordIds) => guard.filterIds(entityId, recordIds)
 }
 
 export async function GET(req: Request) {
@@ -102,10 +94,10 @@ export async function GET(req: Request) {
     }
   }
   const em = container.resolve<EntityManager>('em').fork()
-  const { items, total } = await listRecordAssignments(em, auth.tenantId, query.data)
-  const readable = query.data.recordId ? items : await filterReadableItems(container, auth, items)
+  const filterReadable = query.data.recordId ? undefined : readableRecordFilter(container, auth)
+  const { items, total } = await listRecordAssignments(em, auth.tenantId, query.data, filterReadable)
   return NextResponse.json({
-    items: readable,
+    items,
     total,
     page: query.data.page,
     pageSize: query.data.pageSize,

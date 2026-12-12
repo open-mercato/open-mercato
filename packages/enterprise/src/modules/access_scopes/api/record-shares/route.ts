@@ -18,7 +18,6 @@ import {
   accessScopeRecordShareListQuerySchema,
   accessScopeRecordShareListResponseSchema,
   accessScopeRecordShareUpdateSchema,
-  type AccessScopeRecordShareItem,
 } from '../../data/validators'
 import {
   ACCESS_SCOPE_SHARE_ERROR_CODES,
@@ -31,7 +30,7 @@ import {
   type RecordShareListFilter,
 } from '../../services/recordShares'
 import { ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND, type RecordShareChangeResult } from '../../commands/recordShares'
-import { compareCodeUnits } from '../../lib/resolution'
+import type { ReadableRecordFilter } from '../../services/readableListing'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [RECORD_SHARES_VIEW_FEATURE] },
@@ -59,20 +58,13 @@ async function invalidInput(issues: z.ZodIssue[]): Promise<NextResponse> {
   })
 }
 
-async function filterReadableItems(
+function readableRecordFilter(
   container: RequestContainer,
   auth: RouteAuth,
-  items: AccessScopeRecordShareItem[],
-): Promise<AccessScopeRecordShareItem[]> {
+): ReadableRecordFilter | undefined {
   const guard = createRecordReadGuard(container, buildAccessSubject({ auth, requiredFeatures: [], effectiveOrganizationId: null }))
-  if (!guard.isActive) return items
-  const readable = new Set<string>()
-  const entityIds = Array.from(new Set(items.map((item) => item.entityId))).sort(compareCodeUnits)
-  for (const entityId of entityIds) {
-    const ids = items.filter((item) => item.entityId === entityId).map((item) => item.recordId)
-    for (const id of await guard.filterIds(entityId, ids)) readable.add(`${entityId}:${id}`)
-  }
-  return items.filter((item) => readable.has(`${item.entityId}:${item.recordId}`))
+  if (!guard.isActive) return undefined
+  return (entityId, recordIds) => guard.filterIds(entityId, recordIds)
 }
 
 export async function GET(req: Request) {
@@ -129,10 +121,10 @@ export async function GET(req: Request) {
     }
   }
   const em = container.resolve<EntityManager>('em').fork()
-  const { items, total } = await listRecordShares(em, auth.tenantId, filter, query.data)
-  const readable = filter.kind === 'record' ? items : await filterReadableItems(container, auth, items)
+  const filterReadable = filter.kind === 'record' ? undefined : readableRecordFilter(container, auth)
+  const { items, total } = await listRecordShares(em, auth.tenantId, filter, query.data, filterReadable)
   return NextResponse.json({
-    items: readable,
+    items,
     total,
     page: query.data.page,
     pageSize: query.data.pageSize,

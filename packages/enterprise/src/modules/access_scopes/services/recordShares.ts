@@ -33,6 +33,7 @@ import {
   RECORD_SHARES_MANAGE_FEATURE,
   type ShareErrorCode,
 } from '../lib/recordShareContract'
+import { collectReadableRowIds, pageOf, type ReadableRecordFilter } from './readableListing'
 
 export {
   ACCESS_SCOPE_SHARE_ERROR_CODES,
@@ -194,6 +195,7 @@ export async function listRecordShares(
   tenantId: string,
   filter: RecordShareListFilter,
   page: { page: number; pageSize: number },
+  filterReadable?: ReadableRecordFilter,
 ): Promise<{ items: AccessScopeRecordShareItem[]; total: number }> {
   const base = { tenantId, deletedAt: null } as const
   let where: FilterQuery<AccessScopeRecordShare>
@@ -210,13 +212,39 @@ export async function listRecordShares(
       $or: sorted.map((grantee) => ({ granteeKind: grantee.granteeKind, granteeId: grantee.granteeId })),
     } as FilterQuery<AccessScopeRecordShare>
   }
-  const total = await em.count(AccessScopeRecordShare, where)
+  const orderBy = { createdAt: 'asc', id: 'asc' } as const
+  if (!filterReadable) {
+    const total = await em.count(AccessScopeRecordShare, where)
+    const rows = await findWithDecryption(
+      em,
+      AccessScopeRecordShare,
+      where,
+      { orderBy, limit: page.pageSize, offset: (page.page - 1) * page.pageSize },
+      { tenantId, organizationId: null },
+    )
+    return { items: rows.map(serializeRecordShare), total }
+  }
+  const readableIds = await collectReadableRowIds(
+    async (offset, limit) => {
+      const keys = await findWithDecryption(
+        em,
+        AccessScopeRecordShare,
+        where,
+        { fields: ['id', 'entityId', 'recordId'], orderBy, limit, offset },
+        { tenantId, organizationId: null },
+      )
+      return keys.map((row) => ({ id: row.id, entityId: row.entityId, recordId: row.recordId }))
+    },
+    filterReadable,
+  )
+  const pageIds = pageOf(readableIds, page)
+  if (pageIds.length === 0) return { items: [], total: readableIds.length }
   const rows = await findWithDecryption(
     em,
     AccessScopeRecordShare,
-    where,
-    { orderBy: { createdAt: 'asc', id: 'asc' }, limit: page.pageSize, offset: (page.page - 1) * page.pageSize },
+    { $and: [where, { id: { $in: pageIds } }] } as FilterQuery<AccessScopeRecordShare>,
+    { orderBy },
     { tenantId, organizationId: null },
   )
-  return { items: rows.map(serializeRecordShare), total }
+  return { items: rows.map(serializeRecordShare), total: readableIds.length }
 }

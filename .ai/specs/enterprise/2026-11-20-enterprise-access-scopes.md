@@ -441,8 +441,8 @@ All routes are under `/api/access_scopes/*`, declared with `requireAuth` and `re
 | `/field-policies` | GET, PUT, DELETE | `access_scopes.fields.view` / `.manage` |
 | `/field-policies/warnings` | GET (active webhook subscriptions that carry events of a record type with a masked or hidden field) | `access_scopes.fields.view` |
 | `/fields/reveal` | POST `{ entityId, recordId, field }` returns the plain value and writes an audit event; rate limited per user | `requireAuth`; the policy's `reveal` feature checked in the record's company |
-| `/record-assignments` | GET (by record or by user), POST, DELETE | `requireAuth`; then the entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
-| `/record-shares` | GET (by record, by grantee or `sharedWithMe`), POST, PUT (access level), DELETE | `access_scopes.record_shares.view` (GET) / `.share` (writes), then record owner, write broad grant, or `access_scopes.record_shares.manage` |
+| `/record-assignments` | GET (by record or by user; by user, the items, `total` and pages count only records the caller can read), POST, DELETE | `requireAuth`; then the entity feature plus `access_scopes.record_assignments.manage`, or self-assignment |
+| `/record-shares` | GET (by record, by grantee or `sharedWithMe`; by grantee and `sharedWithMe`, the items, `total` and pages count only records the caller can read), POST, PUT (access level), DELETE | `access_scopes.record_shares.view` (GET) / `.share` (writes), then record owner, write broad grant, or `access_scopes.record_shares.manage` |
 | `/record-shares/grantees` | GET (`kind=user\|team\|role`, `search`, `ids`) — minimal grantee directory for the share dialog (id, label, user email); caller tenant only, browsing/search limited to the caller's reachable organizations, super administrators skipped | `access_scopes.record_shares.share` |
 | `/reporting-lines` | GET, PUT, POST (set a line; same body as PUT), DELETE | `access_scopes.hierarchy.view` / `.manage` |
 | `/reporting-caps` | GET, PUT `{ depthCap, reachCap, updatedAt }` | `access_scopes.hierarchy.view` / `.manage` |

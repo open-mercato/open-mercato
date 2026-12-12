@@ -19,6 +19,7 @@ import type { AccessScopeRelationshipBinding } from '../lib/declarations'
 import { defaultCreateWriteGuard } from '../lib/recordInterceptors'
 import { crudCacheResourcesFor, invalidateRecordCrudCaches } from '../lib/crudCacheResources'
 import { getAccessScopeEntityBindings } from '../lib/registry'
+import { collectReadableRowIds, pageOf, type ReadableRecordFilter } from './readableListing'
 import { compareCodeUnits } from '../lib/resolution'
 import { bindingUsesAssignments } from '../lib/rowAccess'
 import { invalidateGrantCaches } from './grantAdministration'
@@ -270,6 +271,7 @@ export async function listRecordAssignments(
   em: EntityManager,
   tenantId: string,
   query: { entityId?: string; recordId?: string; userId?: string; relation?: AccessScopeRecordAssignmentRelation; page: number; pageSize: number },
+  filterReadable?: ReadableRecordFilter,
 ): Promise<{ items: AccessScopeRecordAssignmentItem[]; total: number }> {
   const where = {
     tenantId,
@@ -279,15 +281,41 @@ export async function listRecordAssignments(
     ...(query.userId ? { userId: query.userId } : {}),
     ...(query.relation ? { relation: query.relation } : {}),
   } as FilterQuery<AccessScopeRecordAssignment>
-  const total = await em.count(AccessScopeRecordAssignment, where)
+  const orderBy = { createdAt: 'asc', id: 'asc' } as const
+  if (!filterReadable) {
+    const total = await em.count(AccessScopeRecordAssignment, where)
+    const rows = await findWithDecryption(
+      em,
+      AccessScopeRecordAssignment,
+      where,
+      { orderBy, limit: query.pageSize, offset: (query.page - 1) * query.pageSize },
+      { tenantId, organizationId: null },
+    )
+    return { items: rows.map(serializeRecordAssignment), total }
+  }
+  const readableIds = await collectReadableRowIds(
+    async (offset, limit) => {
+      const keys = await findWithDecryption(
+        em,
+        AccessScopeRecordAssignment,
+        where,
+        { fields: ['id', 'entityId', 'recordId'], orderBy, limit, offset },
+        { tenantId, organizationId: null },
+      )
+      return keys.map((row) => ({ id: row.id, entityId: row.entityId, recordId: row.recordId }))
+    },
+    filterReadable,
+  )
+  const pageIds = pageOf(readableIds, query)
+  if (pageIds.length === 0) return { items: [], total: readableIds.length }
   const rows = await findWithDecryption(
     em,
     AccessScopeRecordAssignment,
-    where,
-    { orderBy: { createdAt: 'asc', id: 'asc' }, limit: query.pageSize, offset: (query.page - 1) * query.pageSize },
+    { $and: [where, { id: { $in: pageIds } }] } as FilterQuery<AccessScopeRecordAssignment>,
+    { orderBy },
     { tenantId, organizationId: null },
   )
-  return { items: rows.map(serializeRecordAssignment), total }
+  return { items: rows.map(serializeRecordAssignment), total: readableIds.length }
 }
 
 export async function invalidateRecordAssignmentCaches(
