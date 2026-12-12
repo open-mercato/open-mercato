@@ -353,6 +353,40 @@ describe('clearing v2 company plain-text & revenue edit fields (#3050)', () => {
   })
 })
 
+describe('company annual revenue locale decimal comma (issue #9430)', () => {
+  it('saves the locale-parsed amount on create and edit payloads', () => {
+    const created = buildCompanyPayload({ displayName: 'Acme', annualRevenue: '1234,56' }, null, 'pl-PL')
+    expect(created.annualRevenue).toBe('1234.56')
+
+    const edited = buildCompanyEditPayload(
+      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '15,99' } as any,
+      null,
+      'pl-PL',
+    )
+    expect(edited.annualRevenue).toBe('15.99')
+  })
+
+  it('keeps the exact large amount in the create and edit payloads', () => {
+    const created = buildCompanyPayload({ displayName: 'Acme', annualRevenue: '10000000000,03' }, null, 'pl-PL')
+    expect(created.annualRevenue).toBe('10000000000.03')
+    const edited = buildCompanyEditPayload(
+      { id: COMPANY_ID, displayName: 'Acme', annualRevenue: '99999999999999.99' } as any,
+      null,
+      'pl-PL',
+    )
+    expect(edited.annualRevenue).toBe('99999999999999.99')
+  })
+
+  it('rejects negative or unparseable input instead of silently changing the amount', () => {
+    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: '-10' }, null, 'pl-PL')).toThrow(
+      'ANNUAL_REVENUE_INVALID',
+    )
+    expect(() => buildCompanyPayload({ displayName: 'Acme', annualRevenue: '110,70,5' }, null, 'pl-PL')).toThrow(
+      'ANNUAL_REVENUE_INVALID',
+    )
+  })
+})
+
 describe('annual revenue comma-decimal parsing (#8642)', () => {
   it('locale-parses a comma-decimal amount instead of stripping the comma as a thousands separator', () => {
     const payload = buildCompanyPayload(
