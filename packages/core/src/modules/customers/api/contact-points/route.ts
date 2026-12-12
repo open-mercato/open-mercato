@@ -1,3 +1,6 @@
+import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { contactPointNotFound } from '../../lib/contactPoints/errors'
 import { IsolationLevel, raw } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -31,30 +34,38 @@ export const metadata = {
   GET: { requireAuth: true }, POST: { requireAuth: true }, PUT: { requireAuth: true }, DELETE: { requireAuth: true },
 }
 
-async function primaryState(em: EntityManager, parent: CustomerEntity, kind: ContactPointKind) {
+async function primaryState(em: EntityManager, parent: CustomerEntity, kind: ContactPointKind, guard: RecordReadGuard) {
   const scope = { tenantId: parent.tenantId, organizationId: parent.organizationId }
   await assertContactProjectionReadable(parent, kind)
   const primary = await findOneWithDecryption(em, CustomerContactPoint, {
     ...scope, entity: parent.id, kind, isPrimary: true, deletedAt: null,
   }, { exclude: ['deliverySource'] }, scope)
+  if (primary && !await guard.canRead(E.customers.customer_contact_point, primary.id, primary)) throw await contactPointNotFound()
   if (primary) await assertContactPointsReadable([primary], 'identity', { ...scope, entityId: parent.id, kind })
   return describeContactPointState(parent, kind, primary)
 }
 
 async function listContactPoints(
-  em: EntityManager, container: Parameters<typeof resolveTypeEntries>[1], parent: CustomerEntity, query: ContactPointListQuery,
+  em: EntityManager, container: Parameters<typeof resolveTypeEntries>[1], parent: CustomerEntity, query: ContactPointListQuery, guard: RecordReadGuard,
 ) {
   const scope = { tenantId: parent.tenantId, organizationId: parent.organizationId }
-  const email = await primaryState(em, parent, 'email')
-  const phone = await primaryState(em, parent, 'phone')
+  const childScope = await guard.ormScope(E.customers.customer_contact_point, em, CustomerContactPoint)
+  if (childScope.kind === 'deny' || childScope.kind === 'rows') throw await contactPointNotFound()
+  const projection = await guard.projectRecord(E.customers.customer_entity, {
+    id: parent.id, ...scope, primaryEmail: parent.primaryEmail, primaryPhone: parent.primaryPhone,
+  })
+  if (projection.primaryEmail !== parent.primaryEmail || projection.primaryPhone !== parent.primaryPhone) throw await contactPointNotFound()
+  const email = await primaryState(em, parent, 'email', guard)
+  const phone = await primaryState(em, parent, 'phone', guard)
   const reconciliation = { email: email.reconciliation, phone: phone.reconciliation }
   const reconciledKinds = CONTACT_POINT_KINDS.filter((kind) => reconciliation[kind] === 'reconciled')
-  const where = {
+  const baseWhere = {
     ...scope, entity: parent.id, deletedAt: null, ...(query.id && { id: query.id }), ...(query.kind && { kind: query.kind }),
   }
+  const where = childScope.kind === 'filter' ? { $and: [baseWhere, childScope.filter] } : baseWhere
   const total = await em.count(CustomerContactPoint, where)
   const { page, pageSize } = query
-  const rows = await findWithDecryption(em, CustomerContactPoint, where, {
+  const rows = await findWithDecryption<CustomerContactPoint>(em, CustomerContactPoint, where, {
     orderBy: [
       { [raw('(is_primary and kind = any(array[?]::text[]))', [reconciledKinds])]: 'desc' },
       { createdAt: 'asc' }, { id: 'asc' },
@@ -63,6 +74,13 @@ async function listContactPoints(
   }, scope)
   await assertContactPointsReadable(rows, 'identity', { ...scope, entityId: parent.id })
   const primaries = [email.primary, phone.primary]
+  if (guard.access.fieldHook) {
+    const points = [...rows.map(row => serializeContactPointItem(row)), ...primaries.flatMap(primary => primary?.pending === false ? [primary] : [])]
+    const projected = await guard.projectRows(E.customers.customer_contact_point, points.map(point => ({ ...point })))
+    if (points.some((point, index) => Object.entries(point).some(([field, value]) => Reflect.get(projected[index] ?? {}, field) !== value))) {
+      throw await contactPointNotFound()
+    }
+  }
   const tokens = new Set(
     [...rows.map((row) => row.type), ...primaries.flatMap((primary) => primary?.pending === false ? [primary.type] : [])]
       .filter((token): token is string => Boolean(token)),
@@ -82,8 +100,9 @@ async function listContactPoints(
 export async function GET(req: Request, handlerContext?: ContactPointHandlerContext) {
   return withContactPointRoute(req, contactPointListQuerySchema, async (query, { container, em, auth, filterIds }) => {
     const result = await em.transactional(async (snapshot) => {
-      const parent = await resolveContactPointParent(snapshot, container, { auth, filterIds, entityId: query.entityId, mode: 'read' })
-      return listContactPoints(snapshot, container, parent, query)
+      const readGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
+      const parent = await resolveContactPointParent(snapshot, container, { auth, filterIds, entityId: query.entityId, mode: 'read', readGuard })
+      return listContactPoints(snapshot, container, parent, query, readGuard)
     }, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
     return contactPointResponse(contactPointListResponseSchema, result)
   }, handlerContext)

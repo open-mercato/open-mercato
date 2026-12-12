@@ -1,3 +1,4 @@
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { contactPointTypeOptionsQuerySchema } from '../../../data/validators'
 import { resolveContactPointParent } from '../../../lib/contactPoints/access'
@@ -10,7 +11,8 @@ export const metadata = { GET: { requireAuth: true } }
 export function GET(req: Request, handlerContext?: ContactPointHandlerContext) {
   return withContactPointRoute(req, contactPointTypeOptionsQuerySchema, async ({ entityId, q, page, pageSize }, context) => {
     const { em, auth, container, filterIds } = context
-    const parent = await resolveContactPointParent(em, container, { auth, filterIds, entityId, mode: 'read' })
+    const readGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const parent = await resolveContactPointParent(em, container, { auth, filterIds, entityId, readGuard, mode: 'read' })
     const options = await listContactPointTypeOptions(em, container, {
       tenantId: parent.tenantId, organizationId: parent.organizationId, parentKind: parent.kind, q, page, pageSize,
     })

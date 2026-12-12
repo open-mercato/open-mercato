@@ -1,3 +1,5 @@
+import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -89,6 +91,7 @@ type RouteAccess = {
   auth: AuthContext
   filterIds: string[] | null
   mode: RouteAccessMode
+  readGuard?: RecordReadGuard
 }
 
 export async function requireContactPointFeatureGate(
@@ -147,6 +150,11 @@ export async function resolveContactPointParent(
     throw await contactPointNotFound()
   }
   if (!allowed) throw await contactPointNotFound()
+
+  if (mode === 'read') {
+    const guard = access.readGuard ?? resolveRouteRecordReadGuard(container, { auth, requiredFeatures: [view], effectiveOrganizationId: identity.organizationId })
+    if (!await guard.canRead(E.customers.customer_entity, identity.id, identity)) throw await contactPointNotFound()
+  }
 
   const parentScope = { tenantId: identity.tenantId, organizationId: identity.organizationId }
   const parent = await findOneWithDecryption(

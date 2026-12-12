@@ -78,6 +78,63 @@ function dictionary(value: string, label: string, organizationId = scope.organiz
 beforeEach(() => jest.clearAllMocks())
 
 describe('GET contact-points', () => {
+  it.each([false, true])('hides a denied parent before contact or dictionary reads (options %s)', async (options) => {
+    const { container, snapshot, requestEm } = setup()
+    const decide = jest.fn(async () => ({ kind: 'deny' }))
+    container.register('accessScopeQueryHook', asValue({
+      governs: (entityId: string) => entityId === 'customers:customer_entity', decide,
+    }))
+    const response = await (options ? listTypeOptions : listPoints)(request({}, options))
+    expect(response.status).toBe(404)
+    expect(decide).toHaveBeenCalledWith('customers:customer_entity', expect.objectContaining({ tenantId: scope.tenantId }))
+    expect((options ? requestEm : snapshot).findOne).toHaveBeenCalledTimes(1)
+    expect(snapshot.count).not.toHaveBeenCalled()
+    expect(requestEm.execute).not.toHaveBeenCalled()
+  })
+
+  it('applies the same row restriction to the count and the page without replacing parent scope', async () => {
+    const { container, snapshot } = setup()
+    Object.assign(snapshot, {
+      getMetadata: () => ({ find: () => ({ properties: { kind: { name: 'kind', fieldNames: ['kind'] } } }) }),
+    })
+    container.register('accessScopeQueryHook', asValue({
+      governs: (entityId: string) => entityId === 'customers:customer_contact_point',
+      decide: async () => ({ kind: 'terms', terms: [{ op: 'eq', column: 'kind', value: 'email' }], fingerprint: 'email-only' }),
+    }))
+    expect((await listPoints(request({ kind: 'phone' }))).status).toBe(200)
+    const where = { $and: [{ ...scope, entity: parentId, deletedAt: null, kind: 'phone' }, { kind: 'email' }] }
+    expect(snapshot.count).toHaveBeenCalledWith(CustomerContactPoint, where)
+    expect(snapshot.find).toHaveBeenCalledWith(CustomerContactPoint, where, expect.objectContaining({ limit: 20 }))
+  })
+
+  it('does not disclose counts or primary values when the child provider denies access', async () => {
+    const { container, snapshot } = setup()
+    container.register('accessScopeQueryHook', asValue({
+      governs: (entityId: string) => entityId === 'customers:customer_contact_point',
+      decide: async () => ({ kind: 'deny' }),
+    }))
+    expect((await listPoints(request())).status).toBe(404)
+    expect(snapshot.count).not.toHaveBeenCalled()
+    expect(snapshot.find).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['customers:customer_entity', 'primaryEmail'], ['customers:customer_contact_point', 'value'],
+  ])('prevents a projected %s field from leaking through its mirror or normalized form', async (entity, field) => {
+    const { container, snapshot, parent } = setup()
+    const email = 'sensitive@example.test'
+    parent.primaryEmail = email
+    snapshot.find.mockResolvedValue([point(parent, 'email', email, null)])
+    container.register('accessScopeFieldHook', asValue({
+      governs: (entityId: string) => entityId === entity,
+      validateQuery: async () => undefined,
+      projectRows: async (_entity: string, _subject: unknown, rows: object[]) => rows.map(row => ({ ...row, [field]: '***' })),
+    }))
+    const response = await listPoints(request())
+    expect(response.status).toBe(404)
+    expect(await response.text()).not.toContain(email)
+  })
+
   it('reads one repeatable snapshot and labels both the page and the off-page effective primary', async () => {
     const { parent, snapshot, transactional, requestEm, container } = setup()
     const email = point(parent, 'email', 'primary@example.org', 'office', true)
