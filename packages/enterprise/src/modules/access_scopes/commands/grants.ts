@@ -15,6 +15,7 @@ import {
   type AccessScopeRestrictions,
 } from '../data/entities'
 import {
+  ACCESS_SCOPE_ALL,
   accessScopeGrantCreateSchema,
   accessScopeGrantUpdateSchema,
   type AccessScopeGrantCreateInput,
@@ -30,6 +31,7 @@ import {
   type GrantSubject,
 } from '../services/grantAdministration'
 import { assertKnownRestrictionDimensions } from '../services/dimensionCatalog'
+import { compareCodeUnits } from '../lib/resolution'
 
 export const ACCESS_SCOPE_GRANT_RESOURCE_KIND = 'access_scopes.grant'
 
@@ -89,6 +91,34 @@ function toShape(grant: Pick<AccessScopeGrantSnapshot, 'featurePatterns' | 'orga
     includeDescendants: grant.includeDescendants,
     restrictions: grant.restrictions,
   }
+}
+
+function releasedGrantShape(
+  before: AccessScopeGrantSnapshot,
+  next: AccessScopeGrantSnapshot | null,
+): GrantShape | null {
+  const releasesCompanies = next === null
+    ? before.replacesGeneral
+    : (before.replacesGeneral && !next.replacesGeneral) || (before.organizationIds !== null && next.organizationIds === null)
+  const kept: AccessScopeRestrictions = next?.restrictions ?? {}
+  const releasedDimensions = Object.keys(before.restrictions)
+    .filter((dimension) => !Object.prototype.hasOwnProperty.call(kept, dimension))
+    .sort(compareCodeUnits)
+  if (!releasesCompanies && releasedDimensions.length === 0) return null
+  const restrictions: AccessScopeRestrictions = { ...kept }
+  for (const dimension of releasedDimensions) restrictions[dimension] = [ACCESS_SCOPE_ALL]
+  const current = next ?? before
+  return {
+    featurePatterns: before.featurePatterns,
+    organizationIds: releasesCompanies ? [ACCESS_SCOPE_ALL] : current.organizationIds,
+    includeDescendants: releasesCompanies ? false : current.includeDescendants,
+    restrictions,
+  }
+}
+
+function changeShapes(before: AccessScopeGrantSnapshot, next: AccessScopeGrantSnapshot | null): GrantShape[] {
+  const released = releasedGrantShape(before, next)
+  return [toShape(before), ...(next ? [toShape(next)] : []), ...(released ? [released] : [])]
 }
 
 function forkEm(ctx: CommandRuntimeContext): EntityManager {
@@ -289,7 +319,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     }
     if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId)
-    await authorizeGrantChange(ctx, em, subject, [toShape(before), toShape(next)])
+    await authorizeGrantChange(ctx, em, subject, changeShapes(before, next))
     applySnapshot(grant, next)
     await em.flush()
     await emitGrantSideEffects(ctx, 'updated', grant)
@@ -338,7 +368,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     if (!grant) return grantNotFound()
     const before = snapshotGrant(grant)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId)
-    await authorizeGrantChange(ctx, em, subject, [toShape(before)])
+    await authorizeGrantChange(ctx, em, subject, changeShapes(before, null))
     grant.deletedAt = new Date()
     await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant)

@@ -135,6 +135,49 @@ describe('access scope grant commands', () => {
     expect(administration.invalidateGrantCaches).toHaveBeenCalledTimes(1)
   })
 
+  it('checks the released narrowing when a replacing grant is deleted', async () => {
+    const existing = { ...storedGrant(), replacesGeneral: true, restrictions: { sales_pipeline: ['p1'] } }
+    const { ctx } = createContext(existing)
+    await deleteGrantCommand.execute({ id: GRANT }, ctx)
+    const call = administration.assertGrantWithinReach.mock.calls[0] as unknown as [{ shapes: Record<string, unknown>[] }]
+    expect(call[0].shapes).toEqual([
+      expect.objectContaining({ organizationIds: [ORG], restrictions: { sales_pipeline: ['p1'] } }),
+      expect.objectContaining({ organizationIds: ['__all__'], restrictions: { sales_pipeline: ['__all__'] } }),
+    ])
+  })
+
+  it('does not add a released shape when deleting an additive grant without restrictions', async () => {
+    const { ctx } = createContext(storedGrant())
+    await deleteGrantCommand.execute({ id: GRANT }, ctx)
+    const call = administration.assertGrantWithinReach.mock.calls[0] as unknown as [{ shapes: unknown[] }]
+    expect(call[0].shapes).toHaveLength(1)
+  })
+
+  it('rejects deleting a narrowing grant when the released scope escalates', async () => {
+    administration.assertGrantWithinReach.mockImplementation(async (...args: unknown[]) => {
+      const input = args[0] as { shapes: { organizationIds: string[] | null }[] }
+      if (input.shapes.some((shape) => shape.organizationIds?.includes('__all__'))) {
+        throw new CrudHttpError(403, { error: 'denied', code: 'ACCESS_SCOPE_ESCALATION' })
+      }
+    })
+    const existing = { ...storedGrant(), replacesGeneral: true }
+    const { ctx } = createContext(existing)
+    const failure = await Promise.resolve(deleteGrantCommand.execute({ id: GRANT }, ctx)).catch((error) => error)
+    expect((failure as CrudHttpError).body).toMatchObject({ code: 'ACCESS_SCOPE_ESCALATION' })
+    expect(existing.deletedAt).toBeNull()
+  })
+
+  it('checks the released narrowing when an update stops replacing or inherits role companies', async () => {
+    const { ctx } = createContext({ ...storedGrant(), replacesGeneral: true })
+    await updateGrantCommand.execute({ id: GRANT, replacesGeneral: false }, ctx)
+    const first = administration.assertGrantWithinReach.mock.calls[0] as unknown as [{ shapes: { organizationIds: string[] | null }[] }]
+    expect(first[0].shapes.map((shape) => shape.organizationIds)).toEqual([[ORG], [ORG], ['__all__']])
+    const inherit = createContext(storedGrant())
+    await updateGrantCommand.execute({ id: GRANT, organizationIds: null }, inherit.ctx)
+    const second = administration.assertGrantWithinReach.mock.calls[1] as unknown as [{ shapes: { organizationIds: string[] | null }[] }]
+    expect(second[0].shapes.map((shape) => shape.organizationIds)).toEqual([[ORG], null, ['__all__']])
+  })
+
   it('answers 404 for a grant outside the caller tenant', async () => {
     const { ctx } = createContext(null)
     const failure = await Promise.resolve(deleteGrantCommand.execute({ id: GRANT }, ctx)).catch((error) => error)
