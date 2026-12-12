@@ -84,6 +84,10 @@ export function LegalEntityFormClient() {
       }
 
       await runMutation({
+        context: {
+          scope: scopeOverride,
+          resourceKind: 'directory.legal_entity',
+        },
         operation: async () => {
           const headers = buildOptimisticLockHeader(data?.updatedAt ?? null)
           return withScopedApiRequestHeaders(headers, async () =>

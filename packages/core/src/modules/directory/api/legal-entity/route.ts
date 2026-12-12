@@ -190,7 +190,7 @@ export async function PUT(req: Request) {
       container: resolved.container,
       req,
       auth: {
-        tenantId: resolved.targetTenantId,
+        tenantId: resolved.targetTenantId ?? resolved.auth.tenantId ?? '',
         organizationId: resolved.auth.orgId ?? null,
         userId: resolved.auth.sub,
       },
@@ -240,7 +240,7 @@ export async function PUT(req: Request) {
       return NextResponse.json(err.body, { status: err.status })
     }
     logger.error('Failed to update legal entity identity', { err })
-    getTelemetryRuntime()?.reportError(err, { module: 'directory', component: 'legal-entity-api' })
+    getTelemetryRuntime()?.reportError(err, { module: 'directory', code: 'directory.legal_entity.save_failed' })
     return NextResponse.json(
       { error: resolved.translate('directory.legalEntity.errors.saveFailed', 'Failed to save legal entity identity.') },
       { status: 500 },

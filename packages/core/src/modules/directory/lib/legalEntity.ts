@@ -73,6 +73,18 @@ type ModuleConfigRow = {
   updatedAt?: Date | string | null
 }
 
+type ModuleConfigRepoLike = {
+  findOne(
+    where: { moduleId: string; name: string; tenantId: string | null },
+    options?: { refresh?: boolean },
+  ): Promise<ModuleConfigRow | null>
+  create(data: ModuleConfigRow): ModuleConfigRow
+}
+
+function getModuleConfigRepo(em: EntityManager): ModuleConfigRepoLike {
+  return (em.getRepository as unknown as (entity: string) => ModuleConfigRepoLike)('ModuleConfig')
+}
+
 type ModuleConfigServiceLike = {
   setValue?: (
     moduleId: string,
@@ -202,7 +214,7 @@ export function createLegalEntityService(container: AppContainer): LegalEntitySe
     }
 
     try {
-      const repo = em.getRepository<ModuleConfigRow>('ModuleConfig')
+      const repo = getModuleConfigRepo(em)
       // Deliberately query the exact scope row without falling back to instance scope:
       // an unconfigured tenant MUST never inherit the operator's instance identity.
       const row = await repo.findOne(
@@ -273,7 +285,7 @@ export function createLegalEntityService(container: AppContainer): LegalEntitySe
       if (!em) {
         throw new Error('[directory:legal-entity] Persistence layer is unavailable')
       }
-      const repo = em.getRepository<ModuleConfigRow>('ModuleConfig')
+      const repo = getModuleConfigRepo(em)
       const now = new Date()
       let row = await repo.findOne({
         moduleId: LEGAL_ENTITY_CONFIG_MODULE,
