@@ -283,7 +283,7 @@ export function PrivacyRequestDetailClient({ initialDetail, capabilities, permis
               <div className="space-y-2">
                 {capabilities.available ? (
                   <div className="flex gap-2">
-                    <Input value={resolveInput} onChange={(e) => setResolveInput(e.target.value)} placeholder={t('privacy.detail.resolveIdentifierPlaceholder', 'Email or user ID to resolve')} data-testid="privacy-resolve-input" />
+                    <Input className="min-w-0" value={resolveInput} onChange={(e) => setResolveInput(e.target.value)} placeholder={t('privacy.detail.resolveIdentifierPlaceholder', 'Email or user ID to resolve')} data-testid="privacy-resolve-input" />
                     <Button type="button" size="sm" variant="outline" disabled={busy || !resolveInput.trim()} onClick={handleResolveCandidate} data-testid="privacy-resolve-btn">{t('privacy.actions.resolveCandidate', 'Resolve candidate')}</Button>
                   </div>
                 ) : null}
