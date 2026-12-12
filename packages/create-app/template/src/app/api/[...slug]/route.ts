@@ -1,3 +1,4 @@
+import { isCrossOriginSessionMutation } from '@open-mercato/shared/lib/url'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
 import { attachRequestCostHeaders } from '@open-mercato/shared/lib/db/requestCost'
@@ -32,7 +33,15 @@ import { admitRequest } from '@open-mercato/shared/lib/runtime/request-gate'
 import { resolveApiInterceptorRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { runRequestScopeAfterInterceptors } from '@open-mercato/shared/lib/crud/request-after-interceptors'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import {
+  isReadHttpMethod,
+  ORGANIZATION_ADJUSTED_HEADER,
+  ORGANIZATION_OUTSIDE_SCOPE_CODE,
+  ORGANIZATION_SELECTION_ADJUSTED_CODE,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
 
 // Ensure all package registrations are initialized for API routes.
 bootstrap()
@@ -182,6 +191,22 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
   return Object.keys(normalized).length > 0 ? normalized : null
 }
 
+function markOrganizationAdjusted(req: NextRequest, response: Response): Response {
+  if (!getRouteFeatureContext(req)?.organizationAdjusted) return response
+  try {
+    response.headers.set(ORGANIZATION_ADJUSTED_HEADER, '1')
+    return response
+  } catch {
+    const nextResponse = new NextResponse(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
+    nextResponse.headers.set(ORGANIZATION_ADJUSTED_HEADER, '1')
+    return nextResponse
+  }
+}
+
 function normalizeLoadedMetadata(
   metadata: unknown,
   method: HttpMethod,
@@ -253,6 +278,12 @@ export async function checkAuthorization(
       )
     }
     const { organizationId } = featureContext
+    if (featureContext.outsideScope) {
+      return NextResponse.json(
+        { error: t('api.errors.organizationOutsideScope', 'The selected organization is outside your access scope.'), code: ORGANIZATION_OUTSIDE_SCOPE_CODE },
+        { status: 403 },
+      )
+    }
     // An organization scope that resolved to no organization at all is deny-all. The
     // ACL list alone cannot tell: ids that no longer resolve (a soft-deleted
     // organization) leave it non-empty while the resolved scope is empty, and the
@@ -297,6 +328,17 @@ export async function checkAuthorization(
       }
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden'), requiredFeatures }, { status: 403 })
     }
+    if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
+      return NextResponse.json(
+        { error: t('api.errors.organizationSelectionAdjusted', 'Your organization selection was adjusted. Review the page and try again.'), code: ORGANIZATION_SELECTION_ADJUSTED_CODE },
+        { status: 409 },
+      )
+    }
+    bindRouteFeatureContext(req, {
+      requireFeatures: requiredFeatures,
+      effectiveOrganizationId: organizationId,
+      organizationAdjusted: featureContext.adjusted === true,
+    })
   }
 
   if (auth && requiresAuthentication) {
@@ -361,7 +403,7 @@ function sanitizeTenantCandidate(candidate: unknown): unknown {
 
 function bodyCarriesTenantId(req: NextRequest): boolean {
   const method = (req.method || 'GET').toUpperCase()
-  return method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'
+  return method !== 'GET'
 }
 
 const DISPATCHER_BODY_PEEK_MAX_BYTES_ENV_KEY = 'OM_API_TENANT_EXTRACT_MAX_BYTES'
@@ -504,6 +546,11 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
+  if (isCrossOriginSessionMutation(req)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
   const response = await runInOwnedRequestScope(async () =>
     attachRequestCostHeaders(await runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise))),
   )
@@ -665,6 +712,10 @@ async function routeAdmittedRequest(
       containerPromise ??= createRequestContainer()
       return containerPromise
     }
+    bindRouteFeatureContext(req, {
+      requireFeatures: methodMetadata?.requireFeatures ?? [],
+      effectiveOrganizationId: null,
+    })
     const authError = await checkAuthorization(methodMetadata, auth, req, ensureContainer)
     if (authError) {
       // Auth could not be verified because of a transient/unexpected failure (DB
@@ -714,7 +765,7 @@ async function routeAdmittedRequest(
         const rateLimitError = await checkRateLimit(
           rateLimiterService,
           methodMetadata.rateLimit,
-          clientIp ?? RATE_LIMIT_FALLBACK_KEY,
+          clientIp ?? (auth?.sub ? `actor:${auth.tenantId ?? "instance"}:${auth.sub}` : RATE_LIMIT_FALLBACK_KEY),
           t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
         )
         if (rateLimitError) {
@@ -735,9 +786,14 @@ async function routeAdmittedRequest(
     try {
       const routePath = auth ? resolveApiInterceptorRoutePath(req) ?? '' : ''
       const requestInterceptors = auth
-        ? getApiInterceptorsForRoute(routePath, method, 'request').filter((entry) => entry.interceptor.before)
+        ? getApiInterceptorsForRoute(routePath, method, 'request')
+            .filter((entry) => entry.interceptor.before || entry.interceptor.after)
         : []
-      if (auth && requestInterceptors.length > 0) {
+      const interceptorRequest = auth && requestInterceptors.length > 0
+        ? { method, url: req.url, headers: Object.fromEntries(req.headers.entries()) }
+        : null
+      let interceptorContext: Omit<InterceptorContext, 'metadata'> | null = null
+      if (auth && interceptorRequest) {
         const container = await ensureContainer()
         const acl = requestInterceptors.some((entry) => entry.interceptor.features?.length)
           ? await container.resolve<RbacService>('rbacService').loadAcl(auth.sub, {
@@ -746,21 +802,26 @@ async function routeAdmittedRequest(
             })
           : null
         const userFeatures = acl?.isSuperAdmin ? ['*'] : acl?.features ?? []
+        interceptorContext = {
+          auth,
+          routePattern: match.route.path,
+          userId: auth.sub,
+          tenantId: auth.tenantId ?? '',
+          organizationId: auth.orgId ?? '',
+          effectiveOrganizationId: getRouteFeatureContext(req)?.effectiveOrganizationId ?? null,
+          requireFeatures: getRouteFeatureContext(req)?.requireFeatures ?? methodMetadata?.requireFeatures ?? [],
+          em: container.resolve<InterceptorContext['em']>('em'),
+          container,
+          userFeatures,
+        }
+      }
+      if (auth && interceptorRequest && interceptorContext && requestInterceptors.some((entry) => entry.interceptor.before)) {
         const admission = await runApiInterceptorsBefore({
           routePath,
           method,
           scope: 'request',
-          request: { method, url: req.url, headers: Object.fromEntries(req.headers.entries()) },
-          context: {
-            auth,
-            routePattern: match.route.path,
-            userId: auth.sub,
-            tenantId: auth.tenantId ?? '',
-            organizationId: auth.orgId ?? '',
-            em: container.resolve<InterceptorContext['em']>('em'),
-            container,
-            userFeatures,
-          },
+          request: interceptorRequest,
+          context: interceptorContext,
         })
         if (!admission.ok) {
           await emitLifecycleEvent(applicationLifecycleEvents.requestAuthorizationDenied, {
@@ -776,7 +837,7 @@ async function routeAdmittedRequest(
       }
       const handlerContext: HandlerContext = { params: match.params, auth }
       const runHandler = () => runWithCacheTenant(auth?.tenantId ?? null, () => handler(req, handlerContext))
-      const response = methodMetadata?.skipModuleResourceUsageTracking !== true
+      const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {
             moduleId: match.route.moduleId,
@@ -787,9 +848,22 @@ async function routeAdmittedRequest(
           runHandler,
         )
         : await runHandler()
-      const finalResponse = authResolution.status === 'invalid' && response.status === 401
-        ? clearStaffAuthCookies(response)
-        : response
+      const response = interceptorRequest && interceptorContext
+        && requestInterceptors.some((entry) => entry.interceptor.after)
+        ? await runRequestScopeAfterInterceptors({
+            response: handlerResponse,
+            routePath,
+            method,
+            request: interceptorRequest,
+            context: interceptorContext,
+          })
+        : handlerResponse
+      const finalResponse = markOrganizationAdjusted(
+        req,
+        authResolution.status === 'invalid' && response.status === 401
+          ? clearStaffAuthCookies(response)
+          : response,
+      )
       await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
         ...receivedPayload,
         status: finalResponse.status,

@@ -29,6 +29,10 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/access": {
+      "types": "./src/lib/access/index.ts",
+      "default": "./dist/lib/access/index.js"
+    },
     "./lib/money": {
       "types": "./src/lib/money/index.ts",
       "default": "./dist/lib/money/index.js"
@@ -108,6 +112,10 @@
     "./lib/host-pinning": {
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
+    },
+    "./lib/hostname": {
+      "types": "./src/lib/hostname.ts",
+      "default": "./dist/lib/hostname.js"
     },
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",

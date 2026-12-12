@@ -22,6 +22,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
 /**
@@ -123,8 +124,18 @@ function emitLoginResponseEvent(detail: LoginResponseEventDetail) {
 }
 
 type DemoAccount = { role: string; email: string; password: string }
+type LocalDevLoginGuidance = {
+  envFile: string
+  setupLogPattern: string
+  hasCustomInitPasswords: boolean
+  hasScopedDemoAccounts: boolean
+}
 
-export default function LoginPage() {
+export type LoginPageProps = {
+  branding?: TenantBranding | null
+}
+
+export default function LoginPage({ branding }: LoginPageProps = {}) {
   const t = useT()
   const translate = useCallback(
     (key: string, fallback: string, params?: Record<string, string | number>) =>
@@ -157,6 +168,7 @@ export default function LoginPage() {
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  const [localDevGuidance, setLocalDevGuidance] = useState<LocalDevLoginGuidance | null>(null)
   const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
   const LoginFormSection = useRegisteredComponent<LoginFormSectionProps>(
@@ -173,12 +185,22 @@ export default function LoginPage() {
     let cancelled = false
     void (async () => {
       try {
-        const res = await apiCall<{ accounts?: DemoAccount[] }>('/api/auth/demo-accounts', { cache: 'no-store' })
+        const res = await apiCall<{ accounts?: DemoAccount[]; localDevGuidance?: LocalDevLoginGuidance | null }>('/api/auth/demo-accounts', { cache: 'no-store' })
         const list = res.result?.accounts
         const accounts = Array.isArray(list) ? list : []
-        if (!cancelled) setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+        const guidance = res.result?.localDevGuidance
+        const validGuidance = guidance && typeof guidance.envFile === 'string' && typeof guidance.setupLogPattern === 'string'
+          ? guidance
+          : null
+        if (!cancelled) {
+          setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+          setLocalDevGuidance(validGuidance)
+        }
       } catch {
-        if (!cancelled) setDemoAccounts([])
+        if (!cancelled) {
+          setDemoAccounts([])
+          setLocalDevGuidance(null)
+        }
       }
     })()
     return () => {
@@ -446,13 +468,52 @@ export default function LoginPage() {
   }), [email, tenantId, searchParams])
 
   const formReady = clientReady && !authOverridePending
+  const brandTitle = branding?.productName || translate('auth.login.brandName', 'Open Mercato')
+  const brandLightLogo = branding?.logos?.light
+  const brandDarkLogo = branding?.logos?.dark
+  const brandLogoAlt = translate('appShell.brandLogoAlt', brandTitle, { productName: brandTitle })
 
   return (
     <div className="min-h-svh flex items-center justify-center p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="flex flex-col items-center gap-4 text-center p-10">
-          <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
-          <h1 className="text-2xl font-semibold">{translate('auth.login.brandName', 'Open Mercato')}</h1>
+          {brandLightLogo?.src ? (
+            brandDarkLogo?.src ? (
+              <>
+                <Image
+                  alt={brandLightLogo.alt ?? brandLogoAlt}
+                  src={brandLightLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain dark:hidden"
+                  priority
+                  unoptimized
+                />
+                <Image
+                  alt={brandDarkLogo.alt ?? brandLogoAlt}
+                  src={brandDarkLogo.src}
+                  width={150}
+                  height={150}
+                  className="max-h-16 w-auto object-contain hidden dark:block"
+                  priority
+                  unoptimized
+                />
+              </>
+            ) : (
+              <Image
+                alt={brandLightLogo.alt ?? brandLogoAlt}
+                src={brandLightLogo.src}
+                width={150}
+                height={150}
+                className="max-h-16 w-auto object-contain"
+                priority
+                unoptimized
+              />
+            )
+          ) : (
+            <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
+          )}
+          <h1 className="text-2xl font-semibold">{brandTitle}</h1>
           <CardDescription>{translate('auth.login.subtitle', 'Access your workspace')}</CardDescription>
         </CardHeader>
         <CardContent>
@@ -570,15 +631,17 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
-          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (() => {
-            const sharedDemoPassword = demoAccounts.every((account) => account.password === demoAccounts[0].password)
+          {!hasPendingMfaChallenge && (demoAccounts.length > 0 || localDevGuidance) && !authOverride?.hidePassword ? (() => {
+            const sharedDemoPassword = demoAccounts.length > 0 && demoAccounts.every((account) => account.password === demoAccounts[0].password)
               ? demoAccounts[0].password
               : null
             return (
               <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
-                    {translate('auth.login.demoAccounts.title', 'Demo accounts')}
+                    {demoAccounts.length > 0
+                      ? translate('auth.login.demoAccounts.title', 'Demo accounts')
+                      : translate('auth.login.localDevGuidance.title', 'Local development sign-in')}
                   </h2>
                   {sharedDemoPassword ? (
                     <span className="text-xs text-muted-foreground">
@@ -605,6 +668,27 @@ export default function LoginPage() {
                     </span>
                   </button>
                 ))}
+                {localDevGuidance ? (
+                  <p className="text-xs text-muted-foreground" data-testid="login-local-dev-guidance">
+                    {localDevGuidance.hasCustomInitPasswords
+                      ? translate(
+                        'auth.login.localDevGuidance.customPasswords',
+                        'Custom local init passwords are hidden. Check OM_INIT_*_PASSWORD in {envFile} or {setupLogPattern}.',
+                        { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
+                      )
+                      : demoAccounts.length > 0
+                        ? translate(
+                          'auth.login.localDevGuidance.sourceHint',
+                          'Local development only. Bootstrap credentials are also recorded in {envFile} and {setupLogPattern}.',
+                          { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
+                        )
+                        : translate(
+                          'auth.login.localDevGuidance.fallbackHint',
+                          'Local development instance. Default bootstrap accounts (admin@acme.com, superadmin@acme.com, employee@acme.com) use password "secret" unless changed; check {envFile} or {setupLogPattern}.',
+                          { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
+                        )}
+                  </p>
+                ) : null}
               </section>
             )
           })() : null}

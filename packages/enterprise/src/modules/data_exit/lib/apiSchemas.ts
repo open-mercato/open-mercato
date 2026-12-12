@@ -57,6 +57,28 @@ export const dataExitRunSchema = z.object({
     })
     .nullable()
     .optional(),
+  erasurePolicy: z.string().nullable().optional(),
+  reasonCode: z.string().nullable().optional(),
+  ticketRef: z.string().nullable().optional(),
+  approvalExpiresAt: z.string().nullable().optional(),
+  approvedByUserId: z.string().nullable().optional(),
+  approvedAt: z.string().nullable().optional(),
+  rejectedByUserId: z.string().nullable().optional(),
+  rejectedAt: z.string().nullable().optional(),
+  reportExpiresAt: z.string().nullable().optional(),
+  erasureSummary: z
+    .object({
+      subjectsCount: z.number(),
+      deleted: z.number(),
+      anonymized: z.number(),
+      retained: z.number(),
+      certificateSha256: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
+  hasCertificate: z.boolean().optional(),
+  certificateExpired: z.boolean().optional(),
+  domainEffectsCommitted: z.boolean().optional(),
   attempt: z.number(),
   lastHeartbeatAt: z.string().nullable(),
   errorCode: z.string().nullable(),
@@ -89,3 +111,66 @@ export const dataExitPartSchema = z.object({
 })
 
 export const dataExitRunTransitionSchema = z.object({ id: z.string().uuid(), status: z.string(), cancelRequested: z.boolean() })
+
+export const dataExitErasureBlockerSchema = z.object({
+  reason: z.string(),
+  classId: z.string(),
+  moduleId: z.string(),
+  count: z.number(),
+  retainedUntil: z.string().nullable().optional(),
+  canFallbackAnonymize: z.boolean(),
+  message: z.string().optional(),
+  subject: z.object({ kind: z.string(), id: z.string() }).optional(),
+})
+
+export const dataExitErasureTableBreakdownSchema = z.object({
+  table: z.string(),
+  deleted: z.number().optional(),
+  anonymized: z.number().optional(),
+  retained: z.number().optional(),
+  files: z.number().optional(),
+})
+
+export const dataExitErasurePreviewClassSchema = z.object({
+  classId: z.string(),
+  moduleId: z.string(),
+  erasePhase: z.enum(['dependant', 'root', 'post_erase']),
+  tables: z.array(z.string()),
+  supportedModes: z.array(z.enum(['anonymize', 'hard_delete'])),
+  deleted: z.number(),
+  anonymized: z.number(),
+  retained: z.array(z.unknown()),
+  filesToDelete: z.number(),
+  blockers: z.array(dataExitErasureBlockerSchema),
+  tableBreakdown: z.array(dataExitErasureTableBreakdownSchema),
+  status: z.enum(['ready', 'blocked', 'zero_match', 'unsupported']),
+})
+
+export const dataExitErasurePreviewResponseSchema = z.object({
+  previewId: z.string().uuid(),
+  planHash: z.string(),
+  planDigest: z.string(),
+  expiresAt: z.string(),
+  mode: z.enum(['anonymize', 'hard_delete']),
+  hardDeletePolicy: z.enum(['strict', 'fallback_anonymize']),
+  canApply: z.boolean(),
+  classes: z.array(dataExitErasurePreviewClassSchema),
+  totals: z.object({
+    deleted: z.number(),
+    anonymized: z.number(),
+    retained: z.number(),
+    blockers: z.number(),
+    filesToDelete: z.number(),
+  }),
+  blockers: z.array(dataExitErasureBlockerSchema),
+  notCovered: z.array(z.object({ moduleId: z.string(), reason: z.string() })),
+  subjectKeys: z.array(z.string()),
+  confirmationPhrase: z.string(),
+})
+
+export const dataExitErasureSubmitResponseSchema = z.object({
+  runId: z.string().uuid(),
+  status: z.enum(['queued', 'pending_approval']),
+  approvalExpiresAt: z.string().nullable().optional(),
+  progressJobId: z.string().nullable().optional(),
+})

@@ -7,6 +7,7 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, EXAMPLE_TODO_SOURCE } from './lib/interactionCompatibility'
@@ -185,6 +186,10 @@ type CustomerEntityQueryOptions = {
   profileId?: string | null
 }
 
+function searchAccessSubject(ctx: SearchContext) {
+  return systemAccessSubject(ctx.tenantId ?? null, 'customers-search')
+}
+
 async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntityQueryOptions): Promise<LoadedCustomerEntity | null> {
   if (!ctx.queryEngine) return null
   const filters: Record<string, unknown> = {}
@@ -204,6 +209,7 @@ async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntity
     const result = await ctx.queryEngine.query('customers:customer_entity', {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId ?? undefined,
+      accessSubject: searchAccessSubject(ctx),
       filters,
       includeCustomFields: true,
       ...(shouldJoinProfileSource ? { customFieldSources: CUSTOMER_CUSTOM_FIELD_SOURCES } : {}),
@@ -335,6 +341,7 @@ async function loadRecord(ctx: SearchContext, entityId: string, recordId?: strin
   const res = await ctx.queryEngine.query(entityId, {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId ?? undefined,
+    accessSubject: searchAccessSubject(ctx),
     filters: { id: recordId },
     includeCustomFields: true,
     page: { page: 1, pageSize: 1 },
