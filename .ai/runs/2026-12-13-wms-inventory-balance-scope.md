@@ -24,7 +24,9 @@ Source doc: .ai/specs/2026-04-15-wms-roadmap.md
 
 ## Risks
 
-Balance buckets, reservations, and putaway may rely on transaction ordering. Exercise these paths with the existing regression suites and verify the intended organization rules before changing catalog validation.
+The branch reviewer identified a compatibility issue for stock left behind by a deleted catalog variant. The relocation fix uses the scoped source balance, and the PostgreSQL suite covers movement into an empty location.
+
+All nine ordered local checks passed for the revised source at `31e14c4211`, along with the focused WMS suites and lint. The final review step is pending current-head triage and independent approval of the revised patch. The `om-auto-review-pr` review gate requires the triage signal, and the local installation does not include `om-triage-pr`.
 
 ## Progress
 PR: #12470
