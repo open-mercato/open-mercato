@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { registerCliModules } from '@open-mercato/shared/modules/registry'
-import type { Module } from '@open-mercato/shared/modules/registry'
+import type { Module, ModuleCli } from '@open-mercato/shared/modules/registry'
 import cli, {
   DEFAULT_SYNC_ROLE_ACLS_CONCURRENCY,
   MAX_SYNC_ROLE_ACLS_CONCURRENCY,
@@ -29,6 +29,12 @@ const testModules: Module[] = [
 registerModules(testModules)
 registerCliModules(testModules)
 
+function getSyncRoleAclsCommand(): ModuleCli {
+  const command = cli.find((entry) => entry.command === 'sync-role-acls')
+  if (!command) throw new Error('[internal] sync-role-acls command is not registered')
+  return command
+}
+
 type RoleStub = { id: string; name: string; tenantId: string | null }
 type RoleAclStub = { role: RoleStub; tenantId: string; featuresJson: string[]; isSuperAdmin: boolean }
 type CustomerRoleStub = { id: string; slug: string; tenantId: string }
@@ -51,6 +57,8 @@ let onRoleLookup: ((tenantId: string | null, roleName: string) => Promise<void> 
 let forkedManagers: unknown[] = []
 let configStoreRecord: { value: unknown; source?: string } | null = null
 let configStoreEnabled = true
+let configStoreConstructionError: Error | null = null
+let failingCustomerAclTenantId: string | null = null
 
 const configGetRecord = jest.fn(async () => configStoreRecord)
 const configSetValue = jest.fn(async (_moduleId: string, _name: string, value: unknown) => {
@@ -77,10 +85,14 @@ const findOne = jest.fn(async (Entity: any, where: any) => {
     return existingAcls.find((a) => a.role?.id === where?.role?.id && a.tenantId === where?.tenantId) ?? null
   }
   if (Entity?.name === 'CustomerRole') {
+    if (where?.tenantId === undefined) return null
     const roles = customerRolesByTenant[where?.tenantId] ?? []
     return roles.find((r) => r.slug === where?.slug) ?? null
   }
   if (Entity?.name === 'CustomerRoleAcl') {
+    if (failingCustomerAclTenantId && where?.tenantId === failingCustomerAclTenantId) {
+      throw new Error(`portal ACL lookup failed for ${where.tenantId}`)
+    }
     // The lookup passes the role id, not the entity.
     return existingCustomerAcls.find((a) => a.role?.id === where?.role && a.tenantId === where?.tenantId) ?? null
   }
@@ -94,6 +106,11 @@ const findOne = jest.fn(async (Entity: any, where: any) => {
 const find = jest.fn(async (Entity: any) => {
   if (Entity?.name === 'Tenant') return tenantsList
   return []
+})
+const count = jest.fn(async (Entity: { name?: string }) => {
+  if (Entity?.name === 'Role') return Object.values(rolesByTenant).flat().length
+  if (Entity?.name === 'CustomerRole') return Object.values(customerRolesByTenant).flat().length
+  return 0
 })
 const create = jest.fn((_entity: any, data: any) => ({ ...data }))
 const persist = jest.fn(function persist(this: any, entity: any) {
@@ -130,7 +147,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (name === 'customerRbacService') return { invalidateTenantCache: invalidateCustomerTenantCache }
       if (name === 'cache') return { deleteByTags }
       if (name === 'moduleConfigService') {
-        if (!configStoreEnabled) throw new Error('moduleConfigService not registered')
+        if (configStoreConstructionError) throw configStoreConstructionError
+        if (!configStoreEnabled) return undefined
         return {
           getRecord: configGetRecord,
           setValue: configSetValue,
@@ -140,6 +158,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       const em = createTransactionalEntityManagerDouble({
         findOne,
         find,
+        count,
         create,
         persist,
         persistAndFlush,
@@ -193,6 +212,8 @@ describe('auth CLI sync-role-acls', () => {
     forkedManagers = []
     configStoreRecord = null
     configStoreEnabled = true
+    configStoreConstructionError = null
+    failingCustomerAclTenantId = null
     process.exitCode = undefined
     registerCliModules(testModules)
   })
@@ -202,7 +223,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('creates RoleAcl rows for built-in + custom roles on --tenant <id>', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     expect(cmd).toBeDefined()
     seedRoles('t-1')
 
@@ -221,7 +242,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('is additive and idempotent — preserves existing features, adds missing ones', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const adminRole = rolesByTenant['t-1'].find((r) => r.name === 'admin')!
     existingAcls = [
@@ -240,7 +261,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('--no-superadmin skips writing the superadmin ACL', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
 
     await cmd.run(['--tenant', 't-1', '--no-superadmin'])
@@ -252,7 +273,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('iterates every tenant when --tenant is omitted', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     tenantsList = [{ id: 't-1' }, { id: 't-2' }]
     seedRoles('t-1')
     seedRoles('t-2')
@@ -266,7 +287,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('logs and exits when no tenants found (no-flag mode)', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
 
     await cmd.run([])
@@ -283,7 +304,7 @@ describe('auth CLI sync-role-acls', () => {
    * customer whose Buyer role predated it (#5900).
    */
   it('grants newly declared portal features to existing customer roles', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
     customerRolesByTenant['t-1'] = [buyerRole]
@@ -300,7 +321,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('leaves a customer role that already holds the feature untouched', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
     customerRolesByTenant['t-1'] = [buyerRole]
@@ -314,7 +335,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('still syncs staff roles for a tenant that has no customer roles at all', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
 
     await cmd.run(['--tenant', 't-1'])
@@ -334,7 +355,7 @@ describe('auth CLI sync-role-acls', () => {
   it('skips the portal half entirely when customer_accounts is disabled', async () => {
     registerCliModules(testModules.filter((mod) => mod.id !== 'customer_accounts'))
     portalEntitiesUnregistered = true
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
     customerRolesByTenant['t-1'] = [buyerRole]
@@ -355,7 +376,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('keeps syncing the remaining tenants when one tenant fails and exits non-zero', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-bad')
     seedRoles('t-good')
     failingRoleTenantId = 't-bad'
@@ -389,7 +410,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('leaves the exit code untouched when every tenant syncs', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     seedRoles('t-2')
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
@@ -413,7 +434,7 @@ describe('auth CLI sync-role-acls', () => {
    * auth.acl.updateRole.
    */
   it('invalidates the RBAC and nav caches of every synced tenant', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     tenantsList = [{ id: 't-1' }, { id: 't-2' }]
     seedRoles('t-1')
     seedRoles('t-2')
@@ -427,7 +448,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('invalidates only the tenant named by --tenant', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     tenantsList = [{ id: 't-1' }, { id: 't-2' }]
     seedRoles('t-1')
     seedRoles('t-2')
@@ -445,7 +466,7 @@ describe('auth CLI sync-role-acls', () => {
    * portal grants would survive until the TTL.
    */
   it('invalidates the portal RBAC cache on an idempotent re-run with no portal changes', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
     customerRolesByTenant['t-1'] = [buyerRole]
@@ -460,7 +481,7 @@ describe('auth CLI sync-role-acls', () => {
   it('does not touch the portal RBAC cache when customer_accounts is disabled', async () => {
     registerCliModules(testModules.filter((mod) => mod.id !== 'customer_accounts'))
     portalEntitiesUnregistered = true
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
 
     await cmd.run(['--tenant', 't-1'])
@@ -470,7 +491,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('still invalidates the navigation and portal caches when the staff RBAC invalidation fails', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     invalidateTenantCache.mockRejectedValueOnce(new Error('cache unavailable'))
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -490,7 +511,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('invalidates the portal RBAC cache when portal roles gained features', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
     customerRolesByTenant['t-1'] = [buyerRole]
@@ -502,7 +523,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('still completes the sync when cache invalidation fails', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     invalidateTenantCache.mockRejectedValueOnce(new Error('cache unavailable'))
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -518,7 +539,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('errors and writes nothing when --tenant points at a non-existent tenant', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
 
@@ -530,7 +551,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('skips cache invalidation and writes when all staff, custom, and portal ACLs are already up to date', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const [superadminRole, adminRole, employeeRole, reportsRole] = rolesByTenant['t-1']
     existingAcls = [
@@ -552,7 +573,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   it('invalidates caches when only portal ACLs changed while staff ACLs are already up to date', async () => {
-    const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+    const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const [superadminRole, adminRole, employeeRole, reportsRole] = rolesByTenant['t-1']
     existingAcls = [
@@ -574,7 +595,7 @@ describe('auth CLI sync-role-acls', () => {
 
   describe('--if-changed fingerprint mode', () => {
     it('syncs and persists the fingerprint on first --if-changed run, then skips in O(1) on subsequent unchanged run', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       seedRoles('t-2')
       const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
@@ -602,7 +623,9 @@ describe('auth CLI sync-role-acls', () => {
         await cmd.run(['--if-changed'])
 
         expect(find).not.toHaveBeenCalled()
-        expect(findOne).not.toHaveBeenCalled()
+        expect(
+          findOne.mock.calls.some(([Entity]) => ['Tenant', 'RoleAcl', 'CustomerRoleAcl'].includes(Entity?.name)),
+        ).toBe(false)
         expect(forkedManagers).toHaveLength(0)
         expect(persistedAcls).toEqual([])
         expect(invalidateTenantCache).not.toHaveBeenCalled()
@@ -616,7 +639,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('re-runs full sync and updates the stored fingerprint when module default features change', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       await cmd.run(['--if-changed'])
       const firstFp = computeRoleAclSyncFingerprint(testModules, { includeSuperadminRole: true })
@@ -644,7 +667,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('does not persist the fingerprint when any tenant fails, so a retry with --if-changed still runs', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-bad')
       seedRoles('t-good')
       failingRoleTenantId = 't-bad'
@@ -672,7 +695,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('still syncs on manual invocation without --if-changed and on --tenant <id> even when fingerprint matches', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       await cmd.run(['--if-changed'])
       jest.clearAllMocks()
@@ -690,7 +713,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('re-runs when --no-superadmin differs from the stored fingerprint mode', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       await cmd.run(['--if-changed', '--no-superadmin'])
       jest.clearAllMocks()
@@ -703,6 +726,146 @@ describe('auth CLI sync-role-acls', () => {
         expect.objectContaining({ includeSuperadminRole: true }),
         { tenantId: null, organizationId: null },
       )
+    })
+  })
+
+  describe('review follow-ups', () => {
+    it('runs a full sync under --if-changed when roles were provisioned after the last sync', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      await cmd.run(['--if-changed'])
+      const firstRecord = configSetValue.mock.calls[0]?.[2] as { provisioningWatermark?: string } | undefined
+      expect(firstRecord?.provisioningWatermark).toEqual(expect.any(String))
+
+      seedRoles('t-2')
+      jest.clearAllMocks()
+      persistedAcls = []
+
+      await cmd.run(['--if-changed'])
+
+      expect(find).toHaveBeenCalled()
+      expect(persistedAcls.find((acl) => acl.role?.name === 'admin' && acl.tenantId === 't-2')).toBeDefined()
+      const secondRecord = configSetValue.mock.calls[0]?.[2] as { provisioningWatermark?: string } | undefined
+      expect(secondRecord?.provisioningWatermark).not.toBe(firstRecord?.provisioningWatermark)
+
+      jest.clearAllMocks()
+      await cmd.run(['--if-changed'])
+      expect(find).not.toHaveBeenCalled()
+      expect(configSetValue).not.toHaveBeenCalled()
+    })
+
+    it('invalidates caches of a tenant whose sync failed after committing grants, so a no-op retry is not stale', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
+      customerRolesByTenant['t-1'] = [buyerRole]
+      existingCustomerAcls = [{ role: buyerRole, tenantId: 't-1', featuresJson: ['portal.time_reports.view'] }]
+      failingCustomerAclTenantId = 't-1'
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+      try {
+        await cmd.run(['--if-changed'])
+
+        expect(process.exitCode).toBe(1)
+        expect(persistedAcls.find((acl) => acl.role?.name === 'admin' && acl.tenantId === 't-1')).toBeDefined()
+        expect(invalidateTenantCache).toHaveBeenCalledWith('t-1')
+        expect(deleteByTags).toHaveBeenCalledWith(['rbac:tenant:t-1'])
+        expect(invalidateCustomerTenantCache).toHaveBeenCalledWith('t-1')
+        expect(configSetValue).not.toHaveBeenCalled()
+
+        failingCustomerAclTenantId = null
+        existingAcls = [...persistedAcls]
+        persistedAcls = []
+        process.exitCode = undefined
+        jest.clearAllMocks()
+
+        await cmd.run(['--if-changed'])
+
+        expect(process.exitCode).toBeUndefined()
+        expect(persistedAcls).toEqual([])
+        expect(invalidateTenantCache).not.toHaveBeenCalled()
+        expect(configSetValue).toHaveBeenCalledTimes(1)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it('re-syncs under --if-changed once a rejected portal declaration is fixed', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      const withPortalDeclaration = (features: string[]): Module[] =>
+        testModules.map((mod) =>
+          mod.id === 'staff' ? { id: 'staff', setup: { defaultCustomerRoleFeatures: { buyer: features } } } : mod,
+        )
+      seedRoles('t-1')
+      const buyerRole: CustomerRoleStub = { id: 'cr-buyer-t-1', slug: 'buyer', tenantId: 't-1' }
+      customerRolesByTenant['t-1'] = [buyerRole]
+      existingCustomerAcls = [{ role: buyerRole, tenantId: 't-1', featuresJson: [] }]
+
+      registerCliModules(withPortalDeclaration(['portal.orders.view', '']))
+      await cmd.run(['--if-changed'])
+      expect(persistedAcls.find((acl) => (acl.role as unknown as CustomerRoleStub)?.slug === 'buyer')).toBeUndefined()
+
+      existingAcls = [...persistedAcls]
+      registerCliModules(withPortalDeclaration(['portal.orders.view']))
+      jest.clearAllMocks()
+      persistedAcls = []
+
+      await cmd.run(['--if-changed'])
+
+      expect(find).toHaveBeenCalled()
+      expect(
+        persistedAcls.find((acl) => (acl.role as unknown as CustomerRoleStub)?.slug === 'buyer')?.featuresJson,
+      ).toEqual(['portal.orders.view'])
+    })
+
+    it('rejects an empty --tenant value with a non-zero exit code', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+
+      try {
+        await cmd.run(['--tenant', ''])
+        expect(process.exitCode).toBe(1)
+        expect(errorSpy).toHaveBeenCalledWith('❌ Invalid --tenant value: ')
+
+        process.exitCode = undefined
+        await cmd.run(['--tenant'])
+        expect(process.exitCode).toBe(1)
+
+        expect(find).not.toHaveBeenCalled()
+        expect(persistedAcls).toEqual([])
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it('runs a full sync without reporting an error when moduleConfigService is not registered', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      configStoreEnabled = false
+
+      await cmd.run(['--if-changed'])
+
+      expect(find).toHaveBeenCalled()
+      expect(configSetValue).not.toHaveBeenCalled()
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    it('reports a moduleConfigService construction failure and still runs a full sync', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      const constructionError = new Error('module config service misconfigured')
+      configStoreConstructionError = constructionError
+
+      await cmd.run(['--if-changed'])
+
+      expect(find).toHaveBeenCalled()
+      expect(persistedAcls.find((acl) => acl.role?.name === 'admin')).toBeDefined()
+      expect(reportError).toHaveBeenCalledWith(constructionError, {
+        module: 'auth',
+        code: 'auth.sync_role_acls_state_store_resolution_failed',
+      })
+      expect(process.exitCode).toBeUndefined()
     })
   })
 
@@ -740,7 +903,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('processes tenants in a bounded worker pool with an isolated em.fork() per tenant', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       for (const id of ['t-1', 't-2', 't-3', 't-4', 't-5']) {
         seedRoles(id)
       }
@@ -764,7 +927,7 @@ describe('auth CLI sync-role-acls', () => {
     })
 
     it('rejects an invalid --concurrency value cleanly without syncing any tenant', async () => {
-      const cmd = cli.find((c: any) => c.command === 'sync-role-acls')!
+      const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
 

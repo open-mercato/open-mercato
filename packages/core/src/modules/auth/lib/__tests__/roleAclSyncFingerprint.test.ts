@@ -1,6 +1,12 @@
 /** @jest-environment node */
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
+
 import {
   computeRoleAclSyncFingerprint,
+  formatRoleProvisioningWatermark,
   readStoredRoleAclSyncFingerprint,
   resolveRoleAclSyncStateStore,
   ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME,
@@ -113,6 +119,7 @@ describe('roleAclSyncFingerprint', () => {
       includeSuperadminRole: true,
       syncedAt: '2026-12-13T10:00:00.000Z',
       tenantCount: 403,
+      provisioningWatermark: 'staff:1209:2026-12-13T09:00:00.000Z',
     }
     const invalidate = jest.fn(async () => {})
     const getRecord = jest.fn(async () => ({ value: validRecord, source: 'instance' }))
@@ -147,10 +154,71 @@ describe('roleAclSyncFingerprint', () => {
     )
   })
 
-  it('resolveRoleAclSyncStateStore rejects missing or non-store services', () => {
-    expect(resolveRoleAclSyncStateStore(() => { throw new Error('missing') })).toBeNull()
-    expect(resolveRoleAclSyncStateStore(() => ({ findOne: jest.fn() }))).toBeNull()
-    const valid = { getRecord: jest.fn(), setValue: jest.fn() }
-    expect(resolveRoleAclSyncStateStore(() => valid)).toBe(valid)
+  it('treats a record without a provisioning watermark as absent', async () => {
+    const store: RoleAclSyncStateStore = {
+      getRecord: jest.fn(async () => ({
+        value: {
+          version: ROLE_ACL_SYNC_FINGERPRINT_VERSION,
+          fingerprint: computeRoleAclSyncFingerprint(baseModules),
+          includeSuperadminRole: true,
+          syncedAt: '2026-12-13T10:00:00.000Z',
+          tenantCount: 1,
+        },
+        source: 'instance',
+      })),
+      setValue: jest.fn(),
+    }
+    expect(await readStoredRoleAclSyncFingerprint(store)).toBeNull()
+  })
+
+  it('changes when a rejected portal declaration is fixed, matching what the portal merge applies', () => {
+    const withBuyerFeatures = (features: string[]): RoleAclSyncFingerprintModule[] => [
+      baseModules[0],
+      { id: 'staff', setup: { defaultCustomerRoleFeatures: { buyer: features } } },
+      baseModules[2],
+    ]
+    const malformed = computeRoleAclSyncFingerprint(withBuyerFeatures(['portal.orders.view', '']))
+    const fixed = computeRoleAclSyncFingerprint(withBuyerFeatures(['portal.orders.view']))
+    const absent = computeRoleAclSyncFingerprint([baseModules[0], { id: 'staff' }, baseModules[2]])
+
+    expect(malformed).not.toBe(fixed)
+    expect(malformed).not.toBe(absent)
+  })
+
+  it('formats the provisioning watermark from the row count and latest update', () => {
+    expect(formatRoleProvisioningWatermark('staff', 3, new Date('2026-12-13T09:00:00.000Z'))).toBe(
+      'staff:3:2026-12-13T09:00:00.000Z',
+    )
+    expect(formatRoleProvisioningWatermark('portal', 0, null)).toBe('portal:0:-')
+  })
+
+  describe('resolveRoleAclSyncStateStore', () => {
+    beforeEach(() => {
+      reportError.mockClear()
+    })
+
+    it('returns null without reporting when moduleConfigService is not registered', () => {
+      expect(resolveRoleAclSyncStateStore({ resolve: () => undefined })).toBeNull()
+      const unregistered = Object.assign(new Error("Could not resolve 'moduleConfigService'."), {
+        name: 'AwilixResolutionError',
+      })
+      expect(resolveRoleAclSyncStateStore({ resolve: () => { throw unregistered } })).toBeNull()
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    it('rejects services that are not a state store', () => {
+      expect(resolveRoleAclSyncStateStore({ resolve: () => ({ findOne: jest.fn() }) })).toBeNull()
+      const valid = { getRecord: jest.fn(), setValue: jest.fn() }
+      expect(resolveRoleAclSyncStateStore({ resolve: () => valid })).toBe(valid)
+    })
+
+    it('reports a construction failure separately and falls back to no state store', () => {
+      const constructionError = new Error('database connection refused')
+      expect(resolveRoleAclSyncStateStore({ resolve: () => { throw constructionError } })).toBeNull()
+      expect(reportError).toHaveBeenCalledWith(constructionError, {
+        module: 'auth',
+        code: 'auth.sync_role_acls_state_store_resolution_failed',
+      })
+    })
   })
 })

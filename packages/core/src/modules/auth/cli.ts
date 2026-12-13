@@ -9,9 +9,10 @@ import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
-import { ensureRoles, setupInitialTenant, ensureDefaultRoleAcls, ensureCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
+import { ensureRoles, setupInitialTenant, syncDefaultRoleAcls, syncCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
 import {
   computeRoleAclSyncFingerprint,
+  formatRoleProvisioningWatermark,
   readStoredRoleAclSyncFingerprint,
   resolveRoleAclSyncStateStore,
   ROLE_ACL_SYNC_FINGERPRINT_VERSION,
@@ -892,10 +893,13 @@ const setPassword: ModuleCli = {
  * deployment reach `em.findOne(CustomerRole)` and die there on `Metadata for
  * entity CustomerRole not found`, taking `mercato init` down with it.
  */
-type CustomerRoleAclSyncRunner = (
-  em: EntityManager,
-  tenantId: string,
-) => Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] }>
+type CustomerRoleAclSync = {
+  run: (
+    em: EntityManager,
+    tenantId: string,
+  ) => Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] }>
+  readProvisioningState: (em: EntityManager) => Promise<{ count: number; latestUpdatedAt: Date | null }>
+}
 
 const syncRoleAclsLogger = createLogger('auth').child({ component: 'sync-role-acls' })
 
@@ -981,15 +985,43 @@ export function parseSyncRoleAclsArgs(rest: readonly string[]): SyncRoleAclsCliA
 
 async function prepareCustomerRoleAclSync(
   modules: Module[],
-): Promise<CustomerRoleAclSyncRunner | null> {
+): Promise<CustomerRoleAclSync | null> {
   if (!isModuleEnabled('customer_accounts', modules)) return null
   // Imported lazily so a portal-less deployment never loads the module's entities.
-  const { ensureDefaultCustomerRoleAcls, collectDefaultCustomerRoleFeatures } = await import(
-    '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
-  )
+  const {
+    ensureDefaultCustomerRoleAcls,
+    collectDefaultCustomerRoleFeatures,
+    readCustomerRoleProvisioningState,
+  } = await import('@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls')
   const precomputedFeaturesByRole = collectDefaultCustomerRoleFeatures(modules)
-  return (em, tenantId) =>
-    ensureDefaultCustomerRoleAcls(em, tenantId, modules, { precomputedFeaturesByRole })
+  return {
+    run: (em, tenantId) => ensureDefaultCustomerRoleAcls(em, tenantId, modules, { precomputedFeaturesByRole }),
+    readProvisioningState: readCustomerRoleProvisioningState,
+  }
+}
+
+/**
+ * Captures how many staff and portal roles exist and when one last changed. A
+ * role created after the last full sync (`auth add-org` + `auth seed-roles`, the
+ * roles UI, a new organization's portal roles) changes the watermark, so the next
+ * `--if-changed` run syncs instead of skipping it.
+ */
+async function readRoleProvisioningWatermark(
+  em: EntityManager,
+  customerRoleSync: CustomerRoleAclSync | null,
+): Promise<string> {
+  const roleCount = await em.count(Role, {})
+  const latestRole = await em.findOne(
+    Role,
+    { updatedAt: { $ne: null } },
+    { orderBy: { updatedAt: 'desc' }, fields: ['id', 'updatedAt'] },
+  )
+  const parts = [formatRoleProvisioningWatermark('staff', roleCount, latestRole?.updatedAt ?? null)]
+  if (customerRoleSync) {
+    const portal = await customerRoleSync.readProvisioningState(em)
+    parts.push(formatRoleProvisioningWatermark('portal', portal.count, portal.latestUpdatedAt))
+  }
+  return parts.join('|')
 }
 
 type TenantCacheInvalidator = { invalidateTenantCache?: (tenantId: string) => Promise<void> }
@@ -1027,8 +1059,10 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
  * feature set until the RBAC entry expires.
  *
  * Each cache is invalidated on its own, so one failure does not skip the
- * others. Callers invoke this only for tenants whose staff, custom, or portal
- * ACL rows actually changed.
+ * others. Callers invoke this for tenants whose staff, custom, or portal ACL
+ * rows changed, and for every tenant whose sync failed: the role ACL helpers
+ * commit role by role, so a failure after an earlier commit must still drop the
+ * cached grants, because a later retry finds nothing left to change.
  */
 async function invalidateSyncedRoleAclCaches(
   resolve: (name: string) => unknown,
@@ -1070,26 +1104,49 @@ const syncRoleAcls: ModuleCli = {
       return
     }
 
+    const normalizedTenantId = tenantArg === null ? null : normalizeTenantId(tenantArg) ?? null
+    if (tenantArg !== null && !normalizedTenantId) {
+      console.error(`❌ Invalid --tenant value: ${tenantArg}`)
+      process.exitCode = 1
+      return
+    }
+
     const modules = getCliModules()
     if (!modules.length) {
       console.error('❌ No CLI modules registered. Run `yarn generate` first.')
       return
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve<EntityManager>('em')
-    const stateStore = resolveRoleAclSyncStateStore(resolve)
+    const stateStore = resolveRoleAclSyncStateStore(container)
     const fingerprint = computeRoleAclSyncFingerprint(modules, { includeSuperadminRole })
+    const customerRoleSync = await prepareCustomerRoleAclSync(modules)
 
-    if (ifChanged && tenantArg === null && stateStore) {
+    let provisioningWatermark: string | null = null
+    if (normalizedTenantId === null && stateStore) {
+      try {
+        provisioningWatermark = await readRoleProvisioningWatermark(em, customerRoleSync)
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_provisioning_watermark_failed',
+        })
+        console.warn('⚠️  Could not read the role provisioning watermark; running full sync.', error)
+      }
+    }
+
+    if (ifChanged && provisioningWatermark !== null && stateStore) {
       try {
         const stored = await readStoredRoleAclSyncFingerprint(stateStore)
         if (
           stored &&
           stored.fingerprint === fingerprint &&
-          stored.includeSuperadminRole === includeSuperadminRole
+          stored.includeSuperadminRole === includeSuperadminRole &&
+          stored.provisioningWatermark === provisioningWatermark
         ) {
-          syncRoleAclsLogger.info('Skipped role ACL sync; module defaults unchanged', {
+          syncRoleAclsLogger.info('Skipped role ACL sync; module defaults and roles unchanged', {
             fingerprint: fingerprint.slice(0, 12),
             includeSuperadminRole,
             syncedAt: stored.syncedAt,
@@ -1109,18 +1166,13 @@ const syncRoleAcls: ModuleCli = {
     }
 
     const targetTenantIds: string[] = []
-    if (tenantArg !== null) {
-      const normalized = normalizeTenantId(tenantArg)
-      if (!normalized) {
-        console.error(`❌ Invalid --tenant value: ${tenantArg}`)
-        return
-      }
-      const tenant = await em.findOne(Tenant, { id: normalized })
+    if (normalizedTenantId !== null) {
+      const tenant = await em.findOne(Tenant, { id: normalizedTenantId })
       if (!tenant) {
-        console.error(`❌ Tenant not found: ${normalized}`)
+        console.error(`❌ Tenant not found: ${normalizedTenantId}`)
         return
       }
-      targetTenantIds.push(normalized)
+      targetTenantIds.push(normalizedTenantId)
     } else {
       const tenants = await em.find(Tenant, {})
       if (!tenants.length) {
@@ -1134,8 +1186,7 @@ const syncRoleAcls: ModuleCli = {
     }
 
     const mergedStaffFeatures = mergeDefaultRoleFeatures(modules)
-    const runCustomerRoleSync = await prepareCustomerRoleAclSync(modules)
-    const portalEnabled = runCustomerRoleSync !== null
+    const portalEnabled = customerRoleSync !== null
     const effectiveConcurrency = Math.max(1, Math.min(concurrency, targetTenantIds.length))
     const failedTenants: Array<{ tenantId: string; message: string }> = []
     let updatedTenants = 0
@@ -1145,15 +1196,15 @@ const syncRoleAcls: ModuleCli = {
       // Fork per tenant so concurrent workers have isolated transactions and identity maps stay bounded.
       const tenantEm = typeof em.fork === 'function' ? em.fork() : em
       try {
-        const staffChanged = await ensureDefaultRoleAcls(tenantEm, tenantId, modules, {
+        const staffChanged = await syncDefaultRoleAcls(tenantEm, tenantId, modules, {
           includeSuperadminRole,
           precomputedFeatures: mergedStaffFeatures,
           includeCustomRoles: false,
         })
-        const customChanged = await ensureCustomRoleAcls(tenantEm, tenantId, modules, {
+        const customChanged = await syncCustomRoleAcls(tenantEm, tenantId, modules, {
           precomputedFeatures: mergedStaffFeatures,
         })
-        const portal = runCustomerRoleSync ? await runCustomerRoleSync(tenantEm, tenantId) : null
+        const portal = customerRoleSync ? await customerRoleSync.run(tenantEm, tenantId) : null
         const portalChanged = Boolean(portal && portal.addedFeatures.length > 0)
         if (staffChanged || customChanged || portalChanged) {
           updatedTenants += 1
@@ -1177,6 +1228,7 @@ const syncRoleAcls: ModuleCli = {
         if (typeof tenantEm.clear === 'function') {
           tenantEm.clear()
         }
+        await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled)
       }
     }
 
@@ -1208,7 +1260,7 @@ const syncRoleAcls: ModuleCli = {
       return
     }
 
-    if (tenantArg === null && stateStore && targetTenantIds.length > 0) {
+    if (normalizedTenantId === null && stateStore && provisioningWatermark !== null && targetTenantIds.length > 0) {
       try {
         await writeStoredRoleAclSyncFingerprint(stateStore, {
           version: ROLE_ACL_SYNC_FINGERPRINT_VERSION,
@@ -1216,6 +1268,7 @@ const syncRoleAcls: ModuleCli = {
           includeSuperadminRole,
           syncedAt: new Date().toISOString(),
           tenantCount: targetTenantIds.length,
+          provisioningWatermark,
         })
       } catch (error) {
         getTelemetryRuntime()?.reportError(error, {

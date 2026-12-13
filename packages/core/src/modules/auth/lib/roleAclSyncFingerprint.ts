@@ -2,6 +2,9 @@ import crypto from 'node:crypto'
 import { z } from 'zod'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { parseDeclaredCustomerRoleFeatures } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleFeatureDeclarations'
 
 export const ROLE_ACL_SYNC_FINGERPRINT_MODULE_ID = 'auth'
 export const ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME = 'role_acl_sync_fingerprint'
@@ -15,7 +18,27 @@ const fingerprintRecordSchema = z.object({
   includeSuperadminRole: z.boolean(),
   syncedAt: z.string().min(1),
   tenantCount: z.number().int().nonnegative(),
+  provisioningWatermark: z.string().min(1),
 })
+
+const logger = createLogger('auth').child({ component: 'sync-role-acls' })
+
+/**
+ * Formats one role table's provisioning state. Creating, renaming, or deleting a
+ * role changes either the row count or the latest `updated_at`, so a stored
+ * watermark that no longer matches means roles were provisioned after the last
+ * full sync and still need their default ACLs.
+ */
+export function formatRoleProvisioningWatermark(
+  label: string,
+  count: number,
+  latestUpdatedAt: Date | null | undefined,
+): string {
+  const latest = latestUpdatedAt instanceof Date && !Number.isNaN(latestUpdatedAt.getTime())
+    ? latestUpdatedAt.toISOString()
+    : '-'
+  return `${label}:${count}:${latest}`
+}
 
 export type RoleAclSyncFingerprintRecord = z.infer<typeof fingerprintRecordSchema>
 
@@ -42,20 +65,14 @@ function compareCodePoints(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function normalizeRoleFeaturesMap(
-  raw: Record<string, unknown> | undefined,
-  options: { trim: boolean },
-): Record<string, string[]> {
+function normalizeRoleFeaturesMap(raw: Record<string, unknown> | undefined): Record<string, string[]> {
   if (!raw || typeof raw !== 'object') return {}
   const merged = new Map<string, Set<string>>()
-  for (const [rawRole, rawFeatures] of Object.entries(raw)) {
-    const role = options.trim ? rawRole.trim() : rawRole
+  for (const [role, rawFeatures] of Object.entries(raw)) {
     if (!role || !Array.isArray(rawFeatures)) continue
     let bucket = merged.get(role)
-    for (const rawFeature of rawFeatures) {
-      if (typeof rawFeature !== 'string') continue
-      const feature = options.trim ? rawFeature.trim() : rawFeature
-      if (!feature) continue
+    for (const feature of rawFeatures) {
+      if (typeof feature !== 'string' || !feature) continue
       if (!bucket) {
         bucket = new Set<string>()
         merged.set(role, bucket)
@@ -87,6 +104,7 @@ export function computeRoleAclSyncFingerprint(
     {
       defaultRoleFeatures: Map<string, Set<string>>
       defaultCustomerRoleFeatures: Map<string, Set<string>>
+      defaultCustomerRoleFeaturesRejected: boolean
     }
   >()
 
@@ -97,13 +115,11 @@ export function computeRoleAclSyncFingerprint(
       entry = {
         defaultRoleFeatures: new Map(),
         defaultCustomerRoleFeatures: new Map(),
+        defaultCustomerRoleFeaturesRejected: false,
       }
       byModuleId.set(mod.id, entry)
     }
-    const staff = normalizeRoleFeaturesMap(
-      mod.setup?.defaultRoleFeatures as Record<string, unknown> | undefined,
-      { trim: false },
-    )
+    const staff = normalizeRoleFeaturesMap(mod.setup?.defaultRoleFeatures as Record<string, unknown> | undefined)
     for (const [role, features] of Object.entries(staff)) {
       let bucket = entry.defaultRoleFeatures.get(role)
       if (!bucket) {
@@ -112,10 +128,12 @@ export function computeRoleAclSyncFingerprint(
       }
       for (const feature of features) bucket.add(feature)
     }
-    const customer = normalizeRoleFeaturesMap(
-      mod.setup?.defaultCustomerRoleFeatures as Record<string, unknown> | undefined,
-      { trim: true },
-    )
+    const declaredCustomer = mod.setup?.defaultCustomerRoleFeatures
+    const customer = declaredCustomer ? parseDeclaredCustomerRoleFeatures(declaredCustomer) : {}
+    if (!customer) {
+      entry.defaultCustomerRoleFeaturesRejected = true
+      continue
+    }
     for (const [role, features] of Object.entries(customer)) {
       let bucket = entry.defaultCustomerRoleFeatures.get(role)
       if (!bucket) {
@@ -144,6 +162,7 @@ export function computeRoleAclSyncFingerprint(
         id,
         defaultRoleFeatures,
         defaultCustomerRoleFeatures,
+        ...(entry.defaultCustomerRoleFeaturesRejected ? { defaultCustomerRoleFeaturesRejected: true } : {}),
       }
     })
 
@@ -161,13 +180,24 @@ function isRoleAclSyncStateStore(value: unknown): value is RoleAclSyncStateStore
   return typeof candidate.getRecord === 'function' && typeof candidate.setValue === 'function'
 }
 
-export function resolveRoleAclSyncStateStore(
-  resolve: (name: string) => unknown,
-): RoleAclSyncStateStore | null {
+/**
+ * Resolves the optional `moduleConfigService` that stores the sync fingerprint.
+ * An unregistered service (configs module disabled) means no state store, so
+ * every run does a full sync. A registered service that fails to construct is
+ * reported as an error and also falls back to a full sync.
+ */
+export function resolveRoleAclSyncStateStore(container: SoftResolver): RoleAclSyncStateStore | null {
   try {
-    const service = resolve('moduleConfigService')
+    const service = tryResolve<unknown>(container, 'moduleConfigService')
     return isRoleAclSyncStateStore(service) ? service : null
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'auth',
+      code: 'auth.sync_role_acls_state_store_resolution_failed',
+    })
+    logger.warn('Could not construct moduleConfigService; role ACL sync fingerprint disabled for this run', {
+      error: error instanceof Error ? error.message : String(error),
+    })
     return null
   }
 }

@@ -75,3 +75,26 @@ export async function ensureDefaultCustomerRoleAcls(
   }
   return result
 }
+
+export type CustomerRoleProvisioningState = {
+  count: number
+  latestUpdatedAt: Date | null
+}
+
+/**
+ * Row count and latest `updated_at` of `customer_roles`, across all tenants. The
+ * staff role ACL sync stores this next to its fingerprint so that customer roles
+ * provisioned after the last full sync are not skipped by `--if-changed`.
+ */
+export async function readCustomerRoleProvisioningState(em: EntityManager): Promise<CustomerRoleProvisioningState> {
+  if (!isRegisteredModuleEntity(em, CustomerRole, 'customer_accounts.CustomerRole')) {
+    return { count: 0, latestUpdatedAt: null }
+  }
+  const count = await em.count(CustomerRole, {})
+  const latest = await em.findOne(
+    CustomerRole,
+    { updatedAt: { $ne: null } },
+    { orderBy: { updatedAt: 'desc' }, fields: ['id', 'updatedAt'] },
+  )
+  return { count, latestUpdatedAt: latest?.updatedAt ?? null }
+}
