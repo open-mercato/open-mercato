@@ -268,4 +268,32 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
     expect(output).toContain(`Tenant not found: ${missingTenantId}`)
     expect(output).not.toContain(`Synced role ACLs for tenant ${missingTenantId}`)
   })
+
+  test('skips unchanged global sync under --if-changed while still syncing explicit --tenant', async ({ request }) => {
+    test.setTimeout(150_000)
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId } = getTokenScope(adminToken)
+    expect(tenantId).toBeTruthy()
+
+    // Ensure the global sync fingerprint is recorded for the current module defaults.
+    const first = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+    expect(first.status, `first --if-changed failed:\n${first.output}`).toBe(0)
+
+    // Steady-state re-run must short-circuit in O(1) without iterating tenants.
+    const second = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+    expect(second.status, `second --if-changed failed:\n${second.output}`).toBe(0)
+    expect(second.output).toContain('Role ACLs already up to date for current module defaults')
+    expect(second.output).not.toContain(`Synced role ACLs for tenant ${tenantId}`)
+
+    // Explicit --tenant always syncs even when --if-changed is also passed.
+    const targeted = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', tenantId, '--if-changed'])
+    expect(targeted.status, `targeted --tenant --if-changed failed:\n${targeted.output}`).toBe(0)
+    expect(targeted.output).toContain(`Synced role ACLs for tenant ${tenantId}`)
+  })
+
+  test('rejects an invalid --concurrency value cleanly', async () => {
+    const { status, output } = runMercatoCapture(['auth', 'sync-role-acls', '--concurrency', '0'])
+    expect(status).toBe(1)
+    expect(output).toContain('Invalid --concurrency value: 0')
+  })
 })
