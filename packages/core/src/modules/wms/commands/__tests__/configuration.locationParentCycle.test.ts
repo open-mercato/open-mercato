@@ -40,6 +40,7 @@ const LOC_ROOT = '44444444-4444-4444-8444-444444444444'
 const LOC_CHILD = '55555555-5555-4555-8555-555555555555'
 const LOC_GRANDCHILD = '66666666-6666-4666-8666-666666666666'
 const LOC_OTHER = '77777777-7777-4777-8777-777777777777'
+const LOC_LOOP = '88888888-8888-4888-8888-888888888888'
 
 type StoredWarehouse = { id: string; organizationId: string; tenantId: string; deletedAt: Date | null }
 
@@ -183,8 +184,8 @@ describe('wms.locations.update parent cycle guard', () => {
   })
 
   it('stops walking an existing parent loop that does not contain the location', async () => {
-    const { root, child, grandchild, other } = buildHierarchy()
-    const loopPeer = makeLocation(LOC_GRANDCHILD, 'BIN-LOOP', other)
+    const { root, child, other } = buildHierarchy()
+    const loopPeer = makeLocation(LOC_LOOP, 'BIN-LOOP', other)
     other.parent = loopPeer
     const harness = createHarness([root, child, other, loopPeer])
 
@@ -193,8 +194,11 @@ describe('wms.locations.update parent cycle guard', () => {
       .execute({ id: LOC_ROOT, parentId: LOC_OTHER } as never, harness.ctx as never)
 
     expect(root.parent).toBe(other)
-    expect(grandchild.parent).toBe(child)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
+    const walkedIds = harness.em.findOne.mock.calls
+      .filter(([entity, filters, options]) => entity === WarehouseLocation && options?.refresh === true && !('deletedAt' in filters))
+      .map(([, filters]) => filters.id)
+    expect(walkedIds).toEqual([LOC_OTHER, LOC_LOOP])
   })
 
   it('restores the location at the root on undo when its old parent now sits below it', async () => {

@@ -34,7 +34,7 @@ async function readParentId(request: APIRequestContext, token: string, id: strin
 }
 
 test.describe('TC-WMS-LOCATION-PARENT-001: WMS location parent cannot form a cycle', () => {
-  test('rejects a location as its own parent or under its own descendant, and still allows an unrelated parent', async ({
+  test('rejects a location as its own parent or under its own descendant, still allows an unrelated parent, and lets only one of two crossing moves win', async ({
     request,
   }) => {
     const token = await getAuthToken(request, 'admin')
@@ -88,6 +88,18 @@ test.describe('TC-WMS-LOCATION-PARENT-001: WMS location parent cannot form a cyc
       expect(allowed.status()).toBe(200)
       expect(await readParentId(request, token, rootId)).toBe(otherId)
       expect(await readParentId(request, token, childId)).toBe(rootId)
+
+      const raceA = await createLocation('RACE-A', null)
+      const raceB = await createLocation('RACE-B', null)
+      const raced = await Promise.all([
+        apiRequest(request, 'PUT', '/api/wms/locations', { token, data: { id: raceA, parentId: raceB } }),
+        apiRequest(request, 'PUT', '/api/wms/locations', { token, data: { id: raceB, parentId: raceA } }),
+      ])
+      expect(raced.map((response) => response.status()).sort()).toEqual([200, 422])
+      const loser = raced.find((response) => response.status() === 422)
+      expect((await readJsonSafe<{ code?: string }>(loser!))?.code).toBe('location_parent_cycle')
+      const raceParents = [await readParentId(request, token, raceA), await readParentId(request, token, raceB)]
+      expect(raceParents.filter((parentId) => parentId === null)).toHaveLength(1)
     } finally {
       for (const id of locationIds) {
         await apiRequest(request, 'PUT', '/api/wms/locations', { token, data: { id, parentId: null } }).catch(() => undefined)
