@@ -476,7 +476,6 @@ async function resolveReceivedAtForBalance(
     em,
     InventoryMovement,
     {
-      organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,

@@ -244,7 +244,7 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.resolved?.delta).toBe(-3)
   })
 
-  it('scopes the lot-number and current on-hand lookups to the import tenant and organization', async () => {
+  it('scopes the lot-number lookup to tenant and organization and the current on-hand bucket lookup to the tenant', async () => {
     mockWarehouseLocationVariant(8)
     const baseLookup = findOneWithDecryption.getMockImplementation()!
     findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>) => {
@@ -274,7 +274,8 @@ describe('validateInventoryImport', () => {
     const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
     expect(balanceLookups.length).toBeGreaterThan(0)
     for (const call of balanceLookups) {
-      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
     }
   })
 

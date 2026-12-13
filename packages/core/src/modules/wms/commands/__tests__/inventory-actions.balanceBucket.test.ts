@@ -325,7 +325,7 @@ describe('wms inventory balance bucket creation', () => {
     )
   })
 
-  it('scopes the received-at movement lookup to the command tenant and organization', async () => {
+  it('scopes the received-at movement lookup of a bucket to the tenant only', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
@@ -338,7 +338,78 @@ describe('wms inventory balance bucket creation', () => {
     )
     expect(movementLookups.length).toBeGreaterThan(0)
     for (const call of movementLookups) {
-      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
     }
+  })
+
+  describe('exact bucket lookup', () => {
+    const PARENT_ORG = '33333333-3333-4333-8333-333333333333'
+    const FOREIGN_TENANT = '44444444-4444-4444-8444-444444444444'
+
+    function mockStoredBalances(calls: string[], rows: BalanceRow[]) {
+      findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+        if (entity === WarehouseLocation) {
+          return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+        }
+        if (entity === InventoryBalance) {
+          calls.push(`find-balance:${String(where.location)}`)
+          return (
+            rows.find(
+              (row) =>
+                (where.tenantId === undefined || where.tenantId === row.tenantId) &&
+                (where.organizationId === undefined || where.organizationId === row.organizationId) &&
+                where.location === row.location.id &&
+                where.catalogVariantId === row.catalogVariantId,
+            ) ?? null
+          )
+        }
+        return null
+      })
+    }
+
+    it('filters the bucket by tenant and not by organization', async () => {
+      const calls: string[] = []
+      const em = createEm(calls)
+      mockLookups(calls, [null, null])
+
+      await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(5), createCtx(em) as never)
+
+      const bucketLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+      expect(bucketLookups).toHaveLength(2)
+      for (const call of bucketLookups) {
+        expect(call[2]).toEqual(
+          expect.objectContaining({ tenantId: TENANT, warehouse: WAREHOUSE_ID, location: LOCATION_ID, lot: null, serialNumber: null }),
+        )
+        expect(call[2]).not.toHaveProperty('organizationId')
+      }
+    })
+
+    it('reuses a bucket stamped with another organization of the same tenant instead of creating a duplicate', async () => {
+      const calls: string[] = []
+      const em = createEm(calls)
+      const parentStamped = { ...buildBalance('balance-parent-org', LOCATION_ID, '6'), organizationId: PARENT_ORG }
+      mockStoredBalances(calls, [parentStamped])
+
+      await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never)
+
+      expect(calls).not.toContain('create-balance')
+      expect(parentStamped.quantityOnHand).toBe('10')
+    })
+
+    it('does not reuse a bucket of another tenant', async () => {
+      const calls: string[] = []
+      const em = createEm(calls)
+      const foreign = { ...buildBalance('balance-foreign', LOCATION_ID, '6'), tenantId: FOREIGN_TENANT }
+      mockStoredBalances(calls, [foreign])
+
+      await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never)
+
+      expect(calls).toContain('create-balance')
+      expect(foreign.quantityOnHand).toBe('6')
+      const created = em.trx.create.mock.calls.find((call) => call[0] === InventoryBalance)
+      expect(created?.[1]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+    })
   })
 })

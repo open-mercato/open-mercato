@@ -279,7 +279,6 @@ async function loadCurrentOnHand(
     em,
     InventoryBalance,
     {
-      organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,

@@ -240,7 +240,8 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
     expect(balanceLookups.length).toBeGreaterThanOrEqual(2)
     expect(openTaskLookups.length).toBeGreaterThanOrEqual(2)
     for (const call of [...balanceLookups, ...openTaskLookups]) {
-      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
     }
   })
 })
