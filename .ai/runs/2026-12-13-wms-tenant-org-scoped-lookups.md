@@ -39,6 +39,8 @@ Scope the remaining WMS inventory lookups to the command's tenant and organizati
 
 ## Progress
 
+PR: #12488
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Scoped lookups and error reporting
