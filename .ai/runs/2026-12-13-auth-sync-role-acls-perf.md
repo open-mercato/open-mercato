@@ -58,8 +58,8 @@ Eliminate the unconditional `O(T)` startup cost of `yarn mercato auth sync-role-
 
 ### Phase 2: Fingerprint persistence, bounded concurrency, and conditional cache invalidation
 
-- [ ] 2.1 Implement canonical role ACL sync fingerprint and config state helpers
-- [ ] 2.2 Wire --if-changed, --concurrency worker pool, and conditional cache invalidation in auth CLI
+- [x] 2.1 Implement canonical role ACL sync fingerprint and config state helpers — 2e8a80487fd
+- [x] 2.2 Wire --if-changed, --concurrency worker pool, and conditional cache invalidation in auth CLI — b0e7f4a4c82
 
 ### Phase 3: Container boot scripts, docs, and test coverage
 
