@@ -201,6 +201,7 @@ async function findExistingMovementByIdempotencyKey(
     InventoryMovement,
     {
       organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       idempotencyKey,
       deletedAt: null,
     },

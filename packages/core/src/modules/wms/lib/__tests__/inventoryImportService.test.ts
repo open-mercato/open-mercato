@@ -244,7 +244,7 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.resolved?.delta).toBe(-3)
   })
 
-  it('scopes the lot-number lookup to tenant and organization and the current on-hand bucket lookup to the tenant', async () => {
+  it('scopes warehouse, location and lot lookups to tenant and organization and the current on-hand bucket lookup to the tenant', async () => {
     mockWarehouseLocationVariant(8)
     const baseLookup = findOneWithDecryption.getMockImplementation()!
     findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>) => {
@@ -264,13 +264,31 @@ describe('validateInventoryImport', () => {
           lotNumber: 'LOT-1',
           quantity: '5',
         },
+        {
+          warehouseId: WAREHOUSE_ID,
+          locationId: LOCATION_ID,
+          sku: 'SKU-001',
+          lotId: 'lot-1',
+          quantity: '6',
+        },
       ],
     })
 
-    const lotLookup = findOneWithDecryption.mock.calls.find(
-      (call) => call[1] === InventoryLot && (call[2] as Record<string, unknown>).lotNumber === 'LOT-1',
-    )
-    expect(lotLookup?.[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    const warehouseLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === Warehouse)
+    expect(warehouseLookups).toHaveLength(2)
+    for (const call of warehouseLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
+    const locationLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === WarehouseLocation)
+    expect(locationLookups).toHaveLength(2)
+    for (const call of locationLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
+    const lotLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryLot)
+    expect(lotLookups).toHaveLength(2)
+    for (const call of lotLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
     const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
     expect(balanceLookups.length).toBeGreaterThan(0)
     for (const call of balanceLookups) {
