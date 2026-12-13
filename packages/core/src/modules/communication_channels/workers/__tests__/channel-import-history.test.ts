@@ -473,6 +473,10 @@ describe('channel-import-history worker', () => {
     expect(stored.errorMessage).toContain('inbound sources changed')
     expect(stored.errorMessage).not.toContain('Offers')
     expect(stored.errorStack).toBeUndefined()
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    const [reported, options] = mockReportError.mock.calls[0] as [Error, { code: string }]
+    expect(options.code).toBe('communication_channels.import_history_failed_after_sources_change')
+    expect(reported.message).not.toContain('Offers')
   })
 
   it('does not overwrite a stored error when marking the job failed breaks after its check passed', async () => {

@@ -198,6 +198,7 @@
   "communication_channels.profile.inboundSources.flash.error": "Failed to save the inbound sources.",
   "communication_channels.profile.inboundSources.flash.partial": "Saved. Some sources could not be read yet and start with the next sync.",
   "communication_channels.profile.inboundSources.flash.pushFailed": "Saved. Push delivery is being updated in the background; until then new mail from the selected sources arrives with the next sync.",
+  "communication_channels.profile.inboundSources.flash.pushNotUpdated": "Saved. Push delivery could not be updated; new mail from the selected sources arrives with the regular sync.",
   "communication_channels.profile.inboundSources.flash.success": "Inbound sources saved.",
   "communication_channels.profile.inboundSources.hint": "Mail already in a newly selected source is not imported automatically; use \"Import history\" for it. Mail that arrives in a selected source from now on is ingested.",
   "communication_channels.profile.inboundSources.loading": "Loading sources…",

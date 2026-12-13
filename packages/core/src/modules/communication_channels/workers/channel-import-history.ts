@@ -86,6 +86,15 @@ async function fenceStopMessage(
     return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { ...extra, count: importedCount })
   } catch (error) {
     logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.import_history_stop_message_i18n_failed',
+        attributes: { locale: resolved },
+      })
+    } catch {
+      logger.warn('could not report a stop message translation failure')
+    }
     return createFallbackTranslator({})(key, fallback, { ...extra, count: importedCount })
   }
 }
@@ -175,7 +184,7 @@ export default async function handle(
     guard: (transaction: EntityManager) => Promise<void>,
     detail: { errorMessage: string; errorStack?: string },
     failure: { errorName: string; code?: unknown },
-    options: { uncheckedReason?: ImportStopReason } = {},
+    options: { uncheckedReason?: ImportStopReason; reportStale?: boolean } = {},
   ): Promise<'stored' | 'stale' | 'unchecked'> => {
     const uncheckedReason = options.uncheckedReason ?? 'failed'
     let checkPassed = false
@@ -222,6 +231,20 @@ export default async function handle(
           : 'could not check the inbound sources before storing an import error; storing a generic failure',
         { channelId, errorName: failure.errorName, code: failure.code, err: stale ? undefined : failErr },
       )
+      if (stale && options.reportStale !== false) {
+        try {
+          const reported = Object.assign(new Error('[internal] history import failed after its inbound sources changed; provider error withheld'), {
+            name: failure.errorName,
+          })
+          getTelemetryRuntime()?.reportError(reported, {
+            module: 'communication_channels',
+            code: 'communication_channels.import_history_failed_after_sources_change',
+            attributes: { channelId, progressJobId },
+          })
+        } catch {
+          logger.warn('could not report a history import stopped by a source change', { channelId })
+        }
+      }
       if (!stale && typeof progressService.failJobGuarded === 'function') {
         try {
           getTelemetryRuntime()?.reportError(failErr, {
@@ -502,7 +525,7 @@ export default async function handle(
           }),
         },
         { errorName: 'InboundSourcesUnreadable' },
-        { uncheckedReason: 'sources_unreadable_unnamed' },
+        { uncheckedReason: 'sources_unreadable_unnamed', reportStale: false },
       )
       return
     }

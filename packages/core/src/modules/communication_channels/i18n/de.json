@@ -198,6 +198,7 @@
   "communication_channels.profile.inboundSources.flash.error": "Die Eingangsquellen konnten nicht gespeichert werden.",
   "communication_channels.profile.inboundSources.flash.partial": "Gespeichert. Einige Quellen konnten noch nicht gelesen werden und starten mit der nächsten Synchronisierung.",
   "communication_channels.profile.inboundSources.flash.pushFailed": "Gespeichert. Die Push-Zustellung wird im Hintergrund aktualisiert; bis dahin kommen neue E-Mails aus den ausgewählten Quellen mit der nächsten Synchronisierung.",
+  "communication_channels.profile.inboundSources.flash.pushNotUpdated": "Gespeichert. Die Push-Zustellung konnte nicht aktualisiert werden; neue E-Mails aus den ausgewählten Quellen kommen mit der regulären Synchronisierung.",
   "communication_channels.profile.inboundSources.flash.success": "Eingangsquellen gespeichert.",
   "communication_channels.profile.inboundSources.hint": "E-Mails, die bereits in einer neu ausgewählten Quelle liegen, werden nicht automatisch importiert; verwenden Sie dafür „Verlauf importieren“. E-Mails, die ab jetzt in einer ausgewählten Quelle ankommen, werden übernommen.",
   "communication_channels.profile.inboundSources.loading": "Quellen werden geladen…",

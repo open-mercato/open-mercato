@@ -198,6 +198,7 @@
   "communication_channels.profile.inboundSources.flash.error": "수신 소스를 저장하지 못했습니다.",
   "communication_channels.profile.inboundSources.flash.partial": "저장했습니다. 일부 소스는 아직 읽지 못했으며 다음 동기화부터 시작됩니다.",
   "communication_channels.profile.inboundSources.flash.pushFailed": "저장했습니다. 푸시 전송을 백그라운드에서 업데이트하고 있으며, 그동안 선택한 소스의 새 메일은 다음 동기화 때 도착합니다.",
+  "communication_channels.profile.inboundSources.flash.pushNotUpdated": "저장했습니다. 푸시 전송을 업데이트하지 못했습니다. 선택한 소스의 새 메일은 정기 동기화 때 도착합니다.",
   "communication_channels.profile.inboundSources.flash.success": "수신 소스를 저장했습니다.",
   "communication_channels.profile.inboundSources.hint": "새로 선택한 소스에 이미 있는 메일은 자동으로 가져오지 않습니다. \"기록 가져오기\"를 사용하세요. 지금부터 선택한 소스에 도착하는 메일은 가져옵니다.",
   "communication_channels.profile.inboundSources.loading": "소스를 불러오는 중…",

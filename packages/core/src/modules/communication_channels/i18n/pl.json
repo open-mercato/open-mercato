@@ -198,6 +198,7 @@
   "communication_channels.profile.inboundSources.flash.error": "Nie udało się zapisać źródeł przychodzących.",
   "communication_channels.profile.inboundSources.flash.partial": "Zapisano. Części źródeł nie udało się jeszcze odczytać; zaczną się przy następnej synchronizacji.",
   "communication_channels.profile.inboundSources.flash.pushFailed": "Zapisano. Powiadomienia push są aktualizowane w tle; do tego czasu nowa poczta z wybranych źródeł przyjdzie przy następnej synchronizacji.",
+  "communication_channels.profile.inboundSources.flash.pushNotUpdated": "Zapisano. Nie udało się zaktualizować powiadomień push; nowa poczta z wybranych źródeł przyjdzie przy zwykłej synchronizacji.",
   "communication_channels.profile.inboundSources.flash.success": "Zapisano źródła przychodzące.",
   "communication_channels.profile.inboundSources.hint": "Poczta, która już jest w nowo wybranym źródle, nie jest importowana automatycznie; użyj do tego „Importuj historię”. Poczta, która od teraz trafi do wybranego źródła, zostanie przyjęta.",
   "communication_channels.profile.inboundSources.loading": "Wczytywanie źródeł…",

@@ -207,8 +207,10 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
       return
     }
     const result = response.result
-    if (result?.pushStatus === 'failed' || result?.pushStatus === 'deferred') {
+    if (result?.pushStatus === 'deferred') {
       flash(t('communication_channels.profile.inboundSources.flash.pushFailed', 'Saved. Push delivery is being updated in the background; until then new mail from the selected sources arrives with the next sync.'), 'warning')
+    } else if (result?.pushStatus === 'failed') {
+      flash(t('communication_channels.profile.inboundSources.flash.pushNotUpdated', 'Saved. Push delivery could not be updated; new mail from the selected sources arrives with the regular sync.'), 'warning')
     } else if (result?.issues && result.issues.length > 0) {
       flash(t('communication_channels.profile.inboundSources.flash.partial', 'Saved. Some sources could not be read yet and start with the next sync.'), 'warning')
     } else {

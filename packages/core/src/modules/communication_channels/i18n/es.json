@@ -198,6 +198,7 @@
   "communication_channels.profile.inboundSources.flash.error": "No se pudieron guardar las fuentes de entrada.",
   "communication_channels.profile.inboundSources.flash.partial": "Guardado. Algunas fuentes aún no se pudieron leer y empezarán con la próxima sincronización.",
   "communication_channels.profile.inboundSources.flash.pushFailed": "Guardado. La entrega push se está actualizando en segundo plano; hasta entonces el correo nuevo de las fuentes seleccionadas llega con la próxima sincronización.",
+  "communication_channels.profile.inboundSources.flash.pushNotUpdated": "Guardado. No se pudo actualizar la entrega push; el correo nuevo de las fuentes seleccionadas llega con la sincronización habitual.",
   "communication_channels.profile.inboundSources.flash.success": "Fuentes de entrada guardadas.",
   "communication_channels.profile.inboundSources.hint": "El correo que ya está en una fuente recién seleccionada no se importa automáticamente; usa «Importar historial» para ello. El correo que llegue a partir de ahora a una fuente seleccionada se incorpora.",
   "communication_channels.profile.inboundSources.loading": "Cargando fuentes…",

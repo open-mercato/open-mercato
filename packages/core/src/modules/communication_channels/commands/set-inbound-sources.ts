@@ -82,7 +82,16 @@ async function loadTranslate(): Promise<Translate> {
   try {
     const { translate } = await resolveTranslations()
     return (key, fallback) => translate(key, fallback)
-  } catch {
+  } catch (error) {
+    logger.warn('could not load translations for inbound sources errors', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_sources_i18n_failed',
+      })
+    } catch {
+      logger.warn('could not report an inbound sources translation failure')
+    }
     return (_key, fallback) => fallback
   }
 }
@@ -431,10 +440,6 @@ export async function setInboundSources(params: {
         options: { preserveSyncCursor: true },
       })
       pushStatus = registration.error?.code === 'push_inactive' ? undefined : registration.pushStatus
-      if (pushStatus === 'failed') {
-        await markWatchReconcilePending(em, channel)
-        await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
-      }
     } catch (error) {
       reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_push_reregister_failed')
       pushStatus = 'failed'

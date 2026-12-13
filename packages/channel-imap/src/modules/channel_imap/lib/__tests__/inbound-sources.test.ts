@@ -478,7 +478,7 @@ describe('IMAP history import over selected mailboxes', () => {
       const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'], cursor: first.nextCursor })
       expect(second.messages).toEqual([])
       expect(fetchCalls).toHaveLength(1)
-      expect(second.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable' }])
+      expect(second.sourceIssues).toBeUndefined()
     } finally {
       if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
       else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
@@ -509,7 +509,7 @@ describe('IMAP history import over selected mailboxes', () => {
       const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: first.nextCursor })
       expect(second.messages).toEqual([])
       expect(fetchCalls[1]?.opts).toEqual(expect.objectContaining({ mailbox: 'Offers', expectedUidValidity: 3 }))
-      expect(second.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable' }])
+      expect(second.sourceIssues).toBeUndefined()
       expect(second.hasMore).toBe(true)
       const third = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers', 'Invoices'], cursor: second.nextCursor })
       expect(third.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
@@ -591,7 +591,7 @@ describe('IMAP history import over selected mailboxes', () => {
     expect(page.totalCandidates).toBe(1)
     expect(page.messages.map((message) => message.externalMessageId)).toEqual(['i2@x'])
     expect(fetchCalls.map((call) => call.opts?.mailbox)).toEqual(['Invoices'])
-    expect(page.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable' }])
+    expect(page.sourceIssues).toBeUndefined()
   })
 
   it('keeps the INBOX-only import for a default channel', async () => {

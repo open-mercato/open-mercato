@@ -374,6 +374,7 @@ describe('Gmail selected labels', () => {
       const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1', 'Label_2'], cursor: first.nextCursor })
       expect(second.messages.map((message) => message.channelMetadata.gmailMessageId)).toEqual(['b'])
       expect(second.hasMore).toBe(false)
+      expect(second.sourceIssues).toEqual([{ source: 'Label_1', code: 'not_found' }])
       expect(listMessages.mock.calls.map((call) => [call[1].labelIds?.[0], call[1].pageToken])).toEqual([
         ['Label_1', undefined],
         ['Label_1', 'p1'],
@@ -383,6 +384,21 @@ describe('Gmail selected labels', () => {
       if (previous === undefined) delete process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE
       else process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE = previous
     }
+  })
+
+  it('reports a selected label that no longer exists when the import starts', async () => {
+    fakeApi({ messages: { a: { labelIds: ['Label_1'] } } })
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    setGmailApiClient({ ...api, listMessages: async () => ({ messages: [{ id: 'a', threadId: 't' }] }) })
+    const page = await getGmailChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1', 'Label_gone'] })
+    expect(page.messages.map((message) => message.channelMetadata.gmailMessageId)).toEqual(['a'])
+    expect(page.sourceIssues).toEqual([{ source: 'Label_gone', code: 'not_found' }])
+  })
+
+  it('reports the selection as unreadable when none of the selected labels exists', async () => {
+    fakeApi({ messages: {} })
+    const page = await getGmailChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_gone'] })
+    expect(page).toEqual({ messages: [], hasMore: false, sourceIssues: [{ source: 'Label_gone', code: 'not_found' }] })
   })
 
   it('fails the import page when a label that still exists cannot be read', async () => {

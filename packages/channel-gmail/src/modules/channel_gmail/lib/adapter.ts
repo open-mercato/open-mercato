@@ -918,10 +918,17 @@ class GmailChannelAdapter implements ChannelAdapter {
     const afterTerm = cursor?.after ?? buildAfterTerm(clampImportSinceDays(input.sinceDays))
     const queries = buildImportQueries(afterTerm, input.contactEmails)
     const configured = configuredGmailSources(input.inboundSources)
-    const labels = configured
-      ? cursor?.labels ?? (await resolveExistingLabels(api, auth, configured)).sources
-      : null
-    if (labels && labels.length === 0) return { messages: [], hasMore: false }
+    const issues: InboundSourceIssue[] = []
+    let labels: string[] | null = null
+    if (configured && cursor?.labels) {
+      labels = cursor.labels
+    } else if (configured) {
+      const resolved = await resolveExistingLabels(api, auth, configured)
+      labels = resolved.sources
+      issues.push(...resolved.issues)
+    }
+    const withIssues = () => (issues.length > 0 ? { sourceIssues: issues } : {})
+    if (labels && labels.length === 0) return { messages: [], hasMore: false, ...withIssues() }
 
     let queryIndex = cursor ? cursor.queryIndex : 0
     let labelIndex = labels ? Math.min(cursor?.labelIndex ?? 0, labels.length - 1) : 0
@@ -931,7 +938,7 @@ class GmailChannelAdapter implements ChannelAdapter {
 
     const budget = Math.max(0, maxMessages - collectedSoFar)
     if (budget === 0 || queryIndex >= queries.length) {
-      return { messages: [], hasMore: false }
+      return { messages: [], hasMore: false, ...withIssues() }
     }
 
     const perPage = Math.min(pageSize, budget)
@@ -962,6 +969,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         // The label list is frozen in the cursor, so the page token always
         // belongs to this label; a label deleted mid-import is skipped with it.
         logger.warn('skipping a Gmail label deleted during history import', { label: labels[labelIndex] })
+        issues.push({ source: labels[labelIndex], code: 'not_found' })
         labels.splice(labelIndex, 1)
         pageToken = undefined
         if (labels.length === 0) {
@@ -1003,7 +1011,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         } satisfies GmailImportCursor)
       : undefined
 
-    return { messages, nextCursor, hasMore }
+    return { messages, nextCursor, hasMore, ...withIssues() }
   }
 
   /**
