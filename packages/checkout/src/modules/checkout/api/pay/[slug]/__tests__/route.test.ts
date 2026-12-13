@@ -3,7 +3,9 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { CheckoutLink } from '../../../../data/entities'
+import polishCheckout from '../../../../i18n/pl.json'
 import { resolveCheckoutPublicCustomFields } from '../../../../lib/customFields'
 import { serializeTemplateOrLink, signCheckoutAccessToken } from '../../../../lib/utils'
 import { readCheckoutAccessCookie, requirePreviewContext } from '../../../helpers'
@@ -169,16 +171,22 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     else process.env.AUTH_SECRET = originalAuthSecret
   })
 
-  it('localizes a missing payment link', async () => {
+  it.each([
+    { locale: 'pl', dict: polishCheckout, expected: 'Nie znaleziono linku płatności' },
+    { locale: 'en', dict: {}, expected: 'Payment link not found' },
+  ] as const)('returns a readable $locale error for a missing payment link', async ({ locale, dict, expected }) => {
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
-    const translate = jest.fn(() => 'Nie znaleziono linku płatności')
-    jest.mocked(resolveTranslations).mockResolvedValueOnce({ t: translate } as never)
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale,
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
 
     const response = await readPayPage()
 
     expect(response.status).toBe(404)
-    expect(translate).toHaveBeenCalledWith('checkout.errors.links.notFound')
-    expect(await response.json()).toEqual({ error: 'Nie znaleziono linku płatności' })
+    expect(await response.json()).toEqual({ error: expected })
   })
 
   it('returns only the public allowlist for an unauthenticated payer', async () => {

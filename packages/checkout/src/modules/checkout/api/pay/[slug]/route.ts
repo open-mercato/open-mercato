@@ -60,7 +60,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     const link = await loadLink()
     if (!link || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
       const { t } = await resolveTranslations()
-      return NextResponse.json({ error: t('checkout.errors.links.notFound') }, { status: 404 })
+      return NextResponse.json({ error: t('checkout.errors.links.notFound', 'Payment link not found') }, { status: 404 })
     }
     const available = link.maxCompletions == null
       ? true
