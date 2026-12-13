@@ -3,14 +3,21 @@ import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/priv
 export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
-      id: 'dashboards.user_view_state',
+      id: 'dashboards.user_dashboards',
       subjectKinds: ['auth:user'],
-      tables: ['dashboard_view_shares', 'dashboard_attention_states'],
+      identifierKinds: ['user_id'],
+      tables: ['dashboard_layouts', 'dashboard_user_widgets', 'dashboard_view_shares', 'dashboard_attention_states'],
       handler: 'dashboardsPrivacyHandler',
       eraseMode: 'delete',
-      identifierKinds: ['user_id'],
+      erasePhase: 'dependant',
+      eraseOrder: 60,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
     },
   ],
+  exemptTables: {
+    dashboard_role_widgets: { reason: 'Role-scoped dashboard widget configuration; no personal data' },
+  },
 }
 
 export default privacy

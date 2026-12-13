@@ -1,6 +1,7 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT, type SalesDocumentNumberKind } from '../lib/documentNumberTokens'
 import type { ShipmentItemSnapshot } from '../lib/shipments/types'
@@ -695,6 +696,24 @@ export class SalesOrderLine {
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
 
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -1150,6 +1169,24 @@ export class SalesQuoteLine {
 
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

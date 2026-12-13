@@ -81,6 +81,10 @@
       "types": "./src/lib/auth/readScopeUnsafe.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
     },
+    "./lib/auth/userDeletedEvent": {
+      "types": "./src/lib/auth/userDeletedEvent.ts",
+      "default": "./dist/lib/auth/userDeletedEvent.js"
+    },
     "./lib/testing/readScope": {
       "types": "./src/lib/testing/readScope.ts",
       "default": "./dist/lib/testing/readScope.js"
@@ -112,6 +116,10 @@
     "./lib/host-pinning": {
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
+    },
+    "./lib/hostname": {
+      "types": "./src/lib/hostname.ts",
+      "default": "./dist/lib/hostname.js"
     },
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",
