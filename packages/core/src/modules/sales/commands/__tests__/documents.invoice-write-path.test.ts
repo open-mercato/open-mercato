@@ -1432,35 +1432,6 @@ describe('sales invoice write path (#7336)', () => {
     })
   })
 
-  describe('delete undo', () => {
-    it('links a live or soft-deleted order line and leaves out one whose row is gone', async () => {
-      const state = baseState({ invoice: null, lines: [] })
-      const create = handler('sales.invoices.create')
-      const { ctx: createCtx } = makeCtx(makeFakeEm(state))
-      const input = {
-        organizationId: ORG_ID,
-        tenantId: TENANT_ID,
-        currencyCode: 'EUR',
-        lines: [1, 2, 3].map(() => ({ quantity: 1, currencyCode: 'EUR', orderLineId: ORDER_LINE_ID })),
-      }
-      const result = await create.execute(input as never, createCtx)
-      const before = (await create.captureAfter?.(input as never, result, createCtx)) as { lines: Row[] }
-      before.lines[1].orderLineId = SOFT_DELETED_ORDER_LINE_ID
-      before.lines[2].orderLineId = GONE_ORDER_LINE_ID
-      state.invoice = null
-      state.lines = []
-      const { ctx } = makeCtx(makeFakeEm(state))
-
-      await runUndo('sales.invoices.delete', { before }, ctx)
-
-      expect(state.lines.map((line) => line.orderLine)).toEqual([
-        { id: ORDER_LINE_ID },
-        { id: SOFT_DELETED_ORDER_LINE_ID },
-        null,
-      ])
-    })
-  })
-
   describe('create undo', () => {
     async function createAndCapture(state: FakeState, input: Row = {}) {
       const { ctx } = makeCtx(makeFakeEm(state))

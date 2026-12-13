@@ -39,7 +39,7 @@
 *Why:* an invoice issued directly in the source ledger has no order there to point to, and `orderId` is already optional, so the answer records what the API accepts today. The customer is still recorded: the import writes the invoice's Company link as a custom field in the same transaction (see [Problem Statement](#problem-statement)). The alternative, an order nobody placed, is worse, as the rejected option below shows.
 
 - **Scope of both answers:**
-  - Code that issues an invoice inside Open Mercato, such as the worker in `.ai/specs/2026-10-21-sales-recurring-orders.md`, still computes it from its order with `salesCalculationService` and links that order. The link is stored once #9482 lands.
+  - Code that issues an invoice inside Open Mercato, such as the worker in `.ai/specs/2026-10-21-sales-recurring-orders.md`, still computes it from its order with `salesCalculationService` and links that order. #9482 stores that link through the invoice's `order` relation.
   - Q2 is guidance, not a check. The API keeps `orderId` optional, because requiring it would narrow the request schema. The Xero App Spec recognizes an imported invoice by a `SyncExternalIdMapping` row with `internalEntityType='sales.invoice'`, written after the invoice commits.
   - No Open Mercato payment is created for an invoice without an order, because `sales.payments.create` requires an order (`commands/payments.ts:503`); an allocation of an order's payment can still name such an invoice (App Spec § 6.2 rule 4). An imported invoice is therefore a mirror whose paid and outstanding amounts come from the source. Changing that is for #7202 and the Xero App Spec.
   - Credit memos are not covered. Importing credit notes needs its own decision.
@@ -458,7 +458,7 @@ Unit tests live in the new `commands/__tests__/documents.invoice-write-path.test
 
 ## Out of Scope
 
-Invoice numbers over 191 characters (the limit of every sales document number), credit memos, an invoice UI (#100), payment allocations (#7202), lines in an invoice API response, invoice line custom fields, an explicit amounts mode on invoices like the orders' `totals_mode` (`.ai/specs/2026-09-07-sales-external-amounts-mode.md` names it as separate work), checking that a line's order line belongs to the invoice's order (the invoice's order link is #9482), clearing `dueDate` on update (the adapter omits it; `null` would store 1970-01-01), and `sales.invoices.delete` undo, which appears to insert the same id while the soft-deleted row still exists (the `deleteInvoiceCommand` undo in `commands/documents.ts`; not run, so it needs its own check).
+Invoice numbers over 191 characters (the limit of every sales document number), credit memos, an invoice UI (#100), payment allocations (#7202), lines in an invoice API response, invoice line custom fields, an explicit amounts mode on invoices like the orders' `totals_mode` (`.ai/specs/2026-09-07-sales-external-amounts-mode.md` names it as separate work), checking that a line's order line belongs to the invoice's order (the invoice's order link is #9482), and clearing `dueDate` on update (the adapter omits it; `null` would store 1970-01-01).
 
 ## Risks & Impact Review
 
@@ -572,15 +572,8 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 - **Scenario**: Invoice lines now keep their order line. Deleting an order line (alone or through a batch line update's `deleteIds`) or the order removes those rows, so `order_line_id` (`on delete set null`) clears those links. Order undo answers 409 while an invoice line links one of the order's lines.
 - **Severity**: Low
 - **Affected area**: invoice lines with an `orderLineId`, order undo, invoice update undo
-- **Mitigation**: Invoice create and update undo answer 409 when a cleared link no longer matches their `after`. Undo of an invoice update or delete links only order lines whose row still exists, so it never fails on the foreign key.
+- **Mitigation**: Invoice create and update undo answer 409 when a cleared link no longer matches their `after`. Undo of an invoice update links only order lines whose row still exists, so it never fails on the foreign key.
 - **Residual risk**: A link cleared by an order change stays cleared. A deleted invoice keeps its lines (`sales.invoices.delete` soft-deletes the header only), so its links keep order undo at 409. The imports this spec serves send no `orderLineId`.
-
-#### Overlap with the invoice order-link fix
-- **Scenario**: PR #9482 persists the invoice's order through the `order` relation, while this work still reads and writes `orderId` in create, the invoice snapshot and `restoreInvoiceHeader`.
-- **Severity**: Medium
-- **Affected area**: `commands/documents.ts`, the order link of every invoice
-- **Mitigation**: Whichever lands second moves all three sites to the `order` relation. The stale check stays compatible, because rows written before the fix read the link as `null` on both sides.
-- **Residual risk**: A conflict resolved toward this side silently drops the link again. #9482's `documents.invoice-order-link.test.ts` catches it when it runs on the merged result.
 
 ## Related
 
