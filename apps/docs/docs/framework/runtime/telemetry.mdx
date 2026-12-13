@@ -161,7 +161,7 @@ Practical guidance:
 
 - Keep `TELEMETRY_SAMPLING_RATIO=0.1` (the production default) for always-on export; raise to `1.0` only for short diagnostic windows.
 - `pg-pool.connect` spans are omitted by default (`ignoreConnectSpans: true`) to avoid per-checkout span overhead; use the `om.db.pool.wait_time` metric to monitor pool contention instead.
-- High-frequency encryption decryption timing (`om.encryption.decrypt.duration`) is sampled (`1/16`), while DEK cache hit/miss counters (`om.encryption.dek.cache`) remain exact.
+- High-frequency encryption decryption timing (`om.encryption.decrypt.duration`) is sampled (`1/16`), while DEK cache hit/miss counters (`om.encryption.dek_cache`) remain exact.
 
 ## Optional dependency behavior
 
