@@ -3,6 +3,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   sidebarPreferencesInputSchema,
@@ -28,6 +29,14 @@ export const metadata = {
   GET: { requireAuth: true },
   PUT: { requireAuth: true, requireFeatures: ['auth.sidebar.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['auth.sidebar.manage'] },
+}
+
+type SidebarCache = { deleteByTags?: (tags: string[]) => Promise<unknown> }
+
+async function invalidateSidebarCache(cache: SidebarCache | undefined, tenantId: string | null, tags: string[]) {
+  try {
+    await runWithCacheTenant(tenantId, () => cache?.deleteByTags?.(tags))
+  } catch {}
 }
 
 const sidebarSettingsSchema = z.object({
@@ -326,7 +335,7 @@ export async function PUT(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as any
-  const cache = container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<unknown> } | undefined
+  const cache = container.resolve('cache') as SidebarCache | undefined
 
   const canApplyToRoles = await rbac.userHasAllFeatures?.(
     auth.sub,
@@ -374,11 +383,7 @@ export async function PUT(req: Request) {
       tenantId: auth.tenantId ?? null,
       locale,
     })
-    if (cache?.deleteByTags) {
-      try {
-        await cache.deleteByTags([`nav:sidebar:role:${role.id}`])
-      } catch {}
-    }
+    await invalidateSidebarCache(cache, auth.tenantId ?? null, [`nav:sidebar:role:${role.name}`])
     const rolesPayload = await loadRolesPayload(em, { tenantId: auth.tenantId ?? null, locale })
     return NextResponse.json({
       locale,
@@ -485,22 +490,15 @@ export async function PUT(req: Request) {
     },
   ], { transaction: true })
 
-  if (filteredClearRoleIds.length > 0 && cache?.deleteByTags) {
-    try {
-      await cache.deleteByTags(filteredClearRoleIds.map((roleId) => `nav:sidebar:role:${roleId}`))
-    } catch {}
-  }
-
-  if (cache?.deleteByTags) {
-    const tags = [
-      `nav:sidebar:user:${auth.sub}`,
-      `nav:sidebar:scope:${auth.sub}:${auth.tenantId ?? 'null'}:${auth.orgId ?? 'null'}:${locale}`,
-      ...updatedRoleIds.map((roleId) => `nav:sidebar:role:${roleId}`),
-    ]
-    try {
-      await cache.deleteByTags(tags)
-    } catch {}
-  }
+  const roleTags = [...updatedRoleIds, ...filteredClearRoleIds].flatMap((roleId) => {
+    const role = roleMap.get(roleId)
+    return role ? [`nav:sidebar:role:${role.name}`] : []
+  })
+  await invalidateSidebarCache(cache, auth.tenantId ?? null, [
+    `nav:sidebar:user:${auth.sub}`,
+    `nav:sidebar:scope:${auth.sub}:${auth.tenantId ?? 'null'}:${auth.orgId ?? 'null'}:${locale}`,
+    ...roleTags,
+  ])
 
   let rolesPayload: Array<{ id: string; name: string; hasPreference: boolean }> = []
   if (canApplyToRoles) {
@@ -548,7 +546,7 @@ export async function DELETE(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as any
-  const cache = container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<unknown> } | undefined
+  const cache = container.resolve('cache') as SidebarCache | undefined
 
   const canApplyToRoles = await rbac.userHasAllFeatures?.(
     auth.sub,
@@ -570,11 +568,7 @@ export async function DELETE(req: Request) {
     tenantId: auth.tenantId ?? null,
   })
 
-  if (cache?.deleteByTags) {
-    try {
-      await cache.deleteByTags([`nav:sidebar:role:${role.id}`])
-    } catch {}
-  }
+  await invalidateSidebarCache(cache, auth.tenantId ?? null, [`nav:sidebar:role:${role.name}`])
 
   return NextResponse.json({ ok: true, scope: { type: 'role', roleId: role.id } })
 }
