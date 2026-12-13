@@ -435,6 +435,25 @@ describe('loadCompanyLinksView', () => {
     })
   })
 
+  it('leaves out relationships to companies the readable filter drops, before counting', async () => {
+    setupLinksView({
+      links: [
+        { id: 'link-1', linkTypeId: 'type-partner', sourceCompanyEntityId: VIEWED_ID, targetCompanyEntityId: 'company-a', updatedAt },
+        { id: 'link-2', linkTypeId: 'type-partner', sourceCompanyEntityId: 'company-b', targetCompanyEntityId: VIEWED_ID, updatedAt },
+      ],
+      companies: [
+        { id: 'company-a', displayName: 'Alpha' },
+        { id: 'company-b', displayName: 'Beta' },
+      ],
+      types: [partner],
+    })
+    const filterReadable = jest.fn(async (companies: Array<{ id: string }>) => companies.filter((company) => company.id !== 'company-a'))
+    const view = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, defaultQuery, filterReadable as never)
+    expect(view.items.map((item) => item.relatedCompany.id)).toEqual(['company-b'])
+    expect(view.total).toBe(1)
+    expect(filterReadable).toHaveBeenCalledTimes(1)
+  })
+
   it('sorts by type name, then related name in the requested direction, and searches case-insensitively', async () => {
     setupLinksView({
       links: [

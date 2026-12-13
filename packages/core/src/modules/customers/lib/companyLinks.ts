@@ -473,13 +473,15 @@ export type CompanyLinksViewQuery = {
 /**
  * Reads every active relationship of one company in keyset batches (the write-side cap
  * bounds the walk), decrypts the related company names and then searches, sorts and pages
- * the complete set in memory, because `display_name` is encrypted at rest.
+ * the complete set in memory, because `display_name` is encrypted at rest. Relationships to
+ * companies that `filterReadableCompanies` drops are left out before counting and paging.
  */
 export async function loadCompanyLinksView(
   em: EntityManager,
   scope: CompanyLinkScope,
   companyId: string,
   query: CompanyLinksViewQuery,
+  filterReadableCompanies?: (companies: CustomerEntity[]) => Promise<CustomerEntity[]>,
 ): Promise<CompanyLinksView> {
   const links: CustomerCompanyLink[] = []
   const relatedById = new Map<string, CustomerEntity>()
@@ -516,7 +518,8 @@ export async function loadCompanyLinksView(
         undefined,
         scope,
       )
-      for (const company of related) relatedById.set(company.id, company)
+      const readable = filterReadableCompanies ? await filterReadableCompanies(related) : related
+      for (const company of readable) relatedById.set(company.id, company)
       links.push(...batch)
       lastId = batch[batch.length - 1].id
     }

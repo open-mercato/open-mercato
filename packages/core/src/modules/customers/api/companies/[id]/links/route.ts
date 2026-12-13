@@ -12,6 +12,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { CustomerEntity } from '../../../../data/entities'
 import { companyLinkDependencyTypeSchema } from '../../../../data/validators'
 import {
@@ -77,6 +79,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string }; auth?: 
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: company.organizationId })) {
       throw companyNotFound()
     }
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, company.id))) {
+      throw companyNotFound()
+    }
 
     const view = await loadCompanyLinksView(
       em,
@@ -89,6 +95,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string }; auth?: 
         linkTypeId: query.linkTypeId?.toLowerCase() ?? null,
         sort: query.sort,
       },
+      (companies) => recordAccess.filterRows(E.customers.customer_entity, companies, (row) => row.id),
     )
     return NextResponse.json(view)
   } catch (error) {

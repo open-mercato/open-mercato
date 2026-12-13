@@ -6,6 +6,15 @@ const mockFindOneWithDecryption = jest.fn()
 const mockLoadCompanyLinksView = jest.fn()
 const mockEm = {}
 const mockReportError = jest.fn()
+const mockCanRead = jest.fn()
+const mockFilterRows = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/access/route', () => ({
+  resolveRouteRecordReadGuard: () => ({
+    canRead: (...args: unknown[]) => mockCanRead(...args),
+    filterRows: (...args: unknown[]) => mockFilterRows(...args),
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
@@ -74,6 +83,8 @@ beforeEach(() => {
   mockIsOrganizationReadAccessAllowed.mockReturnValue(true)
   mockFindOneWithDecryption.mockResolvedValue({ id: COMPANY_ID, organizationId: 'org-1', tenantId: 'tenant-1' })
   mockLoadCompanyLinksView.mockResolvedValue(VIEW)
+  mockCanRead.mockResolvedValue(true)
+  mockFilterRows.mockImplementation(async (_entityId: string, rows: unknown[]) => rows)
 })
 
 describe('GET /api/customers/companies/[id]/links', () => {
@@ -92,7 +103,25 @@ describe('GET /api/customers/companies/[id]/links', () => {
       { tenantId: 'tenant-1', organizationId: 'org-1' },
       COMPANY_ID,
       { page: 1, pageSize: 50, search: null, linkTypeId: null, sort: 'name-asc' },
+      expect.any(Function),
     )
+  })
+
+  it('answers 404 when record access denies the viewed company', async () => {
+    mockCanRead.mockResolvedValue(false)
+    const result = await call()
+    expect(result.status).toBe(404)
+    expect(mockCanRead).toHaveBeenCalledWith('customers:customer_entity', COMPANY_ID)
+    expect(mockLoadCompanyLinksView).not.toHaveBeenCalled()
+  })
+
+  it('filters related companies through record access before building the view', async () => {
+    await call()
+    const filterReadable = mockLoadCompanyLinksView.mock.calls[0][4] as (rows: Array<{ id: string }>) => Promise<unknown>
+    const related = [{ id: 'company-a' }, { id: 'company-b' }]
+    mockFilterRows.mockResolvedValueOnce([related[1]])
+    await expect(filterReadable(related)).resolves.toEqual([related[1]])
+    expect(mockFilterRows).toHaveBeenCalledWith('customers:customer_entity', related, expect.any(Function))
   })
 
   it('passes search, type filter, sort and paging through, lowercasing ids', async () => {
