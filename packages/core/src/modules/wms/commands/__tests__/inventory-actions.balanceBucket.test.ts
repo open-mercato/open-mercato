@@ -285,11 +285,12 @@ describe('wms inventory balance bucket creation', () => {
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
   })
 
-  it('locks only the new target bucket when moving into an empty location', async () => {
+  it('moves existing stock into an empty location after its catalog variant is removed', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
     mockLookups(calls, [source, null, null])
+    em.trx.query.mockResolvedValue([])
 
     await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
 
@@ -300,6 +301,7 @@ describe('wms inventory balance bucket creation', () => {
       `find-balance:${TARGET_LOCATION_ID}`,
       'create-balance',
     ])
+    expect(em.trx.query).not.toHaveBeenCalled()
     expect(source.quantityOnHand).toBe('6')
   })
 

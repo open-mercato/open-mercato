@@ -421,14 +421,14 @@ async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
   await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
-  const catalogProductId = await loadScopedCatalogProductId(em, input.catalogVariantId, scope)
-  if (!catalogProductId) {
+  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
   }
@@ -1176,7 +1176,7 @@ export async function applyInventoryMoveInTransaction(
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId,
     serialNumber: input.serialNumber,
-  })
+  }, sourceBalance)
   const targetBalance = targetResult.balance
   const targetBalanceAction = targetResult.created ? ('created' as const) : ('updated' as const)
   const performedAt = input.performedAt ?? new Date()
