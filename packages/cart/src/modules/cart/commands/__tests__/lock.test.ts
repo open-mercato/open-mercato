@@ -197,7 +197,8 @@ function makeLineFixture(overrides: FakeRow = {}): FakeRow {
 }
 
 function makeEm() {
-  const em: any = {
+  const transactionState = { active: false }
+  const em = {
     fork: jest.fn(),
     find: jest.fn(async () => []),
     findOne: jest.fn(async () => null),
@@ -206,21 +207,20 @@ function makeEm() {
     remove: jest.fn(),
     flush: jest.fn(async () => undefined),
     begin: jest.fn(async () => {
-      em.inTransaction = true
+      transactionState.active = true
     }),
     commit: jest.fn(async () => {
-      em.inTransaction = false
+      transactionState.active = false
     }),
     rollback: jest.fn(async () => {
-      em.inTransaction = false
+      transactionState.active = false
     }),
-    inTransaction: false,
-    isInTransaction: jest.fn(() => em.inTransaction),
+    isInTransaction: jest.fn(() => transactionState.active),
     // `cart.lock` takes `cart:lines:<cartId>` through `withCartLineMutationLock` and moves
     // `active -> locked` with a `nativeUpdate` guarded on `status = 'active'`. The mock
     // mutates the SAME `seededCarts` row `findOneWithDecryption` returned as `cart`, so
     // `refresh` returning the row unchanged is a faithful no-op.
-    execute: jest.fn(async () => [{ locked: true }]),
+    execute: jest.fn(async (_sql: string, _params?: unknown[]) => [{ locked: true }]),
     nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: FakeRow) => {
       if (entity !== Cart) return 0
       const rows = seededCarts.filter((row) => matchesWhere(row, where))
@@ -708,7 +708,7 @@ function seedHeldLock(overrides: FakeRow = {}): FakeRow {
 async function attemptRelease<I, R>(
   commandId: 'cart.unlock' | 'cart.markConverted',
   input: Partial<I> = {},
-): Promise<{ result?: R; error?: { status: number; body?: Record<string, unknown> }; em: any }> {
+): Promise<{ result?: R; error?: { status: number; body?: Record<string, unknown> }; em: ReturnType<typeof makeEm> }> {
   const handler = getHandler<I, R>(commandId)
   const em = makeEm()
   try {
@@ -887,12 +887,12 @@ describe('resolveSessionBindingCaller', () => {
 type LockAttempt = {
   result?: CartLockResult
   error?: { status: number; body?: Record<string, unknown> }
-  em: any
+  em: ReturnType<typeof makeEm>
   catalogBuyerPricingService: { resolveLinePrice: jest.Mock }
   promotionsService: { evaluate: jest.Mock }
 }
 
-async function attemptLock(input: Partial<CartLockInput> = {}, em: any = makeEm()): Promise<LockAttempt> {
+async function attemptLock(input: Partial<CartLockInput> = {}, em = makeEm()): Promise<LockAttempt> {
   const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
   const catalogBuyerPricingService = { resolveLinePrice: jest.fn(async () => makeResolvedLinePrice()) }
   const promotionsService = { evaluate: jest.fn(async () => ({ appliedPromotions: [] })) }
@@ -1164,7 +1164,7 @@ describe('cart.lock on a lapsed lock of the same session (§9.1 lapsed-lock tabl
           tenantId: TENANT_ID,
           organizationId: ORG_ID,
           checkoutSessionId: 'checkout-session-1',
-          routeContext: makeRouteContext({ assortmentScope: [{ categoryIds: ['cat-retail'] }] as any }),
+          routeContext: makeRouteContext({ assortmentScope: [{ categoryIds: ['cat-retail'] }] }),
         },
         makeCtx({ em: makeEm(), catalogScopedProductService }),
       )
