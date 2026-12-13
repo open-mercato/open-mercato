@@ -1894,6 +1894,22 @@ describe('cart.lines.update / cart.lines.remove advisory lock', () => {
   )
 
   it.each(['cart.lines.update', 'cart.lines.remove'] as const)(
+    '%s answers 409 cart_currency_changed when the cart currency changed after looking up its precision',
+    async (commandId) => {
+      const { captured, em } = await runAfterLockRace(commandId, (row) => {
+        if (row.id === CART_ID) row.currencyCode = 'JPY'
+      })
+
+      expect(isCrudHttpError(captured)).toBe(true)
+      expect((captured as { status: number }).status).toBe(409)
+      expect((captured as { body?: Record<string, unknown> }).body).toMatchObject({ code: 'cart_currency_changed' })
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(seededCartLines[0].deletedAt).toBeNull()
+      expect(seededCartLines[0].quantity).toBe('5')
+    },
+  )
+
+  it.each(['cart.lines.update', 'cart.lines.remove'] as const)(
     '%s refuses with 404 when the line was removed by a concurrent writer before the lock granted',
     async (commandId) => {
       const { captured } = await runAfterLockRace(commandId, (row) => {
