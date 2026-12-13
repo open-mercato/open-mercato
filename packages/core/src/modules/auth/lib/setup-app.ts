@@ -13,6 +13,8 @@ import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from '@open-m
 import { upsertCanonicalEncryptionMap } from '@open-mercato/core/modules/entities/lib/encryption-maps'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { provisionNewScopeWriteDek } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { provisionSystemEncryptionScopes } from './provision-system-encryption-scopes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   lockRoleAclWriterAuthorizationState,
@@ -129,6 +131,8 @@ export type SetupInitialTenantOptions = {
   container?: AppContainer
   /** Optional override for the list of enabled modules used by setup hooks. */
   modules?: Module[]
+  /** Enables verified system-scope initialization in the operator CLI. */
+  operatorSystemScopeProvisioning?: { entityId?: string }
   /**
    * Optional global slug to persist on the new Organization. When set, a
    * pre-flight uniqueness check across all tenants throws OrgSlugExistsError
@@ -329,12 +333,14 @@ export async function setupInitialTenant(
 
   const newTenantId = existingUser ? null : randomUUID()
   const pinnedTenantId = existingUser ? normalizeTenantId(existingUser.tenantId ?? null) ?? null : newTenantId
-  const setupEncryption = isTenantDataEncryptionEnabled()
-    ? new TenantDataEncryptionService(em, { kms: createKmsService() })
-    : null
+  const kms = isTenantDataEncryptionEnabled() ? createKmsService() : null
+  const setupEncryption = kms ? new TenantDataEncryptionService(em, { kms }) : null
+  if (setupEncryption && kms && options.operatorSystemScopeProvisioning) {
+    await provisionSystemEncryptionScopes(em, kms, setupEncryption, defaultEncryptionMaps, options.operatorSystemScopeProvisioning.entityId)
+  }
   if (setupEncryption && newTenantId) {
     if (isEncryptionDebugEnabled()) logger.info('Provisioning tenant DEK', { tenantId: newTenantId })
-    await setupEncryption.requireWriteDek(newTenantId, { provisionFirst: true })
+    await provisionNewScopeWriteDek(setupEncryption, newTenantId)
   }
 
   const runSetup = async (): Promise<SetupInitialTenantResult> => {
@@ -737,7 +743,7 @@ export async function ensureCustomRoleAcls(
   }
 }
 
-async function ensureRoleAclFor(
+export async function ensureRoleAclFor(
   em: EntityManager,
   role: Role,
   tenantId: string,

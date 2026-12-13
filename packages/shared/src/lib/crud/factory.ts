@@ -6,20 +6,31 @@ import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
+import { compileRowAccessTermsFilter, narrowRowAccessDecision } from '@open-mercato/shared/lib/access/terms'
+import { fieldHookAppliesTo, RECORD_ACCESS_META_KEY, type AccessScopeFieldHook, type PrincipalAccessSubject, type RowAccessDecision, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
+import { AccessSubjectRequiredError, isAccessFieldQueryDeniedError, resolveAccessFieldQueryDeniedCode } from '@open-mercato/shared/lib/access/errors'
+import { collectQueryFieldUse } from '@open-mercato/shared/lib/query/field-access'
+import { queryExportContinuation } from '../query/export-continuation'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
+import { readJsonSafe } from '../http/readJsonSafe'
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
+import { getZodIssueTranslation, type TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   runMutationGuards,
   bridgeLegacyGuard,
   type MutationGuard,
   type MutationGuardAfterInput,
 } from './mutation-guard-registry'
+import { recordCrudConflict } from './conflict-metrics'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
 import { getAllSyncSubscribers } from './sync-subscriber-store'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
@@ -49,6 +60,7 @@ import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureCo
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { resolveEncryptionWriteHttpError } from '../encryption/encryptionWriteHttpError'
 import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
 import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
 export type { CrudWriteGuardConfig } from './write-payload'
@@ -83,7 +95,8 @@ import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
 import { buildQueryParams } from './query-params'
-import { mergeAdvancedFilters } from './advanced-filter-integration'
+import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
+import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
 import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
@@ -97,6 +110,7 @@ import {
   readPgSqlState,
 } from '../db/pg-errors'
 import { isDatabaseRuntimeEnabled } from '../db/runtime'
+import { hasRoutedReadsInScope, runOnPrimary, withReadReplica } from '../db/read-routing'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -219,6 +233,8 @@ export type CrudMethodMetadata = {
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
 }
 
@@ -272,6 +288,7 @@ export type ListConfig<TList> = {
   // fetching and decrypting blobs the list never renders (#2233).
   entityId?: any
   fields?: any[] | ((query: TList, ctx: CrudCtx) => any[])
+  advancedFilterFields?: readonly string[] | ((query: TList, ctx: CrudCtx) => readonly string[])
   /**
    * Map ordinary sort keys to a column or a selector with fallback columns.
    * Requested keys must be own keys; dynamic custom-field selectors remain supported.
@@ -348,6 +365,8 @@ export type ListConfig<TList> = {
   decryptEncryptedFields?: boolean
   /** When true, skip server-side CRUD GET cache for this list (avoids stale empty payloads after mutations). */
   disableListCache?: boolean
+  /** When true for a validated query, serve the response without reading or storing the CRUD cache. */
+  disableListCacheForQuery?: (query: TList, ctx: CrudCtx) => boolean
   /**
    * Per-request list-cache partition for scope that `buildFilters` derives from state the
    * cache key cannot see (memberships, dates, the caller's features). Return a string to add
@@ -517,6 +536,14 @@ function finalizeExportFilename(list: ListConfig<any>, format: CrudExportFormat,
   return defaultExportFilename(fallbackBase, format)
 }
 
+function omitRecordAccessMeta<TItem>(items: TItem[]): TItem[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !(RECORD_ACCESS_META_KEY in item)) return item
+    const { [RECORD_ACCESS_META_KEY]: _omitted, ...rest } = item as Record<string, unknown>
+    return rest as TItem
+  })
+}
+
 function normalizeFullRecordForExport(input: any): any {
   if (!input || typeof input !== 'object') return input
   if (Array.isArray(input)) return input.map((item) => normalizeFullRecordForExport(item))
@@ -578,6 +605,7 @@ export type CrudCtx = {
   selectedOrganizationId: string | null
   organizationIds: string[] | null
   request?: Request
+  listFieldPolicy?: CrudListFieldPolicy
 }
 
 export type CrudFactoryOptions<TCreate, TUpdate, TList> = {
@@ -618,6 +646,30 @@ function deriveResourceFromActions(actions: CrudFactoryOptions<any, any, any>['a
     if (resolved) return resolved
   }
   return null
+}
+
+const MODULE_ID_SEGMENT = /^[a-z][a-z0-9_]*$/
+
+/**
+ * The module a CRUD route belongs to, for per-module read replicas
+ * (`DATABASE_READ_URL__<MODULE_ID>`): the events module, else the entity id's
+ * `<module>:` prefix, else the command id's `<module>.` prefix.
+ */
+type CrudRouteModuleHints = Readonly<{
+  events?: Readonly<{ module?: string }>
+  list?: Readonly<{ entityId?: unknown }>
+  actions?: Readonly<Partial<Record<'create' | 'update' | 'delete', Readonly<{ commandId?: string }> | undefined>>>
+}>
+
+export function resolveCrudRouteModuleId(opts: CrudRouteModuleHints): string | undefined {
+  const candidates = [
+    opts.events?.module,
+    typeof opts.list?.entityId === 'string' ? opts.list.entityId.split(':')[0] : undefined,
+    opts.actions?.create?.commandId?.split('.')[0],
+    opts.actions?.update?.commandId?.split('.')[0],
+    opts.actions?.delete?.commandId?.split('.')[0],
+  ]
+  return candidates.find((candidate): candidate is string => typeof candidate === 'string' && MODULE_ID_SEGMENT.test(candidate))
 }
 
 function resolveResourceAliasesList(
@@ -738,21 +790,19 @@ function classifyCrudError(err: unknown): { code: CrudErrorCode; pgSqlState: str
  */
 function translateZodIssues(issues: z.ZodIssue[], translate: TranslateWithFallbackFn): z.ZodIssue[] {
   return issues.map((issue) => {
-    const params = (issue as { params?: unknown }).params as Record<string, unknown> | undefined
-    const i18nKey = typeof params?.i18nKey === 'string' ? params.i18nKey : undefined
-    if (!i18nKey) return issue
-    const fallback = typeof params?.i18nFallback === 'string' ? params.i18nFallback : issue.message
-    return { ...issue, message: translate(i18nKey, fallback) }
+    const message = getZodIssueTranslation(issue)
+    return message ? { ...issue, message: translate(message.key, message.fallback) } : issue
   })
 }
 
-async function handleError(err: unknown, request?: Request): Promise<Response> {
+async function handleError(err: unknown, request?: Request, resourceKind?: string): Promise<Response> {
   if (err instanceof Response) return err
-  if (isCrudHttpError(err)) {
+  const httpError = resolveEncryptionWriteHttpError(err, request?.method) ?? err
+  if (isCrudHttpError(httpError)) {
     const { translate } = await resolveTranslations()
-    return json(translateCrudErrorBody(err.body, translate), {
-      status: err.status,
-      ...(err.headers ? { headers: err.headers } : {}),
+    return json(translateCrudErrorBody(httpError.body, translate), {
+      status: httpError.status,
+      ...(httpError.headers ? { headers: httpError.headers } : {}),
     })
   }
   // A command interceptor that blocked with an explicit status is a deliberate business
@@ -763,6 +813,12 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
     return json(interceptorRejection.body, { status: interceptorRejection.status })
   }
   const { translate } = await resolveTranslations()
+  if (isAccessFieldQueryDeniedError(err)) {
+    return json({
+      error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'),
+      code: resolveAccessFieldQueryDeniedCode(err),
+    }, { status: 403 })
+  }
   if (err instanceof z.ZodError) {
     return json({ error: translate('errors.invalid_input', 'Invalid input'), details: translateZodIssues(err.issues, translate) }, { status: 400 })
   }
@@ -802,6 +858,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       code: 'crud.foreign_key_violation',
       attributes: { requestId, errorName: 'ForeignKeyViolation', constraint: constraint ?? undefined },
     })
+    recordCrudConflict('foreign_key_violation', resourceKind, 'crud')
     return json(
       {
         error: translate(
@@ -833,6 +890,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
       code: 'crud.unique_violation',
       attributes: { requestId, errorName: 'UniqueViolation', constraint: constraint ?? undefined },
     })
+    recordCrudConflict('unique_violation', resourceKind, 'crud')
     const { translate } = await resolveTranslations()
     return json(
       {
@@ -1262,6 +1320,29 @@ type CrudCacheKeyOptions = {
   locale?: string | null
   interceptorQuery?: Record<string, unknown> | null
   routeScope?: string
+  accessFingerprint?: string
+}
+
+const ROW_ACCESS_ID_QUERY_CHUNK = 500
+
+type ListRowAccess = {
+  entityId: string | null
+  subject: PrincipalAccessSubject | null
+  decision: RowAccessDecision | null
+}
+
+type FallbackRowAccess = {
+  denied: boolean
+  filter: Record<string, unknown> | null
+  idQueryDecision: Extract<RowAccessDecision, { kind: 'terms' }> | null
+}
+
+const UNRESTRICTED_FALLBACK_ROW_ACCESS: FallbackRowAccess = { denied: false, filter: null, idQueryDecision: null }
+
+function rowAccessCacheFingerprint(decision: RowAccessDecision | null): string {
+  if (!decision || decision.kind === 'unrestricted') return ''
+  if (decision.kind === 'deny') return 'deny'
+  return `terms:${decision.fingerprint}`
 }
 
 function buildCrudCacheKey(
@@ -1278,6 +1359,7 @@ function buildCrudCacheKey(
     locale = null,
     interceptorQuery = null,
     routeScope = '',
+    accessFingerprint = '',
   } = options
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
@@ -1300,9 +1382,10 @@ function buildCrudCacheKey(
     `user:${normalizeTagSegment((ctx.auth?.keyId ?? ctx.auth?.sub) ?? null)}`,
     `query:${serializeSearchParams(url.searchParams)}`,
     `deletedPolicy:${allowWithDeleted ? 'allowed' : 'hidden'}`,
+    'listFieldPolicy:v2',
   ]
   if (Array.from(url.searchParams.keys()).some((key) => key.startsWith('filter['))) {
-    segments.push('advancedFilters:intersection-v2')
+    segments.push('advancedFilters:intersection-v3')
   }
   // The cached list payload already embeds enricher output (enrichment runs before
   // the cache store), so the cache key MUST partition by the set of enrichers a
@@ -1323,6 +1406,7 @@ function buildCrudCacheKey(
     segments.push(`interceptorQuery:${serializeSearchParams(toCacheSearchParams(interceptorQuery))}`)
   }
   if (routeScope) segments.push(`routeScope:${createHash('sha256').update(routeScope).digest('hex').slice(0, 32)}`)
+  if (accessFingerprint) segments.push(`access:${createHash('sha256').update(accessFingerprint).digest('hex').slice(0, 32)}`)
   return segments.join('|')
 }
 
@@ -1350,6 +1434,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   const entityName = typeof ormCfg.entity?.name === 'string' && ormCfg.entity.name.length > 0 ? ormCfg.entity.name : undefined
   const resourceInfo = resolveResourceAliasesList(opts, entityName)
   const resourceKind = resourceInfo.primary
+  const metricResourceKind = resourceKind && resourceKind !== 'resource' ? resourceKind : undefined
   const resourceAliases = resourceInfo.aliases
   const resourceTargets = expandResourceAliases(resourceKind, resourceAliases)
 
@@ -1455,10 +1540,199 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return null
   }
 
+  type CustomFieldRecordScope = {
+    organizationId: string | null
+    hasOrganizationId: boolean
+    tenantId: string | null
+    hasTenantId: boolean
+  }
+
+  const resolveOrmFieldColumn = (
+    ctx: CrudCtx,
+    field: string | null | undefined,
+  ): { property: string; column: string } | null => {
+    if (!field) return null
+    const em = tryResolve<EntityManager>(ctx.container, 'em')
+    const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+    const properties = metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+    if (!properties) {
+      return { property: field, column: field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) }
+    }
+    const property = properties[field] ?? Object.values(properties).find((entry) => entry.fieldNames?.includes(field))
+    return property?.fieldNames?.[0] ? { property: property.name, column: property.fieldNames[0] } : null
+  }
+
+  const resolveListRowAccess = async (request: Request, ctx: CrudCtx): Promise<ListRowAccess | null> => {
+    const recordAccess = getRecordAccess(ctx.container)
+    const queryHook = recordAccess.queryHook
+    if (!queryHook && !recordAccess.fieldHook) return null
+    const routeContext = getRouteFeatureContext(request)
+    const subject = buildAccessSubject({
+      auth: ctx.auth ?? undefined,
+      requiredFeatures: metadata.GET?.requireFeatures ?? [],
+      effectiveOrganizationId: routeContext?.effectiveOrganizationId ?? ctx.selectedOrganizationId ?? null,
+    })
+    const entityId = opts.list?.entityId ? String(opts.list.entityId) : null
+    const decision = entityId && queryHook?.governs(entityId)
+      ? await recordAccess.decide(entityId, subject)
+      : null
+    return { entityId, subject, decision }
+  }
+
+  const withContributedAccessTerms = (
+    listRowAccess: ListRowAccess | null,
+    accessTerms: RowAccessTerm[] | undefined,
+  ): ListRowAccess | null => {
+    if (!accessTerms || accessTerms.length === 0) return listRowAccess
+    if (!listRowAccess) {
+      const entityId = opts.list?.entityId ? String(opts.list.entityId) : null
+      return { entityId, subject: null, decision: narrowRowAccessDecision(null, accessTerms) }
+    }
+    return { ...listRowAccess, decision: narrowRowAccessDecision(listRowAccess.decision, accessTerms) }
+  }
+
+  const resolveFieldAccessEntityId = (): string | null => {
+    const entityId = opts.list?.entityId ?? opts.indexer?.entityType
+    return entityId ? String(entityId) : null
+  }
+
+  const buildFieldProjector = (
+    fieldHook: AccessScopeFieldHook | null,
+    listRowAccess: ListRowAccess | null,
+  ): (<TItem>(items: TItem[]) => Promise<TItem[]>) | null => {
+    const entityId = resolveFieldAccessEntityId()
+    const subject = listRowAccess?.subject
+    if (!fieldHook || !entityId || !fieldHookAppliesTo(fieldHook, entityId)) return null
+    return async <TItem,>(items: TItem[]): Promise<TItem[]> => {
+      if (items.length === 0) return items
+      if (!subject) throw new AccessSubjectRequiredError(entityId)
+      const plainItems = items.map((item) => JSON.parse(JSON.stringify(item)) as Record<string, unknown>)
+      const projected = await fieldHook.projectRows(entityId, subject, plainItems)
+      return projected as unknown as TItem[]
+    }
+  }
+
+  const dropUnchangedMaskedFields = <TBody,>(ctx: CrudCtx, body: TBody): TBody => {
+    const fieldHook = getRecordAccess(ctx.container).fieldHook
+    const entityId = resolveFieldAccessEntityId()
+    if (!fieldHook?.maskValue || !entityId || !isRecord(body) || !fieldHookAppliesTo(fieldHook, entityId)) return body
+    const kept = Object.entries(body).filter(([field, value]) => {
+      const mask = fieldHook.maskValue?.(entityId, field)
+      return mask === undefined || value !== mask
+    })
+    return kept.length === Object.keys(body).length ? body : Object.fromEntries(kept) as TBody
+  }
+
+  const stripUnchangedFieldsForWrite = async <TBody,>(
+    request: Request,
+    ctx: CrudCtx,
+    method: 'POST' | 'PUT',
+    body: TBody,
+  ): Promise<TBody> => {
+    const fieldHook = getRecordAccess(ctx.container).fieldHook
+    const entityId = resolveFieldAccessEntityId()
+    if (!fieldHook?.stripUnchangedFields || !entityId || !isRecord(body) || !fieldHookAppliesTo(fieldHook, entityId)) return body
+    const subject = buildAccessSubject({
+      auth: ctx.auth ?? undefined,
+      requiredFeatures: metadata[method]?.requireFeatures ?? [],
+      effectiveOrganizationId: getRouteFeatureContext(request)?.effectiveOrganizationId ?? ctx.selectedOrganizationId ?? null,
+    })
+    if (!subject) return body
+    const recordId = method === 'PUT' ? normalizeIdentifierValue(body.id) ?? null : null
+    const stripped = await fieldHook.stripUnchangedFields(entityId, subject, recordId, body)
+    return isRecord(stripped) ? stripped as TBody : body
+  }
+
+  const resolveOrmProperties = (em: EntityManager | undefined) => {
+    const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+    return metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+  }
+
+  const resolveFallbackRowAccess = (
+    listRowAccess: ListRowAccess | null,
+    em: EntityManager | undefined,
+  ): FallbackRowAccess => {
+    const decision = listRowAccess?.decision
+    if (!decision || decision.kind === 'unrestricted') return UNRESTRICTED_FALLBACK_ROW_ACCESS
+    if (decision.kind === 'deny') return { denied: true, filter: null, idQueryDecision: null }
+    const properties = resolveOrmProperties(em)
+    const filter = properties
+      ? compileRowAccessTermsFilter(decision.terms, {
+        resolveProperty: (column) => Object.values(properties).find((entry) => entry.fieldNames?.includes(column))?.name ?? null,
+        primaryKey: ormCfg.idField,
+      })
+      : null
+    if (filter) return { denied: false, filter, idQueryDecision: null }
+    return { denied: false, filter: null, idQueryDecision: decision }
+  }
+
+  const filterFallbackListByAccessTerms = async <TItem,>(
+    list: TItem[],
+    entityId: string | null,
+    decision: Extract<RowAccessDecision, { kind: 'terms' }>,
+    em: EntityManager | undefined,
+  ): Promise<TItem[]> => {
+    if (!entityId || !em || list.length === 0) return []
+    const { resolveRegisteredEntityTableName } = await import('../query/engine')
+    if (!resolveRegisteredEntityTableName(em, entityId)) return []
+    const idColumn = resolveOrmProperties(em)?.[ormCfg.idField]?.fieldNames?.[0] ?? 'id'
+    const runIdQuery = createKyselyIdQueryRunner(() => em as unknown as RecordAccessEntityManager, idColumn)
+    const ids = Array.from(new Set(list
+      .map((item) => normalizeIdentifierValue((item as Record<string, unknown>)[ormCfg.idField]))
+      .filter((id): id is string => id !== null)))
+    const readable = new Set<string>()
+    for (let offset = 0; offset < ids.length; offset += ROW_ACCESS_ID_QUERY_CHUNK) {
+      const chunk = ids.slice(offset, offset + ROW_ACCESS_ID_QUERY_CHUNK)
+      const allowed = await runIdQuery({ entityId, ids: chunk, decision })
+      allowed.forEach((id) => readable.add(id))
+    }
+    return list.filter((item) => {
+      const id = normalizeIdentifierValue((item as Record<string, unknown>)[ormCfg.idField])
+      return id !== null && readable.has(id)
+    })
+  }
+
+  const captureCustomFieldRecordScopes = (
+    items: unknown[],
+    orgField: { property: string; column: string } | null,
+    tenantField: { property: string; column: string } | null,
+  ): Array<CustomFieldRecordScope | null> => {
+    const orgKeys = Array.from(new Set([
+      ...(orgField ? [orgField.column, orgField.property] : []),
+      'organization_id',
+      'organizationId',
+    ]))
+    const tenantKeys = Array.from(new Set([
+      ...(tenantField ? [tenantField.column, tenantField.property] : []),
+      'tenant_id',
+      'tenantId',
+    ]))
+    return items.map((raw) => {
+      if (!isRecord(raw)) return null
+      return {
+        organizationId: inferFieldValue(raw, orgKeys),
+        hasOrganizationId: orgKeys.some((key) => Object.prototype.hasOwnProperty.call(raw, key)),
+        tenantId: inferFieldValue(raw, tenantKeys),
+        hasTenantId: tenantKeys.some((key) => Object.prototype.hasOwnProperty.call(raw, key)),
+      }
+    })
+  }
+
+  const stripScopeOnlyColumns = (items: unknown[], scopeOnlyColumns: string[]): unknown[] => {
+    if (!scopeOnlyColumns.length) return items
+    return items.map((item) => {
+      if (!isRecord(item)) return item
+      const projected = { ...item }
+      for (const column of scopeOnlyColumns) delete projected[column]
+      return projected
+    })
+  }
+
   const decorateItemsWithCustomFields = async (
     items: any[],
     ctx: CrudCtx,
     precomputedDefinitions?: ResolvedCustomFieldDefinitions,
+    recordScopes?: Array<CustomFieldRecordScope | null>,
   ): Promise<any[]> => {
     if (!listCustomFieldDecorator || !Array.isArray(items) || items.length === 0) return items
     const entityIds = Array.isArray(listCustomFieldDecorator.entityIds)
@@ -1506,18 +1780,29 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         cfProfiler.mark('definitions_loaded', { definitionCount: definitionIndex.size })
       }
-      const decoratedItems = items.map((raw) => {
+      const singleScopeOrganizationId =
+        ctx.selectedOrganizationId ??
+        (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1
+          ? ctx.organizationIds[0]
+          : null)
+      const decoratedItems = items.map((raw, index) => {
         if (!raw || typeof raw !== 'object') return raw
         const item = raw as Record<string, unknown>
         const context = listCustomFieldDecorator.resolveContext
           ? listCustomFieldDecorator.resolveContext(raw, ctx) ?? {}
           : {}
+        const capturedScope = recordScopes?.[index] ?? null
         const organizationId =
           context.organizationId ??
-          inferFieldValue(item, ['organization_id', 'organizationId'])
+          inferFieldValue(item, ['organization_id', 'organizationId']) ??
+          (capturedScope?.hasOrganizationId
+            ? capturedScope.organizationId
+            : singleScopeOrganizationId) ??
+          null
         const tenantId =
           context.tenantId ??
           inferFieldValue(item, ['tenant_id', 'tenantId']) ??
+          capturedScope?.tenantId ??
           ctx.auth?.tenantId ??
           null
         const decorated = decorateRecordWithCustomFields(item, definitionIndex, {
@@ -1699,7 +1984,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     method: ApiInterceptorMethod
     body?: Record<string, unknown>
     query?: Record<string, unknown>
-  }): Promise<{ errorResponse: Response | null; requestPayload: InterceptorRequest; metadataByInterceptor: Record<string, Record<string, unknown> | undefined> }> {
+  }): Promise<{ errorResponse: Response | null; requestPayload: InterceptorRequest; metadataByInterceptor: Record<string, Record<string, unknown> | undefined>; accessTerms?: RowAccessTerm[] }> {
     const interceptorContext = await buildInterceptorContext(args.ctx)
     const requestPayload: InterceptorRequest = {
       method: args.method,
@@ -1732,7 +2017,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     if (!result.ok) {
       return { errorResponse: json(result.body, { status: result.statusCode }), requestPayload, metadataByInterceptor: {} }
     }
-    return { errorResponse: null, requestPayload: result.request, metadataByInterceptor: result.metadataByInterceptor }
+    return {
+      errorResponse: null,
+      requestPayload: result.request,
+      metadataByInterceptor: result.metadataByInterceptor,
+      accessTerms: result.accessTerms,
+    }
   }
 
   async function applyInterceptorsAfter(args: {
@@ -1819,22 +2109,51 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return auth
   }
 
-  async function withCtx(request: Request): Promise<CrudCtx> {
-    const container = await createRequestContainer()
-    const rawAuth = await ensureAuth(request)
-    let scope: OrganizationScope | null = null
-    let selectedOrganizationId: string | null = null
+  function bodyNamesOrganization(body: unknown): boolean {
+    if (!isRecord(body)) return false
+    const organization = ormCfg.orgField ? body[ormCfg.orgField] : undefined
+    return [organization, body.organizationId, body.organization_id]
+      .some((value) => typeof value === 'string' && value.trim().length > 0)
+  }
+
+  async function withHomeOrganization(
+    ctx: CrudCtx,
+    rawAuth: AuthContext,
+    request: Request,
+    body: unknown,
+    effectiveBody: unknown,
+  ): Promise<CrudCtx> {
+    const scope = ctx.organizationScope
+    if (!ormCfg.orgField || !rawAuth || !scope) return ctx
+    if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null || scope.selectionRejected) return ctx
+    const cookiePrefix = `${SELECTED_ORG_COOKIE}=`
+    const selectedCookie = request.headers.get('cookie')?.split(';')
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith(cookiePrefix))
+    if (selectedCookie?.slice(cookiePrefix.length)) return ctx
+    const actorTenantId = rawAuth.actorTenantId === undefined ? rawAuth.tenantId : rawAuth.actorTenantId
+    if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return ctx
+    const homeOrganizationId = resolveActiveOrganizationId(rawAuth)
+    if (!homeOrganizationId || bodyNamesOrganization(body) || bodyNamesOrganization(effectiveBody)) return ctx
+    const homeScope = await resolveOrganizationScopeForRequest({
+      container: ctx.container,
+      auth: rawAuth,
+      request,
+      selectedId: homeOrganizationId,
+    })
+    if (homeScope.selectedId !== homeOrganizationId || homeScope.selectionRejected) return ctx
+    return buildCrudContext(ctx.container, rawAuth, homeScope, request)
+  }
+
+  function buildCrudContext(
+    container: CrudCtx['container'],
+    rawAuth: AuthContext,
+    scope: OrganizationScope | null,
+    request: Request,
+  ): CrudCtx {
     let organizationIds: string[] | null = null
-    if (rawAuth) {
-      try {
-        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
-      } catch {
-        scope = null
-      }
-    }
     const scopedTenantId = scope?.tenantId ?? rawAuth?.tenantId ?? null
     const scopedOrgId = scope ? (scope.selectedId ?? null) : (rawAuth?.orgId ?? null)
-    selectedOrganizationId = scopedOrgId
     const scopedAuth = rawAuth
       ? {
           ...rawAuth,
@@ -1873,7 +2192,25 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     } else {
       organizationIds = []
     }
-    return { container, auth: scopedAuth, organizationScope: scope, selectedOrganizationId, organizationIds, request }
+    return { container, auth: scopedAuth, organizationScope: scope, selectedOrganizationId: scopedOrgId, organizationIds, request }
+  }
+
+  async function resolveCrudContext(request: Request) {
+    const container = await createRequestContainer()
+    const rawAuth = await ensureAuth(request)
+    let scope: OrganizationScope | null = null
+    if (rawAuth) {
+      try {
+        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
+      } catch {
+        scope = null
+      }
+    }
+    return { rawAuth, ctx: buildCrudContext(container, rawAuth, scope, request) }
+  }
+
+  async function withCtx(request: Request): Promise<CrudCtx> {
+    return (await resolveCrudContext(request)).ctx
   }
 
   // The caller explicitly selected an organization (selected-org cookie) that no
@@ -1912,7 +2249,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
   }
 
-  async function GET(request: Request) {
+  const readReplicaModule = resolveCrudRouteModuleId(opts)
+
+  function GET(request: Request) {
+    return withReadReplica(() => handleGet(request), { source: 'api', module: readReplicaModule })
+  }
+
+  async function handleGet(request: Request) {
     const profiler = createCrudProfiler(resourceKind, 'list')
     const requestMeta: Record<string, unknown> = { method: request.method }
     try {
@@ -1933,7 +2276,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     try {
       profiler.mark('resolve_context')
-      const ctx = await withCtx(request)
+      const ctx = await runOnPrimary(() => withCtx(request))
       profiler.mark('context_ready')
       if (!ctx.auth) {
         finishProfile({ reason: 'unauthorized' })
@@ -1985,6 +2328,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const interceptorRequest = beforeInterceptors.requestPayload
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+      const contributedAccessTerms = beforeInterceptors.accessTerms?.length ? beforeInterceptors.accessTerms : undefined
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
         && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
       if (interceptorRequest.query) {
@@ -2013,6 +2357,95 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
+      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
+      const listFieldHook = getRecordAccess(ctx.container).fieldHook
+      const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
+      const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
+        projectFieldAccess ? projectFieldAccess(items) : items
+      )
+      const projectPayloadItems = async (payload: { items?: unknown }) => {
+        if (projectFieldAccess && Array.isArray(payload.items)) payload.items = await projectFieldAccess(payload.items)
+      }
+
+      const resolvedListFields = typeof opts.list.fields === 'function'
+        ? opts.list.fields(validated as TList, ctx)
+        : opts.list.fields
+      const explicitFilterFields = typeof opts.list.advancedFilterFields === 'function'
+        ? opts.list.advancedFilterFields(validated as TList, ctx)
+        : opts.list.advancedFilterFields
+      const requestedSortField = resolveSortParams(queryParams, opts.list.defaultSort).sortField
+      const sortFieldMap = opts.list.sortFieldMap
+      const mappedSort = sortFieldMap && Object.hasOwn(sortFieldMap, requestedSortField)
+        ? sortFieldMap[requestedSortField]
+        : requestedSortField
+      const mappedSortField = typeof mappedSort === 'string' ? mappedSort : mappedSort?.field
+      const hasCustomQueryField = (typeof mappedSortField === 'string' && /^cf[:_]/i.test(mappedSortField))
+        || Object.entries(queryParams).some(([key, value]) => (
+          /^cf[:_]/i.test(key) || (
+            typeof value === 'string' && isAdvancedFilterFieldParameter(key) && /^cf[:_]/i.test(value.trim())
+          )
+        ))
+      const usesDefaultOrmProjection = resolvedListFields === undefined
+        && !opts.list.transformItem && !opts.hooks?.afterList
+      const hasAdvancedFilter = Object.keys(validated as Record<string, unknown>).some((key) => key.startsWith('filter['))
+      const emForFieldPolicy = hasCustomQueryField || (usesDefaultOrmProjection && hasAdvancedFilter)
+        ? tryResolve<EntityManager>(ctx.container, 'em')
+        : undefined
+      const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+      const entityProperties = metadataName ? emForFieldPolicy?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+      const propertyEntries = Object.entries(entityProperties ?? {})
+      const nativeFields = propertyEntries.flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
+      const defaultOrmFields = usesDefaultOrmProjection
+        ? propertyEntries
+          .filter(([, property]) => !property.hidden && property.persist !== false && property.kind === 'scalar')
+          .flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
+        : []
+      let registeredCustomFields: Readonly<Record<string, readonly string[]>> | undefined
+      const includeCustomFields = !isAddressCustomFieldHost(opts.list.entityId)
+      if (hasCustomQueryField && opts.list.entityId && includeCustomFields) {
+        registeredCustomFields = {}
+        if (emForFieldPolicy && propertyEntries.length > 0 && ctx.auth.tenantId) {
+          const entityIds = new Set([opts.list.entityId as EntityId, ...(opts.list.customFieldSources ?? []).map((source) => source.entityId)])
+          const organizationIds = resolveCfDefIndexOrgCandidates(ctx.organizationIds, ctx.selectedOrganizationId)
+          const relevantDefinitions = await Promise.all([...entityIds].map(async (entityId) => {
+            const definitions = await loadCustomFieldDefinitionIndex({
+              em: emForFieldPolicy,
+              entityIds: entityId,
+              tenantId: ctx.auth?.tenantId,
+              organizationIds,
+              requestScope: ctx,
+            })
+            return [entityId, [...new Set([...definitions.values()].flatMap((summaries) => summaries.map(({ key }) => key)))]] as const
+          }))
+          registeredCustomFields = Object.fromEntries(relevantDefinitions)
+        }
+      }
+      const resolveAllowedQueryField = buildAdvancedFilterFieldResolver(resolvedListFields ?? defaultOrmFields, explicitFilterFields, {
+        allowCustomFields: Boolean(opts.list.entityId),
+        nativeFields,
+        registeredCustomFields: registeredCustomFields ? Object.values(registeredCustomFields).flat() : undefined,
+      })
+      const isAllowedQueryField = (field: string) => resolveAllowedQueryField(field) !== undefined
+      ctx.listFieldPolicy = { allows: isAllowedQueryField, registeredCustomFields }
+      const validatedQuery = validated as Record<string, unknown>
+      const hasDisallowedCustomQueryField = Object.keys(validatedQuery).some((key) =>
+        key.startsWith('cf_') && !resolveLegacyCustomFieldFilter(key, isAllowedQueryField),
+      )
+      if ((!exportFullRequested || interceptorRewroteQuery)
+        && (hasDisallowedCustomQueryField || hasDisallowedAdvancedFilterField(validatedQuery, isAllowedQueryField))) {
+        const { translate } = await resolveTranslations()
+        finishProfile({ result: 'filter_field_unavailable' })
+        return json({
+          error: translate('errors.invalid_input', 'Invalid input'),
+          code: 'CRUD_FILTER_FIELD_UNAVAILABLE',
+        }, { status: 400 })
+      }
+
+      for (const [key, value] of Object.entries(validatedQuery)) {
+        if (typeof value !== 'string' || !isAdvancedFilterFieldParameter(key)) continue
+        const field = resolveAllowedQueryField(value)
+        if (field !== undefined) validatedQuery[key] = field
+      }
 
       // A full export still owes the route's own visibility predicate (#7806, #9015):
       // `buildFilters` carries row-level scope (own records, membership, deny-all), so it
@@ -2029,6 +2462,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
       const cacheCandidate =
         isCrudCacheEnabled() && !exportRequested && !singleDetail && !opts.list?.disableListCache
+        && !opts.list?.disableListCacheForQuery?.(validated as TList, ctx)
       const routeCacheScope = cacheCandidate && opts.list.cacheScope
         ? await opts.list.cacheScope(validated as TList, ctx)
         : undefined
@@ -2049,6 +2483,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           locale: opts.list?.entityId ? resolveOverlayLocale(request) : null,
           interceptorQuery: interceptorRewroteQuery ? interceptorRequest.query ?? null : null,
           routeScope: routeCacheScope ?? '',
+          accessFingerprint: listRowAccess ? rowAccessCacheFingerprint(listRowAccess.decision) : '',
         })
         : null
       let cacheStatus: 'hit' | 'miss' = 'miss'
@@ -2069,6 +2504,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const tenantForScope = ctx.auth?.tenantId ?? null
       const maybeStoreCrudCache = async (payload: any) => {
         if (!cacheEnabled || !cache || !cacheKey) return
+        if (hasRoutedReadsInScope()) return
         if (!payload || typeof payload !== 'object') return
         if (Array.isArray(payload)) return
         const items = Array.isArray((payload as any).items) ? (payload as any).items : []
@@ -2238,6 +2674,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // pipeline state) fresh on cache hits.
           await enrichListPayload(payload, ctx, profiler, enricherRecordScope)
         }
+        await projectPayloadItems(payload as { items?: unknown })
         logCacheOutcome('hit', items.length)
         const response = respondWithPayload(payload)
         finishProfile({ result: 'cache_hit', cacheStatus })
@@ -2262,13 +2699,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const hasExplicitSort = [queryParams.sortField, queryParams.sort].some(
           (value) => typeof value === 'string' && value.trim().length > 0,
         )
-        const isMappedSort = !sortFieldMap || Object.hasOwn(sortFieldMap, requestedField)
-        const isCustomSort = /^(?:cf_|cf:)[a-zA-Z0-9_]+$/.test(requestedField)
+        const normalizedRequestedField = normalizeSortFieldSelector(requestedField)
+        const mappedField = resolveSortSelector(requestedField).field
+        const mapsToCustomField = /^cf[:_]/i.test(mappedField)
+        const isMappedSort = sortFieldMap
+          ? Object.hasOwn(sortFieldMap, requestedField) && (!mapsToCustomField || isAllowedQueryField(mappedField))
+          : isAllowedQueryField(normalizedRequestedField)
+        const isCustomSort = readCustomFilterField(normalizedRequestedField) !== null && isAllowedQueryField(normalizedRequestedField)
         const { sortField: sortFieldRaw, sortDir: sortDirRaw } =
           hasExplicitSort && !isMappedSort && !isCustomSort
             ? resolveSortParams({}, opts.list.defaultSort)
             : requestedSort
-        const primarySort = resolveSortSelector(sortFieldRaw)
+        const primarySort = !sortFieldMap && hasExplicitSort && isMappedSort
+          ? { field: resolveAllowedQueryField(normalizedRequestedField) ?? normalizedRequestedField }
+          : resolveSortSelector(sortFieldRaw)
         const sort: Sort[] = [{ ...primarySort, dir: sortDirRaw }]
         if (opts.list.tiebreakSortField) {
           const tiebreakSort = resolveSortSelector(opts.list.tiebreakSortField)
@@ -2323,24 +2767,35 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           }
           Object.assign(emptyPayload, emptyAfterInterceptors.body)
           await maybeStoreCrudCache(emptyPayload)
+          await projectPayloadItems(emptyPayload)
           logCacheOutcome(cacheStatus, emptyPayload.items.length)
           const response = respondWithPayload(emptyPayload)
           finishProfile({ result: 'empty_scope', cacheStatus, itemCount: 0, total: 0 })
           return response
         }
-        const resolvedListFields = typeof opts.list.fields === 'function'
-          ? (opts.list.fields as (query: any, ctx: CrudCtx) => any[])(validated as any, ctx)
-          : opts.list.fields
-        const scopeOnlyColumns = resolvedListFields?.length
-          ? enricherRecordScope?.columns.filter((column) => !resolvedListFields.includes(column)) ?? []
-          : []
+        const cfOrgField = listCustomFieldDecorator ? resolveOrmFieldColumn(ctx, ormCfg.orgField) : null
+        const cfTenantField = listCustomFieldDecorator ? resolveOrmFieldColumn(ctx, ormCfg.tenantField) : null
+        const scopeOnlyColumns: string[] = []
+        if (resolvedListFields?.length) {
+          const addScopeColumn = (column: string, property?: string) => {
+            if (resolvedListFields.includes(column)) return
+            if (property && resolvedListFields.includes(property)) return
+            if (!scopeOnlyColumns.includes(column)) scopeOnlyColumns.push(column)
+          }
+          for (const column of enricherRecordScope?.columns ?? []) {
+            addScopeColumn(column)
+          }
+          if (cfOrgField) addScopeColumn(cfOrgField.column, cfOrgField.property)
+          if (cfTenantField) addScopeColumn(cfTenantField.column, cfTenantField.property)
+        }
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
-          includeCustomFields: true,
+          includeCustomFields,
           sort,
           page,
           filters: mergedFilters,
           withDeleted,
+          ...(registeredCustomFields ? { authorizedCustomFields: registeredCustomFields } : {}),
         }
         if (opts.list.customFieldSources) {
           queryOpts.customFieldSources = opts.list.customFieldSources
@@ -2359,23 +2814,30 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (opts.list.decryptEncryptedFields === false) {
           queryOpts.decryptEncryptedFields = false
         }
+        if (listRowAccess?.subject) {
+          queryOpts.accessSubject = listRowAccess.subject
+        }
+        if (contributedAccessTerms) {
+          queryOpts.accessTerms = contributedAccessTerms
+        }
         const queryEntity = String(opts.list.entityId)
         profiler.mark('query_options_ready')
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
         let rawItems = res.items || []
         const recordOrganizations = enricherRecordScope?.capture(rawItems)
-        if (scopeOnlyColumns.length) {
-          rawItems = rawItems.map((item: unknown) => {
-            if (!isRecord(item)) return item
-            const projected = { ...item }
-            for (const column of scopeOnlyColumns) delete projected[column]
-            return projected
-          })
-        }
+        const cfRecordScopes = listCustomFieldDecorator
+          ? captureCustomFieldRecordScopes(rawItems, cfOrgField, cfTenantField)
+          : undefined
+        rawItems = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
         let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
         profiler.mark('transform_complete', { itemCount: transformedItems.length })
-        transformedItems = await decorateItemsWithCustomFields(transformedItems, ctx, res.customFieldDefinitions)
+        transformedItems = await decorateItemsWithCustomFields(
+          transformedItems,
+          ctx,
+          res.customFieldDefinitions,
+          cfRecordScopes,
+        )
         if (recordOrganizations) enricherRecordScope?.associate(transformedItems, recordOrganizations)
         profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
 
@@ -2416,7 +2878,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (exportRequested && requestedExport) {
           const total = typeof res.total === 'number' ? res.total : rawItems.length
           const initialExportItems = exportFullRequested
-            ? rawItems.map(normalizeFullRecordForExport)
+            ? (await projectItems(rawItems)).map(normalizeFullRecordForExport)
             : transformedItems
           const exportItems = [...initialExportItems]
           const exportPageSizeNumber = typeof page.pageSize === 'number' ? page.pageSize : exportPageSize
@@ -2430,17 +2892,26 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             let nextPage = 2
             for (;;) {
               profiler.mark('export_next_page_request', { page: nextPage })
-              const nextRes = await qe.query(opts.list.entityId as any, {
+              const nextRes = await queryExportContinuation(qe, opts.list.entityId as any, {
                 ...queryBase,
                 page: { page: nextPage, pageSize: exportPageSizeNumber },
                 profiler: profiler.child('query_engine', { entity: queryEntity, page: nextPage, mode: 'export' }),
               })
-              const nextItemsRaw = nextRes.items || []
+              let nextItemsRaw = nextRes.items || []
               if (!nextItemsRaw.length) break
+              const nextCfRecordScopes = listCustomFieldDecorator
+                ? captureCustomFieldRecordScopes(nextItemsRaw, cfOrgField, cfTenantField)
+                : undefined
+              nextItemsRaw = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
               let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-              nextTransformed = await decorateItemsWithCustomFields(nextTransformed, ctx, nextRes.customFieldDefinitions)
+              nextTransformed = await decorateItemsWithCustomFields(
+                nextTransformed,
+                ctx,
+                nextRes.customFieldDefinitions,
+                nextCfRecordScopes,
+              )
               const nextExportItems = exportFullRequested
-                ? nextItemsRaw.map(normalizeFullRecordForExport)
+                ? (await projectItems(nextItemsRaw)).map(normalizeFullRecordForExport)
                 : nextTransformed
               exportItems.push(...nextExportItems)
               if (nextItemsRaw.length < exportPageSizeNumber) break
@@ -2460,9 +2931,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // Re-normalize after the hook: `afterList` can add keys the full-export contract
           // strips (`_`-prefixed metadata, `cf_*`) or fail to flatten (#6019 review).
           // Idempotent on records already shaped by normalizeFullRecordForExport above.
-          const finalExportItems = exportFullRequested
+          const finalExportItems = omitRecordAccessMeta(await projectItems(exportFullRequested
             ? hookExportItems.map(normalizeFullRecordForExport)
-            : hookExportItems
+            : hookExportItems))
           const prepared = exportFullRequested
             ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
             : prepareExportData(finalExportItems, opts.list, validated as any, ctx)
@@ -2527,6 +2998,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         Object.assign(payload, afterInterceptors.body)
         await enrichAndStorePayload(payload)
+        await projectPayloadItems(payload)
         profiler.mark('cache_store_attempt', { cacheEnabled })
         logCacheOutcome(cacheStatus, payload.items.length)
         const response = respondWithPayload(payload)
@@ -2586,6 +3058,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         Object.assign(emptyPayload, fallbackEmptyAfterInterceptors.body)
         await maybeStoreCrudCache(emptyPayload)
+        await projectPayloadItems(emptyPayload)
         logCacheOutcome(cacheStatus, emptyPayload.items.length)
         const response = respondWithPayload(emptyPayload)
         finishProfile({
@@ -2611,9 +3084,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         em,
         ormCfg.entity,
       )
+      const fieldAccessEntityId = resolveFieldAccessEntityId()
+      if (listFieldHook && listRowAccess?.subject && fieldAccessEntityId && fieldHookAppliesTo(listFieldHook, fieldAccessEntityId)) {
+        await listFieldHook.validateQuery(
+          fieldAccessEntityId,
+          listRowAccess.subject,
+          collectQueryFieldUse({ filters: mergedFallbackFilters as Where<Record<string, unknown>> }),
+        )
+      }
       const omitListScope = !!opts.list?.omitAutomaticTenantOrgScope
+      const fallbackAccess = resolveFallbackRowAccess(listRowAccess, tryResolve<EntityManager>(ctx.container, 'em'))
       const where: any = buildScopedWhere(
-        ormFilters as Record<string, any>,
+        (fallbackAccess.filter ? { $and: [ormFilters, fallbackAccess.filter] } : ormFilters) as Record<string, any>,
         {
           organizationId: !omitListScope && ormCfg.orgField ? (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null) : undefined,
           organizationIds: !omitListScope && ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
@@ -2623,10 +3105,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           softDeleteField: withDeleted ? null : ormCfg.softDeleteField,
         }
       )
-      let list = await repo.find(where)
+      let list = fallbackAccess.denied ? [] : await repo.find(where)
+      if (fallbackAccess.idQueryDecision && listRowAccess) {
+        list = await filterFallbackListByAccessTerms(list, listRowAccess.entityId, fallbackAccess.idQueryDecision, tryResolve<EntityManager>(ctx.container, 'em'))
+      }
       const recordOrganizations = enricherRecordScope?.capture(list)
+      const fallbackCfRecordScopes = listCustomFieldDecorator
+        ? captureCustomFieldRecordScopes(
+          list,
+          resolveOrmFieldColumn(ctx, ormCfg.orgField),
+          resolveOrmFieldColumn(ctx, ormCfg.tenantField),
+        )
+        : undefined
       profiler.mark('orm_query_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
-      list = await decorateItemsWithCustomFields(list, ctx)
+      list = await decorateItemsWithCustomFields(list, ctx, undefined, fallbackCfRecordScopes)
       if (recordOrganizations) enricherRecordScope?.associate(list, recordOrganizations)
       profiler.mark('fallback_custom_fields_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
 
@@ -2664,7 +3156,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       })
       profiler.mark('access_logged', accessLogResult)
       if (exportRequested && requestedExport) {
-        const exportItems = exportFullRequested ? list.map(normalizeFullRecordForExport) : list
+        const exportItems = exportFullRequested ? (await projectItems(list as Record<string, unknown>[])).map(normalizeFullRecordForExport) : list
         const exportPayload = { items: exportItems, total: exportItems.length, page: 1, pageSize: exportItems.length, totalPages: 1 }
         // Same ordering contract as the query-engine export path above (#5969).
         await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any })
@@ -2672,9 +3164,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
         // Re-normalize after the hook: same full-export contract as the query-engine path
         // above (#6019 review).
-        const finalExportItems = exportFullRequested
+        const finalExportItems = omitRecordAccessMeta(await projectItems<Record<string, unknown>>(exportFullRequested
           ? hookExportItems.map(normalizeFullRecordForExport)
-          : hookExportItems
+          : hookExportItems))
         const prepared = exportFullRequested
           ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
           : prepareExportData(finalExportItems, opts.list, validated as any, ctx)
@@ -2722,6 +3214,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       Object.assign(payload, fallbackAfterInterceptors.body)
       await enrichAndStorePayload(payload)
+      await projectPayloadItems(payload)
       profiler.mark('cache_store_attempt', { cacheEnabled })
       logCacheOutcome(cacheStatus, payload.items.length)
       const response = respondWithPayload(payload)
@@ -2735,7 +3228,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       return response
     } catch (e) {
       finishProfile({ result: 'error' })
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -2743,31 +3236,36 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
-      const ctx = await withCtx(request)
-      if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const createSelectionRejected = rejectInvalidOrgSelection(ctx, 'create')
+      const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
+      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
+      if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
         logForbidden({
           resourceKind,
           action: 'create',
           reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
+          userId: requestCtx.auth?.sub ?? null,
+          tenantId: requestCtx.auth?.tenantId ?? null,
+          organizationIds: requestCtx.organizationIds,
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
-      const body = await request.json().catch(() => ({}))
+      const body = await stripUnchangedFieldsForWrite(
+        request,
+        requestCtx,
+        'POST',
+        await readJsonSafe<Record<string, unknown>>(request, {}),
+      )
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
 
       if (useCommand) {
-        const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
+        const commandBus = (requestCtx.container.resolve('commandBus') as CommandBus)
         const action = opts.actions!.create!
         const parsed = action.schema ? action.schema.parse(body) : body
         const beforeInterceptors = await applyInterceptorsBefore({
-          ctx,
+          ctx: requestCtx,
           request,
           method: 'POST',
           body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
@@ -2777,6 +3275,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         interceptorMetadata = beforeInterceptors.metadataByInterceptor
         const interceptedBody = interceptorRequestPayload.body ?? {}
         const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
+        const ctx = await withHomeOrganization(requestCtx, rawAuth, request, body, reparsed)
+        if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
         let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
 
@@ -2853,7 +3353,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
-            ctx,
+            ctx: requestCtx,
             request,
             method: 'POST',
             requestPayload: interceptorRequestPayload,
@@ -2905,7 +3405,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const createIgnoredFields = createGuard.ignoredFields
       let input = createConfig.schema.parse(createGuard.body)
       const beforeInterceptors = await applyInterceptorsBefore({
-        ctx,
+        ctx: requestCtx,
         request,
         method: 'POST',
         body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
@@ -2919,6 +3419,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const rewritten = guardWriteBody(createConfig.schema, interceptorRequestPayload.body, writeGuard)
         input = createConfig.schema.parse(rewritten.body)
       }
+
+      const ctx = await withHomeOrganization(requestCtx, rawAuth, request, body, input)
+      if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
 
       // Sync before-event (*.creating)
       const createLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'created')
@@ -2990,7 +3493,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (createConfig.customFields && (createConfig.customFields as any).enabled) {
           const cfc = createConfig.customFields as Exclude<CustomFieldsConfig, false>
           const values = cfc.map
-            ? cfc.map(body)
+            ? cfc.map(body ?? {})
             : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
           if (values && Object.keys(values).length > 0) {
             const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -3050,7 +3553,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
         const afterInterceptors = await applyInterceptorsAfter({
-          ctx,
+          ctx: requestCtx,
           request,
           method: 'POST',
           requestPayload: interceptorRequestPayload,
@@ -3066,7 +3569,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       payload = await enrichSingleRecord(payload, ctx)
       return json(payload, { status: 201 })
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -3089,7 +3592,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
-      const body = await request.json().catch(() => ({}))
+      const body = await stripUnchangedFieldsForWrite(
+        request,
+        ctx,
+        'PUT',
+        dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
+      )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
@@ -3424,7 +3932,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 
@@ -3717,7 +4225,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       return json(payload)
     } catch (e) {
-      return await handleError(e, request)
+      return await handleError(e, request, metricResourceKind)
     }
   }
 

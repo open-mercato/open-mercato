@@ -29,6 +29,10 @@ export const searchResultSchema = z.object({
   url: z.string().optional(),
   links: z.array(searchResultLinkSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  partialMatch: z
+    .boolean()
+    .optional()
+    .describe('True when no record held every query word and this one matched only some of them'),
 })
 
 export const errorResponseSchema = z.object({
@@ -175,6 +179,10 @@ export const reindexResponseSchema = z.object({
 export const reindexConflictResponseSchema = z.object({
   error: z.string(),
   lock: reindexLockSchema,
+})
+
+const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
+  lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
 // ============================================================================
@@ -445,7 +453,8 @@ export const reindexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
+        { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
+        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],
@@ -465,6 +474,8 @@ export const reindexCancelOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Cancel result', schema: reindexCancelResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 503, description: 'Search service or scoped cancellation unavailable', schema: errorResponseSchema },
       ],
     },
   },

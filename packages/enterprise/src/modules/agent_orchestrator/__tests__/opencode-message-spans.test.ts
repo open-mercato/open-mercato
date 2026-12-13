@@ -121,6 +121,7 @@ function makeHarness(capturePolicy?: unknown) {
     rbacService: { loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.run'] }) },
     em: { fork: () => ({}) },
     agentRunSessionStore: new InMemoryAgentRunSessionStore(),
+    tenantEncryptionService: {},
   }
   if (capturePolicy !== undefined) {
     registrations.moduleConfigService = { getRecord: async () => ({ value: capturePolicy }) }

@@ -1,10 +1,12 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import {
@@ -259,6 +261,7 @@ type EventJobData = {
 // base dir is cwd-relative, so it stays per-bus.
 const EVENTS_PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 const EVENTS_PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
+const EVENTS_PRODUCER_SHUTDOWN_HOOK_ID = 'events:producer'
 const BROADCAST_COALESCER_SHUTDOWN_KEY = '__openMercatoBroadcastCoalescerShutdown__'
 
 function isSharedProducerEnabled(): boolean {
@@ -277,15 +280,22 @@ function getProducerQueueRegistry(): Map<string, Queue<EventJobData>> {
 
 function registerProducerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]) return
-  const shutdown = () => {
+  const shutdown = async () => {
     const registry = getProducerQueueRegistry()
-    for (const sharedQueue of registry.values()) {
-      Promise.resolve(sharedQueue.close()).catch(() => {})
-    }
+    const queues = [...registry.values()]
     registry.clear()
+    delete (globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]
+    await Promise.allSettled(
+      queues.map((sharedQueue) => {
+        try {
+          return Promise.resolve(sharedQueue.close()).catch(() => {})
+        } catch {
+          return Promise.resolve()
+        }
+      }),
+    )
   }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  registerDeferredShutdownHook(EVENTS_PRODUCER_SHUTDOWN_HOOK_ID, shutdown)
   ;(globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY] = true
 }
 
@@ -437,7 +447,10 @@ function createEventBusWithState(
 
     const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${JSON.stringify(connection)}`
+    const bullPrefix = getBullMQPrefix()
+    const cacheKey = bullPrefix
+      ? `async:${bullPrefix}:${JSON.stringify(connection)}`
+      : `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {

@@ -1,4 +1,5 @@
 import type { WidgetDataRequest, WidgetDataResponse } from '../services/widgetDataService'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 
 export type WidgetDataBatchEntry = {
   id: string
@@ -11,6 +12,8 @@ export type WidgetDataBatchResult =
 
 export type WidgetDataBatchDeps = {
   getRequiredFeatures: (entityType: string) => string[] | null
+  /** @deprecated Scoped alternatives for existing grants. Migrate to getRequiredFeatures. earliest-removal=0.13.0 */
+  getLegacyRequiredFeatures?: (entityType: string) => string[][] | undefined
   checkFeatures: (features: string[]) => Promise<boolean>
   fetchOne: (request: WidgetDataRequest) => Promise<WidgetDataResponse>
   describeError: (error: unknown) => string
@@ -27,6 +30,7 @@ export async function resolveEntityFeatureAccess(
   entityTypes: string[],
   getRequiredFeatures: (entityType: string) => string[] | null,
   checkFeatures: (features: string[]) => Promise<boolean>,
+  getLegacyRequiredFeatures?: WidgetDataBatchDeps['getLegacyRequiredFeatures'],
 ): Promise<Map<string, boolean>> {
   const access = new Map<string, boolean>()
   const featuresByEntity = new Map<string, string[]>()
@@ -51,7 +55,7 @@ export async function resolveEntityFeatureAccess(
   }
 
   for (const [entityType, features] of gated) {
-    access.set(entityType, await checkFeatures(features))
+    access.set(entityType, await checkFeatureSetsWithLegacy(features, getLegacyRequiredFeatures?.(entityType), checkFeatures))
   }
   return access
 }
@@ -71,6 +75,7 @@ export async function runWidgetDataBatch(
     entries.map((entry) => entry.request.entityType),
     deps.getRequiredFeatures,
     deps.checkFeatures,
+    deps.getLegacyRequiredFeatures,
   )
 
   return Promise.all(

@@ -1,86 +1,84 @@
-import { resolveEncryptionMode, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveEncryptionMode, resolveReadDeks, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 
 /**
- * @internal Outcome of {@link TenantDekPin.resolve}: `disabled` with `TENANT_DATA_ENCRYPTION=no`
- * (nothing is resolved), `pinned` once a key is memoized, `unavailable` when the KMS supplied no key
- * or threw (`error`, without key material).
+ * @internal Where the pin's write memo comes from: the DI `tenantEncryptionService`'s
+ * `requireWriteDek(tenantId, { secret: true })`, whose key maps are process-wide (D55). It may throw
+ * (no key available); the pin memoizes that failure too.
  */
-export type TenantDekPinOutcome =
-  | { status: 'pinned' }
-  | { status: 'disabled' }
-  | { status: 'unavailable'; error: unknown }
+export type TenantWriteDekSource = (tenantId: string) => Promise<TenantDek | null>
 
 /**
- * @internal A `KmsService` that answers every tenant DEK request of one operation with the first key
- * it resolved, so the decrypt and the encrypt under the Grant Lock use the same DEK (App Spec I6).
+ * @internal A `KmsService` for one OAuth grant operation, split into a write memo and read members
+ * (D56). `requireWriteDek(tenantId)` resolves the write key lazily, once, through the
+ * {@link TenantWriteDekSource}, so the encrypts under one Grant Lock use the same key (App Spec I6);
+ * only the save path calls it. The read members (`getTenantDek`, `getTenantReadDeks`,
+ * `getCachedTenantDek`) never create a key: reads gate on the `readCredentialRowLayered` outcome.
  */
 export type TenantDekPin = KmsService & {
-  resolve(tenantId: string): Promise<TenantDekPinOutcome>
+  requireWriteDek(tenantId: string | null | undefined): Promise<TenantDek | null>
 }
 
-type PinnedEntry = { dek: TenantDek | null; error: unknown }
+type WriteEntry = { dek: TenantDek | null; error: unknown; failed: boolean }
 
 /**
- * @internal Wraps one `KmsService` for one operation. `resolve(tenantId)` calls `getTenantDek`, then
- * `createTenantDek` when that returns `null`, and memoizes the first key; `getTenantDek` and
- * `createTenantDek` answer from that memo. After a failed resolution the pin answers `null` with no
- * further KMS call. `kms.isHealthy()` decides nothing: only the encryption toggle is checked first.
- * `getTenantReadDeks` (memoized key first, then the wrapped KMS's other read keys, listed once per
- * tenant) and `getCachedTenantDek` (forwarded) exist only when the wrapped KMS defines them, so a
- * single-key KMS stays single-key behind the pin. `readKeyListingIsComplete` is forwarded.
+ * @internal Wraps one `KmsService` for one operation. The write memo answers every
+ * `requireWriteDek(tenantId)` from the first resolution of `writeDek` (a failed resolution rethrows
+ * its error with no further call). The read members never provision: `getTenantDek` and
+ * `createTenantDek` answer the memoized write key when the save path already resolved it and
+ * otherwise the wrapped KMS's current read key (listed once per tenant); `getTenantReadDeks`
+ * (memoized write key first, then the wrapped read keys, listed once per tenant) and
+ * `getCachedTenantDek` (forwarded: a write key is no proof that the current key is in hand, since
+ * until 3c it may be the derived key) exist only when the wrapped KMS
+ * defines them, so a single-key KMS stays single-key behind the pin. `readKeyListingIsComplete` is
+ * forwarded. Only the encryption toggle is checked first; `kms.isHealthy()` decides nothing.
  */
-export function pinTenantDek(kms: KmsService): TenantDekPin {
-  const pinned = new Map<string, Promise<PinnedEntry>>()
+export function pinTenantDek(kms: KmsService, writeDek: TenantWriteDekSource): TenantDekPin {
+  const writes = new Map<string, Promise<WriteEntry>>()
 
-  async function fetchTenantDek(tenantId: string): Promise<PinnedEntry> {
-    try {
-      const existing = await kms.getTenantDek(tenantId)
-      if (existing?.key) return { dek: existing, error: null }
-      const created = await kms.createTenantDek(tenantId)
-      return { dek: created?.key ? created : null, error: null }
-    } catch (error) {
-      return { dek: null, error }
-    }
-  }
-
-  function entryFor(tenantId: string): Promise<PinnedEntry> {
-    const existing = pinned.get(tenantId)
+  function writeEntryFor(tenantId: string): Promise<WriteEntry> {
+    const existing = writes.get(tenantId)
     if (existing) return existing
-    const resolving = fetchTenantDek(tenantId)
-    pinned.set(tenantId, resolving)
+    const resolving = writeDek(tenantId).then(
+      (dek): WriteEntry => ({ dek: dek?.key ? dek : null, error: null, failed: false }),
+      (error: unknown): WriteEntry => ({ dek: null, error, failed: true }),
+    )
+    writes.set(tenantId, resolving)
     return resolving
   }
 
-  async function pinnedDek(tenantId: string): Promise<TenantDek | null> {
-    if (resolveEncryptionMode(kms) === 'disabled') return null
-    return (await entryFor(tenantId)).dek
+  async function memoizedWriteDek(tenantId: string): Promise<TenantDek | null> {
+    const entry = writes.get(tenantId)
+    return entry ? (await entry).dek : null
   }
 
   const listed = new Map<string, Promise<TenantDek[]>>()
 
-  async function listReadDeks(
-    tenantId: string,
-    listWrapped: (tenantId: string) => Promise<TenantDek[]>,
-  ): Promise<TenantDek[]> {
-    const memo = (await entryFor(tenantId)).dek
-    const others = await listWrapped(tenantId)
-    const deks: TenantDek[] = memo ? [memo] : []
-    for (const dek of others) {
-      if (dek?.key && !deks.some((existing) => existing.key === dek.key)) deks.push(dek)
-    }
-    return deks
+  function wrappedReadDeks(tenantId: string): Promise<TenantDek[]> {
+    const existing = listed.get(tenantId)
+    if (existing) return existing
+    const listing = resolveReadDeks(kms, tenantId)
+    listed.set(tenantId, listing)
+    return listing
+  }
+
+  async function readDek(tenantId: string): Promise<TenantDek | null> {
+    if (resolveEncryptionMode(kms) === 'disabled') return null
+    const memo = await memoizedWriteDek(tenantId)
+    if (memo) return memo
+    return (await wrappedReadDeks(tenantId))[0] ?? null
   }
 
   const readMembers: Pick<KmsService, 'getTenantReadDeks' | 'getCachedTenantDek'> = {}
-  const wrappedGetTenantReadDeks = kms.getTenantReadDeks?.bind(kms)
-  if (wrappedGetTenantReadDeks) {
+  if (typeof kms.getTenantReadDeks === 'function') {
     readMembers.getTenantReadDeks = async (tenantId: string): Promise<TenantDek[]> => {
       if (resolveEncryptionMode(kms) === 'disabled') return []
-      const existing = listed.get(tenantId)
-      if (existing) return existing
-      const listing = listReadDeks(tenantId, wrappedGetTenantReadDeks)
-      listed.set(tenantId, listing)
-      return listing
+      const memo = await memoizedWriteDek(tenantId)
+      const others = await wrappedReadDeks(tenantId)
+      const deks: TenantDek[] = memo ? [memo] : []
+      for (const dek of others) {
+        if (dek?.key && !deks.some((existing) => existing.key === dek.key)) deks.push(dek)
+      }
+      return deks
     }
   }
   const wrappedGetCachedTenantDek = kms.getCachedTenantDek?.bind(kms)
@@ -91,14 +89,14 @@ export function pinTenantDek(kms: KmsService): TenantDekPin {
   return {
     ...readMembers,
     ...(kms.readKeyListingIsComplete === true ? { readKeyListingIsComplete: true } : {}),
-    async resolve(tenantId: string): Promise<TenantDekPinOutcome> {
-      if (resolveEncryptionMode(kms) === 'disabled') return { status: 'disabled' }
-      const entry = await entryFor(tenantId)
-      if (entry.dek) return { status: 'pinned' }
-      return { status: 'unavailable', error: entry.error }
+    async requireWriteDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
+      if (!tenantId || resolveEncryptionMode(kms) === 'disabled') return null
+      const entry = await writeEntryFor(tenantId)
+      if (entry.failed) throw entry.error
+      return entry.dek
     },
-    getTenantDek: pinnedDek,
-    createTenantDek: pinnedDek,
+    getTenantDek: readDek,
+    createTenantDek: readDek,
     isHealthy: () => kms.isHealthy(),
     invalidateDek: (tenantId: string) => kms.invalidateDek?.(tenantId),
   }

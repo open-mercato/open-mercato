@@ -237,4 +237,34 @@ describe('categorizeProductsWithProgress', () => {
     expect(resolveAiCategorizeConcurrency('abc')).toBe(1)
     expect(resolveAiCategorizeConcurrency('4')).toBe(4)
   })
+
+  it.each(['failed', 'completed', 'cancelled'] as const)(
+    'skips all model calls and progress writes when startJob returns a %s job',
+    async (status) => {
+      const { container, progressService } = buildContainer()
+      progressService.startJob.mockResolvedValueOnce({ status })
+      const suggester = scripted([{ outcome: 'suggested' }])
+
+      const summary = await categorizeProductsWithProgress({
+        container,
+        progressJobId: 'job-1',
+        ids: ['p1', 'p2'],
+        scope,
+        deps: { suggester, sleep: noSleep },
+      })
+
+      expect(summary).toEqual({
+        processedCount: 0,
+        suggestedCount: 0,
+        noMatchCount: 0,
+        failedCount: 0,
+        failedItems: [],
+      })
+      expect(suggester).not.toHaveBeenCalled()
+      expect(progressService.updateProgress).not.toHaveBeenCalled()
+      expect(progressService.completeJob).not.toHaveBeenCalled()
+      expect(progressService.failJob).not.toHaveBeenCalled()
+      expect(progressService.markCancelled).not.toHaveBeenCalled()
+    },
+  )
 })

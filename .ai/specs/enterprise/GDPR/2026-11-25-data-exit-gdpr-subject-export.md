@@ -2,7 +2,7 @@
 
 > **Tracker:** open-mercato/open-mercato#8593 (GDPR umbrella) · implementation issue linked from the spec PR
 > **Program:** [GDPR-ready deployments](../../GDPR/2026-11-15-gdpr-ready-deployments-program.md)
-> **Edition:** Enterprise runner (`data_exit`); OSS modules ship only the declarative per-module exporters defined by the [privacy data-class contract](../../GDPR/2026-11-16-privacy-data-class-contract.md)
+> **Edition:** Enterprise runner (`data_exit`); modules ship the declaration and owner-side exporters defined by the [privacy data-class contract](../../GDPR/2026-11-16-privacy-data-class-contract.md)
 > **Depends on:** [Data Exit Kit](../2026-11-25-data-exit-kit.md) (runner, archive format, progress, ACL)
 > **GDPR basis:** Art. 12(3), 15, 20
 
@@ -13,7 +13,7 @@ Supersedes: .ai/specs/enterprise/GDPR/2026-11-16-privacy-dsr-engine.md — secti
 
 ## 📝 TLDR
 
-**Proposal, not implementation.** A controller answering an access or portability request must today find a person across ~50 modules by hand; only `forms` has a subject export (`forms/services/export-service.ts:148`). **Proposed (future):** with the Enterprise `data_exit` module enabled, a permitted user (superadmin by default, `data_exit.subject_export`) enters **an identifier — email, phone, national ID number, user/person/portal-user id or any module-declared kind** — runs a **dry run** that shows the matched people and **how many records and files each module will export**, then queues the export. Every module that holds personal data contributes its own **subject exporter** (the privacy contract's `exportSubject`, extended with identifier kinds and a cheap `countSubject` for dry runs); the result is a Data Exit archive (`subject.json` + per-module JSON + files). Without `data_exit` enabled, the declarations are inert for export and modules work exactly as today (the `privacy` module, if enabled, uses the same handlers only for erasure and links its Export action to `data_exit`).
+**Proposal, not implementation.** A controller answering an access or portability request must today find a person across ~50 modules by hand; only `forms` has a subject export (`forms/services/export-service.ts:148`). **Proposed (future):** with the Enterprise `data_exit` module enabled, a permitted user (superadmin by default, `data_exit.subject_export`) enters **an identifier — email, phone, national ID number, user/person/portal-user id or any module-declared kind** — runs a **dry run** that shows the matched people and **how many records and files each module will export**, then queues the export. Every module that holds personal data contributes its own **subject exporter** (the privacy contract's `exportSubject`, extended with identifier kinds and a cheap `countSubject` for dry runs); the result is a Data Exit archive (`subject.json` + per-module JSON + files). The bundled subject workflow requires the registered Enterprise caller. [Subject erasure](2026-12-08-data-exit-gdpr-subject-erasure.md) uses the same caller and module registry.
 
 ## 📝 Problem Statement
 
@@ -23,7 +23,7 @@ Supersedes: .ai/specs/enterprise/GDPR/2026-11-16-privacy-dsr-engine.md — secti
 
 ## 📝 Proposed Solution
 
-One per-module exporter, two callers. This spec does **not** add a second registry next to `privacy.ts`: a module's subject exporter **is** its `PrivacyHandler.exportSubject`. `data_exit` becomes the subject-export runner (UI, queue, dry run, archive); the `privacy` module keeps erasure, batch erasure, retention and purge and links its "Export" action to `data_exit` when both are enabled.
+One per-module exporter, one Enterprise caller. `PrivacyHandler.exportSubject` supplies the projection, and `data_exit` handles resolution, dry run, archive, and operator flow. Anonymization and erasure reuse that runner under the [erasure spec](2026-12-08-data-exit-gdpr-subject-erasure.md). Scheduled retention and tenant purge are separate.
 
 1. **Identifiers (contract, additive).** `PrivacyLookup` gains `identifiers?: Array<{ kind: string; value: string }>`. Kinds are declared: platform kinds `email`, `phone`, `national_id`, `tax_id`, `user_id` (`auth:user`), `person_id` (`customers:person`), `portal_user_id` (`customer_accounts:user`), `team_member_id` (`staff:team_member`); modules may declare more (`<moduleId>.<name>`, e.g. `sales.customer_number`). Each `PrivacyDataClass` gains `identifierKinds?: string[]` — the kinds its `findSubjects` / `exportSubject` can match.
 2. **Custom-field identifiers.** A custom field definition may carry `privacyIdentifierKind` (e.g. `national_id`) — additive option in the `entities` module (`cf.*` DSL + definition JSON). The `entities` privacy handler resolves such identifiers by a decrypting scan of the tenant's values for those fields only and returns the owning records' subjects (e.g. a CRM person whose custom field "PESEL" equals the value).
@@ -31,22 +31,24 @@ One per-module exporter, two callers. This spec does **not** add a second regist
 4. **Run.** Each class × subject is one run item with no cursor: after a crash the item restarts whole (subject items are small), and file dedupe comes from `data_exit_part_files`. Resolve (identifiers → `findSubjects` on every class declaring the kind) → user confirms the matched people (masked labels, avoids exporting the wrong person) → dry run (`countSubject` per class) → queue a `data_exit_runs` row with `kind = 'subject'` → the worker calls `exportSubject` per class and subject in class-id order and streams sections and files into the Data Exit part writer (always `plain` mode — an Art. 15 copy must be intelligible; secrets never exported per contract).
 5. **Every module registers.** Each module listed in [Module coverage](#module-coverage) ships its `privacy.ts` class(es) with `identifierKinds` and a handler (most handlers are already specified in the coverage specs; this spec adds identifier kinds and `countSubject`). Modules with no personal data declare `exemptTables` with a reason. The existing coverage test fails on an undeclared table.
 
-### Gating: "only when `data_exit` is registered and turned on"
+### Enterprise availability
+
+Enterprise package installation and registration provide the subject export UI, API, CLI and worker. The [distribution decision](2026-12-08-data-exit-gdpr-subject-erasure.md#enterprise-distribution-and-activation) describes current enablement and the future private npm boundary.
 
 - `privacy.ts` / handler code lives in each module and is registered in its own `di.ts` as a plain DI value — cheap, no side effects, no enterprise import (OSS cannot import `@open-mercato/enterprise`).
-- Nothing in OSS calls a handler. UI (menu, page, buttons), routes, workers and CLI are contributed **only** by `data_exit` (and `privacy`) and therefore disappear when the module is not in `modules.ts` or `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT` is off.
-- The `entities` custom-field option `privacyIdentifierKind` is stored but has no effect without a runner; the field editor shows it only when `data_exit` or `privacy` contributes the injection widget `crud-form:entities:custom_field_definition:fields` (widget injection, so OSS has no reference to the enterprise module).
+- Nothing in OSS calls a handler. UI (menu, page, buttons), routes, workers and CLI are contributed **only** by `data_exit` and therefore disappear when the module is not in `modules.ts` or `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT` is off.
+- The `entities` custom-field option `privacyIdentifierKind` is stored but has no effect without a runner; the field editor shows it only when `data_exit` contributes the injection widget `crud-form:entities:custom_field_definition:fields` (widget injection, so OSS has no reference to the enterprise module).
 - Test: `module-decoupling.test.ts` boots all OSS modules without enterprise modules; a unit test asserts no OSS module resolves `data_exit*` DI keys.
 
 ## 📝 Architecture
 
 ```mermaid
 flowchart LR
-  UI[Subject export page] -->|identifier| R[/api/data-exit/subjects/resolve/]
+  UI[Subject export page] -->|identifier| R[/api/data_exit/subjects/resolve/]
   R --> FS[findSubjects on classes declaring the kind]
-  UI -->|selected subjects| DR[/api/data-exit/subjects/estimate/]
+  UI -->|selected subjects| DR[/api/data_exit/subjects/estimate/]
   DR --> CS[countSubject per class]
-  UI -->|export| RUN[/api/data-exit/runs kind=subject/]
+  UI -->|export| RUN[/api/data_exit/runs kind=subject/]
   RUN --> W[data_exit:run worker]
   W --> ES[exportSubject per class × subject]
   ES --> PW[Data Exit part writer · files via attachments seam]
@@ -138,16 +140,22 @@ This spec's migration adds `kind = 'subject'` and the encrypted `subject_request
 
 ## 📝 API Contracts
 
-Under `/api/data-exit/subjects`, `requireFeatures: ['data_exit.subject_export']`, zod, `openApi`, `runMutationGuards` on writes. `organizationId` must be within the caller's organization access; tenant-wide only with access to all organizations.
+Under `/api/data_exit/subjects`, `requireFeatures: ['data_exit.subject_export']`, zod, `openApi`, `runMutationGuards` on writes. `organizationId` must be within the caller's organization access; tenant-wide only with access to all organizations.
 
 | Method & path | Request → Response |
 |---|---|
-| `GET /api/data-exit/subjects/identifier-kinds` | → `[{ kind, label, subjectKind?, modules: string[] }]` (only kinds some enabled class declares) |
-| `POST /api/data-exit/subjects/resolve` | `{ organizationId?, identifiers: [{ kind, value }] (1–10) }` → `{ subjects: [{ kind, id, maskedLabel, matchedBy: [{ kind, moduleId }] }], unmatchedKinds: string[] }` |
-| `POST /api/data-exit/subjects/estimate` | `{ organizationId?, subjects: [{kind,id}] (1–20), identifiers? }` → `{ classes: [{ classId, moduleId, sections: [{key, records}], files, bytes?, method: 'count' \| 'full_read', status }], totals, notCovered }` |
-| `POST /api/data-exit/runs` (`kind: 'subject'`) | `{ organizationId?, subjects, identifiers?, partSizeBytes? }` → `202 { runId }`. Gate: `data_exit.subject_export` only. Subject runs are always plain; they are **exempt from `data_exit.export_plain`** because they contain one person's data for an Art. 15 answer, not a tenant dump. Granting `subject_export` is therefore a plaintext-PII grant, and the ACL docs say so. |
+| `GET /api/data_exit/subjects/identifier-kinds` | → `[{ kind, label, subjectKind?, modules: string[] }]` (only kinds some enabled class declares) |
+| `POST /api/data_exit/subjects/resolve` | `{ organizationId?, identifiers: [{ kind, value }] (1–10) }` → `{ subjects: [{ kind, id, maskedLabel, matchedBy: [{ kind, moduleId }] }], unmatchedKinds: string[], scanIncomplete: boolean, lookupFailures?: [{ classId, moduleId }] }` |
+| `POST /api/data_exit/subjects/estimate` | `{ organizationId?, subjects: [{kind,id}] (1–20), identifiers? }` → `{ classes: [{ classId, moduleId, sections: [{key, records}], files, bytes?, method: 'count' \| 'full_read', status }], totals, notCovered }` |
+| `POST /api/data_exit/runs` (`kind: 'subject'`) | `{ organizationId?, subjects, identifiers?, includeFiles?, partSizeBytes? }` → `202 { runId }`. Gate: `data_exit.subject_export` only. Subject runs are always plain; they are **exempt from `data_exit.export_plain`** because they contain one person's data for an Art. 15 answer, not a tenant dump. Granting `subject_export` is therefore a plaintext-PII grant, and the ACL docs say so. |
+
+The subject-run mutation guard receives authorized scope and lookup metadata. Guards can adjust attachment inclusion and part size. The server validates those settings and preserves the authorized scope and selected identities.
 
 Download, progress, cancel, expiry: as in [Data Exit Kit](../2026-11-25-data-exit-kit.md#api-contracts).
+
+### CLI parity
+
+Add `mercato data_exit subject-export` for the same scope, identifiers, target confirmation, dry run and queued archive as the API. Resolve and preview are the default. Submit explicitly with the reviewed subjects and confirmed plan. Use a scoped authenticated operator context, the same Enterprise service and existing `data_exit.subject_export` grant. Status and archive retrieval enforce the same scope and download permissions. Keep the existing `mercato data_exit export` command for tenant/organization scope runs.
 
 ## 📝 UI/UX
 
@@ -155,8 +163,8 @@ Page **Settings → Data & compliance → GDPR subject export** (`/backend/confi
 
 1. Identifier kind select (from `identifier-kinds`), value input (validated per kind; email format, E.164 phone), organization select.
 2. **Dry run** → matched-people table with checkboxes (masked labels, "matched by" per module; an unexpected match such as a staff user with the same email is unchecked by default) and per-module table (sections, records, files, method), totals and `notCovered` modules.
-3. **Export N people** → queued run; progress and download on the Data exit list/detail.
-4. Empty state "No enabled module holds data for this identifier" (the request is still logged so the controller can answer).
+3. **Export N people** → guarded submission with retry support; progress and download on the Data exit list/detail.
+4. A complete lookup with no matches shows the empty state. A partial lookup prompts the operator to retry and shows any confirmed matches. Both outcomes are audited.
 
 | Screen | Image |
 |---|---|
@@ -170,7 +178,9 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 |---|---|
 | Identifier matches several people | All listed, admin selects; nothing exported implicitly (`related` subjects stay separate requests). |
 | Identifier kind declared by no enabled module | Kind not offered; API 422 `unknown_identifier_kind`. |
-| A class's `exportSubject` throws | Class `failed`, run `incomplete`; `subject.json` names it; others continue. |
+| A declared handler is unavailable or a class's `exportSubject` throws | Class `failed`, run `incomplete`; `subject.json` names it; others continue. |
+| A class's `findSubjects` throws | Resolve returns `scanIncomplete: true`, the affected class in `lookupFailures`, and any matches found. |
+| A worker resumes after sealing completed class data | The encrypted run state restores the attachment and related-subject manifest entries already collected. |
 | `countSubject` missing and class exceeds 10 000 records | Estimate shows "≥ 10 000"; export streams `.jsonl` for that section. |
 | Decrypting scan for `national_id` on a large tenant | Bounded to fields flagged `privacyIdentifierKind`, keyset batches, 30 s budget in resolve; beyond budget returns partial with `scanIncomplete: true` and suggests the CLI. |
 | Open case (pending payment) | Export is read-only; open cases are exported normally. |
@@ -188,8 +198,8 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 
 | # | Question | Applied default | Why | Confirm? |
 |---|---|---|---|---|
-| Q1 | New per-module "data exit tools for identity" registry, or reuse the privacy contract handlers? | Reuse `privacy.ts` + `PrivacyHandler.exportSubject`, extended additively (`identifierKinds`, `countSubject`, `identifiers`). | One exporter per module; the contract is already specified for every module. | ⚠ NEEDS HUMAN CONFIRMATION |
-| Q2 | Which module runs subject exports — `privacy` (per DSR engine) or `data_exit`? | `data_exit` runs exports; `privacy` keeps erasure/retention/purge and links to it. | User asked for the panel in Data Exit; avoids two export runners. | ⚠ NEEDS HUMAN CONFIRMATION |
+| Q1 | Reuse the shared privacy contract? | Yes. Extend the existing shared registry and export contract for lookups and counts. | One module authoring surface. | Resolved |
+| Q2 | Which module handles subject requests? | Enterprise `data_exit` owns export, anonymization, and erasure. | Reuses the resolver, progress, and workspace. | Resolved |
 | Q3 | How are national ID and other non-email identifiers found? | Custom-field flag `privacyIdentifierKind` + module-declared kinds; decrypting scan limited to flagged fields. | No core column stores national IDs today; custom fields are where tenants keep them. | reversible |
 | Q4 | Subject export mode? | Always plain (decrypted), secrets never exported. | Art. 15 copy must be intelligible. | reversible |
 | Q5 | Max subjects per run? | 20 via UI; batch lists via CLI later. | Bounded dry-run cost. | reversible |
@@ -200,7 +210,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 2. **Roots + entities (OSS):** `auth`, `customers`, `customer_accounts` identifier kinds and `countSubject`; `entities` custom-field `privacyIdentifierKind` + resolver.
 3. **Runner (Enterprise):** resolve/estimate/run routes, subject run in the `data_exit` worker, `subject.json`, DSR log entries.
 4. **UI:** subject export page, injection widget for the custom-field option.
-5. **Module rollout:** remaining modules in the coverage table, grouped by package (sales/checkout/payments; communication; staff/planner; enterprise modules); each PR ships handler tests.
+5. **Module rollout:** remaining modules in the coverage table deliver export alongside anonymization and erasure in the [required rollout](2026-12-08-data-exit-gdpr-subject-erasure.md#-implementation-plan). The first export PR is the foundation. Add the subject CLI in the rollout with the same tested service and grants. The all-module gate remains mandatory.
 
 ## 📋 Implementation Plan
 
@@ -228,9 +238,16 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 - Reuses canonical primitives (privacy contract, DI handlers, `findWithDecryption`, widget injection); no OSS → enterprise import. ✅
 - Tenant/org scoping on every handler per contract rules. ✅
 - Identifier values encrypted at rest, never logged. ✅
-- Open: Q1, Q2 need maintainer confirmation (#8593 program split).
+- The shared registry and Enterprise Data Exit caller are the adopted architecture.
 
 ## Changelog
+
+### 2026-12-09
+
+- Aligned the export carrier with the unified Enterprise caller, deployed API namespace, and required module rollout.
+
+### 2026-12-08
+- Documented guarded export, partial lookups, and manifest recovery after worker restart.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

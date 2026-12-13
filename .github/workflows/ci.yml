@@ -32,7 +32,7 @@ env:
   # integration suite can exercise the self-service verification flow.
   SELF_SERVICE_ONBOARDING_ENABLED: 'true'
   # ── Enterprise modules: MUST be set at BUILD time, not just at test time ────
-  # `apps/mercato/src/modules.ts` reads these four flags to decide which
+  # `apps/mercato/src/modules.ts` reads these six flags to decide which
   # enterprise modules enter `enabledModules`. That decision is consumed by
   # `yarn generate` in the `prepare` job, which bakes the module registry into
   # `.mercato/generated/` — and `yarn build:app` compiles that registry into the
@@ -49,12 +49,18 @@ env:
   #
   # Set workflow-wide so `prepare` (generate + build:app) and
   # `ephemeral-integration` (runtime) can never diverge. Do NOT move these back
-  # to a single job. All four are required — the umbrella flag alone does not
-  # enable sso/security/agent_orchestrator.
+  # to a single job. All six are required — the umbrella flag alone does not
+  # enable sso/security/agent_orchestrator/backups/data_exit.
+  #
+  # BACKUPS is also the only CI check of its code against the app's tsconfig
+  # (#11703): the enterprise package typecheck passes on errors that fail
+  # `next build`.
   OM_ENABLE_ENTERPRISE_MODULES: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
   # through `turbo run`, so in strict mode turbo STRIPS every OM_* variable
@@ -626,7 +632,7 @@ jobs:
 
   # ── Audit scope ─────────────────────────────────────────────────────────────
   # Determines whether dependency audit needs to run. Package manifests and
-  # lockfiles are the only inputs that can change the dependency graph.
+  # lockfiles trigger incremental audits. QA batches audit the release candidate.
   #
   # Also the draft detector: on an ordinary draft PR every other job skips, except
   # `test`, which fails on purpose (see its note). The draft state is read live,
@@ -640,6 +646,7 @@ jobs:
       pull-requests: read
     outputs:
       should_run: ${{ steps.dependency-files.outputs.should_run }}
+      qa_batch: ${{ steps.dependency-files.outputs.qa_batch }}
       draft: ${{ steps.draft.outputs.draft }}
     steps:
       - name: Detect draft pull request
@@ -679,8 +686,16 @@ jobs:
         if: steps.draft.outputs.draft != 'true'
         id: dependency-files
         shell: bash
+        env:
+          QA_BATCH_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'stabilize/qa-') }}
         run: |
           set -euo pipefail
+
+          echo "qa_batch=$QA_BATCH_PR" >> "$GITHUB_OUTPUT"
+          if [ "$QA_BATCH_PR" = "true" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             # Diff against the merge commit's first parent, NOT the current tip of
@@ -715,10 +730,8 @@ jobs:
           fi
 
   # ── Security audit ──────────────────────────────────────────────────────────
-  # Runs only when package manifests or lockfiles changed. Advisories published
-  # against an unchanged graph are covered by the daily
-  # `.github/workflows/audit.yml` instead — this job is the change-triggered
-  # half of the pair (#4479).
+  # Runs on QA batches and dependency changes. The daily audit also covers
+  # advisories published against an unchanged dependency graph (#4479).
   audit:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -728,8 +741,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          # Depth 2 brings in the merge commit's first parent, whose yarn.lock is
-          # the PR's audit baseline.
+          # Batches audit the commit that can receive the green tag. Ordinary
+          # PRs retain the merge checkout and its first parent for the baseline.
+          ref: ${{ needs.audit-scope.outputs.qa_batch == 'true' && github.event.pull_request.head.sha || '' }}
           fetch-depth: 2
 
       - name: Setup Node.js
@@ -780,13 +794,10 @@ jobs:
         run: yarn check:resolutions
 
       - name: Resolve audit baseline lockfile
-        # This job gates the CHANGE, so it fails only on advisories the change
-        # introduces: an advisory already flagged on the base yarn.lock is
-        # reported but not blocking. Otherwise a PR adding one clean dependency
-        # stays red for every advisory already on main (#5868). Those are
-        # owned by the scheduled `.github/workflows/audit.yml`, which audits
-        # without a baseline and keeps a tracking issue open until fixed.
-        # When no baseline can be resolved the audit runs strict (fails closed).
+        # Ordinary changes block on newly introduced advisories (#5868).
+        # QA batches scan the full candidate because main can already contain
+        # dependencies introduced since the previous green tag.
+        if: needs.audit-scope.outputs.qa_batch != 'true'
         id: audit-baseline
         shell: bash
         run: |
@@ -840,6 +851,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24.19.0
+
+      - name: Guard against deprecations without a removal version
+        # First on purpose: needs no install, so it fails before the slow steps.
+        # Tags older than the rule are pinned in scripts/deprecation-allowlist.json.
+        run: node scripts/check-deprecations.mts
 
       - name: Enable Corepack
         run: corepack enable
@@ -1187,6 +1203,15 @@ jobs:
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
 
+      - name: Check i18n translation debt
+        run: |
+          if git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn i18n:check-values --baseline --base-ref HEAD^1
+          else
+            echo "::warning::PR base commit HEAD^1 is not in the checkout; checking i18n baseline without base-ref comparison"
+            yarn i18n:check-values --baseline
+          fi
+
       - name: Check i18n usage
         run: yarn i18n:check-usage
         continue-on-error: true
@@ -1198,6 +1223,9 @@ jobs:
         # The root AGENTS.md must fit Codex's default 32 KiB project-instruction budget,
         # and the already-oversized root-to-module chains may only shrink (#4484).
         run: yarn agents:check-budget
+
+      - name: Check upgrade notes fragments
+        run: node scripts/check-upgrade-notes-fragments.mjs
 
       - name: Checking types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
@@ -1231,6 +1259,19 @@ jobs:
             src/__tests__/redis.performance.live.test.ts
           yarn workspace @open-mercato/shared test --runInBand --runTestsByPath \
             src/lib/crud/__tests__/crud-factory.redis.live.test.ts
+
+      - name: Test Kafka queue against real broker
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git diff --name-only HEAD^1 HEAD > /tmp/kafka-qualification-paths
+            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka)|queue|queue-provider-kit|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
+              echo "Kafka provider and queue host unchanged; qualification is out of scope."
+              exit 0
+            fi
+          fi
+          yarn workspace @open-mercato/enterprise-queue-kafka test:containers
 
       - name: Test
         # Full-suite runs execute `yarn test`; scoped PRs run only the closest unit tests
@@ -1560,6 +1601,26 @@ jobs:
         if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
         run: yarn workspace @open-mercato/webhooks test:pg-integration
 
+      - name: Run availability module suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/availability,')) }}
+        run: yarn workspace @open-mercato/availability test:pg-integration
+
+      - name: Run cart module suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/cart,')) }}
+        run: yarn workspace @open-mercato/cart test:pg-integration
+
+      - name: Run customer groups module suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/customer-groups,')) }}
+        run: yarn workspace @open-mercato/customer-groups test:pg-integration
+
+      - name: Run eCommerce module suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
+        run: yarn workspace @open-mercato/ecommerce test:pg-integration
+
+      - name: Run promotions module suites against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
+        run: yarn workspace @open-mercato/promotions test:pg-integration
+
       - name: Install Redis durability test client
         if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
@@ -1758,7 +1819,7 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
     env:
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS} are set at the
+      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
       # these shards boot was built without any enterprise module while this job
@@ -1889,6 +1950,8 @@ jobs:
 
       - name: Run ephemeral integration tests with code coverage
         env:
+          # The warm-cache request budgets were measured with CRUD caching enabled.
+          ENABLE_CRUD_API_CACHE: 'true'
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}

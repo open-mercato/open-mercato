@@ -19,14 +19,15 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
     // 26 since the email conversation-share feature added
-    // `CustomerEmailConversationShare` (the read grant backing owner-controlled
-    // conversation sharing). Bump deliberately: this guard exists to make an
-    // entity-surface change visible, not to be silenced.
+    // `CustomerEmailConversationShare`; 27 since CRM company types (#7700) added
+    // `CustomerCompanyRelationshipType` (per-company type assignments). Bump
+    // deliberately: this guard exists to make an entity-surface change visible,
+    // not to be silenced.
     //
-    // 28 since typed company relationships added `CustomerCompanyLinkType`
+    // 29 since typed company relationships added `CustomerCompanyLinkType`
     // (tenant dictionary of relationship types) and `CustomerCompanyLink`
     // (the company pair rows).
-    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities).toHaveLength(29)
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -53,6 +54,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     expect(facts.events).toHaveLength(57)
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')
+    // `customers:customer_entity` and `customers:customer_interaction` are policy-only
+    // (`enabled: false`) entries added for #11831 search field policies.
     expect(facts.searchEntities).toEqual([
       'customers:customer_person_profile',
       'customers:customer_company_profile',
@@ -60,6 +63,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_entity',
+      'customers:customer_interaction',
     ])
     expect(facts.notifications).toEqual(['customers.deal.won', 'customers.deal.lost'])
   })

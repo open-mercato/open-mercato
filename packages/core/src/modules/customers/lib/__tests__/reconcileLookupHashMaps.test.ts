@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
+import { createEncryptionMapsExecutor } from '@open-mercato/shared/lib/encryption/__tests__/fixtures/encryptionMapsTable'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { defaultEncryptionMaps } from '../../encryption'
 import { reconcileLookupHashMaps } from '../reconcileLookupHashMaps'
@@ -45,6 +46,7 @@ it('adds hash rules to the persisted policies while preserving custom fields and
       fields_json: [{ field: 'city' }],
     },
   ]
+  const readMaps = createEncryptionMapsExecutor(() => maps)
   const execute = jest.fn(async (sql: string, params: string[]) => {
     if (sql.startsWith('update encryption_maps')) {
       const map = maps.find(({ id }) => id === params[1])
@@ -52,7 +54,7 @@ it('adds hash rules to the persisted policies while preserving custom fields and
       map.fields_json = JSON.parse(params[0])
       return []
     }
-    return maps.filter(({ entity_id }) => entity_id === params[0])
+    return readMaps(sql, params)
   })
   const em = { execute } as unknown as EntityManager
 

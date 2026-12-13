@@ -101,6 +101,58 @@ describe('KMS boot banner', () => {
     expect(printed[0].join('\n')).toContain('OM_ENCRYPTION_UNAVAILABLE_POLICY=reject')
   })
 
+  it('marks the env fallback key read-only in the vault+env-fallback mode and adds no plaintext line under reject', () => {
+    const printed = bannerFor(() => {
+      process.env.VAULT_ADDR = 'http://vault.invalid'
+      process.env.VAULT_TOKEN = 'token'
+      process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'unit-test-key'
+    })
+    const text = printed[0].join('\n')
+    expect(text).toMatch(/env fallback key: read-only/i)
+    expect(text).not.toMatch(/stored without encryption/i)
+    expect(printed[0][printed[0].length - 1]).toContain('OM_ENCRYPTION_UNAVAILABLE_POLICY=reject')
+  })
+
+  it('discloses plaintext writes during a Vault outage in the vault+env-fallback mode under plaintext (D63)', () => {
+    const printed = bannerFor(() => {
+      process.env.VAULT_ADDR = 'http://vault.invalid'
+      process.env.VAULT_TOKEN = 'token'
+      process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'unit-test-key'
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    })
+    const text = printed[0].join('\n')
+    expect(printed[0][0]).toContain('KMS mode vault+env-fallback')
+    expect(text).toMatch(/env fallback key: read-only/i)
+    expect(text).toContain('While Vault is unavailable, encrypted fields are stored without encryption')
+    expect(text).toContain('OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext')
+    expect(text).not.toContain('http://vault.invalid')
+    expect(text).not.toContain('unit-test-key')
+  })
+
+  it('adds neither line outside the vault+env-fallback mode', () => {
+    for (const mode of ['vault', 'env-key', 'custom'] as const) {
+      const text = buildKmsBootBannerLines(mode, 'plaintext').join('\n')
+      expect(text).not.toMatch(/read-only/i)
+      expect(text).not.toMatch(/stored without encryption/i)
+    }
+  })
+
+  it('keeps the missing-token configuration error for vault+env-fallback without the D63 line', () => {
+    clearKeySources()
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    const lines = buildKmsBootBannerLines('vault+env-fallback', 'plaintext')
+    expect(lines.join('\n')).toContain('VAULT_TOKEN is empty')
+    expect(lines.join('\n')).not.toMatch(/stored without encryption/i)
+  })
+
+  it('keeps describeMode at vault+env-fallback', () => {
+    clearKeySources()
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'unit-test-key'
+    expect(describeKmsMode(createKmsService())).toBe('vault+env-fallback')
+  })
+
   it('names the none mode with the remedy and no automatic recovery claim', () => {
     const printed = bannerFor(() => {})
     const text = printed[0].join('\n')

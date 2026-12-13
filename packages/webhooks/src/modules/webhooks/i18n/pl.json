@@ -1,5 +1,7 @@
 {
   "notifications.categories.webhooks": "Webhooki",
+  "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Wyślij administratorom powiadomienie w aplikacji, gdy dostarczenie webhooka nie powiedzie się mimo wykorzystania wszystkich prób.",
+  "webhook_custom.credentials.notifyOnFailedDelivery.label": "Powiadamiaj administratorów o nieudanej dostawie",
   "webhooks.deliveries.actions.retry": "Ponów",
   "webhooks.deliveries.actions.viewDetails": "Zobacz szczegóły",
   "webhooks.deliveries.autoRefreshHint": "Log dostaw odświeża się automatycznie, dopóki ta strona jest otwarta.",
