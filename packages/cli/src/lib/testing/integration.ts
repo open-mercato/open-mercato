@@ -315,9 +315,28 @@ export function buildEphemeralInitializationEnvironment(environment: NodeJS.Proc
 }
 
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
+  DEFAULT_EPHEMERAL_JWT_SECRET,
+  'ci-ephemeral-test-jwt-secret-32-chars-min',
+])
+const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
+const PREVIEW_GENERATED_SECRETS = new Map<string, string>()
+
+export function isPreviewDeploymentEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanToken(env.OM_PREVIEW_DEPLOYMENT ?? '') === true
+}
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
-  const inherited = env.JWT_SECRET
+  const inherited = env.JWT_SECRET?.trim()
+  const isPreview = isPreviewDeploymentEnvironment(env)
+  if (isPreview) {
+    if (!inherited || isUnsafeJwtSecret(inherited) || PUBLISHED_PREVIEW_JWT_SECRETS.has(inherited.toLowerCase())) {
+      throw new Error(
+        '[preview] Refusing to start without a unique per-environment JWT_SECRET (at least 32 high-entropy bytes; published defaults are forbidden).',
+      )
+    }
+    return inherited
+  }
   if (inherited && !isUnsafeJwtSecret(inherited)) return inherited
   if (inherited !== undefined) {
     console.warn(
@@ -326,11 +345,26 @@ export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env):
   }
   return DEFAULT_EPHEMERAL_JWT_SECRET
 }
-const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
 
 export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = process.env): string {
-  const inherited = env.OM_INIT_SUPERADMIN_PASSWORD
-  if (inherited !== undefined && inherited.trim().length > 0) {
+  const inherited = env.OM_INIT_SUPERADMIN_PASSWORD?.trim()
+  const isPreview = isPreviewDeploymentEnvironment(env)
+  if (isPreview) {
+    if (!inherited || inherited.toLowerCase() === DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+      throw new Error(
+        '[preview] Refusing to start without a unique per-environment OM_INIT_SUPERADMIN_PASSWORD (published defaults are forbidden).',
+      )
+    }
+    try {
+      resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
+      return inherited
+    } catch {
+      throw new Error(
+        '[preview] Refusing to start: OM_INIT_SUPERADMIN_PASSWORD fails the production password policy.',
+      )
+    }
+  }
+  if (inherited !== undefined && inherited.length > 0) {
     try {
       resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
       return inherited
@@ -341,6 +375,61 @@ export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = proc
     }
   }
   return DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD
+}
+
+export function resolveEphemeralDerivedPassword(
+  envKey: 'OM_INIT_ADMIN_PASSWORD' | 'OM_INIT_EMPLOYEE_PASSWORD',
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const inherited = env[envKey]?.trim()
+  if (!isPreviewDeploymentEnvironment(env)) {
+    return inherited && inherited.length > 0 ? inherited : 'secret'
+  }
+  if (!inherited || inherited.toLowerCase() === DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD.toLowerCase()) {
+    throw new Error(
+      `[preview] Refusing to start without a unique per-environment ${envKey} (published defaults are forbidden).`,
+    )
+  }
+  try {
+    resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: inherited })
+    return inherited
+  } catch {
+    throw new Error(
+      `[preview] Refusing to start: ${envKey} fails the production password policy.`,
+    )
+  }
+}
+
+export function resolveEphemeralSecretValue(
+  envKey: string,
+  defaultValue: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const inherited = env[envKey]?.trim()
+  if (!isPreviewDeploymentEnvironment(env)) {
+    return inherited && inherited.length > 0 ? inherited : defaultValue
+  }
+  if (inherited && inherited.length > 0) {
+    if (inherited.toLowerCase() === defaultValue.toLowerCase()) {
+      throw new Error(
+        `[preview] Refusing to start: ${envKey} must not use the published ephemeral default.`,
+      )
+    }
+    return inherited
+  }
+  const existing = PREVIEW_GENERATED_SECRETS.get(envKey)
+  if (existing) return existing
+  const generated = randomBytes(32).toString('hex')
+  PREVIEW_GENERATED_SECRETS.set(envKey, generated)
+  return generated
+}
+
+function resolveEphemeralProbeAdminCredentials(env: NodeJS.ProcessEnv = process.env): { email: string; password: string } {
+  const superadminEmail = env.OM_INIT_SUPERADMIN_EMAIL?.trim() || 'superadmin@acme.com'
+  const domain = superadminEmail.split('@')[1] || 'acme.com'
+  const email = env.OM_INIT_ADMIN_EMAIL?.trim() || `admin@${domain}`
+  const password = resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', env)
+  return { email, password }
 }
 
 const PLAYWRIGHT_ENV_UNAVAILABLE_PATTERNS: RegExp[] = [
@@ -2063,9 +2152,10 @@ async function probeBackendLoginEndpoint(baseUrl: string): Promise<BackendLoginP
 
 async function probeAuthenticatedApi(baseUrl: string): Promise<AuthenticatedApiProbeResult> {
   try {
+    const credentials = resolveEphemeralProbeAdminCredentials()
     const form = new URLSearchParams()
-    form.set('email', 'admin@acme.com')
-    form.set('password', 'secret')
+    form.set('email', credentials.email)
+    form.set('password', credentials.password)
     const loginResponse = await probeFetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       redirect: 'manual',
@@ -2224,9 +2314,10 @@ function resolveReadinessRedirect(
 async function probeBackendBrowserAuth(baseUrl: string): Promise<BackendBrowserAuthProbeResult> {
   try {
     const base = new URL(baseUrl)
+    const credentials = resolveEphemeralProbeAdminCredentials()
     const form = new URLSearchParams()
-    form.set('email', 'admin@acme.com')
-    form.set('password', 'secret')
+    form.set('email', credentials.email)
+    form.set('password', credentials.password)
     const loginResponse = await probeFetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       redirect: 'manual',
@@ -2751,6 +2842,7 @@ function buildReusableEnvironment(
   queueBaseDir: string,
   captureScreenshots: boolean,
 ): NodeJS.ProcessEnv {
+  const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
   const privateAttachmentsRoot = resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir)
   return buildEnvironment({
@@ -2769,31 +2861,35 @@ function buildReusableEnvironment(
     CACHE_STRATEGY: 'sqlite',
     CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
     JWT_SECRET: resolveEphemeralJwtSecret(),
-    OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
+    OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
+      'OM_SECURITY_MFA_SETUP_SECRET',
+      'om-ephemeral-integration-mfa-setup-secret',
+    ),
     // The forms module refuses its DEV-ONLY deterministic KMS adapter under
     // NODE_ENV=production (which is how this app runs), so without a master key
     // `formsEncryptionService` fails to resolve and every encrypted-payload
     // route answers a bare 500: the whole public/portal runtime, the submissions
     // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
     // keeps working, which is what makes the omission easy to miss.
-    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
-      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+    FORMS_ENCRYPTION_MASTER_KEY: resolveEphemeralSecretValue(
+      'FORMS_ENCRYPTION_MASTER_KEY',
+      '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+    ),
     // Integration probe + tests expect `admin@acme.com / secret` and
-    // `employee@acme.com / secret`. NODE_ENV=production routes derived-user
-    // password resolution through the random-fallback branch unless these
-    // env vars are explicitly set; without the override every fresh
-    // ephemeral run would mint random passwords and the login probe would
-    // never converge. This is the documented production contract: set
-    // OM_INIT_*_PASSWORD to fix the seeded credential.
-    OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
-    OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
+    // `employee@acme.com / secret` in local/CI runs. Preview deployments require
+    // unique per-environment passwords and fail closed when unset.
+    OM_INIT_ADMIN_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD'),
+    OM_INIT_EMPLOYEE_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_EMPLOYEE_PASSWORD'),
     OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
-    OM_INTEGRATION_TEST: 'true',
-    RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
+    OM_INTEGRATION_TEST: isPreview ? 'false' : 'true',
+    RATE_LIMIT_ENABLED: isPreview
+      ? (process.env.RATE_LIMIT_ENABLED ?? 'true')
+      : (process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false'),
     OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
-    OM_TEST_MODE: '1',
+    OM_TEST_MODE: isPreview ? '0' : '1',
+    OM_LOGIN_DEMO_ACCOUNTS: isPreview ? 'false' : (process.env.OM_LOGIN_DEMO_ACCOUNTS ?? 'false'),
     OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
     OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
     // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
@@ -2802,9 +2898,9 @@ function buildReusableEnvironment(
     // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
     OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
     OM_DISABLE_EMAIL_DELIVERY: '0',
-    OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
-    OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
-    OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
+    OM_ENABLE_TEST_CHANNEL_SEEDING: isPreview ? 'false' : 'true',
+    OM_ENABLE_TEST_OAUTH_GRANTS: isPreview ? 'false' : 'true',
+    OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: isPreview ? 'false' : 'true',
     OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
     OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
     OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
@@ -2832,24 +2928,38 @@ function buildReusableEnvironment(
     // blocking write path on inside the integration runtime so tests do
     // not have to call flushPendingCrudAccessLogs() explicitly.
     OM_CRUD_ACCESS_LOG_BLOCKING: process.env.OM_CRUD_ACCESS_LOG_BLOCKING ?? '1',
-    OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
+    OM_WEBHOOKS_ALLOW_PRIVATE_URLS: isPreview ? '0' : (process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1'),
     // TC-ONB-001/002 drive the self-service signup flow, whose routes are not
     // mounted while the feature is off. `apps/mercato/.env` ships it disabled,
     // so both specs 404'd on every local run while CI stayed green — it exports
     // the var at the workflow level, the same gap the MOCK_INBOUND_WEBHOOK_SECRET
     // note below describes. Keep in sync with the app-server env block.
-    SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
+    SELF_SERVICE_ONBOARDING_ENABLED: isPreview
+      ? (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'false')
+      : (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true'),
     // Keep the bus in the Playwright process (used by in-test queue-drain helpers)
     // on the same delivery mode as the app server it drives: inline persistent
     // delivery so event side effects are deterministic for assertions. See the
     // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
     OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-    MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-    MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
-    MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+    MOCK_GATEWAY_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+      'MOCK_GATEWAY_WEBHOOK_SECRET',
+      'open-mercato-mock-dev-webhook-secret',
+    ),
+    MOCK_CARRIER_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+      'MOCK_CARRIER_WEBHOOK_SECRET',
+      'open-mercato-mock-dev-carrier-webhook-secret',
+    ),
+    MOCK_INBOUND_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+      'MOCK_INBOUND_WEBHOOK_SECRET',
+      'open-mercato-mock-dev-inbound-webhook-secret',
+    ),
     NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
     CI: 'true',
-    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
+    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: resolveEphemeralSecretValue(
+      'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+      'om-ephemeral-integration-fallback-key',
+    ),
     OM_CLI_QUIET: '1',
     MERCATO_QUIET: '1',
     QUEUE_BASE_DIR: queueBaseDir,
@@ -4542,6 +4652,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-wal`, { force: true }).catch(() => undefined)
     await rm(`${EPHEMERAL_CACHE_DB_PATH}-shm`, { force: true }).catch(() => undefined)
     await rm(EPHEMERAL_QUEUE_BASE_DIR, { recursive: true, force: true }).catch(() => undefined)
+    const isPreview = isPreviewDeploymentEnvironment()
     const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
     const baseCommandEnvironment = buildEnvironment({
       CACHE_STRATEGY: 'sqlite',
@@ -4551,21 +4662,26 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       NEXT_PUBLIC_APP_URL: applicationBaseUrl,
       PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
       JWT_SECRET: resolveEphemeralJwtSecret(),
-      OM_SECURITY_MFA_SETUP_SECRET: process.env.OM_SECURITY_MFA_SETUP_SECRET ?? 'om-ephemeral-integration-mfa-setup-secret',
-    // The forms module refuses its DEV-ONLY deterministic KMS adapter under
-    // NODE_ENV=production (which is how this app runs), so without a master key
-    // `formsEncryptionService` fails to resolve and every encrypted-payload
-    // route answers a bare 500: the whole public/portal runtime, the submissions
-    // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
-    // keeps working, which is what makes the omission easy to miss.
-    FORMS_ENCRYPTION_MASTER_KEY: process.env.FORMS_ENCRYPTION_MASTER_KEY
-      ?? '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+      OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
+        'OM_SECURITY_MFA_SETUP_SECRET',
+        'om-ephemeral-integration-mfa-setup-secret',
+      ),
+      // The forms module refuses its DEV-ONLY deterministic KMS adapter under
+      // NODE_ENV=production (which is how this app runs), so without a master key
+      // `formsEncryptionService` fails to resolve and every encrypted-payload
+      // route answers a bare 500: the whole public/portal runtime, the submissions
+      // inbox, revisions, audit, anonymize, export, PDF and analytics. Admin CRUD
+      // keeps working, which is what makes the omission easy to miss.
+      FORMS_ENCRYPTION_MASTER_KEY: resolveEphemeralSecretValue(
+        'FORMS_ENCRYPTION_MASTER_KEY',
+        '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31',
+      ),
       NODE_ENV: 'production',
       // See the auth-probe block above: pin derived-user passwords to the
-      // documented 'secret' so the ephemeral login probe converges under
-      // NODE_ENV=production.
-      OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
-      OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
+      // documented 'secret' in local/CI runs; preview deployments require
+      // unique per-environment passwords and fail closed when unset.
+      OM_INIT_ADMIN_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD'),
+      OM_INIT_EMPLOYEE_PASSWORD: resolveEphemeralDerivedPassword('OM_INIT_EMPLOYEE_PASSWORD'),
       // Production init refuses a missing or placeholder superadmin password
       // (#8896). Integration auth helpers read OM_INIT_SUPERADMIN_PASSWORD, so
       // the Playwright runner logs in with the same value.
@@ -4585,12 +4701,15 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       DB_POOL_ACQUIRE_TIMEOUT: '15000',
       DB_IDLE_SESSION_TIMEOUT_MS: '30000',
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '30000',
-      OM_INTEGRATION_TEST: 'true',
-      RATE_LIMIT_ENABLED: process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false',
+      OM_INTEGRATION_TEST: isPreview ? 'false' : 'true',
+      RATE_LIMIT_ENABLED: isPreview
+        ? (process.env.RATE_LIMIT_ENABLED ?? 'true')
+        : (process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' ? 'true' : 'false'),
       OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
       OM_ENABLE_ENTERPRISE_MODULES_SECURITY: process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY ?? enterpriseModulesFlag,
-      OM_TEST_MODE: '1',
+      OM_TEST_MODE: isPreview ? '0' : '1',
+      OM_LOGIN_DEMO_ACCOUNTS: isPreview ? 'false' : (process.env.OM_LOGIN_DEMO_ACCOUNTS ?? 'false'),
       OM_TEST_EMAIL_CAPTURE_PATH: process.env.OM_TEST_EMAIL_CAPTURE_PATH ?? EPHEMERAL_EMAIL_CAPTURE_PATH,
       OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
       // Browser RUM is an environment-wide env switch, so without a per-request opt-in a spec
@@ -4598,9 +4717,9 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // other spec. Same shape as the auth rate-limit escape hatch above: inert unless a request
       // also carries the `om_test_browser_telemetry=on` cookie, which only TC-TELEMETRY-002 sets.
       OM_TEST_BROWSER_TELEMETRY_MODE: 'opt-in',
-      OM_ENABLE_TEST_CHANNEL_SEEDING: 'true',
-      OM_ENABLE_TEST_OAUTH_GRANTS: 'true',
-      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: 'true',
+      OM_ENABLE_TEST_CHANNEL_SEEDING: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_OAUTH_GRANTS: isPreview ? 'false' : 'true',
+      OM_ENABLE_TEST_EMAIL_CAPTURE_DELIVERY: isPreview ? 'false' : 'true',
       OM_TEST_SYSTEM_EMAIL_CAPTURE_PATH: EPHEMERAL_SYSTEM_EMAIL_CAPTURE_PATH,
       OM_TEST_EMAIL_CAPTURE_ACCESS_TOKEN: TEST_EMAIL_CAPTURE_ACCESS_TOKEN,
       OM_TEST_EMAIL_CAPTURE_CORRELATION_TOKEN: TEST_EMAIL_CAPTURE_CORRELATION_TOKEN,
@@ -4635,28 +4754,45 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // capture file rather than a network provider. The email integration specs assert
       // on those captured messages, so disabling delivery would black-hole them.
       OM_DISABLE_EMAIL_DELIVERY: '0',
-      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1',
+      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: isPreview ? '0' : (process.env.OM_WEBHOOKS_ALLOW_PRIVATE_URLS ?? '1'),
       // Read at build time as well as at runtime, so this block has to carry it:
       // the app build and `yarn start` both run with this environment. See the
       // matching note on the Playwright-process env block above.
-      SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-      MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
+      SELF_SERVICE_ONBOARDING_ENABLED: isPreview
+        ? (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'false')
+        : (process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true'),
+      MOCK_GATEWAY_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_GATEWAY_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-webhook-secret',
+      ),
+      MOCK_CARRIER_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_CARRIER_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-carrier-webhook-secret',
+      ),
       // The mock inbound adapter refuses the dev-secret fallback under
       // NODE_ENV=production; without this the app 400s every mock_inbound
       // verification and the TC-WEBHOOK suite fails locally (CI exports the
       // var at the workflow level, masking the gap). Keep in sync with the
       // Playwright-process env block above.
-      MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
+      MOCK_INBOUND_WEBHOOK_SECRET: resolveEphemeralSecretValue(
+        'MOCK_INBOUND_WEBHOOK_SECRET',
+        'open-mercato-mock-dev-inbound-webhook-secret',
+      ),
       // The communication_channels hub fails closed under NODE_ENV=production
       // instead of deriving the OAuth state-cookie key from JWT_SECRET
       // (lib/oauth-state.ts), so without a dedicated key every provider's
       // happy-path `/oauth/<provider>/initiate` 500s in this runtime. Test-only
       // value; real deployments set OM_HUB_OAUTH_STATE_KEY or KMS_MASTER_KEY.
-      OM_HUB_OAUTH_STATE_KEY: process.env.OM_HUB_OAUTH_STATE_KEY ?? 'om-ephemeral-integration-oauth-state-key',
+      OM_HUB_OAUTH_STATE_KEY: resolveEphemeralSecretValue(
+        'OM_HUB_OAUTH_STATE_KEY',
+        'om-ephemeral-integration-oauth-state-key',
+      ),
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
-      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? 'om-ephemeral-integration-fallback-key',
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: resolveEphemeralSecretValue(
+        'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+        'om-ephemeral-integration-fallback-key',
+      ),
       AUTO_SPAWN_WORKERS: process.env.AUTO_SPAWN_WORKERS ?? 'true',
       // Process persistent event subscribers INLINE in the request that emits
       // the event (legacy dual-dispatch), rather than the production default of
@@ -5622,7 +5758,9 @@ export async function runEphemeralAppForQa(rawArgs: string[]): Promise<void> {
 
   console.log(`[ephemeral] Ready for QA exploration at ${environment.baseUrl}`)
   console.log('[ephemeral] Use Playwright MCP against this URL to avoid interference with other local instances.')
-  console.log('[ephemeral] Default credentials: admin@acme.com / secret')
+  if (!isPreviewDeploymentEnvironment() && !process.env.OM_INIT_ADMIN_PASSWORD) {
+    console.log('[ephemeral] Default credentials: admin@acme.com / secret')
+  }
   if (environment.ownedByCurrentProcess) {
     console.log('[ephemeral] Press Ctrl+C to stop.')
   } else {
