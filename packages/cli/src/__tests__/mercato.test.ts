@@ -411,6 +411,32 @@ describe('module command argument logging', () => {
     expect(output).toContain('--key priority_level')
     consoleLogSpy.mockRestore()
   })
+
+  it('keeps stdout to the command output alone for a --json module command', async () => {
+    const payload = '{"tenantId":"t-1"}'
+    const setup = jest.fn(async () => {
+      console.log(payload)
+    })
+    registerCliModules([{ id: 'auth', cli: [{ command: 'setup', run: setup }] } as Module])
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const previousQuiet = process.env.OM_CLI_QUIET
+    delete process.env.OM_CLI_QUIET
+    try {
+      expect(await run(['node', 'mercato', 'auth', 'setup', '--orgName', 'Acme', '--json'])).toBe(0)
+      expect(consoleLogSpy.mock.calls.map((call) => call.map(String).join(' '))).toEqual([payload])
+
+      consoleLogSpy.mockClear()
+      expect(await run(['node', 'mercato', 'auth', 'setup', '--orgName', 'Acme'])).toBe(0)
+      const output = consoleLogSpy.mock.calls.flat().map(String).join('\n')
+      expect(output).toContain('Open Mercato CLI')
+      expect(output).toContain('Running auth:setup')
+      expect(output).toContain('Done in')
+    } finally {
+      if (previousQuiet === undefined) delete process.env.OM_CLI_QUIET
+      else process.env.OM_CLI_QUIET = previousQuiet
+      consoleLogSpy.mockRestore()
+    }
+  })
 })
 
 describe('--help never triggers side effects (issue #5581)', () => {
