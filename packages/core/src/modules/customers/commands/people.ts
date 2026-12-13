@@ -165,7 +165,7 @@ type PersonEmailConversationShareSnapshot = {
   deletedAt: Date | null
 }
 
-type PersonSnapshot = {
+type PersonUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -198,16 +198,35 @@ type PersonSnapshot = {
     twitterUrl: string | null
     companyEntityId: string | null
   }
+<<<<<<< HEAD
+  companies: Array<{
+    linkId: string | null
+    companyId: string
+    displayName: string
+    isPrimary: boolean
+=======
+  companyEmploymentLinks?: Array<{
+    id: string
+    companyId: string
+    employmentStatus: CustomerPersonCompanyLink['employmentStatus']
+    employmentEndedOn: string
+    createdAt: string
+    updatedAt: string
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
+  }>
+  tagIds: string[]
+  custom?: Record<string, unknown>
+}
+
+type PersonSnapshot = PersonUpdateSnapshot & {
   companies: Array<{
     linkId: string | null
     companyId: string
     displayName: string
     isPrimary: boolean
   }>
-  tagIds: string[]
   addresses: PersonAddressSnapshot[]
   comments: PersonCommentSnapshot[]
-  custom?: Record<string, unknown>
   deals: Array<{
     id: string
     dealId: string
@@ -219,6 +238,11 @@ type PersonSnapshot = {
   todos: PersonTodoSnapshot[]
   interactions: PersonInteractionSnapshot[]
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
+}
+
+type PersonUpdateUndoPayload = {
+  before?: PersonUpdateSnapshot | null
+  after?: PersonUpdateSnapshot | null
 }
 
 type PersonUndoPayload = {
@@ -293,6 +317,7 @@ function buildPersonHasDependentsError(
   return new CrudHttpError(422, { error: message, code: 'PERSON_HAS_DEPENDENTS' })
 }
 
+<<<<<<< HEAD
 function serializePersonSnapshot(
   entity: CustomerEntity,
   profile: CustomerPersonProfile,
@@ -306,6 +331,28 @@ function serializePersonSnapshot(
   custom?: Record<string, unknown>
 ): PersonSnapshot {
   const companies = summarizePersonCompanies(profile, [])
+=======
+async function assertPersonHasNoBlockingDependents(
+  em: EntityManager,
+  person: CustomerEntity,
+  undoContext?: CommandRuntimeContext,
+): Promise<void> {
+  const dealLinks = await em.count(CustomerDealPersonLink, { person })
+  if (dealLinks > 0) {
+    if (undoContext) await requireEntityCleanupAccess(em, person, undoContext, 'customers.people.manage')
+    const { translate } = await resolveTranslations()
+    throw buildPersonHasDependentsError(translate, { dealLinks })
+  }
+}
+
+function serializePersonUpdateSnapshot(
+  entity: CustomerEntity,
+  profile: CustomerPersonProfile,
+  tagIds: string[],
+  custom: Record<string, unknown>,
+  companyEmploymentLinks: PersonUpdateSnapshot['companyEmploymentLinks'],
+): PersonUpdateSnapshot {
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   return {
     entity: {
       id: entity.id,
@@ -343,8 +390,26 @@ function serializePersonSnapshot(
           : profile.company.id
         : null,
     },
-    companies,
     tagIds,
+    custom,
+    companyEmploymentLinks,
+  }
+}
+
+function serializePersonSnapshot(
+  snapshot: PersonUpdateSnapshot,
+  companies: PersonSnapshot['companies'],
+  addresses: CustomerAddress[],
+  comments: CustomerComment[],
+  deals: CustomerDealPersonLink[],
+  activities: CustomerActivity[],
+  todoLinks: CustomerTodoLink[],
+  interactions: PersonInteractionSnapshot[],
+  includeRestoreDetails = false,
+): PersonSnapshot {
+  return {
+    ...snapshot,
+    companies,
     addresses: addresses.map((address) => ({
       id: address.id,
       name: address.name ?? null,
@@ -411,16 +476,40 @@ function serializePersonSnapshot(
       createdByUserId: todo.createdByUserId ?? null,
     })),
     interactions,
-    custom,
   }
 }
 
 async function loadPersonSnapshot(
   em: EntityManager,
   entityId: string,
+<<<<<<< HEAD
   options: { includeInteractionRestoreDetails?: boolean } = {},
 ): Promise<PersonSnapshot | null> {
   const entity = await em.findOne(CustomerEntity, { id: entityId, deletedAt: null })
+=======
+  ctx: CommandRuntimeContext,
+  options: { updateOnly: true },
+): Promise<PersonUpdateSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<PersonSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<PersonUpdateSnapshot | null> {
+  const entity = await findScopedCustomerCommandTarget(
+    em,
+    CustomerEntity,
+    { id: entityId, deletedAt: null },
+    undefined,
+    ctx,
+  )
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   if (!entity || entity.kind !== 'person') return null
   const profile = await findOneWithDecryption(
     em,
@@ -432,7 +521,43 @@ async function loadPersonSnapshot(
   if (!profile) return null
   const companyLinks = await loadPersonCompanyLinks(em, entity)
   const tagIds = await loadEntityTagIds(em, entity)
+<<<<<<< HEAD
   const addresses = await em.find(CustomerAddress, { entity }, { orderBy: { createdAt: 'asc' } })
+=======
+  const entityCustom = await loadCustomFieldSnapshot(em, {
+    entityId: CUSTOMER_ENTITY_ID,
+    recordId: entity.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const profileCustom = await loadCustomFieldSnapshot(em, {
+    entityId: PERSON_ENTITY_ID,
+    recordId: profile.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const routing = await resolvePersonCustomFieldRouting(em, entity.tenantId, entity.organizationId)
+  const custom: Record<string, unknown> = { ...entityCustom }
+  for (const [key, value] of Object.entries(profileCustom)) {
+    const target = routing.get(key)
+    if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
+    custom[key] = value
+  }
+  const companyEmploymentLinks = capturePersonEmploymentLinks(companyLinks)
+  const snapshot = serializePersonUpdateSnapshot(entity, profile, tagIds, custom, companyEmploymentLinks)
+  if (options.updateOnly) return snapshot
+
+  const addresses = await findWithDecryption(
+    em,
+    CustomerAddress,
+    { entity, ...scope },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
+    scope,
+  )
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   const comments = await findWithDecryption(
     em,
     CustomerComment,
@@ -454,6 +579,7 @@ async function loadPersonSnapshot(
     { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
     { tenantId: entity.tenantId, organizationId: entity.organizationId },
   )
+<<<<<<< HEAD
   const todoLinks = await em.find(CustomerTodoLink, { entity }, { orderBy: { createdAt: 'asc' } })
   const interactions = await em.find(CustomerInteraction, { entity }, { orderBy: { createdAt: 'asc' } })
   const entityCustom = await loadCustomFieldSnapshot(em, {
@@ -475,6 +601,8 @@ async function loadPersonSnapshot(
     if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
     custom[key] = value
   }
+=======
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   const interactionSnapshots = await Promise.all(
     interactions.map(async (interaction) => ({
       id: interaction.id,
@@ -504,9 +632,118 @@ async function loadPersonSnapshot(
       }),
     })),
   )
+<<<<<<< HEAD
   const snapshot = serializePersonSnapshot(entity, profile, tagIds, addresses, comments, deals, activities, todoLinks, interactionSnapshots, custom)
   snapshot.companies = summarizePersonCompanies(profile, companyLinks)
   return snapshot
+=======
+  const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
+  return serializePersonSnapshot(snapshot, companies, addresses, comments, deals, activities, todoLinks, interactionSnapshots, options.includeRestoreDetails)
+}
+
+function capturePersonCompanyAssignments(
+  profile: CustomerPersonProfile,
+  companyLinks: CustomerPersonCompanyLink[],
+): Pick<PersonSnapshot, 'companies' | 'companyEmploymentLinks'> {
+  return {
+    companies: summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks)),
+    companyEmploymentLinks: capturePersonEmploymentLinks(companyLinks),
+  }
+}
+
+function capturePersonEmploymentLinks(companyLinks: CustomerPersonCompanyLink[]): PersonUpdateSnapshot['companyEmploymentLinks'] {
+  const employmentLinks = companyLinks.flatMap((link) => {
+    if (!link.employmentEndedOn) return []
+    return [{
+      id: link.id,
+      companyId: typeof link.company === 'string' ? link.company : link.company.id,
+      employmentStatus: link.employmentStatus,
+      employmentEndedOn: link.employmentEndedOn,
+      createdAt: link.createdAt.toISOString(),
+      updatedAt: link.updatedAt.toISOString(),
+    }]
+  })
+  return employmentLinks.length ? employmentLinks : undefined
+}
+
+async function restoreEndedPersonCompanyLinks(
+  em: EntityManager,
+  person: CustomerEntity,
+  snapshots: PersonSnapshot['companyEmploymentLinks'],
+): Promise<void> {
+  const ended = snapshots?.filter((link) => link.employmentStatus === 'ended') ?? []
+  if (ended.length === 0) return
+  const scope = { tenantId: person.tenantId, organizationId: person.organizationId }
+  const companies = await findWithDecryption(
+    em,
+    CustomerEntity,
+    { id: { $in: ended.map((link) => link.companyId) }, kind: 'company', deletedAt: null, ...scope },
+    undefined,
+    scope,
+  )
+  const companiesById = new Map(companies.map((company) => [company.id, company]))
+  for (const link of ended) {
+    const company = companiesById.get(link.companyId)
+    if (!company) continue
+    em.persist(em.create(CustomerPersonCompanyLink, {
+      id: link.id,
+      person,
+      company,
+      ...scope,
+      isPrimary: false,
+      employmentStatus: 'ended',
+      employmentEndedOn: link.employmentEndedOn,
+      createdAt: new Date(link.createdAt),
+    }))
+  }
+}
+
+function resolvePersonCompanyUpdate(before: PersonUpdateSnapshot, after: PersonUpdateSnapshot | null | undefined, input: unknown) {
+  const commandInput = input && typeof input === 'object' && '__redoInput' in input ? input.__redoInput : input
+  const originalInput = commandInput && typeof commandInput === 'object' && 'id' in commandInput ? commandInput : undefined
+  const requestedCompanyId = originalInput && 'companyEntityId' in originalInput ? originalInput.companyEntityId : undefined
+  if (originalInput && requestedCompanyId === undefined) return null
+
+  const beforeId = before.profile.companyEntityId ?? null
+  const savedCompanyId = after?.profile?.companyEntityId
+  if (beforeId === savedCompanyId) return null
+  const afterId = requestedCompanyId === undefined ? savedCompanyId : requestedCompanyId
+  if ((afterId !== null && typeof afterId !== 'string') || afterId === beforeId) return null
+  return { beforeId, afterId }
+}
+
+type PersonCompanyReplay = {
+  previousCompanyId?: string | null
+  reactivation?: NonNullable<PersonSnapshot['companyEmploymentLinks']>[number]
+  undoneAt?: number
+}
+
+async function guardPersonCompanyReplay(
+  em: EntityManager,
+  person: CustomerEntity,
+  companyIds: (string | null | undefined)[],
+  replay?: PersonCompanyReplay,
+): Promise<void> {
+  const affectedIds = companyIds.filter((id): id is string => typeof id === 'string')
+  if (!affectedIds.length) return
+  const scope = { tenantId: person.tenantId, organizationId: person.organizationId }
+  const lockedPerson = await findOneWithDecryption(em, CustomerEntity, {
+    ...scope, id: person.id, kind: 'person', deletedAt: null,
+  }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
+  if (!lockedPerson) throw conflict(EMPLOYMENT_CHANGED)
+
+  const endedLinks = await findWithDecryption(em, CustomerPersonCompanyLink, {
+    ...scope, person, company: { $in: affectedIds }, deletedAt: null, employmentStatus: 'ended',
+  }, { refresh: true }, scope)
+  for (const link of endedLinks) {
+    const priorEnd = replay?.reactivation
+    const undoneAt = replay?.undoneAt
+    if (!priorEnd || link.id !== priorEnd.id || link.employmentEndedOn !== priorEnd.employmentEndedOn
+      || undoneAt === undefined || !(link.updatedAt.getTime() <= undoneAt)) {
+      throw conflict(EMPLOYMENT_CHANGED)
+    }
+  }
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
 }
 
 async function resolveCompanyReference(
@@ -971,7 +1208,11 @@ const updatePersonCommand: CommandHandler<PersonUpdateInput, { entityId: string 
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     const snapshot = await loadPersonSnapshot(em, parsed.id)
+=======
+    const snapshot = await loadPersonSnapshot(em, parsed.id, ctx, { updateOnly: true })
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
@@ -1124,13 +1365,17 @@ const updatePersonCommand: CommandHandler<PersonUpdateInput, { entityId: string 
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     return await loadPersonSnapshot(em, result.entityId)
+=======
+    return await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true })
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as PersonSnapshot | undefined
+    const before = snapshots.before as PersonUpdateSnapshot | undefined
     if (!before) return null
-    const afterSnapshot = snapshots.after as PersonSnapshot | undefined
+    const afterSnapshot = snapshots.after as PersonUpdateSnapshot | undefined
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
@@ -1146,12 +1391,17 @@ const updatePersonCommand: CommandHandler<PersonUpdateInput, { entityId: string 
         undo: {
           before,
           after: afterSnapshot ?? null,
-        } satisfies PersonUndoPayload,
+        } satisfies PersonUpdateUndoPayload,
       },
     }
   },
+<<<<<<< HEAD
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<PersonUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+=======
+  undo: async ({ input, logEntry, ctx }) => {
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1271,6 +1521,28 @@ const updatePersonCommand: CommandHandler<PersonUpdateInput, { entityId: string 
       await setCustomFieldsForPerson(ctx, before.entity.id, before.profile.id, before.entity.organizationId, before.entity.tenantId, resetValues)
     }
   },
+<<<<<<< HEAD
+=======
+  redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry)
+    const before = payload?.before
+    const companyChange = before ? resolvePersonCompanyUpdate(before, payload.after, input) : null
+    const redoInput = before && !companyChange ? { ...input, companyEntityId: undefined } : input
+    const reactivation = companyChange ? before?.companyEmploymentLinks?.find((link) =>
+      link.companyId === companyChange.afterId && link.employmentStatus === 'ended'
+      && payload?.after?.companyEmploymentLinks?.some((later) => later.id === link.id && later.employmentStatus === 'active'),
+    ) : undefined
+    return updatePersonCommand.execute(redoInput, ctx, {
+      previousCompanyId: companyChange?.beforeId,
+      reactivation,
+      undoneAt: logEntry.updatedAt === undefined ? undefined : new Date(logEntry.updatedAt).getTime(),
+    })
+  },
+} satisfies CommandHandler<PersonUpdateInput, { entityId: string }>
+
+type PersonDeleteCompanyAssignments = ReturnType<typeof capturePersonCompanyAssignments> & {
+  companyEntityId: string | null
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
 }
 
 const deletePersonCommand: CommandHandler<

@@ -197,7 +197,119 @@ async function deleteParent(kind: Kind, populated: boolean) {
 }
 
 describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves address fields (#7854)', (kind) => {
+<<<<<<< HEAD
   afterEach(() => jest.clearAllMocks())
+=======
+  const originalEncryption = process.env.TENANT_DATA_ENCRYPTION
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerEntityIds({ customers: Object.fromEntries(defaultEncryptionMaps.map((map) => [map.entityId.split(':')[1], map.entityId])) })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    if (originalEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalEncryption
+  })
+
+  it.each(['tenant', 'organization'])('refuses a foreign %s before decrypting child snapshots (#2115)', async (foreignScope) => {
+    const { manager, decryptEntityPayload } = createManager(kind, true, true)
+    const context = createContext(manager)
+    if (foreignScope === 'tenant') {
+      context.auth = { ...context.auth, tenantId: '99999999-9999-4999-8999-999999999999' } as CommandRuntimeContext['auth']
+    } else {
+      context.selectedOrganizationId = '88888888-8888-4888-8888-888888888888'
+    }
+    const handler = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
+
+    await expect(handler.prepare!({ body: { id: ENTITY_ID } }, context)).rejects.toMatchObject({ status: 403 })
+
+    expect(decryptEntityPayload.mock.calls.some(([entityId]) => entityId !== 'customers:customer_entity')).toBe(false)
+  })
+
+  it('scopes snapshot child lookups by tenant and organization', async () => {
+    const { manager, state } = createManager(kind, true, true)
+    const commandId = `customers.${kind === 'person' ? 'people' : 'companies'}.delete`
+    const handler = commandRegistry.get(commandId) as CommandHandler
+    const scope = { organizationId: ORGANIZATION_ID, tenantId: TENANT_ID }
+
+    const input = { body: { id: ENTITY_ID } }
+    const context = createContext(manager)
+    await handler.prepare!(input, context)
+    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, undefined)
+
+    const profile = kind === 'person' ? CustomerPersonProfile : CustomerCompanyProfile
+    const options = kind === 'person' ? { populate: ['company'] } : undefined
+    expect(manager.findOne).toHaveBeenCalledWith(profile, { entity: state.entity, ...scope }, options)
+    for (const child of [CustomerAddress, CustomerComment, CustomerActivity, CustomerInteraction, CustomerTagAssignment, CustomerTodoLink]) {
+      expect(manager.find).toHaveBeenCalledWith(child, { entity: state.entity, ...scope }, expect.anything())
+    }
+    if (kind === 'company') {
+      expect(manager.find).toHaveBeenCalledWith(CustomerPersonProfile, { company: state.entity, ...scope }, expect.anything())
+      expect(manager.find).toHaveBeenCalledWith(CustomerDealCompanyLink, { company: state.entity, deal: scope }, expect.anything())
+    } else {
+      expect(manager.find).toHaveBeenCalledWith(CustomerDealPersonLink, { person: state.entity, deal: scope }, expect.anything())
+    }
+
+    await handler.execute(input, context)
+    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+    })
+  })
+
+  it('omits addresses from update snapshots and decodes their custom values for delete undo', async () => {
+    const { manager, state } = createManager(kind, true)
+    state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
+    const ctx = createContext(manager)
+    const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
+    const update = commandRegistry.get(`${commands}.update`) as CommandHandler
+    const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before
+    const deleteSnapshot = (await remove.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    expect(updateSnapshot).toBeDefined()
+    expect(updateSnapshot).not.toHaveProperty('addresses')
+    expect(deleteSnapshot.addresses[0].addressCustomValues).toEqual({ delivery_note: 'Reception' })
+  })
+
+  it('takes the child snapshot under the parent delete transaction before removing addresses', async () => {
+    const { manager, state } = createManager(kind, true)
+    const ctx = createContext(manager)
+    const command = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
+    const input = { id: ENTITY_ID }
+    let before: unknown
+    ctx.beforeTransactionalWrite = async (transactionalEm) => {
+      state.addresses[0].customValues = { delivery_note: 'Latest' }
+      before = (await command.prepare!(input, { ...ctx, transactionalEm }))?.before
+    }
+
+    expect(command.prepareSnapshotInsideTransaction).toBe(true)
+    const result = await command.execute(input, ctx)
+    const log = await command.buildLog!({ input, ctx, result, snapshots: { before } })
+    expect(log?.payload).toMatchObject({ undo: { before: { addresses: [{ addressCustomValues: { delivery_note: 'Latest' } }] } } })
+    expect(manager.find).toHaveBeenCalledWith(
+      CustomerAddress, expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
+    expect(state.addresses).toEqual([])
+  })
+
+  it('restores plaintext addresses from an encrypted delete snapshot without an ORM subscriber (#2115)', async () => {
+    const { handler, input, context, state, logEntry, decryptEntityPayload } = await deleteParent(kind, true, true)
+    const snapshot = logEntry.snapshotBefore as Snapshot & { entity: { displayName: string } }
+    expect(snapshot.entity.displayName).toBe('Address parent')
+    expect(logEntry.snapshotBefore).toMatchObject({ comments: [{ body: 'Private note' }], interactions: [{ title: 'Private call', body: 'Call notes' }] })
+    expect(snapshot.addresses).toEqual([{ ...ADDRESS_FIELDS, companyName: 'Delivery Ltd', buildingNumber: '42', flatNumber: '7' }])
+    expect(decryptEntityPayload).toHaveBeenCalledWith('customers:customer_address', expect.anything(), TENANT_ID, ORGANIZATION_ID, expect.anything())
+
+    await handler.undo!({ input, ctx: context, logEntry })
+
+    expect(state.addresses[0]).toMatchObject({ addressLine1: 'Delivery Street', companyName: 'Delivery Ltd', buildingNumber: '42', flatNumber: '7' })
+    expect(state.entity?.displayName).toBe('Address parent')
+    expect(state.comments).toMatchObject([{ body: 'Private note' }])
+    expect(state.interactions).toMatchObject([{ title: 'Private call', body: 'Call notes' }])
+  })
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
 
   it.each([true, false])('round-trips populated delivery fields: %s through the persisted delete snapshot', async (populated) => {
     const { handler, input, context, state, deliveryFields, logEntry } = await deleteParent(kind, populated)

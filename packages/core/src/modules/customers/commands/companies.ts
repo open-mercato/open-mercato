@@ -212,7 +212,7 @@ type CompanyInteractionSnapshot = {
   custom?: Record<string, unknown>
 } & InteractionRestoreDetails
 
-type CompanySnapshot = {
+type CompanyUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -254,6 +254,12 @@ type CompanySnapshot = {
   }>
   members: Array<{
     profileId: string
+  }>
+}
+
+type CompanySnapshot = Omit<CompanyUpdateSnapshot, 'members'> & {
+  members: Array<{
+    profileId: string
     personEntityId: string
   }>
   addresses: CompanyAddressSnapshot[]
@@ -263,6 +269,18 @@ type CompanySnapshot = {
   interactions: CompanyInteractionSnapshot[]
 }
 
+<<<<<<< HEAD
+=======
+type CompanyRelationshipTypeChange = ReturnType<typeof stageCompanyRelationshipTypeReplacement>
+type CompanyUpdateResult = { entityId: string; updatedAt: Date; relationshipTypes?: CompanyRelationshipTypeChange }
+
+type CompanyUpdateUndoPayload = {
+  before?: CompanyUpdateSnapshot | null
+  after?: CompanyUpdateSnapshot | null
+  relationshipTypes?: CompanyRelationshipTypeChange
+}
+
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
 type CompanyUndoPayload = {
   before?: CompanySnapshot | null
   after?: CompanySnapshot | null
@@ -272,9 +290,28 @@ type CompanyUndoPayload = {
 async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
+<<<<<<< HEAD
   options: { includeInteractionRestoreDetails?: boolean } = {},
 ): Promise<CompanySnapshot | null> {
   const entity = await em.findOne(CustomerEntity, { id, deletedAt: null })
+=======
+  ctx: CommandRuntimeContext,
+  options: { updateOnly: true },
+): Promise<CompanyUpdateSnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<CompanySnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<CompanySnapshot | CompanyUpdateSnapshot | null> {
+  const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, undefined, ctx)
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   if (!entity || entity.kind !== 'company') return null
   const profile = await em.findOne(CustomerCompanyProfile, { entity })
   if (!profile) return null
@@ -291,6 +328,7 @@ async function loadCompanySnapshot(
     CustomerPersonProfile,
     { company: entity },
     { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
+<<<<<<< HEAD
     { tenantId: entity.tenantId, organizationId: entity.organizationId },
   )
   const addresses = await em.find(CustomerAddress, { entity }, { orderBy: { createdAt: 'asc' } })
@@ -310,13 +348,17 @@ async function loadCompanySnapshot(
   )
   const todoLinks = await em.find(CustomerTodoLink, { entity }, { orderBy: { createdAt: 'asc' } })
   const interactions = await em.find(CustomerInteraction, { entity }, { orderBy: { createdAt: 'asc' } })
+=======
+    scope,
+  )
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: COMPANY_ENTITY_ID,
     recordId: profile.id,
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
   })
-  return {
+  const snapshot = {
     entity: {
       id: entity.id,
       organizationId: entity.organizationId,
@@ -358,6 +400,48 @@ async function loadCompanySnapshot(
         dealId: link.deal.id,
         createdAt: link.createdAt,
       })),
+  } satisfies Omit<CompanyUpdateSnapshot, 'members'>
+  if (options.updateOnly) {
+    return {
+      ...snapshot,
+      members: members.filter((member) => member.entity).map((member) => ({ profileId: member.id })),
+    }
+  }
+
+  const addresses = await findWithDecryption(
+    em,
+    CustomerAddress,
+    { entity, ...scope },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
+    scope,
+  )
+  const comments = await findWithDecryption(
+    em,
+    CustomerComment,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const activities = await findWithDecryption(
+    em,
+    CustomerActivity,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
+  const interactions = await findWithDecryption(
+    em,
+    CustomerInteraction,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' } },
+    scope,
+  )
+  return {
+    ...snapshot,
     members: members
       .filter((member) => member.entity)
       .map((member) => ({
@@ -780,7 +864,11 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     const snapshot = await loadCompanySnapshot(em, parsed.id)
+=======
+    const snapshot = await loadCompanySnapshot(em, parsed.id, ctx, { updateOnly: true })
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
@@ -869,14 +957,28 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     return await loadCompanySnapshot(em, result.entityId)
+=======
+    return await loadCompanySnapshot(em, result.entityId, ctx, { updateOnly: true })
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
+<<<<<<< HEAD
     const before = snapshots.before as CompanySnapshot | undefined
     if (!before) return null
     const afterSnapshot = snapshots.after as CompanySnapshot | undefined
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
+=======
+    const capturedBefore = snapshots.before as CompanyUpdateSnapshot | undefined
+    if (!capturedBefore) return null
+    const capturedAfter = snapshots.after as CompanyUpdateSnapshot | undefined
+    const relationshipTypes = result?.relationshipTypes
+    const before = relationshipTypes ? { ...capturedBefore, relationshipTypes: relationshipTypes.before } : capturedBefore
+    const afterSnapshot = capturedAfter && (relationshipTypes ? { ...capturedAfter, relationshipTypes: relationshipTypes.after } : capturedAfter)
+    if (!relationshipTypes?.changed && afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
       return { skipLog: true }
     }
     return {
@@ -891,12 +993,17 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
         undo: {
           before,
           after: afterSnapshot ?? null,
+<<<<<<< HEAD
         } satisfies CompanyUndoPayload,
+=======
+          ...(relationshipTypes ? { relationshipTypes } : {}),
+        } satisfies CompanyUpdateUndoPayload,
+>>>>>>> d74855aaf3 (fix(customers): minimize audit snapshots for record updates (#12268) (#12301))
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<CompanyUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
