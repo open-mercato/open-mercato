@@ -412,6 +412,7 @@ Approved as a phased follow-up draft for implementation planning.
 | `customers.person` update | Done | CrudForm `optimisticLockUpdatedAt` (people-v2 `[id]/page.tsx`) |
 | `customers.person` delete | Done (QA #2055) | custom `handleFormDelete` wraps `deleteCrud` with the lock header |
 | `customers.deal` update + delete | Done (QA #2055) | `useDealFormHandlers` wraps `updateCrud`/`deleteCrud` with the lock header |
+| `customers.comment` update + delete (concurrent writers) | **Done (2026-12-10)** | `customers.comments.update`/`.delete` load the row with `PESSIMISTIC_WRITE` inside one `withAtomicFlush` transaction and run `enforceCommandOptimisticLockWithGuards` under that lock, so two writers with the same expected version no longer both pass the route pre-check and overwrite each other; create/update/delete call `beforeTransactionalWrite` and update/delete take their undo snapshot inside the transaction (same pattern as `customers.addresses`) |
 | `catalog.product` update | Done | CrudForm `optimisticLockUpdatedAt` |
 | `sales.channel` list delete | Done (QA #2055) | channels list `handleDelete` wraps `deleteCrud`; 409 → conflict flash + refresh |
 | `sales.order` / `sales.quote` lines + adjustments (upsert + delete) | **Done (#2055 Phase 17)** | command-level document-aggregate check via `enforceSalesDocumentOptimisticLock` in the command handlers; the `makeSalesLineRoute` `{ body }` wrapping nulls the factory `candidateId` so the row-level guard is skipped and the command check is the sole guard |
@@ -461,6 +462,11 @@ one-time ACL sync). `superadmin` is intentionally not used: the order fixture PO
 organization/channel scope that an admin principal carries.
 
 ## Changelog
+
+### 2026-12-10
+
+- Customer comment commands follow the address command pattern: a row lock (`PESSIMISTIC_WRITE`) plus the command-level version check inside one transaction for update/delete, `beforeTransactionalWrite` on create/update/delete, and `prepareSnapshotInsideTransaction`. Before this, the `makeCrudRoute` pre-check and the write ran in separate steps, so two concurrent `PUT /api/customers/comments` with the same expected `updated_at` could both return 200 and one change was lost silently. Callers composing a comment write with their own write (for example an idempotency record) can now do it atomically through `beforeTransactionalWrite`.
+- Regression coverage: `comments.transactional-lock.test.ts` (lock mode, hook order, stale-version 409 with rollback, create rollback when the caller write fails).
 
 ### 2026-11-14
 
