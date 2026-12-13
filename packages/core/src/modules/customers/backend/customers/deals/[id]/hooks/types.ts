@@ -28,6 +28,7 @@ export type DealDetailPayload = {
     title: string
     description: string | null
     status: string | null
+    dealType?: string | null
     pipelineStage: string | null
     pipelineId: string | null
     pipelineStageId: string | null
@@ -59,6 +60,7 @@ export type DealDetailPayload = {
     userId: string | null
     name: string | null
     email: string | null
+    canReopenDeal?: boolean
   } | null
   pipelineStages: PipelineStageInfo[]
   pipelineName: string | null

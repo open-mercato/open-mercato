@@ -3,7 +3,17 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomFieldDef, CustomFieldValue } from '../../data/entities'
-import { setRecordCustomFields } from '../helpers'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '../helpers'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
+
+const reportErrorMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+afterEach(() => {
+  reportErrorMock.mockClear()
+})
 
 type StoredDefinition = Record<string, unknown>
 
@@ -45,11 +55,12 @@ function createScopedEm(definitions: StoredDefinition[], encryptionService?: Ten
 const TEST_DEK = Buffer.alloc(32, 7).toString('base64')
 
 function createEnabledEncryptionService(): TenantDataEncryptionService {
-  return {
+  return withRequireWriteDek({
     isEnabled: () => true,
-    getDek: async () => ({ key: TEST_DEK }),
+    getWriteDek: async () => ({ key: TEST_DEK }),
+    getCurrentReadDek: async () => ({ key: TEST_DEK }), getReadDeks: async () => [{ key: TEST_DEK }],
     createDek: async () => ({ key: TEST_DEK }),
-  } as unknown as TenantDataEncryptionService
+  }) as unknown as TenantDataEncryptionService
 }
 
 describe('setRecordCustomFields', () => {
@@ -92,11 +103,13 @@ describe('setRecordCustomFields', () => {
       process.env.TENANT_DATA_ENCRYPTION = 'yes'
       try {
         const { em, emMock } = createValueStore(true)
-        const encryptionService = {
+        const encryptionService = withRequireWriteDek({
           isEnabled: () => true,
-          getDek: async () => null,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
           createDek: async () => null,
-        } as unknown as TenantDataEncryptionService
+        }) as unknown as TenantDataEncryptionService
         const onChanged = jest.fn()
 
         await expect(setRecordCustomFields(em, {
@@ -119,15 +132,44 @@ describe('setRecordCustomFields', () => {
       }
     })
 
+    it('stores the replacement as is under the plaintext policy when the encrypted field has no key', async () => {
+      const previousEncryptionToggle = process.env.TENANT_DATA_ENCRYPTION
+      const previousPolicy = process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      try {
+        const { em, emMock, rows } = createValueStore(true)
+        const encryptionService = withRequireWriteDek({
+          isEnabled: () => true,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
+          createDek: async () => null,
+        }) as unknown as TenantDataEncryptionService
+
+        await setRecordCustomFields(em, { ...scope, encryptionService, values: { labels: ['replacement'] } })
+
+        expect(emMock.commit).toHaveBeenCalledTimes(1)
+        expect(rows.map((row) => row.valueText)).toEqual(['replacement'])
+      } finally {
+        if (previousEncryptionToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+        else process.env.TENANT_DATA_ENCRYPTION = previousEncryptionToggle
+        if (previousPolicy === undefined) delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+        else process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = previousPolicy
+      }
+    })
+
     it('rejects scalar reconciliation when the existing encrypted value cannot obtain its key', async () => {
       const { rows, em, emMock } = createValueStore(true)
       rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
       const before = structuredClone(rows)
       const cause = new Error('[internal] test key provider failure')
-      const encryptionService = {
+      const encryptionService = withRequireWriteDek({
         isEnabled: () => true,
-        getDek: async () => { throw cause },
-      } as unknown as TenantDataEncryptionService
+        getWriteDek: async () => { throw cause },
+        getCurrentReadDek: async () => { throw cause },
+        getReadDeks: async () => { throw cause },
+      }) as unknown as TenantDataEncryptionService
 
       await expect(setRecordCustomFields(em, {
         ...scope,
@@ -147,7 +189,7 @@ describe('setRecordCustomFields', () => {
         const { rows, em, emMock } = createValueStore(true)
         rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
         const getDek = jest.fn(async () => { throw new Error('[internal] test key provider failure') })
-        const encryptionService = { isEnabled: () => true, getDek } as unknown as TenantDataEncryptionService
+        const encryptionService = withRequireWriteDek({ isEnabled: () => true, getWriteDek: getDek, getCurrentReadDek: getDek, getReadDeks: getDek }) as unknown as TenantDataEncryptionService
 
         await setRecordCustomFields(em, { ...scope, encryptionService, values: { protected: values } })
 
@@ -176,6 +218,66 @@ describe('setRecordCustomFields', () => {
       expect(onChanged).toHaveBeenCalledWith(scope)
       expect(emMock.commit).toHaveBeenCalledTimes(2)
       expect(emMock.rollback).not.toHaveBeenCalled()
+    })
+
+    it('reports a failing onChanged callback through telemetry instead of swallowing it, and still resolves', async () => {
+      const { em } = createValueStore()
+      const callbackError = new Error('[internal] indexing unavailable')
+      const onChanged = jest.fn(async () => { throw callbackError })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 }, onChanged })).resolves.toBeUndefined()
+
+      expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+        module: 'entities',
+        code: 'entities.custom_field_on_changed_failed',
+        attributes: expect.objectContaining({ entityId: scope.entityId, recordId: scope.recordId }),
+      }))
+    })
+
+    it('reports a failing rollback through telemetry while still surfacing the original error', async () => {
+      const { em, emMock } = createValueStore()
+      const rollbackError = new Error('[internal] rollback unavailable')
+      emMock.rollback.mockRejectedValueOnce(rollbackError)
+      const writeError = new Error('[internal] write failed')
+      emMock.flush.mockRejectedValueOnce(writeError)
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 } })).rejects.toBe(writeError)
+
+      expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+        module: 'entities',
+        code: 'entities.custom_field_write_rollback_failed',
+        attributes: expect.objectContaining({ entityId: scope.entityId, recordId: scope.recordId }),
+      }))
+    })
+
+    it('still resolves when both the onChanged callback and the telemetry reporter itself throw', async () => {
+      const { em } = createValueStore()
+      const callbackError = new Error('[internal] indexing unavailable')
+      const onChanged = jest.fn(async () => { throw callbackError })
+      reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 }, onChanged }))
+        .resolves.toBeUndefined()
+
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+        code: 'entities.custom_field_on_changed_failed',
+      }))
+    })
+
+    it('still surfaces the original write error when both the rollback and the telemetry reporter throw', async () => {
+      const { em, emMock } = createValueStore()
+      const rollbackError = new Error('[internal] rollback unavailable')
+      emMock.rollback.mockRejectedValueOnce(rollbackError)
+      const writeError = new Error('[internal] write failed')
+      emMock.flush.mockRejectedValueOnce(writeError)
+      reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+      await expect(setRecordCustomFields(em, { ...scope, values: { priority: 1 } })).rejects.toBe(writeError)
+
+      expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+        code: 'entities.custom_field_write_rollback_failed',
+      }))
     })
 
     it.each([
@@ -942,5 +1044,250 @@ describe('setRecordCustomFields', () => {
         { $or: [{ tenantId: 'tenant-1' }, { tenantId: null }] },
       ],
     })
+  })
+})
+
+describe('setRecordCustomFieldsBatch (#10904 review — N-child write cost)', () => {
+  const scope = { entityId: 'sales:sales_shipment_item', organizationId: 'org-b', tenantId: 'tenant-1' }
+
+  const define = (key: string, configJson: Record<string, unknown> = {}) => ({
+    key,
+    kind: 'text',
+    organizationId: null,
+    tenantId: 'tenant-1',
+    updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+    configJson,
+  })
+
+  const makeEm = (definitions: Array<Record<string, unknown>>, rows: Array<Record<string, unknown>>) => {
+    const nativeDelete = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+      const removed = rows.filter((row) => matchesWhere(row, where))
+      for (const row of removed) rows.splice(rows.indexOf(row), 1)
+      return removed.length
+    })
+    const create = jest.fn((entity: unknown, data: Record<string, unknown>) => ({ ...data, entity }))
+    const persist = jest.fn((created: Array<Record<string, unknown>>) => rows.push(...created))
+    const findCalls: Array<{ entity: unknown; where: Record<string, unknown> }> = []
+    const find = jest.fn(async (entity: unknown, where: Record<string, unknown> = {}) => {
+      findCalls.push({ entity, where })
+      if (entity === CustomFieldDef) return definitions
+      return rows.filter((row) => matchesWhere(row, where))
+    })
+    const emMock = {
+      find,
+      findOne: jest.fn(async () => null),
+      create,
+      persist,
+      nativeDelete,
+      flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      isInTransaction: jest.fn(() => false),
+    }
+    return { em: emMock as unknown as EntityManager, emMock, find, findCalls, nativeDelete, create, persist, rows }
+  }
+
+  const defCalls = (findCalls: Array<{ entity: unknown; where: Record<string, unknown> }>) =>
+    findCalls.filter((call) => call.entity === CustomFieldDef)
+  const valueCalls = (findCalls: Array<{ entity: unknown; where: Record<string, unknown> }>) =>
+    findCalls.filter((call) => call.entity === CustomFieldValue)
+
+  it('loads definitions once and flushes once for N children, not once per child', async () => {
+    const { em, emMock, findCalls } = makeEm([define('priority'), define('note')], [])
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high', note: 'first' } },
+        { recordId: 'item-2', values: { priority: 'low', note: 'second' } },
+        { recordId: 'item-3', values: { priority: 'medium', note: 'third' } },
+      ],
+    })
+
+    expect(defCalls(findCalls)).toHaveLength(1)
+    // One batched existing-rows read across all three records, not one per record.
+    expect(valueCalls(findCalls)).toHaveLength(1)
+    expect(emMock.flush).toHaveBeenCalledTimes(1)
+    expect(emMock.begin).toHaveBeenCalledTimes(1)
+    expect(emMock.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes distinguishable values for each child, scoped to its own recordId', async () => {
+    const { em, rows } = makeEm([define('priority')], [])
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' } },
+        { recordId: 'item-2', values: { priority: 'low' } },
+      ],
+    })
+
+    expect(rows.find((row) => row.recordId === 'item-1')?.valueText).toBe('high')
+    expect(rows.find((row) => row.recordId === 'item-2')?.valueText).toBe('low')
+  })
+
+  it('reconciles each child from the same batched read: a stale row for one child never leaks into another', async () => {
+    const staleItem1 = { id: 'stale-1', entityId: scope.entityId, recordId: 'item-1', fieldKey: 'priority', organizationId: 'org-a', tenantId: 'tenant-1', valueText: 'old-1' }
+    const staleItem2 = { id: 'stale-2', entityId: scope.entityId, recordId: 'item-2', fieldKey: 'priority', organizationId: 'org-a', tenantId: 'tenant-1', valueText: 'old-2' }
+    const { em, nativeDelete, rows } = makeEm([define('priority')], [staleItem1, staleItem2])
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' } },
+        { recordId: 'item-2', values: { priority: 'low' } },
+      ],
+    })
+
+    expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, { id: { $in: ['stale-1'] } })
+    expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, { id: { $in: ['stale-2'] } })
+    expect(rows.find((row) => row.recordId === 'item-1')?.valueText).toBe('high')
+    expect(rows.find((row) => row.recordId === 'item-2')?.valueText).toBe('low')
+  })
+
+  it('replaces a multi-value field independently per child', async () => {
+    const { em, nativeDelete, rows } = makeEm([define('segments', { multi: true })], [])
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { segments: ['a', 'b'] } },
+        { recordId: 'item-2', values: { segments: ['c'] } },
+      ],
+    })
+
+    expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, {
+      entityId: scope.entityId, recordId: 'item-1', fieldKey: 'segments',
+      $or: [{ tenantId: 'tenant-1' }, { tenantId: null }],
+    })
+    expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, {
+      entityId: scope.entityId, recordId: 'item-2', fieldKey: 'segments',
+      $or: [{ tenantId: 'tenant-1' }, { tenantId: null }],
+    })
+    expect(rows.filter((row) => row.recordId === 'item-1').map((row) => row.valueText).sort()).toEqual(['a', 'b'])
+    expect(rows.filter((row) => row.recordId === 'item-2').map((row) => row.valueText)).toEqual(['c'])
+  })
+
+  it('calls onChanged for every item after the shared commit', async () => {
+    const { em, emMock } = makeEm([define('priority')], [])
+    const onChangedItem1 = jest.fn()
+    const onChangedItem2 = jest.fn()
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' }, onChanged: onChangedItem1 },
+        { recordId: 'item-2', values: { priority: 'low' }, onChanged: onChangedItem2 },
+      ],
+    })
+
+    expect(onChangedItem1).toHaveBeenCalledWith({ entityId: scope.entityId, recordId: 'item-1', organizationId: scope.organizationId, tenantId: scope.tenantId })
+    expect(onChangedItem2).toHaveBeenCalledWith({ entityId: scope.entityId, recordId: 'item-2', organizationId: scope.organizationId, tenantId: scope.tenantId })
+    expect(emMock.commit.mock.invocationCallOrder[0]).toBeLessThan(onChangedItem1.mock.invocationCallOrder[0])
+  })
+
+  it('reports one failing child onChanged through telemetry without blocking the other children', async () => {
+    const { em } = makeEm([define('priority')], [])
+    const callbackError = new Error('[internal] indexing unavailable for item-1')
+    const onChangedItem1 = jest.fn(async () => { throw callbackError })
+    const onChangedItem2 = jest.fn()
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' }, onChanged: onChangedItem1 },
+        { recordId: 'item-2', values: { priority: 'low' }, onChanged: onChangedItem2 },
+      ],
+    })
+
+    expect(onChangedItem2).toHaveBeenCalledTimes(1)
+    expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+      module: 'entities',
+      code: 'entities.custom_field_on_changed_failed',
+      attributes: expect.objectContaining({ entityId: scope.entityId, recordId: 'item-1' }),
+    }))
+  })
+
+  it('still calls the next child\'s onChanged when the first child\'s callback and the telemetry reporter both throw', async () => {
+    const { em } = makeEm([define('priority')], [])
+    const callbackError = new Error('[internal] indexing unavailable for item-1')
+    const onChangedItem1 = jest.fn(async () => { throw callbackError })
+    const onChangedItem2 = jest.fn()
+    reportErrorMock.mockImplementationOnce(() => { throw new Error('[internal] telemetry runtime unavailable') })
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' }, onChanged: onChangedItem1 },
+        { recordId: 'item-2', values: { priority: 'low' }, onChanged: onChangedItem2 },
+      ],
+    })
+
+    expect(onChangedItem1).toHaveBeenCalledTimes(1)
+    expect(onChangedItem2).toHaveBeenCalledTimes(1)
+    expect(reportErrorMock).toHaveBeenCalledWith(callbackError, expect.objectContaining({
+      code: 'entities.custom_field_on_changed_failed',
+      attributes: expect.objectContaining({ recordId: 'item-1' }),
+    }))
+  })
+
+  it('falls back to the single-record path (and definition cache) for exactly one item', async () => {
+    const { em, findCalls } = makeEm([define('priority')], [])
+
+    await setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [{ recordId: 'item-1', values: { priority: 'high' } }],
+    })
+
+    expect(defCalls(findCalls)).toHaveLength(1)
+  })
+
+  it('rolls back every child write when one fails mid-batch, same as a single-record failure', async () => {
+    const { em, emMock } = makeEm([define('priority')], [])
+    emMock.create.mockImplementationOnce(() => { throw new Error('boom') })
+
+    await expect(setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' } },
+        { recordId: 'item-2', values: { priority: 'low' } },
+      ],
+    })).rejects.toThrow('boom')
+
+    expect(emMock.rollback).toHaveBeenCalledTimes(1)
+    expect(emMock.commit).not.toHaveBeenCalled()
+  })
+
+  it('reports a failing batch rollback through telemetry while still surfacing the original error', async () => {
+    const { em, emMock } = makeEm([define('priority')], [])
+    const rollbackError = new Error('[internal] rollback unavailable')
+    emMock.rollback.mockRejectedValueOnce(rollbackError)
+    const writeError = new Error('boom')
+    emMock.create.mockImplementationOnce(() => { throw writeError })
+
+    await expect(setRecordCustomFieldsBatch(em, {
+      ...scope,
+      items: [
+        { recordId: 'item-1', values: { priority: 'high' } },
+        { recordId: 'item-2', values: { priority: 'low' } },
+      ],
+    })).rejects.toBe(writeError)
+
+    expect(reportErrorMock).toHaveBeenCalledWith(rollbackError, expect.objectContaining({
+      module: 'entities',
+      code: 'entities.custom_field_write_rollback_failed',
+      attributes: expect.objectContaining({ entityId: scope.entityId, recordCount: 2 }),
+    }))
+  })
+
+  it('is a no-op for an empty item list', async () => {
+    const { em, emMock } = makeEm([define('priority')], [])
+
+    await setRecordCustomFieldsBatch(em, { ...scope, items: [] })
+
+    expect(emMock.flush).not.toHaveBeenCalled()
+    expect(emMock.begin).not.toHaveBeenCalled()
   })
 })

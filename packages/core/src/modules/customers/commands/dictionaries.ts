@@ -9,6 +9,7 @@ import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { loadRoleTypeUsage } from '../lib/roleTypeUsage'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../lib/companyRelationshipTypeConstants'
 import {
   customerDictionaryEntryCreateSchema,
   customerDictionaryEntryDeleteSchema,
@@ -22,13 +23,14 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
-  normalizeDictionaryColor,
+  normalizeDictionaryEntryColor,
   normalizeDictionaryIcon,
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildOptimisticLockConflictBody, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
+import { DEAL_TYPE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
 const dictionaryEntryResourceKind = 'customers.dictionary_entry'
@@ -79,12 +81,6 @@ function normalizeValue(input: string): { value: string; normalized: string } {
     throw new CrudHttpError(400, { error: 'Dictionary entry value is required' })
   }
   return { value: trimmed, normalized: trimmed.toLowerCase() }
-}
-
-function sanitizeColor(input: string | null | undefined): string | null | undefined {
-  if (input === undefined) return undefined
-  if (input === null) return null
-  return normalizeDictionaryColor(input)
 }
 
 function sanitizeIcon(input: string | null | undefined): string | null | undefined {
@@ -189,7 +185,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const value = normalizeValue(parsed.value)
     const label = parsed.label?.trim() || value.value
-    const color = sanitizeColor(parsed.color)
+    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
     const icon = sanitizeIcon(parsed.icon)
     const behavior = parsed.behavior
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
@@ -492,7 +488,14 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
     if (parsed.value !== undefined) {
       const value = normalizeValue(parsed.value)
-      if (value.normalized !== entry.normalizedValue) {
+      const normalizedChanged = value.normalized !== entry.normalizedValue
+      const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
+      if (normalizedChanged || dealTypeSpellingChanged) {
+        if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+          const { translate } = await resolveTranslations()
+          const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
+          throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
+        }
         if (entry.kind === 'person_company_role') {
           const usage = await loadRoleTypeUsage(em, {
             tenantId: parsed.tenantId,
@@ -507,7 +510,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
             )
           }
         }
-        const duplicate = await findOneWithDecryption(
+        const duplicate = normalizedChanged && await findOneWithDecryption(
           em,
           CustomerDictionaryEntry,
           {
@@ -528,9 +531,12 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
         }
         entry.value = value.value
         entry.normalizedValue = value.normalized
-        if (parsed.label === undefined) {
+        if (parsed.label === undefined && normalizedChanged) {
           entry.label = value.value
         }
+        changed = true
+      } else if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND && value.value !== entry.value) {
+        entry.value = value.value
         changed = true
       }
     }
@@ -543,12 +549,10 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
       }
     }
 
-    if (parsed.color !== undefined) {
-      const color = sanitizeColor(parsed.color)
-      if (entry.color !== (color ?? null)) {
-        entry.color = color ?? null
-        changed = true
-      }
+    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
+    if (color !== undefined && entry.color !== color) {
+      entry.color = color
+      changed = true
     }
 
     if (parsed.icon !== undefined) {

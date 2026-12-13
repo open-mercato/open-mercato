@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -19,9 +20,9 @@ type NewDealItem = {
   createdAt: string
 }
 
-async function loadNewDeals(settings: CustomerNewDealsSettings): Promise<NewDealItem[]> {
+async function loadNewDeals(settings: CustomerNewDealsSettings) {
   const params = new URLSearchParams({ limit: String(settings.pageSize) })
-  const call = await apiCall<{ items?: unknown[]; error?: string }>(
+  const call = await apiCall<{ items?: unknown[]; error?: string; meta?: { degraded: boolean } }>(
     `/api/customers/dashboard/widgets/new-deals?${params.toString()}`,
   )
   if (!call.ok) {
@@ -35,7 +36,7 @@ async function loadNewDeals(settings: CustomerNewDealsSettings): Promise<NewDeal
   const rawItems = Array.isArray((payload as { items?: unknown[] }).items)
     ? (payload as { items: unknown[] }).items
     : []
-  return rawItems
+  const items = rawItems
     .map((item: unknown): NewDealItem | null => {
       if (!item || typeof item !== 'object') return null
       const data = item as any
@@ -47,6 +48,7 @@ async function loadNewDeals(settings: CustomerNewDealsSettings): Promise<NewDeal
       }
     })
     .filter((item: NewDealItem | null): item is NewDealItem => !!item && !!item.id && !!item.createdAt)
+  return { items, degraded: payload.meta?.degraded === true }
 }
 
 function resolveDetailHref(item: NewDealItem): string | null {
@@ -70,7 +72,10 @@ const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNew
 }) => {
   const t = useT()
   const hydrated = React.useMemo(() => hydrateNewDealsSettings(settings), [settings])
-  const [items, setItems] = React.useState<NewDealItem[]>([])
+  const [{ items, degraded }, setData] = React.useState<{ items: NewDealItem[]; degraded: boolean }>({
+    items: [],
+    degraded: false,
+  })
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [locale, setLocale] = React.useState<string | undefined>(undefined)
@@ -86,8 +91,7 @@ const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNew
     setLoading(true)
     setError(null)
     try {
-      const data = await loadNewDeals(hydrated)
-      setItems(data)
+      setData(await loadNewDeals(hydrated))
     } catch (err) {
       logger.error('Failed to load new deals widget data', { err })
       setError(t('customers.widgets.newDeals.error'))
@@ -127,6 +131,11 @@ const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNew
 
   return (
     <div className="space-y-4">
+      {!loading && !error && degraded && (
+        <Alert status="warning">
+          <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
+        </Alert>
+      )}
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : loading ? (

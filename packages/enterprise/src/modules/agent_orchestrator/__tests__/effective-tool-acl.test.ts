@@ -44,12 +44,14 @@ afterEach(() => {
 })
 
 describe('resolveToolAclMode', () => {
-  it('defaults to caller', () => {
-    expect(resolveToolAclMode(undefined)).toBe('caller')
-    expect(resolveToolAclMode({ principal: { roleFeatures: [] } })).toBe('caller')
+  it('defaults to intersect everywhere when unset', () => {
+    expect(resolveToolAclMode(undefined)).toBe('intersect')
+    expect(resolveToolAclMode({ principal: { roleFeatures: [] } })).toBe('intersect')
   })
 
   it('uses OM_AGENT_TOOL_ACL_MODE when the agent declares no mode', () => {
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
+    expect(resolveToolAclMode({ principal: { roleFeatures: [] } })).toBe('caller')
     process.env.OM_AGENT_TOOL_ACL_MODE = 'intersect'
     expect(resolveToolAclMode({ principal: { roleFeatures: [] } })).toBe('intersect')
   })
@@ -57,14 +59,16 @@ describe('resolveToolAclMode', () => {
   it("prefers the agent's declared mode over the environment", () => {
     process.env.OM_AGENT_TOOL_ACL_MODE = 'intersect'
     expect(resolveToolAclMode({ principal: { roleFeatures: [], toolAcl: 'caller' } })).toBe('caller')
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
+    expect(resolveToolAclMode({ principal: { roleFeatures: [], toolAcl: 'intersect' } })).toBe('intersect')
   })
 
-  it('falls back to caller on a malformed value and warns once', () => {
+  it('falls back to intersect on a malformed value and warns once', () => {
     process.env.OM_AGENT_TOOL_ACL_MODE = 'narrow'
     const logs = captureLogs()
     try {
-      expect(resolveToolAclMode(undefined)).toBe('caller')
-      expect(resolveToolAclMode(undefined)).toBe('caller')
+      expect(resolveToolAclMode(undefined)).toBe('intersect')
+      expect(resolveToolAclMode(undefined)).toBe('intersect')
       expect(logs.at('warn').filter((record) => record.message.includes('OM_AGENT_TOOL_ACL_MODE'))).toHaveLength(1)
     } finally {
       logs.restore()
@@ -74,21 +78,23 @@ describe('resolveToolAclMode', () => {
 
 describe('resolveEffectiveToolAcl', () => {
   it("caller mode returns the caller's ACL unchanged and never loads the principal's", async () => {
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
     const { container, loadAcl } = containerWith({ [HUMAN]: callerGrants, [AGENT_USER]: principalGrants })
 
     const acl = await resolveEffectiveToolAcl(container, AGENT_ID, undefined, boundCtx)
 
-    expect(acl).toEqual({ features: callerGrants.features, isSuperAdmin: false, mode: 'caller' })
+    expect(acl).toEqual({ features: callerGrants.features, isSuperAdmin: false, mode: 'caller', effectiveMode: 'caller' })
     expect(loadAcl).toHaveBeenCalledTimes(1)
     expect(loadAcl).toHaveBeenCalledWith(HUMAN, { tenantId: TENANT, organizationId: ORG })
   })
 
   it('caller mode keeps the fail-closed fallback when RBAC is unavailable', async () => {
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
     const { container } = containerWith({ [HUMAN]: new Error('rbac down') })
 
     const acl = await resolveEffectiveToolAcl(container, AGENT_ID, undefined, callerCtx)
 
-    expect(acl).toEqual({ features: [], isSuperAdmin: false, mode: 'caller' })
+    expect(acl).toEqual({ features: [], isSuperAdmin: false, mode: 'caller', effectiveMode: 'caller' })
   })
 
   it('intersect mode keeps only the grants both the principal and the caller hold', async () => {
@@ -100,6 +106,7 @@ describe('resolveEffectiveToolAcl', () => {
       features: ['customers.deals.view'],
       isSuperAdmin: false,
       mode: 'intersect',
+      effectiveMode: 'intersect',
       callerAcl: callerGrants,
     })
     expect(loadAcl).toHaveBeenCalledWith(AGENT_USER, { tenantId: TENANT, organizationId: ORG })
@@ -117,6 +124,7 @@ describe('resolveEffectiveToolAcl', () => {
       features: ['customers.deals.*', 'sales.orders.view'],
       isSuperAdmin: false,
       mode: 'intersect',
+      effectiveMode: 'intersect',
       callerAcl: { features: [], isSuperAdmin: true },
     })
   })
@@ -126,15 +134,43 @@ describe('resolveEffectiveToolAcl', () => {
 
     const acl = await resolveEffectiveToolAcl(container, AGENT_ID, intersectEntry, boundCtx)
 
-    expect(acl).toEqual({ features: [], isSuperAdmin: false, mode: 'intersect', callerAcl: callerGrants })
+    expect(acl).toEqual({
+      features: [],
+      isSuperAdmin: false,
+      mode: 'intersect',
+      effectiveMode: 'intersect',
+      callerAcl: callerGrants,
+    })
   })
 
-  it("uses the caller's ACL when no principal is bound", async () => {
+  it('falls back explicitly to caller ACL with a per-agent warning when no principal is declared or bound', async () => {
     const { container } = containerWith({ [HUMAN]: callerGrants })
+    const logs = captureLogs()
+    try {
+      const first = await resolveEffectiveToolAcl(container, AGENT_ID, undefined, callerCtx)
+      const second = await resolveEffectiveToolAcl(container, AGENT_ID, undefined, callerCtx)
 
-    const acl = await resolveEffectiveToolAcl(container, AGENT_ID, intersectEntry, callerCtx)
+      const expected = {
+        features: callerGrants.features,
+        isSuperAdmin: false,
+        mode: 'intersect',
+        effectiveMode: 'caller',
+        fallbackReason: 'no_principal',
+      }
+      expect(first).toEqual(expected)
+      expect(second).toEqual(expected)
+      expect(logs.at('warn').filter((record) => record.message.includes('falling back to caller ACL'))).toHaveLength(1)
+    } finally {
+      logs.restore()
+    }
+  })
 
-    expect(acl).toEqual({ features: callerGrants.features, isSuperAdmin: false, mode: 'intersect' })
+  it('refuses fail-closed when the agent declares a principal that is not bound, even without required: true', async () => {
+    const { container } = containerWith({ [HUMAN]: { features: [], isSuperAdmin: true } })
+
+    await expect(resolveEffectiveToolAcl(container, AGENT_ID, intersectEntry, callerCtx)).rejects.toBeInstanceOf(
+      AgentPrincipalMissingError,
+    )
   })
 
   it('refuses when no principal is bound and the agent requires one', async () => {

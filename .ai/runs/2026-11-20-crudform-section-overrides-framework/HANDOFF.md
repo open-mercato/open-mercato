@@ -1,6 +1,6 @@
 # CrudForm section overrides framework handoff
 
-Branch: feat/crudform-section-overrides-framework  
+Branch: feat/crudform-section-overrides-framework
 PR: https://github.com/open-mercato/open-mercato/pull/10067
 
 ## Completed

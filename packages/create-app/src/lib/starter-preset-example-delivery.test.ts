@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readEnabledModuleIds } from '../setup/tools/shared.js'
+import type { PresetInventory } from './preset-inventory.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = resolve(__dirname, '..', '..')
@@ -26,12 +27,18 @@ function collectEmittableRelativeFiles(root: string, prefix = ''): string[] {
   })
 }
 
-function scaffoldPreset(presetId: string): { targetRoot: string; targetDir: string } {
+function scaffoldPreset(
+  presetId: string,
+  compiled = false,
+): { targetRoot: string; targetDir: string; stdout: string } {
   const targetRoot = mkdtempSync(join(tmpdir(), `create-mercato-app-preset-${presetId}-`))
   const targetDir = join(targetRoot, `${presetId}-app`)
   const result = spawnSync(
     process.execPath,
-    ['--import', 'tsx', CLI_ENTRY, targetDir, '--skip-agentic-setup', '--preset', presetId],
+    [
+      ...(compiled ? [join(PACKAGE_ROOT, 'dist', 'index.js')] : ['--import', 'tsx', CLI_ENTRY]),
+      targetDir, '--skip-agentic-setup', '--preset', presetId,
+    ],
     {
       cwd: PACKAGE_ROOT,
       encoding: 'utf8',
@@ -46,7 +53,7 @@ function scaffoldPreset(presetId: string): { targetRoot: string; targetDir: stri
     `expected CLI scaffold with --preset ${presetId} to succeed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
   )
 
-  return { targetRoot, targetDir }
+  return { targetRoot, targetDir, stdout: result.stdout }
 }
 
 for (const presetId of PRESET_IDS) {
@@ -151,4 +158,28 @@ test('design_system gallery source stays available in the installed core artifac
     'page.tsx',
   )
   assert.ok(existsSync(galleryPage), 'core must keep shipping the design-system gallery source')
+})
+
+
+test('the built CRM scaffolder prints and stores its inactive optional capabilities', () => {
+  const inventory: PresetInventory = JSON.parse(
+    readFileSync(join(PACKAGE_ROOT, 'dist', 'preset-inventory.json'), 'utf8'),
+  )
+  const expected = inventory.crm
+  assert.ok(expected.length > 0)
+
+  const { targetRoot, targetDir, stdout } = scaffoldPreset('crm', true)
+  try {
+    const marker = JSON.parse(readFileSync(join(targetDir, '.mercato', 'starter-preset.json'), 'utf8'))
+    assert.equal(marker.preset, 'crm')
+    assert.deepEqual(marker.inactiveOptional, expected)
+    assert.match(stdout, /Inactive optional capabilities/)
+    for (const { capability, peerId, peerPackage } of expected) {
+      assert.ok(stdout.includes(capability))
+      assert.ok(stdout.includes(`yarn mercato module enable ${peerPackage} --module ${peerId}`))
+    }
+    assert.ok(!expected.some(({ peerId }) => peerId === 'scheduler'))
+  } finally {
+    rmSync(targetRoot, { recursive: true, force: true })
+  }
 })

@@ -44,22 +44,38 @@ export function partitionByRelatedTests(files, options = {}) {
   } = options
   const covered = []
   const uncovered = []
+  const coverageByFile = new Map()
 
-  for (const file of files) {
-    let output
-    try {
-      output = runJest(file, packageDir)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      write(`[stryker:related-tests] jest check failed for ${file}, treating as uncovered: ${message}`)
-      output = ''
+  for (const entry of files) {
+    const file = stripMutationRange(entry)
+    if (!coverageByFile.has(file)) {
+      let output
+      try {
+        output = runJest(file, packageDir)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        write(`[stryker:related-tests] jest check failed for ${file}, treating as uncovered: ${message}`)
+        output = ''
+      }
+      const isCovered = String(output ?? '').trim() !== ''
+      coverageByFile.set(file, isCovered)
+      if (!isCovered) uncovered.push(file)
     }
 
-    if (String(output ?? '').trim() === '') uncovered.push(file)
-    else covered.push(file)
+    if (coverageByFile.get(file)) covered.push(entry)
   }
 
   return { covered, uncovered }
+}
+
+const MUTATION_RANGE_SUFFIX = /:\d+(?::\d+)?-\d+(?::\d+)?$/
+
+/**
+ * A mutate entry may carry a Stryker line range (`src/lib/x.ts:10-24`, see scope.mjs);
+ * Jest needs the bare path to find related tests.
+ */
+export function stripMutationRange(entry) {
+  return String(entry).replace(MUTATION_RANGE_SUFFIX, '')
 }
 
 function defaultRunJest(file, packageDir) {

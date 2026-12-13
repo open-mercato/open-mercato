@@ -1,9 +1,11 @@
+import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition, ToolExecutionResult } from './types'
 import { getToolRegistry } from './tool-registry'
 import { hasRequiredFeatures } from './auth'
-import { parseToolInput } from './tool-input'
+import { parseLocalizedToolInput } from './tool-input'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isMutationTool } from './mcp-audit'
 import { isRefusedInApprovalMode, type McpMutationMode } from './mcp-exposure'
@@ -25,6 +27,7 @@ export type ExecuteToolOptions = {
   mutationMode?: McpMutationMode
   requester?: ToolExecutionRequester
   correlationId?: string | null
+  validationLocale?: Locale
 }
 
 export const PENDING_ACTION_APPROVAL_PATH_PREFIX = '/backend/config/ai-assistant/pending-actions/'
@@ -153,6 +156,57 @@ async function enforceExpensiveToolRateLimit(
   }
 }
 
+function normalizeCorrelationValue(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function firstNormalizedCorrelationValue(...values: unknown[]): string | null {
+  for (const value of values) {
+    const normalized = normalizeCorrelationValue(value)
+    if (normalized) return normalized
+  }
+  return null
+}
+
+function buildAmbientCorrelation(
+  context: McpToolContext,
+  options: ExecuteToolOptions,
+): Record<string, string> {
+  const correlationId = firstNormalizedCorrelationValue(
+    options.correlationId,
+    context.correlationId,
+    context.auditCorrelation?.correlationId,
+  )
+  const apiKeyId = firstNormalizedCorrelationValue(
+    options.requester?.apiKeyId,
+    context.apiKeyId,
+    context.auditCorrelation?.apiKeyId,
+  )
+  const requestedByUserId = firstNormalizedCorrelationValue(
+    options.requester?.userId,
+    context.requesterUserId,
+    context.auditCorrelation?.requestedByUserId,
+  )
+  const channel = firstNormalizedCorrelationValue(
+    options.channel,
+    context.channel,
+  )
+  const pendingActionId = firstNormalizedCorrelationValue(
+    context.approvedPendingActionId,
+    context.auditCorrelation?.pendingActionId,
+  )
+
+  const ambientCorrelation: Record<string, string> = {}
+  if (correlationId) ambientCorrelation.correlationId = correlationId
+  if (apiKeyId) ambientCorrelation.apiKeyId = apiKeyId
+  if (pendingActionId) ambientCorrelation.pendingActionId = pendingActionId
+  if (requestedByUserId) ambientCorrelation.requestedByUserId = requestedByUserId
+  if (channel) ambientCorrelation.channel = channel
+  return ambientCorrelation
+}
+
 function buildHandlerContext(
   context: McpToolContext,
   tool: McpToolDefinition,
@@ -206,7 +260,7 @@ export async function executeTool(
     }
   }
 
-  const parseResult = parseToolInput(tool.inputSchema, input)
+  const parseResult = await parseLocalizedToolInput(tool.inputSchema, input, options.validationLocale)
   if (!parseResult.success) {
     return {
       success: false,
@@ -226,9 +280,14 @@ export async function executeTool(
   // Execute tool. Attach `tool` to the context so handlers that build an
   // `AiToolExecutionContext` (e.g. via `createAiApiOperationRunner`) keep their
   // route-gate coverage check working.
+  const ambientCorrelation = buildAmbientCorrelation(context, options)
   const handlerContext = buildHandlerContext(context, tool, options)
   try {
-    const result = await tool.handler(parseResult.data, handlerContext)
+    const runHandler = () => tool.handler(parseResult.data, handlerContext)
+    const result =
+      Object.keys(ambientCorrelation).length > 0
+        ? await withAuditCorrelation(ambientCorrelation, runHandler)
+        : await runHandler()
     return { success: true, result }
   } catch (error) {
     if (isAgentToolError(error)) {

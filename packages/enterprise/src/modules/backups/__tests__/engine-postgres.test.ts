@@ -2,11 +2,18 @@
 import { createGzip, createGunzip } from 'node:zlib'
 import { encryptStream, decryptStream, generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 import { transform } from '../lib/engine/streams'
-import { randomUUID, createHash } from 'node:crypto'
+import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client, type ClientConfig } from 'pg'
+import { z } from 'zod'
+import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import * as dynamicLoader from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
+import * as kmsDriver from '@open-mercato/shared/lib/encryption/kms-driver'
+import { buildCanonicalEnvelopeContext } from '../../encryption_keys/lib/context'
+import { ENTERPRISE_KMS_SCHEMA_DDL } from '../../encryption_keys/lib/store'
 import { createBackup } from '../lib/engine/create'
 import { restoreBackup } from '../lib/engine/restore'
 import { BackupError } from '../lib/engine/errors'
@@ -23,6 +30,64 @@ async function collect(stream: ByteStream) {
   return Buffer.concat(buffers)
 }
 async function* data(bytes: Buffer): ByteStream { yield bytes }
+
+describe('PostgreSQL source connection failures', () => {
+  const sslRefusal = 'The server does not support SSL connections'
+  let directory: string
+  let options: NativeOptions
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'backup-postgres-'))
+    options = {
+      sourceService: 'source',
+      serviceFile: join(directory, 'service.conf'),
+      passwordFile: join(directory, 'password'),
+      binariesDir: directory,
+    }
+    await writeFile(options.passwordFile, '*:5432:backup:backup:test-password\n', { mode: 0o600 })
+  })
+
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  async function writeService(host: string, sslmode: string) {
+    await writeFile(options.serviceFile, `[source]\nhost=${host}\ndbname=backup\nuser=backup\nsslmode=${sslmode}\n`, { mode: 0o600 })
+  }
+
+  test.each<[host: string, sslmode: string, message: string, cause: string | undefined]>([
+    ['127.0.0.1', 'verify-full', sslRefusal, 'BACKUP_LOOPBACK_TLS_UNAVAILABLE'],
+    ['127.0.0.1', 'verify-full', 'password authentication failed', undefined],
+    ['127.0.0.1', 'verify-full', 'self-signed certificate', undefined],
+    ['127.0.0.1', 'verify-full', 'connect ECONNREFUSED', undefined],
+    ['127.0.0.1', 'disable', sslRefusal, undefined],
+    ['db.example.test', 'verify-full', sslRefusal, undefined],
+  ])('classifies %s with sslmode=%s when the driver reports %s', async (host, sslmode, message, cause) => {
+    await writeService(host, sslmode)
+    const connect = jest.spyOn(Client.prototype, 'connect').mockImplementation(async () => { throw new Error(message) })
+    const end = jest.spyOn(Client.prototype, 'end').mockImplementation(async () => undefined)
+
+    const opening = createPostgresSource(options).open()
+    await expect(opening).rejects.toMatchObject({ code: 'BACKUP_CONNECTION_FAILED' })
+    if (cause) {
+      await expect(opening).rejects.toHaveProperty('cause', cause)
+    } else {
+      await expect(opening).rejects.not.toHaveProperty('cause')
+    }
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(end.mock.contexts[0]).toBe(connect.mock.contexts[0])
+  })
+
+  test('rejects remote sslmode=disable before opening a connection', async () => {
+    await writeService('db.example.test', 'disable')
+    const connect = jest.spyOn(Client.prototype, 'connect').mockImplementation(async () => undefined)
+
+    await expect(createPostgresSource(options).open()).rejects.toMatchObject({ code: 'BACKUP_REMOTE_TLS_REQUIRED' })
+    expect(connect).not.toHaveBeenCalled()
+  })
+})
 
 integration('native PostgreSQL backup transport (isolated fixture only)', () => {
   let admin: Client
@@ -163,6 +228,114 @@ integration('native PostgreSQL backup transport (isolated fixture only)', () => 
       expect(await target.reportState!()).toMatchObject({resumeCount:1})
     }finally{await source.close();await target.close()}
   })
+
+  test('authenticates snapshot-bound custody and retains quarantine until source unwrap succeeds', async () => {
+    const driverId = 'open-mercato/fixture-cloud'
+    const profileId = 'source-profile'
+    const deploymentNamespace = 'custody-fixture'
+    const settingsRevision = 'revision-one'
+    const kekRef = 'fixture/kek/v1'
+    const scopeId = randomUUID()
+    const logicalKeyId = randomUUID()
+    const dek = randomBytes(32).toString('base64')
+    const context = buildCanonicalEnvelopeContext({
+      deploymentNamespace, scopeKind: 'tenant', logicalKeyId, generation: 1, driverId, kekIdentity: kekRef,
+    })
+    for (const statement of ENTERPRISE_KMS_SCHEMA_DDL) await sourceDb.query(statement)
+    await sourceDb.query(
+      `INSERT INTO enterprise_kms_bindings(singleton_key,status,deployment_namespace,driver_id,edition,profile_id,settings_revision,allowed_kek_refs,epoch)
+       VALUES ('default','active',$1,$2,'enterprise',$3,$4,$5,1)`,
+      [deploymentNamespace, driverId, profileId, settingsRevision, JSON.stringify([kekRef])],
+    )
+    await sourceDb.query(
+      `INSERT INTO enterprise_kms_scopes(id,deployment_namespace,scope_kind,logical_key_id,status,active_generation,active_wrapper_revision)
+       VALUES ($1,$2,'tenant',$3,'active',1,1)`,
+      [scopeId, deploymentNamespace, logicalKeyId],
+    )
+    await sourceDb.query(
+      `INSERT INTO enterprise_kms_dek_envelopes(scope_id,deployment_namespace,scope_kind,logical_key_id,generation,wrapper_revision,driver_id,profile_id,settings_revision,kek_ref,wrap_format,context_digest,wrapped_dek_blob,status,binding_epoch)
+       VALUES ($1,$2,'tenant',$3,1,1,$4,$5,$6,$7,'fixture-format',$8,$9,'active',1)`,
+      [scopeId, deploymentNamespace, logicalKeyId, driverId, profileId, settingsRevision, kekRef, context.digestHex, Buffer.from('wrapped fixture')],
+    )
+    await sourceDb.query(
+      `INSERT INTO enterprise_kms_dek_envelopes(scope_id,deployment_namespace,scope_kind,logical_key_id,generation,wrapper_revision,driver_id,profile_id,settings_revision,kek_ref,wrap_format,context_digest,wrapped_dek_blob,status,binding_epoch)
+       VALUES ($1,$2,'tenant',$3,1,2,$4,$5,$6,$7,'fixture-format',$8,$9,'historical',1)`,
+      [scopeId, deploymentNamespace, logicalKeyId, driverId, profileId, settingsRevision, kekRef, context.digestHex, Buffer.from('retained fixture')],
+    )
+    await sourceDb.query('UPDATE app.heap SET body=$1', [encryptWithAesGcm('restored payload', dek).raw])
+    const source = createPostgresSource(options)
+    const open = source.open.bind(source)
+    source.open = async () => {
+      const snapshot = await open()
+      await sourceDb.query('UPDATE enterprise_kms_bindings SET allowed_kek_refs = $1::jsonb', [JSON.stringify(['outside-snapshot'])])
+      return snapshot
+    }
+    const identity = await generateX25519Identity()
+    const backup = await createBackup({
+      source, output: join(directory, 'custody-out'), workspace: join(directory, 'custody-create'),
+      recipients: [await identityToRecipient(identity)], reserveBytes: 0n,
+    })
+    const verify = {
+      artifact: backup.artifactPath, trustedManifestSha256: backup.manifestSha256,
+      identities: [identity], workspace: directory, binariesDir: options.binariesDir,
+    }
+    const verified = await verifyBackup(verify)
+    expect(verified.manifest.kmsCustody).toMatchObject({ deploymentNamespace, kekRefs: [kekRef], scopeCount: 1, envelopeCount: 2 })
+
+    const binding = { backupId: backup.backupId, manifestSha256: backup.manifestSha256, sourceIdentity: verified.index.identity }
+    const env = jest.replaceProperty(process, 'env', { ...process.env, OM_ENABLE_ENTERPRISE_MODULES: 'true' })
+    const loadProfile = jest.spyOn(dynamicLoader, 'loadKmsMaintenanceManifestFromAppRoot')
+      .mockResolvedValue({ kmsDrivers: [], kmsMaintenanceProfiles: {} })
+    const openTarget = async () => {
+      const target = createPostgresTarget(options)
+      return { target, confirmation: await target.challenge(binding) }
+    }
+    try {
+      const initial = await openTarget()
+      const failure = await restoreBackup({ ...verify, ...initial }).catch((error: unknown) => error)
+      expect(failure).toMatchObject({ code: 'BACKUP_KMS_CUSTODY_FAILED', context: { restoreRunId: expect.any(String) } })
+      if (!(failure instanceof BackupError)) throw new Error('[internal] Expected custody failure')
+      expect(JSON.parse(await readFile(failure.context.reportPath!, 'utf8'))).toMatchObject({
+        quarantined: true, promotionReady: false, kmsCustody: { status: 'failed' },
+      })
+      expect((await targetDb.query('SELECT restore_run_id FROM om_backup_restore.restore_run')).rowCount).toBe(1)
+
+      const unwrap = jest.fn(async () => Buffer.from(dek, 'base64'))
+      loadProfile.mockImplementation(async () => {
+        const definition = {
+          contractVersion: kmsDriver.KMS_DRIVER_CONTRACT_VERSION,
+          id: driverId,
+          edition: 'enterprise' as const,
+          settingsSchema: z.object({}),
+          create() { throw new Error('[internal] Serving driver must not start during restore') },
+          createAdapter: () => ({ driverId, settingsRevision, unwrap, close() {} }),
+        }
+        const kmsDrivers = [kmsDriver.defineKmsDriverRegistration({
+          packageMetadata: { name: '@open-mercato/enterprise-kms-driver-fixture', openMercato: { kmsDriver: definition } },
+          settings: () => ({}),
+          load: async () => definition,
+        })]
+        const kmsMaintenanceProfiles = {
+          [profileId]: kmsDriver.defineKmsMaintenanceProfile({ driverId, settingsRevision, settings: () => ({}) }),
+        }
+        kmsDriver.setKmsDriverRegistrations(kmsDrivers)
+        kmsDriver.setKmsMaintenanceProfiles(kmsMaintenanceProfiles)
+        return { kmsDrivers, kmsMaintenanceProfiles }
+      })
+      const restored = await restoreBackup({ ...verify, ...await openTarget(), resume: failure.context.restoreRunId })
+      expect(JSON.parse(await readFile(restored.reportPath, 'utf8'))).toMatchObject({
+        quarantined: true, promotionReady: false, kmsCustody: { status: 'passed', verifiedScopes: 1, verifiedEnvelopes: 2 },
+      })
+      expect(unwrap).toHaveBeenCalledTimes(2)
+      expect(unwrap).toHaveBeenCalledWith(expect.objectContaining({ kekRef, context }))
+      const restoredPayload = (await targetDb.query<{ body: string }>('SELECT body FROM app.heap')).rows[0].body
+      expect(decryptWithAesGcm(restoredPayload, dek)).toBe('restored payload')
+    } finally {
+      loadProfile.mockRestore()
+      await kmsDriver.resetKmsDriverStateForTests()
+      env.restore()
+    }
+  }, 60000)
 
   test('real encrypted restore resumes without rereading its committed artifact chunk',async()=>{
     const privateKey=await generateX25519Identity()

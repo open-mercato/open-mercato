@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -16,7 +16,16 @@ let mockForm: {
   initialValues: ProductFormValues
   groups: CrudFormGroup[]
   onSubmit: (values: ProductFormValues) => Promise<void>
+  readOnly?: boolean
+  isLoading?: boolean
+  contentHeader?: React.ReactNode
 } | null = null
+let mockLookups: { taxRatesPath?: string; loading: boolean; error: string | null }
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => null }))
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => mockLookups,
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -30,6 +39,9 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: NonNullable<typeof mockForm>) => { mockForm = props; return null },
+}))
+jest.mock('@open-mercato/ui/backend/detail', () => ({
+  ErrorMessage: ({ label }: { label: string }) => <div role="alert">{label}</div>,
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: jest.fn() }))
@@ -48,10 +60,57 @@ describe('CreateCatalogProductPage media readiness', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockForm = null
+    mockLookups = { taxRatesPath: '/api/sales/tax-rates', loading: false, error: null }
     readApiResultMock.mockResolvedValue({ items: [] } as never)
     createCrudMock.mockImplementation(async (resource) => ({
       result: { id: resource === 'catalog/products' ? 'product-1' : 'variant-1' },
     }) as never)
+  })
+
+  it('blocks saving during lookup loading and failure and allows saving with no provider', () => {
+    mockLookups = { loading: true, error: null }
+    const { rerender } = render(<CreateCatalogProductPage />)
+    expect(mockForm).toMatchObject({ isLoading: true, readOnly: true })
+
+    mockLookups = { loading: false, error: 'Could not load widget chunk' }
+    rerender(<CreateCatalogProductPage />)
+    expect(mockForm).toMatchObject({ isLoading: false, readOnly: true })
+    render(<>{mockForm?.contentHeader}</>)
+    expect(screen.getByText('catalog.commercialLookups.error')).toBeTruthy()
+
+    mockLookups = { loading: false, error: null }
+    rerender(<CreateCatalogProductPage />)
+    expect(mockForm).toMatchObject({ isLoading: false, readOnly: false })
+    expect(mockForm?.contentHeader).toBeUndefined()
+  })
+
+  it('saves both prices when the form has not yet rendered the edits', async () => {
+    readApiResultMock.mockResolvedValueOnce({ items: [
+      { id: 'regular', code: 'regular', title: 'Regular', displayMode: 'excluding-tax', currencyCode: 'USD' },
+      { id: 'sale', code: 'sale', title: 'Sale', displayMode: 'excluding-tax', currencyCode: 'USD' },
+    ] } as never)
+    await act(async () => { render(<CreateCatalogProductPage />) })
+    const form = mockForm!
+    const values = { ...form.initialValues, title: 'Product with two prices' }
+    const setValue = jest.fn()
+    const builder = form.groups[0].component!({ values, setValue, errors: {} } as CrudFormGroupComponentProps)
+    const { container, getByRole } = render(<>{builder}</>)
+    fireEvent.click(getByRole('button', { name: 'Variants' }))
+    const [regularInput, saleInput] = within(container).getAllByPlaceholderText('0.00')
+
+    fireEvent.input(regularInput, { target: { value: '20' } })
+    fireEvent.input(saleInput, { target: { value: '0' } })
+
+    expect(setValue).toHaveBeenLastCalledWith('variants', [
+      expect.objectContaining({ prices: { regular: { amount: '20' }, sale: { amount: '0' } } }),
+    ])
+    await act(async () => { await form.onSubmit(values) })
+    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      priceKindId: 'regular', unitPriceNet: '20',
+    }))
+    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      priceKindId: 'sale', unitPriceNet: '0',
+    }))
   })
 
   it.each(['success', 'HTTP failure', 'transit failure', 'short acknowledgement'] as const)(

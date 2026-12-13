@@ -244,3 +244,36 @@ describe('isSearchFieldBlocklisted', () => {
     expect(isSearchFieldBlocklisted('body', 'customers:person', config)).toBe(false)
   })
 })
+
+describe('Phase 2 search config options and deprecated-env warnings', () => {
+  const originalEnv = { ...process.env }
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('defaults longTextPartials=false and maxCrossTenantScopes=500 and honors env overrides', async () => {
+    const {
+      DEFAULT_SEARCH_MAX_CROSS_TENANT_SCOPES,
+      resolveSearchLongTextPartials,
+      resolveSearchMaxCrossTenantScopes,
+      warnDeprecatedSearchConfigForCompactV2,
+      resetDeprecatedSearchConfigWarnings,
+    } = await import('../config')
+
+    delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    delete process.env.OM_SEARCH_MAX_CROSS_TENANT_SCOPES
+    expect(resolveSearchLongTextPartials()).toBe(false)
+    expect(resolveSearchMaxCrossTenantScopes()).toBe(DEFAULT_SEARCH_MAX_CROSS_TENANT_SCOPES)
+
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'true'
+    process.env.OM_SEARCH_MAX_CROSS_TENANT_SCOPES = '120'
+    expect(resolveSearchLongTextPartials()).toBe(true)
+    expect(resolveSearchMaxCrossTenantScopes()).toBe(120)
+
+    resetDeprecatedSearchConfigWarnings()
+    process.env.OM_SEARCH_STORE_RAW_TOKENS = 'true'
+    process.env.OM_SEARCH_HASH_ALGO = 'blake2s256'
+    expect(() => warnDeprecatedSearchConfigForCompactV2()).not.toThrow()
+  })
+})
