@@ -38,6 +38,16 @@ export function resolveCliBootstrapMode(argv: readonly string[]): CliBootstrapMo
   return 'full'
 }
 
+export type ApmProcessRole = 'worker' | 'scheduler'
+
+export function resolveApmProcessRole(argv: readonly string[]): ApmProcessRole | null {
+  const [, , first, second, ...args] = argv
+  if (args.some((arg) => arg === '--help' || arg === '-h')) return null
+  if (first === 'queue' && second === 'worker') return 'worker'
+  if (first === 'scheduler' && second === 'start') return 'scheduler'
+  return null
+}
+
 export function requiresDatabaseRuntimeForMigration(env: NodeJS.ProcessEnv = process.env): boolean {
   const configured = env.OM_TENANT_RLS?.trim()
   return Boolean(configured) && parseBooleanToken(configured) !== false

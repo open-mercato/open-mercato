@@ -422,12 +422,19 @@ describe('API dispatcher telemetry wiring', () => {
 
 describe('API dispatcher request observer seam (PERF_APM_STUB)', () => {
   const finished: Array<[string, string, number]> = []
+  const tenants: Array<string | null | undefined> = []
   let disposeObserver: (() => void) | undefined
 
   beforeEach(() => {
     finished.length = 0
+    tenants.length = 0
     disposeObserver = registerRequestObserver({
-      startRequest: () => ({ finish: (method, route, status) => { finished.push([method, route, status]) } }),
+      startRequest: () => ({
+        finish: (method, route, status, tenantId) => {
+          finished.push([method, route, status])
+          tenants.push(tenantId)
+        },
+      }),
     })
   })
 
@@ -458,6 +465,26 @@ describe('API dispatcher request observer seam (PERF_APM_STUB)', () => {
       ['GET', '/tele/boom', 500],
       ['GET', '<admission>', 503],
     ])
+  })
+
+  it('passes the actor tenant, or the effective feature scope tenant, and null without auth', async () => {
+    const actor = { auth: { sub: 'user-1', tenantId: 'tenant-actor', orgId: null, roles: [] }, status: 'authenticated' }
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce(actor)
+    expect((await GET(request('/tele/protected'), params('tele', 'protected'))).status).toBe(200)
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce(actor)
+    mockUserHasAllFeatures.mockResolvedValueOnce(true)
+    expect((await GET(request('/tele/feature'), params('tele', 'feature'))).status).toBe(200)
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce(actor)
+    expect((await GET(request('/tele/feature'), params('tele', 'feature'))).status).toBe(403)
+    expect((await GET(request('/tele/protected'), params('tele', 'protected'))).status).toBe(401)
+    expect((await GET(request('/tele/missing'), params('tele', 'missing'))).status).toBe(404)
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => ({ response: Response.json({ error: 'shedding' }, { status: 503 }) }),
+    })
+    expect((await GET(request('/tele/ok'), params('tele', 'ok'))).status).toBe(503)
+
+    expect(tenants).toEqual(['tenant-actor', 'tenant-1', 'tenant-1', null, null, null])
   })
 
   it('does not call the observer after it is unregistered', async () => {

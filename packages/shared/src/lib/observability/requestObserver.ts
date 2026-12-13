@@ -8,7 +8,7 @@
  * chunk shares one registration.
  */
 export type ObservedRequest = {
-  finish(method: string, route: string, status: number): void
+  finish(method: string, route: string, status: number, tenantId?: string | null): void
 }
 
 export type RequestObserver = {
@@ -64,10 +64,16 @@ export function startObservedRequest(): ObservedRequest | null {
   }
 }
 
-export function finishObservedRequest(request: ObservedRequest | null, method: string, route: string, status: number): void {
+export function finishObservedRequest(
+  request: ObservedRequest | null,
+  method: string,
+  route: string,
+  status: number,
+  tenantId: string | null = null,
+): void {
   if (!request) return
   try {
-    request.finish(method, route, status)
+    request.finish(method, route, status, tenantId)
   } catch {
     const state = ensureState()
     state.observerErrors += 1

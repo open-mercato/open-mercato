@@ -433,3 +433,21 @@ describe('captureTelemetryTrace', () => {
     expect(captureTelemetryTrace()).toEqual(carrier)
   })
 })
+
+describe('telemetry metric observer (APM Phase 0 PoC seam)', () => {
+  it('feeds every point to the observer with or without a runtime and isolates observer failures', async () => {
+    const runtimeModule = await import('../runtime')
+    const seen: string[] = []
+    const dispose = runtimeModule.registerTelemetryMetricObserver((point) => {
+      seen.push(point.name)
+      if (point.name === 'boom') throw new Error('observer failure')
+    })
+    expect(runtimeModule.recordTelemetryMetric({ kind: 'counter', name: 'a', value: 1 })).toBe(false)
+    const before = runtimeModule.readTelemetryMetricObserverErrorCount()
+    expect(() => runtimeModule.recordTelemetryMetric({ kind: 'counter', name: 'boom', value: 1 })).not.toThrow()
+    expect(runtimeModule.readTelemetryMetricObserverErrorCount()).toBe(before + 1)
+    dispose()
+    runtimeModule.recordTelemetryMetric({ kind: 'counter', name: 'c', value: 1 })
+    expect(seen).toEqual(['a', 'boom'])
+  })
+})

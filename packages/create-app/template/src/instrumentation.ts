@@ -25,8 +25,17 @@ export async function register(): Promise<void> {
   }
 
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
-    const { isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
-    if (isApmStubEnabled()) {
+    const { isApmEnabled, isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
+    if (isApmEnabled()) {
+      try {
+        const { registerApm } = await import('@open-mercato/telemetry/perf/apm-runtime')
+        registerApm('web')
+      } catch (err) {
+        const nodeProcess = process
+        nodeProcess.stderr.write(`OM_APM_ENABLED is on but the APM runtime failed to load: ${err instanceof Error ? err.message : String(err)}\n`)
+        nodeProcess.exit(1)
+      }
+    } else if (isApmStubEnabled()) {
       try {
         const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
         registerApmStub('web')

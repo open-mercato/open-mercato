@@ -6,7 +6,7 @@
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
-import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { requiresDatabaseRuntimeForMigration, resolveApmProcessRole, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
@@ -134,8 +134,19 @@ async function main(): Promise<number> {
       const { initTelemetry } = await import('@open-mercato/telemetry')
       await initTelemetry()
     }
-    const { isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
-    if (isApmStubEnabled()) {
+    const { isApmEnabled, isApmStubEnabled } = await import('@open-mercato/shared/lib/observability/apmStubFlag')
+    if (isApmEnabled()) {
+      const apmRole = bootstrapMode === 'full' ? resolveApmProcessRole(process.argv) : null
+      if (apmRole) {
+        try {
+          const { registerApm } = await import('@open-mercato/telemetry/perf/apm-runtime')
+          registerApm(apmRole)
+        } catch (err) {
+          process.stderr.write(`OM_APM_ENABLED is on but the APM runtime failed to load: ${err instanceof Error ? err.message : String(err)}\n`)
+          process.exit(1)
+        }
+      }
+    } else if (isApmStubEnabled()) {
       try {
         const { registerApmStub } = await import('@open-mercato/telemetry/perf/apm-stub')
         registerApmStub('cli')
