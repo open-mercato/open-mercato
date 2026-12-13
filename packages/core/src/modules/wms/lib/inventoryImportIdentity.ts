@@ -1,7 +1,7 @@
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
-/** @internal Carries the trusted import fields outside the interceptor input. */
-export const inventoryImportIdentity = Symbol('wms.inventoryImportIdentity')
+/** @internal Carries the trusted import fields across command and route bundles. */
+export const inventoryImportIdentity = Symbol.for('openMercato.wms.inventoryImportIdentity')
 
 export type InventoryImportCommandContext = CommandRuntimeContext & {
   [inventoryImportIdentity]?: Readonly<{
