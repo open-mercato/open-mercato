@@ -1918,14 +1918,16 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //     1. Honor the workflow definition's explicit grant. Event-triggered
+  //        instances with a trigger marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
-  //     3. If no traceable principal exists, the activity refuses to run —
+  //     3. Fall back to the workflow definition's `createdBy` (author) only
+  //        for legacy instances with no initiator recorded.
+  //     4. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
@@ -2100,11 +2102,12 @@ export async function resolveCallApiRoleIds(
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return []
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-  // 2. Event-triggered instance with no human initiator: fall back to the
+  // 2. Legacy instance with no recorded initiator: fall back to the
   //    definition author. Soft-deleted definitions must not mint keys.
   const authorUserId = definition?.deletedAt ? null : definition?.createdBy
   if (!authorUserId) return []
