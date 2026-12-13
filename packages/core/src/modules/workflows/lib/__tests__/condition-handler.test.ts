@@ -476,9 +476,10 @@ describe('WAIT_FOR_CONDITION', () => {
     })
 
     test('fails the workflow when the deadline passed and onTimeout is FAIL', async () => {
+      const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'pending' } } })
       const stepInstance = makeStepInstance()
       primeLookups(
-        makeInstance({ status: 'PAUSED', context: { payment: { status: 'pending' } } } as any),
+        instance,
         stepInstance,
         makeDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M', onTimeout: 'FAIL' })
       )
@@ -494,6 +495,8 @@ describe('WAIT_FOR_CONDITION', () => {
 
       expect(result.outcome).toBe('timed_out')
       expect(stepInstance.status).toBe('FAILED')
+      expect(instance.status).toBe('PAUSED')
+      expect(mockEmitWorkflowsEvent).not.toHaveBeenCalled()
       expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
         mockEm,
         expect.objectContaining({ eventType: 'CONDITION_TIMED_OUT' })
@@ -939,7 +942,10 @@ describe('WAIT_FOR_CONDITION', () => {
 
       expect(result.outcome).toBe('met')
       expect(stepInstance.status).toBe('COMPLETED')
-      expect(mockEmitWorkflowsEvent).toHaveBeenCalledTimes(1)
+      expect(mockEmitWorkflowsEvent.mock.calls.map(([id]) => id)).toEqual([
+        'workflows.instance.milestone_reached',
+        'workflows.instance.resumed',
+      ])
       expect(mockEmitWorkflowsEvent).toHaveBeenCalledWith(
         'workflows.instance.milestone_reached',
         expect.objectContaining({ milestoneKey: 'payment_captured', instanceId }),

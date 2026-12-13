@@ -34,6 +34,7 @@ import type * as eventLoggerModule from './event-logger'
 import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
+import { emitInstanceParkTransition } from './instance-lifecycle-events'
 
 export const CONDITION_STEP_TYPE = 'WAIT_FOR_CONDITION'
 
@@ -310,7 +311,8 @@ async function claimConditionWait(
   em: EntityManager,
   instance: WorkflowInstance,
   stepInstance: StepInstance,
-  branch: WorkflowBranchInstance | null
+  branch: WorkflowBranchInstance | null,
+  resumeInstance: boolean,
 ): Promise<boolean> {
   const claimedAt = new Date()
   if (branch) {
@@ -345,10 +347,11 @@ async function claimConditionWait(
     return true
   }
 
+  const nextStatus = resumeInstance ? 'RUNNING' : 'PAUSED'
   const claimed = await executeConditionalUpdate(
     em,
     `update workflow_instances
-       set status = 'RUNNING', updated_at = ?, wait_version = wait_version + 1
+       set status = '${nextStatus}', updated_at = ?, wait_version = wait_version + 1
      where id = ? and tenant_id = ? and organization_id = ?
        and status = 'PAUSED' and current_step_id = ?
        and ${ACTIVE_WAIT_OCCURRENCE_SQL}`,
@@ -364,7 +367,7 @@ async function claimConditionWait(
   if (claimed === 0) return false
   // Mirror the claimed row onto the identity-mapped entity so later flushes
   // cannot write the pre-claim status back.
-  instance.status = 'RUNNING'
+  instance.status = nextStatus
   instance.updatedAt = claimedAt
   return true
 }
@@ -390,13 +393,15 @@ type TransactionalEntityManager = EntityManager & {
 async function endClaimedConditionWait(
   em: EntityManager,
   waiter: { instance: WorkflowInstance; stepInstance: StepInstance; branch: WorkflowBranchInstance | null },
-  endWait: (trx: EntityManager) => Promise<void>
+  endWait: (trx: EntityManager) => Promise<void>,
+  resumeInstance = true,
 ): Promise<boolean> {
   const { instance, stepInstance, branch } = waiter
   const run = async (trx: EntityManager): Promise<boolean> => {
     await lockInstanceRow(trx, instance)
-    if (!(await claimConditionWait(trx, instance, stepInstance, branch))) return false
+    if (!(await claimConditionWait(trx, instance, stepInstance, branch, resumeInstance))) return false
     await endWait(trx)
+    if (!branch && resumeInstance) await emitInstanceParkTransition(trx, instance, 'PAUSED')
     return true
   }
   const transactionalEm = em as TransactionalEntityManager
@@ -731,7 +736,7 @@ export async function evaluateWaitCondition(
           userId,
         })
       }
-    })
+    }, waiter.config.onTimeout === 'CONTINUE')
     if (!claimed) return { outcome: 'noop', reason: CLAIMED_BY_CONCURRENT_DELIVERY }
 
     if (failureMessage !== null) {

@@ -4,6 +4,7 @@ import { LockMode, MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import {
   StepInstance,
   WorkflowBranchInstance,
@@ -11,6 +12,7 @@ import {
   WorkflowEvent,
   WorkflowInstance,
 } from '../../data/entities'
+import { emitWorkflowsEvent } from '../../events'
 import { logWorkflowEvent } from '../event-logger'
 import { exitStep } from '../step-handler'
 import { evaluateWaitCondition, wakeConditionWaiters } from '../condition-handler'
@@ -57,6 +59,7 @@ function waitStep(onTimeout: 'FAIL' | 'CONTINUE') {
     stepId: WAIT_STEP_ID,
     stepName: 'Wait for flag',
     stepType: 'WAIT_FOR_CONDITION',
+    milestone: 'flag_processed',
     config: {
       condition: { operator: 'AND', rules: [{ field: 'flag', operator: '==', value: true }] },
       timeout: 'PT10M',
@@ -153,7 +156,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
       version: 1,
       status: options.branch ? 'FORKED' : 'PAUSED',
       currentStepId: options.branch ? 'fork' : WAIT_STEP_ID,
-      context: options.branch ? {} : { flag: true },
+      context: options.branch ? {} : { flag: options.onTimeout !== 'CONTINUE' },
       startedAt: new Date(),
     } as never)
     await em.flush()
@@ -220,7 +223,8 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
       if ((await lockWaiters()) > 0) return 'blocked'
       await new Promise((resolve) => setTimeout(resolve, WAITER_POLL_MS))
     }
-    return settled ? 'settled' : 'blocked'
+    if (settled) return 'settled'
+    throw new Error('[internal] Did not observe the PostgreSQL lock wait')
   }
 
   /**
@@ -279,6 +283,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
       entities: [WorkflowDefinition, WorkflowInstance, WorkflowBranchInstance, StepInstance, WorkflowEvent],
+      subscribers: [transactionCommitSubscriber],
       debug: false,
       pool: { min: 0, max: 8 },
     })
@@ -294,6 +299,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     gates = new Map()
     executeWorkflow.mockClear()
     completeWorkflow.mockClear()
+    jest.mocked(emitWorkflowsEvent).mockClear()
   })
 
   it.each([
@@ -312,8 +318,11 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
       await gate.entered
 
       const sibling = forkLoopRunnableUnfinishedWaiters(seedRow)
-      await settledOrBlocked(sibling)
-      gate.release('continue')
+      try {
+        expect(await settledOrBlocked(sibling)).toBe('blocked')
+      } finally {
+        gate.release('continue')
+      }
 
       expect(await sibling).toEqual([])
       expect((await waiter).outcome).toBe(gatedEvent === 'CONDITION_MET' ? 'met' : 'timed_out')
@@ -325,6 +334,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
         expect(state).toMatchObject({ stepStatus: 'FAILED', branchStatus: 'FAILED' })
         expect(completeWorkflow).toHaveBeenCalledTimes(1)
       }
+      expect(emitWorkflowsEvent).not.toHaveBeenCalledWith('workflows.instance.resumed', expect.anything(), expect.anything())
     },
     60_000,
   )
@@ -349,8 +359,12 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
       container,
       pollOptions(seedRow, new Date(Date.now() + 10 * 60 * 1000).toISOString()),
     )
-    await settledOrBlocked(poll)
-    gate.release('fail')
+    try {
+      expect(await settledOrBlocked(poll)).toBe('blocked')
+      expect(emitWorkflowsEvent).not.toHaveBeenCalled()
+    } finally {
+      gate.release('fail')
+    }
 
     expect(await wakeOutcome).toBe('[internal] event store down')
     expect(await poll).toEqual({ outcome: 'met' })
@@ -358,5 +372,36 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     expect(state.instanceStatus).toBe('RUNNING')
     expect(state.stepStatus).toBe('COMPLETED')
     expect(state.eventTypes.filter((type) => type === 'CONDITION_MET')).toHaveLength(1)
+    expect(jest.mocked(emitWorkflowsEvent).mock.calls.map(([id]) => id)).toEqual([
+      'workflows.instance.milestone_reached',
+      'workflows.instance.resumed',
+    ])
   }, 60_000)
+
+  it('publishes the CONTINUE timeout only after the outer transaction commits', async () => {
+    const seedRow = await seed({ branch: false, onTimeout: 'CONTINUE' })
+    const options = pollOptions(seedRow, new Date(Date.now() - 1000).toISOString())
+
+    await expect(rootEm().transactional(async (trx) => {
+      expect(await evaluateWaitCondition(trx, container, options)).toEqual({ outcome: 'timed_out' })
+      expect(emitWorkflowsEvent).not.toHaveBeenCalled()
+      throw new Error('[internal] rollback condition timeout')
+    })).rejects.toThrow('rollback condition timeout')
+    expect(await readState(seedRow)).toMatchObject({ instanceStatus: 'PAUSED', stepStatus: 'ACTIVE', eventTypes: [] })
+    expect(emitWorkflowsEvent).not.toHaveBeenCalled()
+
+    const committed = await evaluateWaitCondition(rootEm(), container, options)
+    expect(committed).toEqual({ outcome: 'timed_out' })
+    expect(await readState(seedRow)).toMatchObject({ instanceStatus: 'RUNNING', stepStatus: 'COMPLETED' })
+    expect(await evaluateWaitCondition(rootEm(), container, options)).toMatchObject({ outcome: 'noop' })
+    expect(jest.mocked(emitWorkflowsEvent).mock.calls.map(([id]) => id)).toEqual([
+      'workflows.instance.milestone_reached',
+      'workflows.instance.resumed',
+    ])
+    expect(emitWorkflowsEvent).toHaveBeenLastCalledWith(
+      'workflows.instance.resumed',
+      expect.objectContaining({ id: seedRow.instanceId, status: 'RUNNING', stepId: WAIT_STEP_ID }),
+      { persistent: true },
+    )
+  })
 })

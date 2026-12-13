@@ -174,7 +174,8 @@ miss it is a no-op (the pending poll job still stands).
 
 Poll and context wakes contend for the same active step occurrence under the executor's
 instance row lock. The scoped claim and the step outcome commit together. A root claim
-sets the instance to `RUNNING` and increments its wait version. A branch claim clears its
+increments the wait version and sets the instance to `RUNNING` for a satisfied condition or
+`CONTINUE` timeout. The `FAIL` timeout proceeds to the terminal failure path. A branch claim clears its
 pending transition and records the branch outcome before a sibling can advance it. The
 workflow continues after the claim transaction. A lost claim reports a poll no-op and
 leaves the step out of the context PATCH response. If the claim transaction rolls back,
@@ -387,7 +388,7 @@ type in the same change.
 
 ### Integration — `__integration__/TC-WF-*.spec.ts`
 - `TC-WF-080` covers context wake to completion, concurrent context writes, and cancellation
-- `condition-handler.pg.integration.test.ts` covers a sibling racing the branch claim and a poll racing a rolled-back context wake
+- `condition-handler.pg.test.ts` covers a sibling racing the branch claim, a poll racing a rolled-back context wake, and `CONTINUE` publication after outer commit
 - Author a `WAIT_FOR_CONDITION` workflow in the visual editor, start it, PATCH context, observe resume
 - Timeout path end-to-end with the worker running
 
