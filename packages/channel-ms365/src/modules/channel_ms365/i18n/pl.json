@@ -1,0 +1,13 @@
+{
+  "channel_ms365.credentials.clientId.helpText": "W centrum administracyjnym Entra wybierz App registrations → Twoja aplikacja → Overview. Dodaj identyfikator URI przekierowania Web <yourdomain>/api/communication_channels/oauth/ms365/callback oraz delegowane uprawnienia Graph Mail.ReadWrite, Mail.Send, User.Read i offline_access.",
+  "channel_ms365.credentials.clientId.label": "Identyfikator aplikacji (klienta)",
+  "channel_ms365.credentials.clientId.placeholder": "00000000-0000-0000-0000-000000000000",
+  "channel_ms365.credentials.clientSecret.helpText": "W sekcji Certificates & secrets wybierz New client secret i skopiuj wartość sekretu (VALUE). Sekret jest przechowywany w postaci zaszyfrowanej.",
+  "channel_ms365.credentials.clientSecret.label": "Sekret klienta",
+  "channel_ms365.credentials.scopes.helpText": "Pozostaw puste, aby użyć domyślnych uprawnień do wysyłania, odbierania i odczytu profilu. Zakres offline_access jest zawsze dodawany na potrzeby tokenów odświeżania.",
+  "channel_ms365.credentials.scopes.label": "Zakresy OAuth (oddzielone spacjami lub przecinkami)",
+  "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
+  "channel_ms365.credentials.tenantId.helpText": "Pozostaw puste, aby użyć „organizations” (konta służbowe i szkolne z dowolnego katalogu, bez osobistych kont Microsoft). Podaj GUID lub zweryfikowaną domenę własnego katalogu, aby ograniczyć dostęp do niego, albo „common”, aby dopuścić też konta osobiste.",
+  "channel_ms365.credentials.tenantId.label": "Identyfikator katalogu (dzierżawy)",
+  "channel_ms365.credentials.tenantId.placeholder": "organizations"
+}

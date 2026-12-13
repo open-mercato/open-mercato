@@ -1,9 +1,23 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getRedisKeyPrefix, prefixRedisKey } from '@open-mercato/shared/lib/redis/keyPrefix'
 import type { RateLimitConfig, RateLimitGlobalConfig, RateLimitStrategy } from './types'
 
 const VALID_STRATEGIES: RateLimitStrategy[] = ['memory', 'redis']
 const logger = createLogger('ratelimit').child({ component: 'config' })
+
+/**
+ * Whether rate limiting is switched on, read without validating the rest of the
+ * `RATE_LIMIT_*` configuration, so a deployment that disabled rate limiting on purpose
+ * is recognised even when an unused setting such as `RATE_LIMIT_STRATEGY` is invalid.
+ */
+export function readRateLimitEnabled(): boolean {
+  const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+  if (integrationTest && process.env.NODE_ENV !== 'production') {
+    return process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
+  }
+  return parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)
+}
 
 export function readRateLimitConfig(): RateLimitGlobalConfig {
   const strategy = (process.env.RATE_LIMIT_STRATEGY ?? 'memory') as RateLimitStrategy
@@ -13,19 +27,17 @@ export function readRateLimitConfig(): RateLimitGlobalConfig {
 
   const trustProxyDepth = parseTrustProxyDepth(process.env.RATE_LIMIT_TRUST_PROXY_DEPTH)
 
-  const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-  const testRateLimitsEnabled = process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
-  const enabled = integrationTest
-    ? testRateLimitsEnabled
-    : parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)
-
   return {
-    enabled,
+    enabled: readRateLimitEnabled(),
     strategy,
-    keyPrefix: process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl',
+    keyPrefix: resolveRateLimitKeyPrefix(process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
     redisUrl: process.env.REDIS_URL,
     trustProxyDepth,
   }
+}
+
+function resolveRateLimitKeyPrefix(configured: string): string {
+  return configured ? prefixRedisKey(configured) : getRedisKeyPrefix() ?? ''
 }
 
 /**

@@ -1,6 +1,8 @@
 import { headers } from 'next/headers'
 import Link from 'next/link'
 import { PortalLayoutShell } from '@open-mercato/ui/portal/PortalLayoutShell'
+import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
+import { resolveTenantBranding, type TenantBranding } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { getCustomerAuthFromCookies } from '@open-mercato/core/modules/customer_accounts/lib/customerAuthServer'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
@@ -67,6 +69,8 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   const orgSlug = portalMatch[1]
   const isPublic = isPublicPortalRoute(pathname)
   const isPortalRoot = isPortalRootRoute(pathname)
+  const nonce = headerStore.get('x-nonce') ?? undefined
+  const host = headerStore.get('host') ?? null
 
   const customerAuth = await runInOwnedRequestScope(() => getCustomerAuthFromCookies())
 
@@ -78,6 +82,7 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   let portalEnabled = true
   let portalAccessDenied = false
   let customerAuthMatchesUrlOrg = false
+  let tenantBranding: TenantBranding | null = null
 
   try {
     await runInOwnedRequestScope(async () => {
@@ -117,6 +122,15 @@ export default async function FrontendLayout({ children }: LayoutProps) {
         if (result.ok && result.value === false) {
           portalEnabled = false
         }
+      }
+
+      if (!portalAccessDenied && portalEnabled && tenantId) {
+        tenantBranding = await resolveTenantBranding(container, {
+          tenantId,
+          organizationId,
+          surface: 'portal',
+          host,
+        })
       }
 
       if (!portalAccessDenied && customerAuthMatchesUrlOrg && customerAuth) {
@@ -165,19 +179,35 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   // on a route that renders the public chrome would put the authenticated shell
   // on the login and signup pages.
   const authenticatedChrome = customerAuthMatchesUrlOrg && (!isPublic || isPortalRoot)
+  const resolvedTenantBranding = tenantBranding as TenantBranding | null
+  const portalBranding = resolvedTenantBranding
+    ? {
+        productName: resolvedTenantBranding.productName,
+        logo: resolvedTenantBranding.logos?.light
+          ? { src: resolvedTenantBranding.logos.light.src, alt: resolvedTenantBranding.logos.light.alt }
+          : null,
+        darkLogo: resolvedTenantBranding.logos?.dark
+          ? { src: resolvedTenantBranding.logos.dark.src, alt: resolvedTenantBranding.logos.dark.alt }
+          : null,
+      }
+    : null
 
   return (
-    <PortalLayoutShell
-      orgSlug={orgSlug}
-      organizationName={orgName}
-      tenantId={tenantId}
-      organizationId={organizationId}
-      authenticated={authenticatedChrome}
-      userName={authenticatedChrome ? userName : null}
-      userEmail={authenticatedChrome ? userEmail : null}
-      customerAuth={authenticatedChrome ? customerAuth : null}
-    >
-      {children}
-    </PortalLayoutShell>
+    <>
+      <TenantBrandStyle branding={resolvedTenantBranding} nonce={nonce} />
+      <PortalLayoutShell
+        orgSlug={orgSlug}
+        organizationName={orgName}
+        tenantId={tenantId}
+        organizationId={organizationId}
+        authenticated={authenticatedChrome}
+        userName={authenticatedChrome ? userName : null}
+        userEmail={authenticatedChrome ? userEmail : null}
+        customerAuth={authenticatedChrome ? customerAuth : null}
+        branding={portalBranding}
+      >
+        {children}
+      </PortalLayoutShell>
+    </>
   )
 }

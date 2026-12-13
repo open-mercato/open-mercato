@@ -21,7 +21,7 @@ export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
 
-Every published development port binds to `127.0.0.1` by default. `INFRA_BIND_HOST` explicitly overrides that host binding for all published services. OpenCode requires HTTP Basic authentication as user `opencode`; the compose stack passes `OPENCODE_PASSWORD` to the app and as `OPENCODE_SERVER_PASSWORD` to the server. Missing or empty passwords stop compose before containers start. For a local probe, use `curl -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/global/health`. The standalone template uses the same settings. Production and hybrid compose behavior is unchanged.
+Every published development port binds to `127.0.0.1` by default. `INFRA_BIND_HOST` explicitly overrides that host binding for all published services. OpenCode requires HTTP Basic authentication as user `opencode`; the compose stack passes `OPENCODE_PASSWORD` to the app and as `OPENCODE_SERVER_PASSWORD` to the server. Missing or empty passwords stop compose before containers start. For a local probe, use `curl -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/global/health`. The same authentication applies to the production and hybrid agent services. The hybrid starter generates a local credential for the app and its OpenCode container. For direct Compose use and standalone agent profiles, set `OPENCODE_PASSWORD` before starting OpenCode.
 
 The app container mounts the repo, runs `yarn dev` (packages watch + Next.js dev server), and does init/migrate + generate on start. Named volumes keep `node_modules` and `.next` in the container.
 
@@ -41,11 +41,18 @@ Wiring smoke test from the host (dev stack):
 
 ```bash
 curl http://localhost:3001/health          # {"status":"ok","tools":N}
-curl http://localhost:4096/global/health   # {"healthy":true,...}
-curl http://localhost:4096/mcp             # {"open-mercato":{"status":"connected"}}
+curl -u "opencode:$OPENCODE_PASSWORD" http://localhost:4096/global/health
+curl -u "opencode:$OPENCODE_PASSWORD" http://localhost:4096/mcp
 ```
 
 Two operational notes: OpenCode reads the key **once at startup** — after a DB reset, `mcp:ensure-api-key --rotate`, or anything else that rotates the key, run `docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml restart opencode` (swap in the fullapp file for the prod stack). And after restarting only the `app` container (which re-runs install/build in the shared volumes), restart `mcp` too once the app is back up.
+
+### Updating existing deployments
+
+- Rebuild and recreate the OpenCode service and app so both use the same `OPENCODE_PASSWORD`. Keep the OpenCode listener internal to the trust boundary. If an unauthenticated agent listener was reachable, review its logs and rotate the MCP integration key and any provider credentials exposed to that runtime.
+- Recreate LocalStack from the updated full-app Compose file. The host mapping now uses loopback. Services in the same Compose network can continue to use the internal endpoint.
+- Production bootstrap skips the sample portal accounts by default. To seed them in a dedicated demo installation, supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes. Production rejects the public example credentials and omits them from the admin demo-account view. Disable or reset previously seeded demo accounts and revoke their existing portal sessions.
+- The bundled Traefik HTTPS routers send a host-scoped HSTS policy. On deployments that terminate TLS elsewhere, configure HSTS at that proxy.
 
 ## Quick Start
 
@@ -145,6 +152,8 @@ Copy `.env.example` to `.env` and adjust as needed:
 cp .env.example .env
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy. On a fresh, empty database `yarn mercato init` generates a key into `apps/mercato/.env`; keep it, because data encrypted with it is unreadable without it. The production-style `docker-compose.fullapp.yml` never generates a key and refuses to start without one: set the key (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` first.
+
 The infra stack (`starters/docker/compose.infra.yml`) publishes Postgres, Redis,
 Meilisearch, OpenCode, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
 They use dev-default credentials, and on Linux Docker-published ports bypass
@@ -231,7 +240,7 @@ Windows users who develop through Docker can run any monorepo command using the 
 2. Keep it running. All `docker:*` exec commands route into the running container.
 3. When done: `yarn docker:dev:down`
 
-> **Note:** There is no `docker:dev:greenfield` command. The native `yarn dev:greenfield` runs build → generate → initialize → dev as a startup sequence. In Docker, `yarn docker:dev:up` already does all of this automatically via the container entrypoint (`docker/scripts/dev-entrypoint.sh`). There is nothing extra to run.
+For host development, `yarn setup` prepares the environment and starts the app. For the fully containerized workflow, `yarn docker:dev:up` handles startup through `docker/scripts/dev-entrypoint.sh`.
 
 ### Command Reference
 
@@ -366,12 +375,15 @@ docker exec -it mercato-redis redis-cli
 **Image builds fail with TLS/certificate errors (corporate proxy):**
 Your network intercepts HTTPS with a corporate root CA that containers do not
 trust. Drop the CA as a PEM file into `docker/certs/` — both the app and
-opencode image builds pick it up. See `docker/certs/README.md`; the Windows
-launcher (`starters/docker/windows/start-windows.bat`) detects and repairs this
-automatically.
+opencode image builds pick it up. The starter used by `yarn setup` can detect
+and provision the corporate CA. See `docker/certs/README.md`.
 
 ## Production storage privilege smoke test
 
 Run `node docker/tests/storage-init-smoke.mjs` with Docker available. The test builds an isolated runtime fixture using the production Dockerfile's package installation and user/sudo configuration plus the real storage and Railway scripts. Yarn is stubbed, so no database is migrated and no application dependencies are installed.
 
 The only runtime sudo command is the root-owned `/usr/local/sbin/om-init-storage`, with no arguments. It changes ownership of the storage mount directory alone. Existing data must already be provisioned for UID/GID `1001:1001`; see the Railway deployment documentation for backup migration. Deployment maintainer review is required before releasing this startup change.
+
+## Enterprise recovery maintenance
+
+See [RECOVERY.md](RECOVERY.md) for the opt-in non-root maintenance profile, supported PostgreSQL clients and owner-private persistent recovery volume. It does not start application writers, weaken database TLS, repair volume ownership or grant commercial rights.

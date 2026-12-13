@@ -35,7 +35,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
-import { mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { hasDisallowedAdvancedFilterField, mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
@@ -104,7 +105,13 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    staffMemberId: z.string().uuid().optional(),
+    /** One staff member id, or a comma-separated list of them. */
+    staffMemberId: z
+      .string()
+      .refine((value) => value.split(',').every((part) => z.string().uuid().safeParse(part.trim()).success), {
+        message: 'Invalid uuid',
+      })
+      .optional(),
     from: dateFilterSchema,
     to: dateFilterSchema,
     projectId: z.string().uuid().optional(),
@@ -174,18 +181,6 @@ function splitTaskIdList(value: unknown): string[] | null {
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => UUID_PATTERN.test(entry))
-}
-
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 type ContainerLike = { resolve: (name: string) => unknown }
@@ -260,10 +255,29 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
  *
  * Exported so the intersection is testable without standing up the CRUD factory.
  */
+const protectedTimeEntryFields = new Set(['rateoverrideamount', 'ratecurrencycode', 'currencycode', 'cost'])
+
+function canFilterOnTimeEntryField(field: string): boolean {
+  const leaf = field.trim().split('.').at(-1) ?? ''
+  const column = leaf.replace(/^l10n:[^:]+:/i, '').replace(/^cf[:_]/i, '').replaceAll('_', '').toLowerCase()
+  return !protectedTimeEntryFields.has(column)
+}
+
+async function assertTimeEntryRateQuery(query: EntryListQuery, ctx: CrudCtx): Promise<void> {
+  const sortField = query.sortField ?? query.sort
+  const requestsRateField = (typeof sortField === 'string' && !canFilterOnTimeEntryField(sortField))
+    || hasDisallowedAdvancedFilterField(query, canFilterOnTimeEntryField)
+  if (requestsRateField && !await callerHasRatesView(ctx)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+  }
+}
+
 export async function buildScopedTimeEntryListFilters(
   query: EntryListQuery,
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
+  await assertTimeEntryRateQuery(query, ctx)
   const filters = buildTimeEntryListFilters(query)
 
   // The task narrowing is applied before the access branches and never instead of
@@ -326,8 +340,12 @@ export async function buildScopedTimeEntryListFilters(
   if (access.projectIds.length > 0) {
     branches.push({ [F.time_project_id]: { $in: access.projectIds } })
   }
-  if (access.staffMemberId) {
-    branches.push({ [F.time_project_id]: { $eq: null }, [F.staff_member_id]: access.staffMemberId })
+  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  if (ownMemberIds.length > 0) {
+    branches.push({
+      [F.time_project_id]: { $eq: null },
+      [F.staff_member_id]: ownMemberIds.length === 1 ? ownMemberIds[0] : { $in: ownMemberIds },
+    })
   }
   if (branches.length === 0) {
     // A caller with no membership and no staff record gets no row at all — not a
@@ -379,17 +397,12 @@ export const timeEntryListFields = [
 export type { TimeEntryTagSummary } from '../../../lib/timesheets/timeEntryDecoration'
 
 async function callerHasRatesView(ctx: CrudCtx): Promise<boolean> {
-  const userId = ctx.auth?.sub
-  if (!userId) return false
   const { tenantId, organizationId } = resolveCtxScope(ctx)
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return await rbac.userHasAllFeatures(userId, [RATES_FEATURE], { tenantId, organizationId })
-  } catch {
-    // Fail closed: an unreadable grant set never opens the money fields.
-    return false
-  }
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
+    tenantId,
+    organizationId,
+  })
+  return access.allowed
 }
 
 /**
@@ -481,6 +494,7 @@ const crud = makeCrudRoute({
     schema: listSchema,
     entityId: 'staff:staff_time_entry',
     fields: [...timeEntryListFields],
+    advancedFilterFields: [F.rate_override_amount, F.rate_currency_code],
     sortFieldMap: {
       date: F.date,
       createdAt: F.created_at,
@@ -489,8 +503,12 @@ const crud = makeCrudRoute({
       roundedMinutes: F.rounded_minutes,
     },
     buildFilters: buildScopedTimeEntryListFilters,
+    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
+      ? (await callerHasRatesView(ctx) ? 'time-entry-rates:visible' : 'time-entry-rates:hidden')
+      : null,
   },
   hooks: {
+    beforeList: assertTimeEntryRateQuery,
     afterList: attachTimeEntryTotals,
   },
   actions: {

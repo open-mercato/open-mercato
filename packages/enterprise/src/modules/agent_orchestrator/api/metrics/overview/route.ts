@@ -4,19 +4,16 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { AgentCorrection, AgentMetricRollup, AgentProposal, AgentRun } from '../../../data/entities'
-
-/**
- * Eval replays write real proposals that are born `pending` and can NEVER be
- * disposed (the dispose command refuses them). Counting them here pinned
- * `oldestPendingAt` to an eval proposal forever and inflated `pendingCount` by the
- * suite size — an "oldest unactioned proposal" SLA no operator could ever clear,
- * because the caseload correctly hides them. `metricRollupService` already
- * excludes eval runs; these call sites were missed.
- */
-const PRODUCTION_ONLY = { source: 'runtime' } as const
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
+import { AgentCorrection, AgentProposal, AgentRun } from '../../../data/entities'
 import { agentMetricRollupMetricsSchema } from '../../../data/validators'
-import { ROLLUP_WINDOW_MS, ROLLUP_BUCKET_MS, type MetricScope } from '../../../lib/metrics/metricRollupService'
+import {
+  productionRunWindow,
+  readFreshRollupsByAgent,
+  readProductionP95LatencyMs,
+  ROLLUP_WINDOW_MS,
+  type MetricScope,
+} from '../../../lib/metrics/metricRollupService'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -37,9 +34,6 @@ export type OverviewWindow = z.infer<typeof overviewWindow>
 
 const DISPOSITIONS = ['pending', 'auto_approved', 'approved', 'edited', 'rejected'] as const
 const DISPOSED_DISPOSITIONS = ['auto_approved', 'approved', 'edited', 'rejected'] as const
-
-/** Mirrors the per-agent metrics route: beyond 2 buckets the rollup is stale. */
-const ROLLUP_FRESHNESS_MS = 2 * ROLLUP_BUCKET_MS
 
 const errorSchema = z.object({ error: z.string() })
 
@@ -64,19 +58,7 @@ async function sumFreshRollups(
   scope: MetricScope,
   windowSpanMs: number,
 ): Promise<FreshRollupSums | null> {
-  const rollups = await em.find(
-    AgentMetricRollup,
-    { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { orderBy: { computedAt: 'desc' } },
-  )
-  const latestPerAgent = new Map<string, AgentMetricRollup>()
-  for (const rollup of rollups) {
-    const spanMatches =
-      Math.abs(rollup.windowEnd.getTime() - rollup.windowStart.getTime() - windowSpanMs) < ROLLUP_BUCKET_MS
-    const fresh = Date.now() - rollup.computedAt.getTime() <= ROLLUP_FRESHNESS_MS
-    if (!spanMatches || !fresh) continue
-    if (!latestPerAgent.has(rollup.agentId)) latestPerAgent.set(rollup.agentId, rollup)
-  }
+  const latestPerAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs)
   if (latestPerAgent.size === 0) return null
 
   const sums: FreshRollupSums = { runsTotal: 0, errorRuns: 0, evaluatedRuns: 0, evalPassedRuns: 0 }
@@ -100,32 +82,10 @@ async function sumFreshRollups(
   return sums
 }
 
-/**
- * Org-level p95 latency over the window. Percentiles are not aggregatable from
- * per-agent rollups, so this is ALWAYS live — one indexed `percentile_cont`
- * over `latency_ms` (scoped, single window). Fails open to null.
- */
-async function liveP95LatencyMs(em: EntityManager, scope: MetricScope, since: Date): Promise<number | null> {
-  try {
-    const rows = (await em.getConnection().execute(
-      `select percentile_cont(0.95) within group (order by latency_ms) as p95
-         from agent_runs
-        where tenant_id = ? and organization_id = ? and created_at >= ?
-          and deleted_at is null and latency_ms is not null`,
-      [scope.tenantId, scope.organizationId, since],
-    )) as Array<{ p95: unknown }>
-    const value = rows?.[0]?.p95
-    const parsed = typeof value === 'string' ? Number(value) : value
-    return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -135,8 +95,12 @@ export async function GET(req: Request) {
   const since = new Date(Date.now() - windowSpanMs)
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope: MetricScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const scope: MetricScope = { tenantId: auth.tenantId, organizationId }
 
   const dispositionEntries = await Promise.all(
     DISPOSITIONS.map(
@@ -166,16 +130,13 @@ export async function GET(req: Request) {
   const autoApproveRate = disposedInWindow > 0 ? autoApprovedInWindow / disposedInWindow : null
 
   const rollupSums = await sumFreshRollups(em, scope, windowSpanMs)
-  // Same rationale as PRODUCTION_ONLY above: eval replays write real AgentRun rows
-  // with real latency and cost. Without this the live path counted them while the
-  // rollup path (which already filters) did not — the two modes disagreed.
-  const windowedRunScope = { ...scope, ...PRODUCTION_ONLY, deletedAt: null, createdAt: { $gte: since } }
+  const windowedRunScope = productionRunWindow(scope, since)
   const runsTotal = rollupSums?.runsTotal ?? (await em.count(AgentRun, windowedRunScope))
 
   // Traces KPI block (data-honesty pass). Error/eval-pass rates prefer fresh
   // rollup COUNT sums (rates are not additive, counts are); rows written before
   // the additive keys existed force a live fallback for just those metrics.
-  // p95 is always live — see liveP95LatencyMs.
+  // p95 is always live because percentiles cannot be aggregated from per-agent rollups.
   let errorRate: number | null
   let tracesFromRollup = false
   if (rollupSums && rollupSums.errorRuns != null) {
@@ -200,7 +161,7 @@ export async function GET(req: Request) {
     evalPassRate = evaluated > 0 ? passed / evaluated : null
   }
   const [p95LatencyMs, correctionsCount] = await Promise.all([
-    liveP95LatencyMs(em, scope, since),
+    readProductionP95LatencyMs(em, windowedRunScope),
     em.count(AgentCorrection, { ...scope, createdAt: { $gte: since } }),
   ])
 

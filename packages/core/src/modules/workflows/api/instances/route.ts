@@ -29,14 +29,18 @@ import {
   paginationSchema,
 } from '../openapi'
 import * as workflowExecutor from '../../lib/workflow-executor'
+import { scheduleBackgroundWorkflow } from '../../lib/background-execution'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from '../../lib/find-definition'
 import { isComponentKind } from '../../lib/component-guard'
 import { buildStartedAtRange } from '../../lib/instance-date-filter'
 import { isWorkflowRunOutcome } from '../../lib/run-outcome'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('workflows')
+
+const BUSINESS_KEY_ERROR_REASONS = new Set(['empty', 'tooLong', 'dryRun'])
 
 export const metadata = {
   requireAuth: true,
@@ -74,6 +78,7 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status')
     const outcome = searchParams.get('outcome')
     const correlationKey = searchParams.get('correlationKey')
+    const businessKey = searchParams.get('businessKey')
     const entityType = searchParams.get('entityType')
     const entityId = searchParams.get('entityId')
     const parentInstanceId = searchParams.get('parentInstanceId')
@@ -145,6 +150,10 @@ export async function GET(request: NextRequest) {
       where.correlationKey = correlationKey
     }
 
+    if (businessKey) {
+      where.businessKey = businessKey
+    }
+
     // Simulations are excluded from the run list by DEFAULT (spec section 8.2:
     // "excludes the instance from KPIs"). A caller that wants them asks for
     // them with `dryRun=true`; `dryRun=false` is the same as omitting it.
@@ -155,19 +164,19 @@ export async function GET(request: NextRequest) {
     }
 
     // For JSONB metadata filtering, use $contains with explicit key-value pairs
-    // MikroORM's dot notation creates table joins, not JSON access
+    // MikroORM's dot notation creates table joins, not JSON access. One
+    // containment predicate for the whole subject, so the
+    // `workflow_instances_metadata_gin_idx` (jsonb_path_ops) answers it.
     if (entityType || entityId) {
       where.$and = where.$and || []
-      if (entityType) {
-        where.$and.push({
-          metadata: { $contains: { entityType: entityType } }
-        })
-      }
-      if (entityId) {
-        where.$and.push({
-          metadata: { $contains: { entityId: entityId } }
-        })
-      }
+      where.$and.push({
+        metadata: {
+          $contains: {
+            ...(entityType ? { entityType } : {}),
+            ...(entityId ? { entityId } : {}),
+          },
+        },
+      })
     }
 
     // Parent/sub-workflow filtering. The parent linkage is stored in
@@ -328,40 +337,58 @@ export async function POST(request: NextRequest) {
       ...(input.stepThrough ? { stepThrough: { enabled: true as const, releaseStepId: null } } : {}),
     }
 
-    // Start workflow
-    const instance = await workflowExecutor.startWorkflow(em, {
+    // Start workflow. With a business key this may hand back the instance
+    // that already owns the key; that one is never executed a second time.
+    const { instance, created } = await workflowExecutor.startOrReuseWorkflow(em, {
       workflowId: input.workflowId,
       version: input.version,
       initialContext: input.initialContext || {},
       correlationKey: input.correlationKey,
+      businessKey: input.businessKey,
+      reusePolicy: input.reusePolicy,
       metadata,
       isDryRun: input.dryRun === true,
       tenantId,
       organizationId,
-    })
+    }, container)
+
+    if (!created) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          data: {
+            instance,
+            created: false,
+            execution: {
+              status: instance.status,
+              currentStep: instance.currentStepId,
+              message: translate(
+                'workflows.instances.businessKey.reused.execution',
+                'Existing workflow instance returned for business key',
+              ),
+            },
+          },
+          message: translate(
+            'workflows.instances.businessKey.reused.message',
+            'Workflow instance already exists for this business key',
+          ),
+        },
+        { status: 200 }
+      )
+    }
 
     // Advance the workflow asynchronously after responding (non-blocking, so the
     // frontend can poll step-by-step progress). This is a fire-and-forget task in
     // this process — NOT a durable queue job — so it does not survive a process
     // restart; the executor durably marks the instance FAILED on error, and the
     // async-activity worker / retry endpoint resume any instance left mid-flight.
-    setImmediate(async () => {
-      try {
-        // Create new container and EM for background execution
-        const bgContainer = await createRequestContainer()
-        const bgEm = bgContainer.resolve('em')
-        await workflowExecutor.executeWorkflow(bgEm, bgContainer, instance.id, {
-          userId: auth.sub,
-        })
-      } catch (error) {
-        logger.error('Background workflow execution error', { err: error })
-      }
-    })
+    await scheduleBackgroundWorkflow(instance.id, tenantId, { userId: auth.sub })
 
     return NextResponse.json(
       {
         data: {
           instance,
+          created: true,
           execution: {
             status: instance.status,
             currentStep: instance.currentStepId,
@@ -387,6 +414,17 @@ export async function POST(request: NextRequest) {
       if (error.code === 'DEFINITION_DISABLED') {
         return NextResponse.json(
           { error: error.message },
+          { status: 400 }
+        )
+      }
+      if (error.code === 'INVALID_BUSINESS_KEY') {
+        const { translate } = await resolveTranslations()
+        const reason = (error.details as { reason?: unknown } | undefined)?.reason
+        const message = typeof reason === 'string' && BUSINESS_KEY_ERROR_REASONS.has(reason)
+          ? translate(`workflows.instances.businessKey.errors.${reason}`, error.message)
+          : error.message
+        return NextResponse.json(
+          { error: message },
           { status: 400 }
         )
       }
@@ -426,6 +464,7 @@ export const openApi = {
         status: workflowInstanceStatusSchema.optional(),
         outcome: workflowRunOutcomeSchema.optional().describe('Filter by the run VERDICT, independently of status. Comma-separated for several (e.g. partial_failure,failure). An unknown value is a 400.'),
         correlationKey: z.string().optional(),
+        businessKey: z.string().optional().describe('Exact business key (idempotency key) the instance was started with. Keys are unique per workflow, so pass `workflowId` alongside it: without one the lookup can only use the tenant/organization prefix of `workflow_instances_business_key_idx`.'),
         entityType: z.string().optional(),
         entityId: z.string().optional(),
         parentInstanceId: z.string().optional().describe('Return only direct sub-workflow children of this parent instance.'),
@@ -464,7 +503,7 @@ export const openApi = {
     },
     POST: {
       summary: 'Start workflow instance',
-      description: 'Start a new workflow instance from a workflow definition. The workflow will execute immediately.',
+      description: 'Start a new workflow instance from a workflow definition. The workflow will execute immediately. With `businessKey`, a start whose key another instance of the same workflow already holds returns that instance with 200 and `created: false` instead of starting a second one (`reusePolicy` decides whether a key may start a new run after the previous one ended).',
       tags: ['Workflows'],
       requestBody: {
         contentType: 'application/json',
@@ -478,6 +517,19 @@ export const openApi = {
           schema: z.object({
             data: z.object({
               instance: workflowInstanceResponseSchema,
+              created: z.literal(true),
+              execution: workflowBackgroundStartSchema,
+            }),
+            message: z.string(),
+          }),
+        },
+        {
+          status: 200,
+          description: 'An instance already holds the business key; it is returned and not executed again',
+          schema: z.object({
+            data: z.object({
+              instance: workflowInstanceResponseSchema,
+              created: z.literal(false),
               execution: workflowBackgroundStartSchema,
             }),
             message: z.string(),
@@ -485,7 +537,7 @@ export const openApi = {
         },
         {
           status: 400,
-          description: 'Bad request - Validation failed or definition disabled/invalid',
+          description: 'Bad request - Validation failed, definition disabled/invalid, or a business key on a dry run',
           schema: z.object({
             error: z.string(),
             details: z.any().optional(),

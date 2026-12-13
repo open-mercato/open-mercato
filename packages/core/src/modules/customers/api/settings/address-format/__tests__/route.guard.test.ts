@@ -5,14 +5,14 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const settingsId = '99999999-9999-4999-8999-999999999999'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 const loadCustomerSettingsMock = jest.fn()
 
 const commandBus = { execute: commandBusExecuteMock }
 const container = {
   resolve: jest.fn((token: string) => {
+    if (token === 'crudMutationGuardService') return mutationGuard
     if (token === 'commandBus') return commandBus
     if (token === 'em') return {}
     return {}
@@ -40,11 +40,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: (...args: unknown[]) => loadCustomerSettingsMock(...args),
 }))
@@ -61,8 +56,8 @@ const putRequest = () =>
 describe('customers settings address-format route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: { settingsId, addressFormat: 'street_first' } })
     loadCustomerSettingsMock.mockResolvedValue(null)
   })
@@ -72,8 +67,7 @@ describe('customers settings address-format route mutation guard', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ addressFormat: 'street_first' })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -85,17 +79,17 @@ describe('customers settings address-format route mutation guard', () => {
       }),
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.settings.save', expect.anything())
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
   })
 
   it('short-circuits save when the guard blocks the mutation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await PUT(putRequest())
 
     expect(response.status).toBe(423)
     expect(await response.json()).toEqual({ error: 'locked' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })

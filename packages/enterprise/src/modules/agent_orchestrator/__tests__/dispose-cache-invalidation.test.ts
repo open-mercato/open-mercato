@@ -23,11 +23,6 @@ jest.mock('../events', () => ({
 jest.mock('../lib/disposition/resume', () => ({
   resumeWorkflowForProposal: jest.fn(async () => {}),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 const invalidateCrudCacheMock = jest.fn(async () => {})
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/crud/cache'),
