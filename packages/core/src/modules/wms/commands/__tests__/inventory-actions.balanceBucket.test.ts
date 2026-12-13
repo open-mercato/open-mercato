@@ -3,6 +3,7 @@
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import {
   InventoryBalance,
+  InventoryLot,
   InventoryMovement,
   Warehouse,
   WarehouseLocation,
@@ -75,7 +76,7 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-  return ['wms:inventory-balance-bucket', WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
+  return ['wms:inventory-balance-bucket', TENANT, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
 }
 
 function createTrx(calls: string[]) {
@@ -302,5 +303,42 @@ describe('wms inventory balance bucket creation', () => {
     const created = em.trx.create.mock.calls.find((call) => call[0] === InventoryBalance)
     expect(created?.[1]).toEqual(expect.objectContaining({ serialNumber: 'S1' }))
     expect(source.quantityOnHand).toBe('0')
+  })
+  it('scopes the lot-number lookup to the command tenant and organization', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    mockLookups(calls, [null, null])
+    const baseLookup = findOneWithDecryption.getMockImplementation()!
+    findOneWithDecryption.mockImplementation(async (emArg: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryLot) return { id: 'lot-1', tenantId: TENANT, organizationId: ORG }
+      return baseLookup(emArg, entity, where)
+    })
+
+    await commandRegistry.get('wms.inventory.receive')!.execute!(
+      { ...receiveInput(5), lotNumber: 'LOT-1' },
+      createCtx(em) as never,
+    )
+
+    const lotLookup = findOneWithDecryption.mock.calls.find((call) => call[1] === InventoryLot)
+    expect(lotLookup?.[2]).toEqual(
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT, catalogVariantId: VARIANT_ID, lotNumber: 'LOT-1' }),
+    )
+  })
+
+  it('scopes the received-at movement lookup to the command tenant and organization', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    const source = buildBalance('balance-source', LOCATION_ID, '10')
+    mockLookups(calls, [source, null, null])
+
+    await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
+
+    const movementLookups = findOneWithDecryption.mock.calls.filter(
+      (call) => call[1] === InventoryMovement && Array.isArray((call[2] as Record<string, unknown>).$or),
+    )
+    expect(movementLookups.length).toBeGreaterThan(0)
+    for (const call of movementLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
   })
 })
