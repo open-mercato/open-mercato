@@ -134,6 +134,41 @@ describe('server start lock', () => {
     expect(fs.existsSync(lockPath)).toBe(false)
   })
 
+  it('backs off and stops when exclusive publication keeps failing but the lock cannot be read', () => {
+    const lockPath = getServerStartLockPath(tempDir)
+    const conflict = Object.assign(new Error('lock already exists'), { code: 'EEXIST' })
+    const linkSpy = jest.spyOn(fs, 'linkSync').mockImplementation(() => {
+      if (linkSpy.mock.calls.length > 401) throw new Error('mock retry limit exceeded')
+      throw conflict
+    })
+    const waitSpy = jest.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+
+    expect(() => acquireServerStartLock(tempDir)).toThrow(
+      `Cannot read the server start lock at ${lockPath} after repeated attempts.`,
+    )
+    expect(linkSpy).toHaveBeenCalledTimes(401)
+    expect(waitSpy).toHaveBeenCalledTimes(400)
+    expect(fs.readdirSync(path.dirname(lockPath))).toEqual([])
+  })
+
+  it('acquires the lock if a competing lock disappears before it can be read', () => {
+    const conflict = Object.assign(new Error('lock already exists'), { code: 'EEXIST' })
+    jest.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+      throw conflict
+    })
+    const waitSpy = jest.spyOn(Atomics, 'wait').mockReturnValue('timed-out')
+
+    const handle = acquireServerStartLock(tempDir)
+    try {
+      expect(waitSpy).toHaveBeenCalledTimes(1)
+      expect(JSON.parse(fs.readFileSync(handle.lockPath, 'utf8')).pid).toBe(process.pid)
+    } finally {
+      handle.release()
+    }
+
+    expect(fs.readdirSync(path.dirname(handle.lockPath))).toEqual([])
+  })
+
   it('replaces a stale lock file', () => {
     const lockPath = getServerStartLockPath(tempDir)
     fs.mkdirSync(path.dirname(lockPath), { recursive: true })

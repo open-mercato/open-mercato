@@ -20,7 +20,7 @@ const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
 const STAT_FIRST_FIELD_AFTER_COMMAND = 3
 const STAT_START_TIME_FIELD = 22
 const TAKEOVER_BUSY_WAIT_MS = 25
-const MAX_TAKEOVER_ATTEMPTS = 400
+const MAX_LOCK_RETRIES = 400
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -206,24 +206,25 @@ export function acquireServerStartLock(
 
   for (let attempt = 0; !publishExclusive(lockPath, ownRaw); attempt += 1) {
     const existingRaw = readRawFile(lockPath)
-    if (existingRaw === null) continue
-
-    const existingLock = parseServerStartLock(existingRaw)
-    if (isHeldByAnotherLiveProcess(existingLock)) {
-      const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
-      throw new Error(
-        `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
-      )
-    }
-
-    if (!removeStaleGeneration(lockPath, existingRaw, ownRaw)) {
-      if (attempt >= MAX_TAKEOVER_ATTEMPTS) {
+    if (existingRaw !== null) {
+      const existingLock = parseServerStartLock(existingRaw)
+      if (isHeldByAnotherLiveProcess(existingLock)) {
+        const portSuffix = existingLock.port ? ` on port ${existingLock.port}` : ''
         throw new Error(
-          `[server] Another process is still replacing the stale server start lock for ${appDir}. Try again.`,
+          `[server] Another Open Mercato production server is already running for ${appDir} (pid ${existingLock.pid}${portSuffix}). Stop it before starting another instance.`,
         )
       }
-      sleepSync(TAKEOVER_BUSY_WAIT_MS)
+
+      if (removeStaleGeneration(lockPath, existingRaw, ownRaw)) continue
     }
+
+    if (attempt >= MAX_LOCK_RETRIES) {
+      const reason = existingRaw === null
+        ? `Cannot read the server start lock at ${lockPath} after repeated attempts. Check the lock path before trying again.`
+        : `Another process is still replacing the stale server start lock for ${appDir}. Try again.`
+      throw new Error(`[server] ${reason}`)
+    }
+    sleepSync(TAKEOVER_BUSY_WAIT_MS)
   }
 
   let released = false
