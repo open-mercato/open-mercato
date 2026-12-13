@@ -38,8 +38,9 @@ export async function ensureDefaultCustomerRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
+  options: { precomputedFeaturesByRole?: Record<string, string[]> } = {},
 ): Promise<CustomerRoleAclSyncResult> {
-  const featuresByRole = collectDefaultCustomerRoleFeatures(modules)
+  const featuresByRole = options.precomputedFeaturesByRole ?? collectDefaultCustomerRoleFeatures(modules)
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result
@@ -68,6 +69,8 @@ export async function ensureDefaultCustomerRoleAcls(
     }
   }
   result.addedFeatures = Array.from(added)
-  await em.flush()
+  if (result.updatedRoleSlugs.length > 0) {
+    await em.flush()
+  }
   return result
 }
