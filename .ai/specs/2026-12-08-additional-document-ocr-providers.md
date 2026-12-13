@@ -277,6 +277,10 @@ Implemented alongside `.ai/specs/2026-12-07-document-ocr-providers.md` in a sing
 
 ## Changelog
 
+- 2026-12-13 — Reported bounded-response cancellation cleanup failures without changing overflow, truncation or abort results.
+
+- 2026-12-12 — Implemented the #7597 shared bounded response reader and migrated the OCR text wrapper while preserving its existing transient overflow error.
+
 - 2026-12-08 — Added extension specification for seven additional document OCR provider packages (Ollama, OpenRouter, Microsoft Azure OCR, Google OCR, Claude, Antigravity, Codex) and incorporated architectural review hardening (partition model override guard, SSRF/redirect protection, CLI env allowlist & tool lockdown, template-sync transform, complete env/MIME matrices, and Delta archive step).
 
 - 2026-12-08 — Made per-invocation CLI filesystem isolation mandatory and added fail-closed and denied-read acceptance scenarios.

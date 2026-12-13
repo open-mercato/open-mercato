@@ -1,4 +1,5 @@
 import { readBoundedResponse, ResponseBodyTooLargeError } from '../readBoundedResponse'
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 
 const encode = (text: string) => new TextEncoder().encode(text)
 
@@ -71,5 +72,64 @@ describe('readBoundedResponse', () => {
     await expect(read).rejects.toBe(controller.signal.reason)
     expect(cancel).toHaveBeenCalledWith(controller.signal.reason)
     expect(response.body?.locked).toBe(false)
+  })
+
+  it.each([
+    { name: 'declared overflow', text: 'abcdef', maxBytes: 4, truncate: false, declaredLength: '6', overflow: true },
+    { name: 'streamed overflow', text: 'abcdef', maxBytes: 4, truncate: false, declaredLength: '3', overflow: true },
+    { name: 'partial truncation', text: 'abcdef', maxBytes: 4, truncate: true, declaredLength: '6', overflow: false },
+    { name: 'exact truncation', text: 'abcd', maxBytes: 4, truncate: true, declaredLength: '4', overflow: false },
+    { name: 'zero-byte truncation', text: 'abcd', maxBytes: 0, truncate: true, declaredLength: '4', overflow: false },
+  ])('reports a rejecting cancel without changing $name', async ({ text, maxBytes, truncate, declaredLength, overflow }) => {
+    const cancellationError = new Error('stream cleanup failed')
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encode(text))
+      },
+      cancel() {
+        return Promise.reject(cancellationError)
+      },
+    }), { headers: { 'content-length': declaredLength } })
+
+    try {
+      const read = readBoundedResponse(response, { maxBytes, truncate })
+      if (overflow) await expect(read).rejects.toBeInstanceOf(ResponseBodyTooLargeError)
+      else await expect(read).resolves.toEqual(encode(text.slice(0, maxBytes)))
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(reporter).toHaveBeenCalledWith(cancellationError, {
+        module: 'http', code: 'http.response_body_cancel_failed',
+      })
+      expect(reporter).toHaveBeenCalledTimes(1)
+    } finally {
+      unregister()
+    }
+  })
+
+  it('reports a rejecting abort cancellation while preserving the original abort reason', async () => {
+    const cancellationError = new Error('stream cleanup failed')
+    const abortReason = new Error('read aborted')
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    const response = new Response(new ReadableStream({
+      cancel() {
+        return Promise.reject(cancellationError)
+      },
+    }))
+    const controller = new AbortController()
+
+    try {
+      const read = readBoundedResponse(response, { maxBytes: 4, signal: controller.signal })
+      controller.abort(abortReason)
+      await expect(read).rejects.toBe(abortReason)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(reporter).toHaveBeenCalledWith(cancellationError, {
+        module: 'http', code: 'http.response_body_cancel_failed',
+      })
+      expect(response.body?.locked).toBe(false)
+    } finally {
+      unregister()
+    }
   })
 })

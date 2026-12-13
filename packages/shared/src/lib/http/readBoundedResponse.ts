@@ -1,3 +1,11 @@
+import { reportTelemetryError } from '../telemetry/runtime'
+
+function cancelResponseBody(body: { cancel(reason?: unknown): Promise<void> }, reason?: unknown): void {
+  void body.cancel(reason).catch((error: unknown) => {
+    reportTelemetryError(error, { module: 'http', code: 'http.response_body_cancel_failed' })
+  })
+}
+
 export class ResponseBodyTooLargeError extends Error {
   constructor(readonly maxBytes: number) {
     super(`[internal] Response body exceeds the ${maxBytes}-byte limit`)
@@ -16,7 +24,7 @@ export async function readBoundedResponse(
   signal?.throwIfAborted()
   if (!response.body) return new Uint8Array(0)
   if (truncate && maxBytes === 0) {
-    void response.body.cancel().catch(() => undefined)
+    cancelResponseBody(response.body)
     return new Uint8Array(0)
   }
 
@@ -24,7 +32,7 @@ export async function readBoundedResponse(
   const contentEncoding = response.headers.get('content-encoding')?.toLowerCase()
   const hasIdentityEncoding = !contentEncoding || contentEncoding === 'identity'
   if (!truncate && hasIdentityEncoding && declaredLength && /^\d+$/.test(declaredLength) && Number(declaredLength) > maxBytes) {
-    void response.body.cancel().catch(() => undefined)
+    cancelResponseBody(response.body)
     throw new ResponseBodyTooLargeError(maxBytes)
   }
 
@@ -32,7 +40,7 @@ export async function readBoundedResponse(
   const chunks: Uint8Array[] = []
   let total = 0
   const abort = () => {
-    void reader.cancel(signal?.reason).catch(() => undefined)
+    cancelResponseBody(reader, signal?.reason)
   }
   signal?.addEventListener('abort', abort, { once: true })
 
@@ -45,7 +53,7 @@ export async function readBoundedResponse(
 
       const remaining = maxBytes - total
       if (value.byteLength > remaining) {
-        void reader.cancel().catch(() => undefined)
+        cancelResponseBody(reader)
         if (!truncate) throw new ResponseBodyTooLargeError(maxBytes)
         if (remaining > 0) chunks.push(value.slice(0, remaining))
         total = maxBytes
@@ -55,7 +63,7 @@ export async function readBoundedResponse(
       chunks.push(value)
       total += value.byteLength
       if (truncate && total === maxBytes) {
-        void reader.cancel().catch(() => undefined)
+        cancelResponseBody(reader)
         break
       }
     }
