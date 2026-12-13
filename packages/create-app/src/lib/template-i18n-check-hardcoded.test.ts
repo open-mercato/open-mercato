@@ -128,6 +128,41 @@ test('standalone i18n checker honors translations and internal opt-outs', () => 
   }
 })
 
+test('standalone i18n checker applies the internal opt-out to the whole template literal', () => {
+  const root = createFixture({
+    'src/modules/example/lib/guards.ts': `export function assertOrder(id: string) {
+      throw new Error(\`[internal] order ${'${'}id} not found\`)
+    }
+    export function loadOrder(id: string) {
+      throw new Error(\`Order ${'${'}id} could not be loaded\`)
+    }`,
+  })
+  try {
+    const findings = scanHardcodedI18n(root).findings
+    assert.deepEqual(
+      findings.map((finding) => [finding.kind, finding.value]),
+      [['throw-error', 'Order'], ['throw-error', 'could not be loaded']],
+    )
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('standalone i18n checker skips __fixtures__ directories like other test-only folders', () => {
+  const root = createFixture({
+    'src/modules/example/__fixtures__/orders.ts': `export const fail = () => { throw new Error('Fixture order could not be loaded') }`,
+    'src/modules/example/__tests__/orders.ts': `export const fail = () => { throw new Error('Test order could not be loaded') }`,
+    'src/modules/example/lib/orders.ts': `export const fail = () => { throw new Error('Order could not be loaded') }`,
+  })
+  try {
+    const result = scanHardcodedI18n(root)
+    assert.equal(result.filesScanned, 1)
+    assert.deepEqual(result.findings.map((finding) => finding.file), ['src/modules/example/lib/orders.ts'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('standalone i18n checker honors module-scoped reasoned allowlists', () => {
   const root = createFixture({
     'src/modules/example/backend/page.tsx': `export const Page = () => <span>Legal company name</span>`,
