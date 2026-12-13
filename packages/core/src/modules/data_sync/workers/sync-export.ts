@@ -9,6 +9,7 @@ import {
 } from '../lib/queue-policy'
 import { failAbandonedRun } from '../lib/abandoned-run'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readAccessSubject } from '@open-mercato/shared/lib/access/job'
 
 const logger = createLogger('data_sync').child({ component: 'sync-export' })
 
@@ -40,7 +41,9 @@ type HandlerContext = JobContext & {
 export default async function handle(job: QueuedJob<SyncJobPayload>, ctx: HandlerContext): Promise<void> {
   try {
     const engine = ctx.resolve<SyncEngine>('dataSyncEngine')
-    await engine.runExport(job.payload.runId, job.payload.batchSize, job.payload.scope)
+    await engine.runExport(job.payload.runId, job.payload.batchSize, job.payload.scope, {
+      accessSubject: readAccessSubject(job.payload),
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Data sync export worker failed'
     const errorStack = error instanceof Error ? error.stack : undefined

@@ -19,6 +19,7 @@ export type SecurityUserFormValue = {
   enrolled: boolean
   recoveryCodesRemaining: number
   compliant: boolean
+  deadline?: string | null
   methods: SecurityUserMethod[]
   resetReason: string
 }
@@ -52,7 +53,11 @@ function UserSummarySection({ value }: { value: SecurityUserFormValue }) {
       <div className="rounded border bg-muted/30 px-3 py-2">
         <p className="text-xs text-muted-foreground">{t('security.admin.users.table.compliance', 'Compliance')}</p>
         <div className="pt-1">
-          <MfaComplianceBadge enrolled={value.enrolled} compliant={value.compliant} />
+          <MfaComplianceBadge
+            enrolled={value.enrolled}
+            compliant={value.compliant}
+            deadline={value.deadline}
+          />
         </div>
       </div>
     </div>

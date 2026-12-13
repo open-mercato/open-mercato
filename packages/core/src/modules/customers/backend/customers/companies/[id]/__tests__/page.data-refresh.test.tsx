@@ -9,16 +9,14 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import CompanyDetailPage from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
 const reportErrorMock = jest.fn()
-let telemetryEnabled = true
+let disposeErrorReporter: (() => void) | undefined
 let latestActivitiesRefresh: (() => void | Promise<void>) | undefined
 
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => (telemetryEnabled ? { reportError: reportErrorMock } : undefined),
-}))
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -172,9 +170,11 @@ describe('CustomerCompanyDetailPage — refresh after activity changes (#7205)',
   beforeEach(() => {
     readApiResultOrThrowMock.mockReset()
     reportErrorMock.mockReset()
-    telemetryEnabled = true
+    disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
     latestActivitiesRefresh = undefined
   })
+
+  afterEach(() => { disposeErrorReporter?.() })
 
   it.each(['success', 'failure'] as const)('preserves the mounted draft during a pending refresh and after %s', async (outcome) => {
     const refresh = deferred<ReturnType<typeof overview>>()
@@ -252,7 +252,7 @@ describe('CustomerCompanyDetailPage — refresh after activity changes (#7205)',
     ['enabled', true],
     ['absent', false],
   ])('keeps the current overview when the refresh fails (telemetry %s)', async (_label, enabled) => {
-    telemetryEnabled = enabled
+    if (!enabled) disposeErrorReporter?.()
     const failure = Object.assign(new Error('Network down'), { status: 500 })
     readApiResultOrThrowMock
       .mockResolvedValueOnce(overview('Call A'))

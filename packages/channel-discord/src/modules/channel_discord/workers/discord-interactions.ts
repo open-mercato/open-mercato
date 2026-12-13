@@ -1,6 +1,10 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { resolveChannelCredentials, type ChannelCredentialsService } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import {
   COMMUNICATION_CHANNELS_QUEUES,
   getCommunicationChannelsQueue,
@@ -42,13 +46,6 @@ export const metadata: WorkerMeta = {
   concurrency: 5,
 }
 
-type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { organizationId: string; tenantId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-}
-
 type HandlerContext = {
   resolve: <T = unknown>(name: string) => T
 }
@@ -69,6 +66,31 @@ async function resolveFollowUpContent(interaction: DispatchableInteraction): Pro
     logger.debug('falling back to the untranslated interaction acknowledgement', { err })
     return buildInteractionFollowUpContent(interaction, createTranslator({}))
   }
+}
+
+async function findChannelCredentialsRef(
+  ctx: HandlerContext,
+  payload: InteractionDispatchJobPayload,
+): Promise<string | null> {
+  if (!payload.credentialScope.userId) return null
+  const em = ctx.resolve<EntityManager>('em')
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: payload.channelId,
+      tenantId: payload.tenantId,
+      userId: payload.credentialScope.userId,
+      providerKey: 'discord',
+      deletedAt: null,
+      ...(payload.organizationId === payload.tenantId
+        ? { $or: [{ organizationId: payload.organizationId }, { organizationId: null }] }
+        : { organizationId: payload.organizationId }),
+    },
+    undefined,
+    { tenantId: payload.tenantId, organizationId: payload.organizationId },
+  )
+  return channel?.credentialsRef ?? null
 }
 
 export default async function handle(
@@ -108,9 +130,9 @@ export default async function handle(
     })
   }
 
-  let credentialsService: CredentialsServiceLike | null = null
+  let credentialsService: ChannelCredentialsService | null = null
   try {
-    credentialsService = ctx.resolve<CredentialsServiceLike>('integrationCredentialsService')
+    credentialsService = ctx.resolve<ChannelCredentialsService>('integrationCredentialsService')
   } catch {
     credentialsService = null
   }
@@ -121,11 +143,12 @@ export default async function handle(
     return
   }
 
-  const credentials = await credentialsService.resolve('channel_discord', {
-    tenantId: payload.credentialScope.tenantId,
-    organizationId: payload.credentialScope.organizationId,
-    userId: payload.credentialScope.userId,
-  })
+  const credentialsRef = payload.credentialsRef ?? (await findChannelCredentialsRef(ctx, payload))
+  const credentials = await resolveChannelCredentials(
+    credentialsService,
+    { providerKey: 'discord', userId: payload.credentialScope.userId, credentialsRef },
+    payload.credentialScope,
+  )
   if (!credentials) {
     logger.warn('no Discord credentials for the interaction channel — cannot acknowledge', {
       channelId: payload.channelId,

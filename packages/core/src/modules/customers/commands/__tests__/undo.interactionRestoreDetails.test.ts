@@ -17,10 +17,17 @@ import '@open-mercato/core/modules/customers/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
+  CustomerActivity,
+  CustomerAddress,
+  CustomerComment,
   CustomerCompanyProfile,
+  CustomerDeal,
+  CustomerDealCompanyLink,
+  CustomerDealPersonLink,
   CustomerEntity,
   CustomerInteraction,
   CustomerPersonProfile,
+  CustomerTodoLink,
 } from '../../data/entities'
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -241,8 +248,8 @@ function createCtx(em: unknown): CommandRuntimeContext {
   }
 }
 
-function deleteCommand(kind: Kind): CommandHandler {
-  const id = `customers.${kind === 'person' ? 'people' : 'companies'}.delete`
+function customerCommand(kind: Kind, action: 'create' | 'update' | 'delete'): CommandHandler {
+  const id = `customers.${kind === 'person' ? 'people' : 'companies'}.${action}`
   const handler = commandRegistry.get(id) as CommandHandler | undefined
   if (!handler) throw new Error(`[internal] command ${id} not registered`)
   return handler
@@ -252,6 +259,82 @@ function roundTrip<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind) => {
+  it('omits unrelated history from capture and logging while preserving undo and redo', async () => {
+    const { em, state } = createFakeEm(kind, { existing: true, interactions: [PRIVATE_EMAIL] })
+    const handler = customerCommand(kind, 'update')
+    const ctx = createCtx(em)
+    const input = { id: ENTITY_ID, displayName: 'Renamed' }
+    const prepared = await handler.prepare!(input, ctx)
+    const result = await handler.execute(input, ctx)
+    const after = await handler.captureAfter!(input, result, ctx)
+    const log = await handler.buildLog!({ input, ctx, result, snapshots: { ...prepared, after } })
+
+    const modelsRead = em.find.mock.calls.map(([model]: [unknown]) => model)
+    expect(modelsRead).not.toContain(CustomerAddress)
+    expect(modelsRead).not.toContain(CustomerComment)
+    expect(modelsRead).not.toContain(CustomerActivity)
+    expect(modelsRead).not.toContain(CustomerTodoLink)
+    expect(modelsRead).not.toContain(CustomerInteraction)
+    expect(modelsRead).not.toContain(CustomerDealPersonLink)
+    const before = expect.objectContaining({ entity: expect.objectContaining({ displayName: 'Record' }) })
+    const renamed = expect.objectContaining({ entity: expect.objectContaining({ displayName: 'Renamed' }) })
+    expect(log).toMatchObject({
+      snapshotBefore: before,
+      snapshotAfter: renamed,
+    })
+    expect(log?.payload).toEqual({ undo: { before: prepared.before, after } })
+    for (const snapshot of [prepared.before, after, log?.snapshotBefore, log?.snapshotAfter]) {
+      for (const key of ['addresses', 'comments', 'activities', 'todos', 'interactions', 'companies']) {
+        expect(snapshot).not.toHaveProperty(key)
+      }
+    }
+    expect(JSON.stringify(log)).not.toContain(PRIVATE_EMAIL.body)
+
+    const logEntry = roundTrip({ resourceId: ENTITY_ID, commandPayload: log?.payload })
+    await handler.undo!({ input, ctx, logEntry } as never)
+    expect(state.entity?.displayName).toBe('Record')
+    await handler.redo!({ input, ctx, logEntry } as never)
+    expect(state.entity?.displayName).toBe('Renamed')
+  })
+
+  it('keeps interaction details available in create snapshots', async () => {
+    const { em } = createFakeEm(kind, { existing: true, interactions: [PRIVATE_EMAIL] })
+    const handler = customerCommand(kind, 'create')
+    const snapshot = await handler.captureAfter!({}, { entityId: ENTITY_ID }, createCtx(em))
+    expect(snapshot).toMatchObject({
+      interactions: [expect.objectContaining({ id: EMAIL_ID, body: PRIVATE_EMAIL.body })],
+    })
+  })
+})
+
+it('retains the company deal and member links used by update undo', async () => {
+  const { em, state } = createFakeEm('company', { existing: true })
+  const deal = { id: 'existing-deal' }
+  const createdAt = new Date('2026-09-01T00:00:00.000Z')
+  const member = { id: 'member-profile', entity: { id: 'member-entity' }, company: null }
+  em.find.mockImplementation(async (model: unknown) => {
+    if (model === CustomerDealCompanyLink) return [{ id: 'existing-link', deal, createdAt }]
+    if (model === CustomerDeal) return [deal]
+    if (model === CustomerPersonProfile) return [member]
+    return []
+  })
+  const handler = customerCommand('company', 'update')
+  const ctx = createCtx(em)
+  const input = { id: ENTITY_ID, displayName: 'Renamed' }
+  const { before } = await handler.prepare!(input, ctx)
+
+  expect(before).toMatchObject({
+    deals: [{ id: 'existing-link', dealId: deal.id, createdAt }],
+    members: [{ profileId: member.id }],
+  })
+  expect(before).not.toHaveProperty('members.0.personEntityId')
+
+  await handler.undo!({ input, ctx, logEntry: { snapshotBefore: before } } as never)
+  expect(em.persist).toHaveBeenCalledWith({ id: 'existing-link', deal, company: state.entity, createdAt })
+  expect(member.company).toBe(state.entity)
+})
+
 type DeleteLog = {
   snapshotBefore: { interactions: Record<string, unknown>[] }
   payload: { undo: { before: { interactions: Record<string, unknown>[] } } }
@@ -259,7 +342,7 @@ type DeleteLog = {
 
 async function captureDeleteLog(kind: Kind, interactions: Record<string, unknown>[]): Promise<DeleteLog> {
   const { em } = createFakeEm(kind, { existing: true, interactions })
-  const handler = deleteCommand(kind)
+  const handler = customerCommand(kind, 'delete')
   const ctx = createCtx(em)
   const snapshots = await handler.prepare!({ body: { id: ENTITY_ID } }, ctx)
   const log = await handler.buildLog!({ snapshots, ctx, input: { body: { id: ENTITY_ID } }, result: { entityId: ENTITY_ID } } as never)
@@ -293,7 +376,7 @@ function snapshotFor(kind: Kind, interactions: Record<string, unknown>[]) {
 async function undoDelete(kind: Kind, interactionSnapshots: Record<string, unknown>[]) {
   const { em, state } = createFakeEm(kind)
   const logEntry = roundTrip({ resourceId: ENTITY_ID, commandPayload: { undo: { before: snapshotFor(kind, interactionSnapshots) } } })
-  await deleteCommand(kind).undo!({ logEntry, ctx: createCtx(em) } as never)
+  await customerCommand(kind, 'delete').undo!({ logEntry, ctx: createCtx(em) } as never)
   return new Map(state.createdInteractions.map((row) => [row.id as string, row]))
 }
 

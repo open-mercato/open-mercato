@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { resolveExtensionPointPattern } from '@open-mercato/shared/modules/widgets/extension-points'
 import { extensionPoints } from '@open-mercato/core/modules/entities/extension-points'
 import { useSearchParams } from 'next/navigation'
@@ -81,7 +82,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'id', desc: false }])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<Record<string, any>>({})
   const [rawData, setRawData] = React.useState<any[]>([])
   const [total, setTotal] = React.useState(0)
@@ -234,16 +235,16 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     const safeEntityId = entityId.replace(/[^a-z0-9_-]/gi, '_') || 'records'
     return {
       view: {
-        description: 'Exports the current list respecting filters and column visibility.',
+        description: t('entities.userEntities.records.export.viewDescription'),
         prepare: (_format, view) => view ? { prepared: view, filename: `${safeEntityId}_view` } : null,
       },
       full: {
-        description: 'Exports raw records with every field and custom field included.',
+        description: t('entities.userEntities.records.export.fullDescription'),
         getUrl: (format: DataTableExportFormat) => buildFullExportUrl(format),
         filename: () => `${safeEntityId}_full`,
       },
     }
-  }, [buildFullExportUrl, entityId])
+  }, [buildFullExportUrl, entityId, t])
 
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (

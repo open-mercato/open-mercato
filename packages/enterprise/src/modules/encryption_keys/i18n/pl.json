@@ -1,0 +1,8 @@
+{
+  "encryption_keys.cli.discarded": "Odrzucono punkt kontrolny {checkpointId} (liczba usuniętych przygotowanych kopert kluczy: {count}).",
+  "encryption_keys.cli.noBinding": "brak",
+  "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, zakresy={scopes}, epoka={baseEpoch}→{targetEpoch}{run}",
+  "encryption_keys.cli.rewrapRun": ", przebieg={checkpointId}",
+  "encryption_keys.cli.status": "Przebieg {checkpointId}: typ={kind}, stan={status}, {sourceProfile} → {targetProfile}, epoka={baseEpoch}→{targetEpoch}, powiązanie={bindingStatus}@{bindingEpoch}",
+  "encryption_keys.title": "Zarządzanie kluczami KMS w chmurze Enterprise"
+}

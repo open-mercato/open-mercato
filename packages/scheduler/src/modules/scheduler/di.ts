@@ -1,3 +1,5 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy.js'
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { asClass } from 'awilix'
 import { asScopedService, defineProcessDiRegistrar, registerCallerSetup, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
@@ -63,7 +65,7 @@ function scheduleReconciliation(): void {
  * Set QUEUE_STRATEGY=async for production use.
  */
 function registerLegacy(container: AppContainer) {
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
 
   if (queueStrategy === 'async') {
     // Register BullMQ scheduler service for production (requires Redis)
@@ -111,6 +113,9 @@ function registerLegacy(container: AppContainer) {
 
   // Register common API service
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asClass(SchedulerService)
       .singleton()
       .inject(() => ({
@@ -124,7 +129,7 @@ function registerLegacy(container: AppContainer) {
 
 
 export const register = defineProcessDiRegistrar((container: AppContainer) => {
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
   if (queueStrategy === 'async') {
     container.register({
       bullmqSchedulerService: asScopedService((scope) =>
@@ -151,6 +156,9 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
     })
   }
   container.register({
+    schedulerActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     schedulerService: asScopedService((scope) => new SchedulerService(
       () => scope.resolve<EntityManager>('em'),
       queueStrategy === 'async' ? scope.resolve<BullMQSchedulerService>('bullmqSchedulerService') : undefined,

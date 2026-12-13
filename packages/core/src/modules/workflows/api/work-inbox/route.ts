@@ -102,11 +102,12 @@ export async function GET(request: NextRequest) {
         total: result.total,
         limit: query.limit,
         offset: query.offset,
-        hasMore: query.offset + result.rows.length < result.total,
+        hasMore: query.offset + result.candidateCount < result.total,
       },
       meta: {
         kinds: result.kinds,
         degradedKinds: result.degradedKinds,
+        ...(result.sourceIssues.length > 0 ? { sourceIssues: result.sourceIssues } : {}),
       },
       // Only ever populated for a caller who already knows the rows are there —
       // a `workflows.tasks.view_all` holder or a superadmin. Its absence for
@@ -117,6 +118,8 @@ export async function GET(request: NextRequest) {
             diagnostics: {
               entityHidden: result.entityHidden,
               entityHiddenCount: result.entityHidden.length,
+              scope: 'page' as const,
+              candidateCount: result.candidateCount,
             },
           }
         : {}),
@@ -142,7 +145,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List work items across every registered source',
       description:
-        'Merges every registered work-inbox source (workflow user tasks, plus any module that registers a provider) into one queue, filtered by kind/module/entity type/role/priority/status/overdue and ordered by priority, then due date, then age.',
+        'Merges every registered work-inbox source (workflow user tasks, plus any module that registers a provider) into one queue, filtered by kind/module/entity type/role/priority/status/overdue and ordered by priority, then due date, then age. Pages are selected over candidate keys before any record is loaded, so a deep offset never materializes the skipped rows. A source that fails or lacks bounded pagination is listed in `meta.degradedKinds` and `meta.sourceIssues`; entity-hidden diagnostics are page-scoped (`diagnostics.scope: \'page\'`).',
       query: workInboxListQuerySchema,
       responses: [
         { status: 200, description: 'Merged work items with pagination', schema: workInboxListResponseSchema },

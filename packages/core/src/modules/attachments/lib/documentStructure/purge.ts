@@ -74,12 +74,13 @@ async function selectSectionSearchCleanupIds(
 
 /**
  * Enqueues `section-search` delete jobs for sections a purge removed. Call it only after the purge
- * committed. Failures are logged and reported, never thrown, so they cannot fail the delete.
+ * committed. Failures are logged and reported. Durable callers can request failure propagation.
  */
 export async function enqueuePurgedSectionSearchDelete(
   scope: PurgeScope,
   sectionIds: readonly string[],
   container: DocumentStructureQueueContainer | null = null,
+  options: { throwOnFailure?: boolean } = {},
 ): Promise<void> {
   for (let start = 0; start < sectionIds.length; start += SECTION_SEARCH_DELETE_CHUNK_SIZE) {
     const chunk = sectionIds.slice(start, start + SECTION_SEARCH_DELETE_CHUNK_SIZE)
@@ -89,6 +90,7 @@ export async function enqueuePurgedSectionSearchDelete(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         sectionIds: chunk,
+        ...(options.throwOnFailure ? { propagateDeleteFailure: true } : {}),
       })
     } catch (error) {
       logger.error('Failed to enqueue section search cleanup after document structure purge', {
@@ -99,6 +101,7 @@ export async function enqueuePurgedSectionSearchDelete(
         module: 'attachments',
         code: 'attachments.section_search_delete_enqueue_failed',
       })
+      if (options.throwOnFailure) throw error
     }
   }
 }

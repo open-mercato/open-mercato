@@ -483,6 +483,46 @@ describe('POST /api/ai/chat', () => {
   })
 
 
+  it('persists the end-of-turn citations chunk as a citations ui part', async () => {
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    const payload = {
+      citations: [{ kind: 'record', ref: 'customers:customer_deal:a', label: 'Deal A' }],
+      read: [{ kind: 'record', ref: 'customers:customer_deal:a', label: 'Deal A' }],
+      readTotal: 1,
+    }
+    runAiAgentTextMock.mockResolvedValueOnce(
+      new Response(
+        [
+          'data: {"type":"text-delta","delta":"Deal A"}\n\n',
+          `data: ${JSON.stringify({ type: 'data-ai-citations', data: payload })}\n\n`,
+          'data: {"type":"finish"}\n\n',
+          'data: [DONE]\n\n',
+        ].join(''),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    )
+    const response = await POST(
+      buildRequest({
+        agent: 'customers.assistant',
+        body: {
+          conversationId: 'conv-citations-1',
+          messages: [{ id: 'msg-user-c', role: 'user', content: 'Which deal?' }],
+        },
+      }) as any,
+    )
+    await response.text()
+    expect(appendConversationMessageMock).toHaveBeenNthCalledWith(
+      2,
+      'conv-citations-1',
+      expect.objectContaining({
+        role: 'assistant',
+        content: 'Deal A',
+        uiParts: [{ componentId: 'ai_assistant:citations', payload, key: 'turn-citations' }],
+      }),
+      expect.anything(),
+    )
+  })
+
   it('does not persist a user message when runtime provider validation rejects after the precheck', async () => {
     const { RuntimeBaseurlNotAllowlistedError } = await import('../../../../lib/baseurl-allowlist')
     seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
@@ -545,6 +585,34 @@ describe('POST /api/ai/chat', () => {
       expect(response.status).toBe(400)
       const json = await response.json()
       expect(json.code).toBe('runtime_override_disabled')
+    })
+
+    it('honors the deprecated allowRuntimeModelOverride: false alias when the canonical flag is absent', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowRuntimeModelOverride: false }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'openai' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('runtime_override_disabled')
+    })
+
+    it('lets the canonical allowRuntimeOverride: true win over allowRuntimeModelOverride: false', async () => {
+      getMock.mockReturnValue(null)
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          allowRuntimeOverride: true,
+          allowRuntimeModelOverride: false,
+        }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'unknown-provider' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('provider_unknown')
     })
 
     it('returns 400 with code provider_unknown when provider is not registered', async () => {

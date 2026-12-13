@@ -24,7 +24,7 @@ export function createPostgresSchemaInspector(options: SchemaInspectionOptions):
     const maximum = options.maxStagingBytes ?? 1024 * 1024 * 1024
     if (!Number.isSafeInteger(maximum) || maximum < 1) throw new BackupError('BACKUP_STAGING_LIMIT_INVALID', 2)
     const invoke = async (args: string[], version = false): Promise<string> => {
-      const child = spawn(executable, args, { env: { PATH: directory, LC_ALL: 'C', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(executable, args, { env: { PATH: directory, LC_ALL: 'C', TZ: 'UTC' } as unknown as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'pipe'] })
       let failure: BackupError | undefined
       let bytes = 0, lineBytes = 0
       const chunks: Buffer[] = []
