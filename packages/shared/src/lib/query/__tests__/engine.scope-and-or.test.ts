@@ -241,6 +241,25 @@ describe('normalizeFilters $or clause grouping', () => {
     expect(withoutGroup).toEqual(['is_enabled'])
     expect(withGroup.sort()).toEqual(['a', 'b'])
   })
+
+  test('drops an $or whose alternative is already implied by the outer filter (#12276)', () => {
+    expect(normalizeFilters({ status: 'open', $or: [{ status: 'open' }, { priority: 'high' }] })).toEqual([
+      { field: 'status', op: 'eq', value: 'open' },
+    ])
+  })
+
+  test('keeps only the lifted clauses when one disjunct holds nothing else (#12276)', () => {
+    expect(normalizeFilters({ $or: [{ a: 1 }, { a: 1, b: 2 }, { a: 1, c: 3 }] })).toEqual([
+      { field: 'a', op: 'eq', value: 1 },
+    ])
+  })
+
+  test('treats an empty $or alternative as no restriction (#12276)', () => {
+    expect(normalizeFilters({ $or: [{}, { a: 1 }] })).toEqual([])
+    expect(normalizeFilters({ is_enabled: true, $or: [{}, { a: 1 }, { b: 2 }] })).toEqual([
+      { field: 'is_enabled', op: 'eq', value: true },
+    ])
+  })
 })
 
 test('BasicQueryEngine orders by the first non-null date before applying the page', async () => {
