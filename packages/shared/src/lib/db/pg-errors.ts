@@ -206,3 +206,46 @@ export function isTransientLockDbError(err: unknown): boolean {
     return typeof message === 'string' && TRANSIENT_LOCK_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
   })
 }
+
+export type ReplicaReadFailure = 'connection' | 'recovery-conflict' | 'read-only'
+
+const REPLICA_CONNECTION_ERRNO_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENOTFOUND', 'EPIPE'])
+const REPLICA_CONNECTION_SQLSTATES = new Set(['53300', '53400', '57P01', '57P02', '57P03'])
+const REPLICA_CONNECTION_MESSAGE_PATTERNS = [
+  /too many clients already/i,
+  /timeout exceeded when trying to connect/i,
+  /connection terminated/i,
+  /client has encountered a connection error and is not queryable/i,
+  /the database system is (starting up|shutting down|in recovery)/i,
+]
+const RECOVERY_CONFLICT_MESSAGE = /conflict with recovery/i
+
+/**
+ * @internal Classifies a statement failure on a read replica. `connection`: the
+ * replica is unreachable or going away (socket errors, pool acquire timeout,
+ * SQLSTATE 53300/53400/57P01/57P02/57P03/08*). `recovery-conflict`: a hot-standby
+ * query was canceled because of a conflict with recovery (40001, 40P01 or 57P04
+ * with that message).
+ * `read-only`: the statement tried to write (25006). Anything else (syntax,
+ * permission, constraint) returns `null`: it is not the replica's fault, so it is
+ * not retried and does not affect replica health.
+ */
+export function classifyReplicaReadFailure(err: unknown): ReplicaReadFailure | null {
+  const candidates = pgErrorCandidates(err)
+  for (const candidate of candidates) {
+    const code = typeof candidate.code === 'string' ? candidate.code : null
+    if (!code) continue
+    if (code === '25006') return 'read-only'
+    if (typeof candidate.message === 'string' && RECOVERY_CONFLICT_MESSAGE.test(candidate.message)) {
+      return 'recovery-conflict'
+    }
+    if (REPLICA_CONNECTION_SQLSTATES.has(code) || code.startsWith('08') || REPLICA_CONNECTION_ERRNO_CODES.has(code)) {
+      return 'connection'
+    }
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate.message !== 'string') continue
+    if (REPLICA_CONNECTION_MESSAGE_PATTERNS.some((pattern) => pattern.test(candidate.message as string))) return 'connection'
+  }
+  return null
+}

@@ -317,8 +317,8 @@ file-agent/workflow permissions and owner sharing, granting `attachments.view`
 and owner access only where intended. No schema or environment migration is
 needed. Earlier staged files, model input and OCR are not erased; operators must
 assess earlier unauthorized runs and their retention separately. Rollback
-reopens the bypass. See [upgrade notes](../../../../../UPGRADE_NOTES.md#file-agent-attachment-inputs-enforce-read-permissions-9117)
-and the [dated contract entry](../../../../../BACKWARD_COMPATIBILITY.md#file-agent-attachment-read-authorization-2026-11-10-9117).
+reopens the bypass. See [upgrade notes](../../../../../upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#file-agent-attachment-inputs-enforce-read-permissions-9117)
+and the [dated contract entry](../../../../../upgrade-notes/security-exceptions/0000-legacy-security-exceptions.md#file-agent-attachment-read-authorization-2026-11-10-9117).
 
 **Verification:** `attachment-stager.test.ts` exercises real owner-policy
 evaluation with controlled persistence/storage/OCR, including denial, foreign

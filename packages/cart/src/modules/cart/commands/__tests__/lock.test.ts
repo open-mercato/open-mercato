@@ -390,6 +390,16 @@ describe('cart.lock', () => {
     return em.nativeUpdate.mock.calls.filter(([, , data]: [unknown, unknown, FakeRow]) => data?.status === 'locked')
   }
 
+  it('refuses to lock when the cart currency changed after looking up its precision', async () => {
+    const { captured, em } = await runLockWithRefreshRace((row) => {
+      if (row.id === CART_ID) row.currencyCode = 'JPY'
+    })
+
+    expect(captured).toMatchObject({ status: 409, body: { code: 'cart_currency_changed' } })
+    expect(lockTransitionCalls(em)).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
   it('re-reads the cart inside the advisory lock and refuses when it was locked by a concurrent writer', async () => {
     const { captured, em } = await runLockWithRefreshRace((row) => {
       if (row.id !== CART_ID) return
