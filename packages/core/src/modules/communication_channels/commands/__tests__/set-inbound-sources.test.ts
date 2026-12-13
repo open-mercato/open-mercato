@@ -25,6 +25,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getChannelAdapterRegistry } from '../../lib/adapter-registry-singleton'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { pushRegister, scheduleWatchReconciliation } from '../push-register'
+import { refreshCredentialsIfNeeded } from '../../lib/credential-refresh'
 import {
   COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
   getInboundSources,
@@ -87,14 +88,18 @@ function setup(row: Row, adapter: Record<string, unknown> | undefined, lockedRow
   ;(findOneWithDecryption as jest.Mock).mockReset()
   ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(row).mockResolvedValue(lockedRow ?? row)
   ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => adapter })
+  const credentialsService = {
+    resolve: jest.fn(async () => ({ imapHost: 'shared.example.com' })),
+    resolveById: jest.fn(async () => ({ imapHost: 'mail.example.com' })),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
-      if (name === 'integrationCredentialsService') return { resolve: async () => ({ imapHost: 'mail.example.com' }) }
+      if (name === 'integrationCredentialsService') return credentialsService
       throw new Error(`unexpected resolve: ${name}`)
     }),
   } as never
-  return { container, flush, execute }
+  return { container, flush, execute, credentialsService }
 }
 
 const ownerScope = { tenantId: TENANT, organizationId: ORG, userId: OWNER, userFeatures: ['communication_channels.connect_user_channel'] }
@@ -408,6 +413,36 @@ describe('getInboundSources', () => {
     const view = await getInboundSources({ container, scope: ownerScope, channelId: CHANNEL })
     expect(view.providerError).toEqual({ code: 'provider_unavailable' })
     expect(view.effectiveSources).toEqual(['INBOX'])
+  })
+
+  it('lists a personal channel through its own credentials row, never the shared provider row', async () => {
+    const adapter = buildAdapter()
+    const { container, credentialsService } = setup(buildRow(), adapter)
+    await getInboundSources({ container, scope: ownerScope, channelId: CHANNEL })
+    expect(credentialsService.resolveById).toHaveBeenCalledWith('ref', 'channel_imap', expect.objectContaining({ userId: OWNER }))
+    expect(credentialsService.resolve).not.toHaveBeenCalled()
+    expect(adapter.listInboundSources).toHaveBeenCalledWith(
+      expect.objectContaining({ credentials: { imapHost: 'mail.example.com' } }),
+    )
+    expect(refreshCredentialsIfNeeded).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: CHANNEL, credentialsRef: 'ref' }),
+      expect.anything(),
+    )
+  })
+
+  it('lists a shared channel through the tenant-wide provider row', async () => {
+    const adapter = buildAdapter()
+    const { container, credentialsService } = setup(buildRow({ userId: null }), adapter)
+    await getInboundSources({
+      container,
+      scope: { ...ownerScope, userFeatures: ['communication_channels.channel.inbound_sources.manage'] },
+      channelId: CHANNEL,
+    })
+    expect(credentialsService.resolve).toHaveBeenCalledWith('channel_imap', expect.objectContaining({ userId: null }))
+    expect(credentialsService.resolveById).not.toHaveBeenCalled()
+    expect(adapter.listInboundSources).toHaveBeenCalledWith(
+      expect.objectContaining({ credentials: { imapHost: 'shared.example.com' } }),
+    )
   })
 
   it('reports an unsupported provider without calling it', async () => {

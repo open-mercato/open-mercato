@@ -11,6 +11,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
+import { resolveChannelCredentials, type ChannelCredentialsService } from '../lib/channel-credentials'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { withLockedChannel } from '../lib/channel-state-write'
@@ -73,18 +74,6 @@ export interface SetInboundSourcesResult {
   /** `deferred`: the channel is not `connected`, so the watch is reconciled once it recovers. */
   pushStatus?: 'active' | 'failed' | 'deferred'
   issues?: InboundSourceIssue[]
-}
-
-type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { organizationId: string; tenantId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-  save?: (
-    integrationId: string,
-    credentials: Record<string, unknown>,
-    scope: { organizationId: string; tenantId: string; userId?: string | null },
-  ) => Promise<void>
 }
 
 type Translate = (key: string, fallback: string) => string
@@ -169,14 +158,14 @@ function isReadableChannel(channel: CommunicationChannel): boolean {
   return channel.isActive !== false && (channel.status === 'connected' || channel.status === 'error')
 }
 
-async function resolveChannelCredentials(
+async function resolveChannelCredentialsForSources(
   container: AwilixContainer,
   channel: CommunicationChannel,
   adapter: ChannelAdapter,
 ): Promise<Record<string, unknown>> {
-  let credentialsService: CredentialsServiceLike | null = null
+  let credentialsService: ChannelCredentialsService | null = null
   try {
-    credentialsService = container.resolve('integrationCredentialsService') as CredentialsServiceLike
+    credentialsService = container.resolve('integrationCredentialsService') as ChannelCredentialsService
   } catch {
     credentialsService = null
   }
@@ -188,13 +177,13 @@ async function resolveChannelCredentials(
   let credentials: Record<string, unknown> = {}
   if (channel.credentialsRef && credentialsService) {
     try {
-      credentials = (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+      credentials = (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
   }
   const refreshed = await refreshCredentialsIfNeeded(
-    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
     { credentialsService },
   )
   return refreshed.credentials
@@ -238,7 +227,7 @@ export async function getInboundSources(params: {
   if (!supportsInboundSources(adapter)) return base
   if (!isReadableChannel(channel)) return { ...base, providerError: { code: 'channel_not_connected' } }
   try {
-    const credentials = await resolveChannelCredentials(params.container, channel, adapter)
+    const credentials = await resolveChannelCredentialsForSources(params.container, channel, adapter)
     const available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     return { ...base, available, missing: missingInboundSources(configured, available) }
   } catch (error) {
@@ -300,7 +289,7 @@ export async function setInboundSources(params: {
   let credentials: Record<string, unknown>
   let nextSources: string[] | null
   try {
-    credentials = await resolveChannelCredentials(container, channel, adapter)
+    credentials = await resolveChannelCredentialsForSources(container, channel, adapter)
   } catch (error) {
     reportInboundSourcesFailure(error, channel, 'credentials_failed')
     throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })

@@ -488,6 +488,8 @@ export function createCommunicationChannelsPrivacyHandler(
           ch.credentialsRef = null
           ch.externalIdentifier = null
           ch.channelState = null
+          ch.inboundSources = null
+          ch.inboundSourcesUpdatedAt = now
           ch.lastError = 'privacy-erased'
           ch.lastPolledAt = now
         }
