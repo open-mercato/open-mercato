@@ -2044,6 +2044,77 @@ describe('CRUD Factory', () => {
     })
   })
 
+  describe('list.transformItem request context', () => {
+    const EXPORT_PAGE_SIZE = 1000
+
+    afterEach(() => {
+      queryEngine.query.mockImplementation(async (_entityId: any, _q: any) => ({ items: [{ id: 'id-1', title: 'A', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId }], total: 1 }))
+    })
+
+    const makeItems = (count: number, offset = 0) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `id-${offset + index}`,
+        title: `Todo ${offset + index}`,
+        is_done: false,
+        organization_id: defaultOrganizationId,
+        tenant_id: defaultTenantId,
+      }))
+
+    const makeContextRoute = (transformItem: (item: any, ctx?: any) => any) => makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+      indexer: { entityType: 'example.todo' },
+      list: {
+        schema: querySchema,
+        entityId: 'example.todo',
+        fields: ['id', 'title'],
+        sortFieldMap: { id: 'id' },
+        buildFilters: () => ({} as any),
+        transformItem,
+      },
+    })
+
+    const expectedContext = (format?: string) => expect.objectContaining({
+      auth: expect.objectContaining({ sub: 'u1', tenantId: defaultTenantId }),
+      container: expect.anything(),
+      query: expect.objectContaining({ page: 1, pageSize: 50, sortField: 'id', ...(format ? { format } : {}) }),
+    })
+
+    it('passes the request context and validated query to transformItem on the list path', async () => {
+      const transformItem = jest.fn((item: any, ctx: any) => ({ id: item.id, title: item.title, viewer: ctx.auth.sub }))
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.items).toEqual([expect.objectContaining({ id: 'id-1', title: 'A', viewer: 'u1' })])
+      expect(transformItem).toHaveBeenCalledTimes(1)
+      expect(transformItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'id-1' }), expectedContext())
+    })
+
+    it('passes the same context to transformItem for every export continuation page', async () => {
+      const pages = [makeItems(EXPORT_PAGE_SIZE), makeItems(2, EXPORT_PAGE_SIZE)]
+      queryEngine.query.mockImplementation(async (_entityId: any, q: any) => {
+        const page = q?.page?.page ?? 1
+        return { items: (pages[page - 1] ?? []).map((item) => ({ ...item })), total: EXPORT_PAGE_SIZE + 2 }
+      })
+      const transformItem = jest.fn((item: any, _ctx: any) => ({ id: item.id, title: item.title }))
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos?format=json'))
+      expect(res.status).toBe(200)
+      expect(JSON.parse(await res.text())).toHaveLength(EXPORT_PAGE_SIZE + 2)
+      expect(transformItem).toHaveBeenCalledTimes(EXPORT_PAGE_SIZE + 2)
+      const continuationCall = transformItem.mock.calls.find(([item]) => item.id === `id-${EXPORT_PAGE_SIZE}`)
+      expect(continuationCall?.[1]).toEqual(expectedContext('json'))
+      expect(continuationCall?.[1]).toBe(transformItem.mock.calls[0][1])
+    })
+
+    it('keeps one-argument transformItem callbacks working', async () => {
+      const transformItem = jest.fn((item: any) => ({ id: item.id, title: `seen:${item.title}` }))
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.items).toEqual([expect.objectContaining({ id: 'id-1', title: 'seen:A' })])
+    })
+  })
+
   it('POST creates entity, saves custom fields, emits created event', async () => {
     const res = await route.POST(new Request('http://x/api/example/todos', { method: 'POST', body: JSON.stringify({ title: 'B', is_done: true, cf_priority: 3 }), headers: { 'content-type': 'application/json' } }))
     expect(res.status).toBe(201)

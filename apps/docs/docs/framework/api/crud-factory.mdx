@@ -353,6 +353,17 @@ transformItem: (item) => {
 };
 ```
 
+`transformItem` also receives the request context as a second argument, in the same shape as
+`afterList` (`{ ...ctx, query }`), so a row can be shaped by the caller's auth, organization
+scope or validated query. It stays synchronous, and one-argument callbacks keep working:
+
+```ts
+transformItem: (item, ctx) => ({
+  ...item,
+  isMine: item.owner_user_id === ctx.auth?.sub,
+});
+```
+
 #### Export Configuration
 
 Enable CSV/JSON/XML export:

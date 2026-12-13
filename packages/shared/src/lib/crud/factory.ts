@@ -320,7 +320,12 @@ export type ListConfig<TList> = {
    */
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
-  transformItem?: (item: any) => any
+  /**
+   * Synchronous per-row projection. Receives the request context as a second argument, in the
+   * same shape `hooks.afterList` gets (`{ ...ctx, query }`), so a row can be shaped by the
+   * caller's auth, scope or query. One-argument callbacks keep working unchanged.
+   */
+  transformItem?: (item: any, ctx: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean
@@ -2830,7 +2835,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           ? captureCustomFieldRecordScopes(rawItems, cfOrgField, cfTenantField)
           : undefined
         rawItems = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
-        let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+        const transformCtx = { ...ctx, query: validated as TList }
+        let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
         profiler.mark('transform_complete', { itemCount: transformedItems.length })
         transformedItems = await decorateItemsWithCustomFields(
           transformedItems,
@@ -2903,7 +2909,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
                 ? captureCustomFieldRecordScopes(nextItemsRaw, cfOrgField, cfTenantField)
                 : undefined
               nextItemsRaw = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
-              let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+              let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
               nextTransformed = await decorateItemsWithCustomFields(
                 nextTransformed,
                 ctx,
