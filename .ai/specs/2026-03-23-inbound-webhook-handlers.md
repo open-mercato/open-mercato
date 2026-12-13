@@ -767,7 +767,7 @@ organizations, different tenants, same-scope repeats, and unscoped/partial-scope
 
 Timestamp-based replay protection:
 - Before either the source-first or legacy adapter flow, reject requests with Standard Webhooks/Svix timestamp headers older than 5 minutes (configurable)
-- Sources and adapters remain responsible for any provider-specific timestamp rules
+- Module-defined sources can opt into freshness checking after signature verification through `timestampExtractor` and `toleranceSeconds`. Their verifier authenticates the extracted timestamp. Legacy adapters continue to implement any additional provider-specific checks themselves. See [the source replay-window design](https://github.com/open-mercato/open-mercato/pull/12457).
 
 ---
 
@@ -1176,6 +1176,8 @@ Receipt-before-durable-dispatch failures are addressed by the retryable checkpoi
 | 2026-10-27 | Corrected receipt identity to include verified tenant/organization scope with null-safe unscoped deduplication (#7830). Preserve the named constraint and all existing receipts; document deployment and rollback constraints and add scope regression coverage. |
 | 2026-10-28 | Removed unrelated carried changes; implemented the user-approved #7979 durability design: committed scoped fenced claims, external publication outside transactions, stable queue IDs and bounded publication deadlines, nullable claim migration, real PostgreSQL pool/fencing and Redis outage/reconnect regressions. Delivery remains at least once; manual async QA and fresh review remain gates. |
 | 2026-10-29 | Added a committed real-service CI gate for both receipt pool sizes and queue strategies, fail-closed executed-count verification, and JSON artifacts; Redis recovery now runs at both pool sizes when enabled. |
+
+| 2026-12-13 | Added opt-in freshness checks for authenticated module-defined source timestamps (#10921). The standard and legacy paths retain their existing policy. |
 
 ---
 
