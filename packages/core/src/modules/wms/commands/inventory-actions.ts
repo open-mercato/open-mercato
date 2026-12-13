@@ -32,6 +32,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -96,6 +98,8 @@ import {
   WMS_INVENTORY_MOVEMENT_RESOURCE,
   WMS_INVENTORY_RESERVATION_RESOURCE,
 } from './shared'
+
+const logger = createLogger('wms').child({ component: 'inventory-actions' })
 
 type ReservationCommandResult = {
   reservationId: string
@@ -286,6 +290,8 @@ async function resolveReceiveLotId(
     em,
     InventoryLot,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId: input.catalogVariantId,
       lotNumber,
       deletedAt: null,
@@ -338,6 +344,8 @@ async function listBalancesForVariant(
     em,
     InventoryBalance,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId,
       deletedAt: null,
     },
@@ -384,6 +392,25 @@ async function emitLowStockEventIfNeeded(
   })
 }
 
+async function emitLowStockEventSafely(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<void> {
+  try {
+    await emitLowStockEventIfNeeded(em, ctx, scope, catalogVariantId)
+  } catch (err) {
+    logger.warn('low-stock check failed', {
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
+  }
+}
+
 type BalanceBucketInput = {
   warehouseId: string
   locationId: string
@@ -394,9 +421,10 @@ type BalanceBucketInput = {
 
 const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
-function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
+function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
+    scope.tenantId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -412,7 +440,7 @@ async function upsertBalanceBucket(
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
   const balance = em.create(InventoryBalance, {
@@ -448,6 +476,8 @@ async function resolveReceivedAtForBalance(
     em,
     InventoryMovement,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -589,12 +619,12 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         tenantId: result.tenantId,
         organizationId: result.organizationId,
       }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
+      void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
-      ).catch(() => undefined)
+      )
     }
     return {
       reservationId: result.reservationId,
@@ -643,12 +673,12 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       tenantId: result.tenantId,
       organizationId: result.organizationId,
     }).catch(() => undefined)
-    void emitLowStockEventIfNeeded(
+    void emitLowStockEventSafely(
       resolveEm(ctx),
       ctx,
       { tenantId: result.tenantId, organizationId: result.organizationId },
       result.catalogVariantId,
-    ).catch(() => undefined)
+    )
     return { reservationId: result.reservationId }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -888,12 +918,12 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         tenantId: result.tenantId,
         organizationId: result.organizationId,
       }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
+      void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
-      ).catch(() => undefined)
+      )
     }
     return { movementId: result.movementId }
   },
@@ -1070,12 +1100,12 @@ export async function emitInventoryReceiveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementId: string }> = {
@@ -1278,12 +1308,12 @@ export async function emitInventoryMoveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 /** Find a putaway-complete movement by stable task reference (qty-independent). */
@@ -1486,12 +1516,12 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           tenantId: result.tenantId,
           organizationId: result.organizationId,
         }).catch(() => undefined)
-        void emitLowStockEventIfNeeded(
+        void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,
           { tenantId: result.tenantId, organizationId: result.organizationId },
           result.catalogVariantId,
-        ).catch(() => undefined)
+        )
       }
     }
     return {

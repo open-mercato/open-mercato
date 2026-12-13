@@ -250,7 +250,13 @@ async function resolveLot(
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
-    { catalogVariantId, lotNumber, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      catalogVariantId,
+      lotNumber,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -273,6 +279,8 @@ async function loadCurrentOnHand(
     em,
     InventoryBalance,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,

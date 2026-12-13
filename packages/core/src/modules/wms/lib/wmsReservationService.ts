@@ -417,6 +417,7 @@ async function loadReceivedAtByBucket(
     em,
     InventoryMovement,
     {
+      ...scopePredicate(scope),
       warehouse: warehouseId,
       catalogVariantId,
       deletedAt: null,

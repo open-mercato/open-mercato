@@ -293,6 +293,8 @@ async function requireAvailableBalanceQuantity(
     em,
     InventoryBalance,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -316,6 +318,8 @@ async function requireAvailableBalanceQuantity(
     em,
     PutawayTask,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,

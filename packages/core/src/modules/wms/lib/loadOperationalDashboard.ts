@@ -564,6 +564,8 @@ async function loadExpiringSoonDailyCounts(
     sql += `
      join wms_inventory_balances b
        on b.lot_id = l.id
+      and b.organization_id = l.organization_id
+      and b.tenant_id = l.tenant_id
       and b.deleted_at is null
       and b.warehouse_id = ?
     `

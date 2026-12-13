@@ -141,7 +141,12 @@ export async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    {
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
     undefined,
     resolvedScope,
   )
