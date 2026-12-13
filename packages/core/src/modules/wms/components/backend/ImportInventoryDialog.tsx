@@ -675,44 +675,27 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 }}
               />
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <dl className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <p className="text-sm font-semibold text-foreground">
+                  <dt className="text-sm font-semibold text-foreground">
                     {t('wms.backend.inventory.import.upload.format', 'Format')}
-                  </p>
-                  <Select value="csv-comma" disabled>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="csv-comma">
-                        {t(
-                          'wms.backend.inventory.import.upload.formatValue',
-                          'CSV · comma or semicolon (auto-detected)',
-                        )}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  </dt>
+                  <dd className="text-sm text-muted-foreground">
+                    {t(
+                      'wms.backend.inventory.import.upload.formatValue',
+                      'CSV · comma or semicolon (auto-detected)',
+                    )}
+                  </dd>
                 </div>
                 <div className="space-y-1.5">
-                  <p className="text-sm font-semibold text-foreground">
+                  <dt className="text-sm font-semibold text-foreground">
                     {t('wms.backend.inventory.import.upload.encoding', 'Encoding')}
-                  </p>
-                  <Select value="utf8" disabled>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="utf8">
-                        {t(
-                          'wms.backend.inventory.import.upload.encodingValue',
-                          'UTF-8 (auto-detected)',
-                        )}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  </dt>
+                  <dd className="text-sm text-muted-foreground">
+                    {t('wms.backend.inventory.import.upload.encodingValue', 'UTF-8 (auto-detected)')}
+                  </dd>
                 </div>
-              </div>
+              </dl>
 
               <div className="space-y-2">
                 <div className="flex justify-start">
@@ -997,14 +980,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
           ) : null}
         </div>
 
-        <DialogFooter bordered={false} className="border-t px-6 py-4 sm:justify-between">
+        <DialogFooter bordered={false} className="border-t px-6 py-4 sm:flex-wrap sm:justify-between">
           <p className="hidden text-xs text-muted-foreground sm:inline-flex sm:items-center sm:gap-1.5">
             <KbdShortcut keys={['⌘', 'Enter']} />
             <span>/</span>
             <KbdShortcut keys={['Ctrl', 'Enter']} />
             <span>{shortcutHint}</span>
           </p>
-          <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row">
+          <div className="flex w-full flex-col-reverse gap-2 sm:ml-auto sm:w-auto sm:flex-row">
             {step === 1 ? (
               <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applying}>
                 {t('wms.backend.inventory.import.actions.cancel', 'Cancel')}

@@ -124,13 +124,16 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
 
       await importDialog.getByRole('button', { name: 'Dalej' }).click()
       await expect(importDialog.getByText('Krok 3 z 3 · Podgląd i import')).toBeVisible()
+      const applyButton = importDialog.getByRole('button', { name: 'Importuj wiersze (1)' })
+      await expect(applyButton).toBeInViewport({ ratio: 1 })
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
         await test.info().attach('semicolon-import-preview', {
           body: await importDialog.screenshot(), contentType: 'image/png',
         })
       }
-      await importDialog.getByRole('button', { name: 'Importuj wiersze (1)' }).click()
+      await applyButton.dblclick()
       await expect(page.getByText('Import zakończony (zastosowane: 1, pominięte: 0).').first()).toBeVisible()
+      await expect(importDialog).toBeHidden()
       const balance = await fetchBalance(request, adminToken, warehouseId, variantId)
       expect(toNumber(balance?.quantity_on_hand)).toBe(7)
     } finally {
