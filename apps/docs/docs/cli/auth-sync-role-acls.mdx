@@ -43,8 +43,8 @@ yarn mercato auth sync-role-acls --tenant <tenantId> --no-superadmin
   - Merges missing features into an existing ACL — **additive only**. Features that are already granted (including ones not declared by any module) are preserved.
 - Precomputes merged `defaultRoleFeatures` and `defaultCustomerRoleFeatures` maps once before processing tenants.
 - Processes tenants in a bounded worker pool with isolated `EntityManager` forks and logs `✅ Synced role ACLs for tenant <id>` per tenant.
-- Invalidates RBAC, navigation, and portal RBAC caches for tenants whose staff, custom, or portal ACL rows changed, and for every tenant whose sync failed (earlier writes in that tenant may already be committed).
-- Persists the global module-feature fingerprint and role watermark after a zero-failure full sync so subsequent `--if-changed` boots skip the tenant scan.
+- Invalidates RBAC, navigation, and portal RBAC caches for every processed tenant, so rerunning the command can repair a previous cache invalidation failure even if its grants are already persisted.
+- Persists the global module-feature fingerprint and role watermark after a full sync with successful cache invalidation so subsequent `--if-changed` boots skip the tenant scan.
 - Safe to run multiple times — idempotent.
 
 ## When to Run

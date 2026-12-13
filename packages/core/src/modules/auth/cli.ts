@@ -1035,9 +1035,10 @@ function resolveOptional<T>(resolve: (name: string) => unknown, name: string): T
   }
 }
 
-async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<void> {
+async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<boolean> {
   try {
     await step()
+    return true
   } catch (err) {
     getTelemetryRuntime()?.reportError(err, {
       module: 'auth',
@@ -1049,6 +1050,7 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
         'run `mercato configs cache purge --all` or wait for the cache TTL.',
       err,
     )
+    return false
   }
 }
 
@@ -1058,32 +1060,31 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
  * `auth.acl.updateRole` runs. Without it the running app keeps serving the old
  * feature set until the RBAC entry expires.
  *
- * Each cache is invalidated on its own, so one failure does not skip the
- * others. Callers invoke this for tenants whose staff, custom, or portal ACL
- * rows changed, and for every tenant whose sync failed: the role ACL helpers
- * commit role by role, so a failure after an earlier commit must still drop the
- * cached grants, because a later retry finds nothing left to change.
+ * Each cache is invalidated independently. Full runs retry invalidation even
+ * when no rows changed, since an earlier run may have committed the ACL writes.
  */
 async function invalidateSyncedRoleAclCaches(
   resolve: (name: string) => unknown,
   tenantId: string,
   portalEnabled: boolean,
-): Promise<void> {
+): Promise<boolean> {
+  const results: boolean[] = []
   const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
   if (typeof rbacService?.invalidateTenantCache === 'function') {
-    await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId))
+    results.push(await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId)))
   }
   // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
   const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
   if (typeof cache?.deleteByTags === 'function') {
-    await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`]))
+    results.push(await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`])))
   }
   if (portalEnabled) {
     const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
     if (typeof customerRbacService?.invalidateTenantCache === 'function') {
-      await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId))
+      results.push(await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId)))
     }
   }
+  return results.every(Boolean)
 }
 
 const syncRoleAcls: ModuleCli = {
@@ -1189,6 +1190,7 @@ const syncRoleAcls: ModuleCli = {
     const portalEnabled = customerRoleSync !== null
     const effectiveConcurrency = Math.max(1, Math.min(concurrency, targetTenantIds.length))
     const failedTenants: Array<{ tenantId: string; message: string }> = []
+    let cacheInvalidationFailed = false
     let updatedTenants = 0
     let cursor = 0
 
@@ -1205,10 +1207,12 @@ const syncRoleAcls: ModuleCli = {
           precomputedFeatures: mergedStaffFeatures,
         })
         const portal = customerRoleSync ? await customerRoleSync.run(tenantEm, tenantId) : null
-        const portalChanged = Boolean(portal && portal.addedFeatures.length > 0)
+        const portalChanged = Boolean(portal && portal.updatedRoleSlugs.length > 0)
         if (staffChanged || customChanged || portalChanged) {
           updatedTenants += 1
-          await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled)
+        }
+        if (!(await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled))) {
+          cacheInvalidationFailed = true
         }
         console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
         if (portal && portal.addedFeatures.length) {
@@ -1260,7 +1264,7 @@ const syncRoleAcls: ModuleCli = {
       return
     }
 
-    if (normalizedTenantId === null && stateStore && provisioningWatermark !== null && targetTenantIds.length > 0) {
+    if (!cacheInvalidationFailed && normalizedTenantId === null && stateStore && provisioningWatermark !== null && targetTenantIds.length > 0) {
       try {
         await writeStoredRoleAclSyncFingerprint(stateStore, {
           version: ROLE_ACL_SYNC_FINGERPRINT_VERSION,

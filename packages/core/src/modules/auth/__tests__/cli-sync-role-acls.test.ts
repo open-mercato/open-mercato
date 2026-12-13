@@ -550,7 +550,7 @@ describe('auth CLI sync-role-acls', () => {
     errorSpy.mockRestore()
   })
 
-  it('skips cache invalidation and writes when all staff, custom, and portal ACLs are already up to date', async () => {
+  it('retries cache invalidation without rewriting up-to-date ACLs', async () => {
     const cmd = getSyncRoleAclsCommand()
     seedRoles('t-1')
     const [superadminRole, adminRole, employeeRole, reportsRole] = rolesByTenant['t-1']
@@ -567,9 +567,9 @@ describe('auth CLI sync-role-acls', () => {
     await cmd.run(['--tenant', 't-1'])
 
     expect(persistedAcls).toEqual([])
-    expect(invalidateTenantCache).not.toHaveBeenCalled()
-    expect(deleteByTags).not.toHaveBeenCalled()
-    expect(invalidateCustomerTenantCache).not.toHaveBeenCalled()
+    expect(invalidateTenantCache).toHaveBeenCalledWith('t-1')
+    expect(deleteByTags).toHaveBeenCalledWith(['rbac:tenant:t-1'])
+    expect(invalidateCustomerTenantCache).toHaveBeenCalledWith('t-1')
   })
 
   it('invalidates caches when only portal ACLs changed while staff ACLs are already up to date', async () => {
@@ -594,7 +594,7 @@ describe('auth CLI sync-role-acls', () => {
   })
 
   describe('--if-changed fingerprint mode', () => {
-    it('syncs and persists the fingerprint on first --if-changed run, then skips in O(1) on subsequent unchanged run', async () => {
+    it('syncs and persists the fingerprint on first --if-changed run, then skips the tenant scan on a subsequent unchanged run', async () => {
       const cmd = getSyncRoleAclsCommand()
       seedRoles('t-1')
       seedRoles('t-2')
@@ -664,6 +664,31 @@ describe('auth CLI sync-role-acls', () => {
         expect.objectContaining({ fingerprint: secondFp }),
         { tenantId: null, organizationId: null },
       )
+    })
+
+    it('retries cache invalidation after a failed invalidation without recording completion early', async () => {
+      const cmd = getSyncRoleAclsCommand()
+      seedRoles('t-1')
+      invalidateTenantCache.mockRejectedValueOnce(new Error('cache unavailable'))
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+      try {
+        await cmd.run(['--if-changed'])
+
+        expect(configSetValue).not.toHaveBeenCalled()
+        expect(persistedAcls).not.toHaveLength(0)
+        existingAcls = [...persistedAcls]
+        jest.clearAllMocks()
+        persistedAcls = []
+
+        await cmd.run(['--if-changed'])
+
+        expect(persistedAcls).toEqual([])
+        expect(invalidateTenantCache).toHaveBeenCalledWith('t-1')
+        expect(configSetValue).toHaveBeenCalledTimes(1)
+      } finally {
+        warnSpy.mockRestore()
+      }
     })
 
     it('does not persist the fingerprint when any tenant fails, so a retry with --if-changed still runs', async () => {
@@ -783,7 +808,7 @@ describe('auth CLI sync-role-acls', () => {
 
         expect(process.exitCode).toBeUndefined()
         expect(persistedAcls).toEqual([])
-        expect(invalidateTenantCache).not.toHaveBeenCalled()
+        expect(invalidateTenantCache).toHaveBeenCalledWith('t-1')
         expect(configSetValue).toHaveBeenCalledTimes(1)
       } finally {
         errorSpy.mockRestore()
