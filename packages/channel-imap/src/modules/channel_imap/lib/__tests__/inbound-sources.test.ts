@@ -485,6 +485,28 @@ describe('IMAP history import over selected mailboxes', () => {
     }
   })
 
+  it('keeps importing a folder whose UIDVALIDITY was unknown on the first page', async () => {
+    const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+    process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'
+    try {
+      const statuses: ImapMailboxStatus[] = [{ path: 'Offers', state: { uidNext: 10 } }]
+      fakeClient({
+        statuses,
+        search: { Offers: [1, 5] },
+        messages: { Offers: [{ uid: 1, messageId: 'o1@x' }, { uid: 5, messageId: 'o5@x' }] },
+      })
+      const adapter = getImapChannelAdapter()
+      const first = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'] })
+      expect(first.messages.map((message) => message.externalMessageId)).toEqual(['o5@x'])
+      statuses[0] = { path: 'Offers', state: { uidValidity: 3, uidNext: 10 } }
+      const second = await adapter.importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Offers'], cursor: first.nextCursor })
+      expect(second.messages.map((message) => message.externalMessageId)).toEqual(['o1@x'])
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+      else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
+    }
+  })
+
   it('checks the epoch on the selected mailbox and drops a folder rebuilt after the STATUS of its page', async () => {
     const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
     process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'

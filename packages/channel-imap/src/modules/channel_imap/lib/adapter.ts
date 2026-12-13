@@ -701,7 +701,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         continue
       }
       const current = currentValidity.get(folder.path)
-      if (current !== undefined && current !== folder.uidValidity) {
+      if (current !== undefined && folder.uidValidity !== undefined && current !== folder.uidValidity) {
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
         droppedFolders.add(batch.folder)
         continue

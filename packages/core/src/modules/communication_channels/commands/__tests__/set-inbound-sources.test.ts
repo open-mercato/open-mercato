@@ -343,6 +343,16 @@ describe('setInboundSources', () => {
     ).rejects.toMatchObject({ status: 409, body: { code: 'channel_not_connected' } })
   })
 
+  it('refuses the save when the channel was disconnected before the lock was taken', async () => {
+    const lockedRow = buildRow({ isActive: false, status: 'disconnected' })
+    const { container, flush } = setup(buildRow(), buildAdapter(), lockedRow)
+    await expect(
+      setInboundSources({ container, scope: ownerScope, input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null } }),
+    ).rejects.toMatchObject({ status: 409, body: { code: 'channel_not_connected' } })
+    expect(lockedRow.inboundSources).toBeNull()
+    expect(flush).not.toHaveBeenCalled()
+  })
+
   it('re-registers an active watch without moving the sync cursor', async () => {
     const row = buildRow({ providerKey: 'gmail', channelState: { historyId: '100', pushStatus: 'active' } })
     const adapter = buildAdapter({
@@ -384,7 +394,7 @@ describe('setInboundSources', () => {
       scope: ownerScope,
       input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null },
     })
-    expect(result.pushStatus).toBe('failed')
+    expect(result.pushStatus).toBe('deferred')
     expect(row.inboundSources).toEqual(['Offers'])
     expect(row.channelState).toMatchObject({ historyId: '100', pushStatus: 'active', pushReconcilePending: true })
     expect(scheduleWatchReconciliation).toHaveBeenCalledWith(expect.objectContaining({ id: CHANNEL }), { tenantId: TENANT, organizationId: ORG })

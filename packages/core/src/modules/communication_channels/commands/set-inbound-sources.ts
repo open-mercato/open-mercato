@@ -71,7 +71,7 @@ export interface SetInboundSourcesResult {
   inboundSources: string[] | null
   version: string | null
   unchanged: boolean
-  /** `deferred`: the channel is not `connected`, so the watch is reconciled once it recovers. */
+  /** `deferred`: the watch is reconciled in the background (the channel is not `connected`, or the re-register threw). `failed`: the provider refused the new watch. */
   pushStatus?: 'active' | 'failed' | 'deferred'
   issues?: InboundSourceIssue[]
 }
@@ -387,6 +387,9 @@ export async function setInboundSources(params: {
         expected: input.expectedVersion,
         current: inboundSourcesVersion(current),
       })
+      if (!isReadableChannel(current)) {
+        throw new CrudHttpError(409, { error: message(translate, 'notConnected'), code: 'channel_not_connected' })
+      }
       const lockedPrevious = readStoredInboundSources(current.inboundSources)
       if (!sameSources(lockedPrevious, previousSources)) {
         throw new CrudHttpError(409, {
@@ -442,7 +445,7 @@ export async function setInboundSources(params: {
       pushStatus = registration.error?.code === 'push_inactive' ? undefined : registration.pushStatus
     } catch (error) {
       reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_push_reregister_failed')
-      pushStatus = 'failed'
+      pushStatus = 'deferred'
       await markWatchReconcilePending(em, channel)
       await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
     }

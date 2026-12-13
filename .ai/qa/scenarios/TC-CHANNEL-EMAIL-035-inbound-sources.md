@@ -28,7 +28,7 @@ A mailbox owner chooses the IMAP folders or Gmail labels the channel reads (`.ai
 | 4 | Send one mail from each sender, poll the IMAP channel. | Only the `@supplier.example` mail (filed into `Offers`) is ingested; the `private@other.example` mail stays in INBOX and creates no `external_messages` / `message_channel_links` row and no Messages entry. |
 | 5 | In the mail client, move an older INBOX mail into `Offers`, then poll. | The moved mail is ingested once. |
 | 6 | Reply from the platform to the `Offers` thread; have the supplier reply again (it lands in `Offers`). | The reply threads into the same conversation; the outbound copy in `Sent` is not ingested as inbound. |
-| 7 | Rename `Offers` on the server to `Offers-old`, then poll. | The channel row shows "Source not found: Offers. Update the inbound sources."; other selected folders keep syncing. Opening the dialog lists `Offers (missing)`. |
+| 7 | Rename `Offers` on the server to `Offers-old`, then poll. | The channel row shows "Source not found or unreadable: Offers. Update the inbound sources."; other selected folders keep syncing. Opening the dialog lists `Offers (unavailable)`. |
 | 8 | Gmail row menu → `Inbound labels`; select `Offers`, save. | Saved; with push active, the watch is re-registered (`Push active` stays) and `channel_state.historyId` is unchanged by the save. |
 | 9 | Send one mail from each sender to the Gmail account. | Only the `@supplier.example` mail (labelled `Offers`, not in INBOX) is ingested, via push within seconds. |
 | 10 | In Gmail, apply `Offers` to an older conversation that contains your own reply. | The supplier's messages in it are ingested; your own reply (SENT) and drafts are not. |

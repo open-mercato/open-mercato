@@ -1,3 +1,8 @@
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 import {
   encodeBase64Url,
   GmailApiError,
@@ -93,7 +98,10 @@ function state(nextCursor: string | undefined): Record<string, unknown> {
   return decoded
 }
 
-afterEach(() => setGmailApiClient(null))
+afterEach(() => {
+  setGmailApiClient(null)
+  mockReportError.mockClear()
+})
 
 describe('Gmail default path stays unchanged', () => {
   it.each([[undefined], [null], [['INBOX']]])('lists INBOX history only for %p', async (inboundSources) => {
@@ -399,6 +407,27 @@ describe('Gmail selected labels', () => {
     fakeApi({ messages: {} })
     const page = await getGmailChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_gone'] })
     expect(page).toEqual({ messages: [], hasMore: false, sourceIssues: [{ source: 'Label_gone', code: 'not_found' }] })
+  })
+
+  it('fails the import page and reports it when the deleted-label check cannot list labels', async () => {
+    fakeApi({ messages: {} })
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    let labelCalls = 0
+    setGmailApiClient({
+      ...api,
+      listLabels: async () => {
+        labelCalls += 1
+        if (labelCalls > 1) throw new Error('labels down')
+        return { labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }, { id: 'Label_1', name: 'Offers', type: 'user' }] as never }
+      },
+      listMessages: async () => {
+        throw new GmailApiError('Invalid label: Label_1', 400, 'invalid_label')
+      },
+    })
+    await expect(
+      getGmailChannelAdapter().importHistory({ credentials, scope, sinceDays: 30, inboundSources: ['Label_1'] }),
+    ).rejects.toThrow('Invalid label: Label_1')
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), { module: 'channel_gmail', code: 'channel_gmail.labels_list_failed' })
   })
 
   it('fails the import page when a label that still exists cannot be read', async () => {

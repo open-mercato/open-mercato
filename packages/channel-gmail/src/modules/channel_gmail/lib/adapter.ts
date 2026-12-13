@@ -1338,7 +1338,13 @@ async function labelDeletedSince(
   try {
     const response = await api.listLabels(auth)
     return !(response.labels ?? []).some((candidate) => candidate.id === label)
-  } catch {
+  } catch (listError) {
+    logger.warn('could not list Gmail labels to check a failed label read', { err: listError })
+    try {
+      getTelemetryRuntime()?.reportError(listError, { module: 'channel_gmail', code: 'channel_gmail.labels_list_failed' })
+    } catch {
+      logger.warn('could not report a Gmail labels listing failure')
+    }
     return false
   }
 }
