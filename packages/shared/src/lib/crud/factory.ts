@@ -23,7 +23,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
+import { getZodIssueTranslation, type TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   runMutationGuards,
   bridgeLegacyGuard,
@@ -790,11 +790,8 @@ function classifyCrudError(err: unknown): { code: CrudErrorCode; pgSqlState: str
  */
 function translateZodIssues(issues: z.ZodIssue[], translate: TranslateWithFallbackFn): z.ZodIssue[] {
   return issues.map((issue) => {
-    const params = (issue as { params?: unknown }).params as Record<string, unknown> | undefined
-    const i18nKey = typeof params?.i18nKey === 'string' ? params.i18nKey : undefined
-    if (!i18nKey) return issue
-    const fallback = typeof params?.i18nFallback === 'string' ? params.i18nFallback : issue.message
-    return { ...issue, message: translate(i18nKey, fallback) }
+    const message = getZodIssueTranslation(issue)
+    return message ? { ...issue, message: translate(message.key, message.fallback) } : issue
   })
 }
 

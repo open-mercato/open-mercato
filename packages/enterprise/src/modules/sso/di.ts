@@ -15,6 +15,8 @@ import { SsoAuthorizationService } from './services/ssoAuthorizationService'
 import { createDefaultDnsTxtResolver } from './lib/domain-ownership'
 import { resolveRoleAssignmentSyncHook } from './lib/role-assignment-sync-hook'
 import { resolveReportingLineSyncHook } from './lib/reporting-line-sync-hook'
+import { createSsoPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 export function register(container: AppContainer) {
 
@@ -41,6 +43,12 @@ export function register(container: AppContainer) {
       scope.resolve<SsoAuthorizationService>('ssoAuthorizationService'),
       resolveReportingLineSyncHook(scope),
     )),
+    ssoActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    ssoPrivacyHandler: asScopedService((scope) =>
+      createSsoPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 
