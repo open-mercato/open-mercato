@@ -76,7 +76,7 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-  return ['wms:inventory-balance-bucket', TENANT, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
+  return ['wms:inventory-balance-bucket', WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
 }
 
 function createTrx(calls: string[]) {

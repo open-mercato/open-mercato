@@ -422,10 +422,9 @@ type BalanceBucketInput = {
 
 const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
-function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): string {
+function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
-    scope.tenantId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -441,7 +440,7 @@ async function upsertBalanceBucket(
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
   const balance = em.create(InventoryBalance, {

@@ -8,7 +8,7 @@ Scope the remaining WMS inventory lookups to the command's tenant and organizati
 
 ## Scope
 
-- `commands/inventory-actions.ts`: `listBalancesForVariant`, `resolveReceiveLotId` (lot by lot number), `resolveReceivedAtForBalance` (movements), tenant in `balanceBucketCreateLockKey`; low-stock check failures are logged and reported instead of swallowed (still non-fatal).
+- `commands/inventory-actions.ts`: `listBalancesForVariant`, `resolveReceiveLotId` (lot by lot number), `resolveReceivedAtForBalance` (movements), preserve the existing `balanceBucketCreateLockKey` during rolling deploys; low-stock check failures are logged and reported instead of swallowed (still non-fatal).
 - `commands/shared.ts`: `loadProfileForVariant`.
 - `commands/putaway.ts` / `commands/asn.ts`: staging balance and open putaway task lookups.
 - `lib/wmsReservationService.ts`: `loadReceivedAtByBucket` (movements).
@@ -26,13 +26,13 @@ Scope the remaining WMS inventory lookups to the command's tenant and organizati
 ## Risks
 
 - Lookups that used to see rows from another organization no longer do, except exact bucket lookups, which stay tenant-wide so mixed-organization buckets keep resolving to the same row.
-- The bucket-creation advisory lock key gains only the tenant, not the organization: bucket lookup is not organization-filtered, so an organization-specific key could let two organizations create duplicate buckets concurrently.
+- The bucket-creation advisory lock keeps its existing key so old and new instances serialize inserts for the same bucket during rolling deploys. The lookup still filters by tenant.
 
 ## Implementation Plan
 
 ### Phase 1: Scoped lookups and error reporting
 
-1. Add tenant/organization filters to the listed lookups and the lock key.
+1. Add tenant/organization filters to the listed lookups.
 2. Log and report low-stock check failures.
 
 ### Phase 2: Tests
