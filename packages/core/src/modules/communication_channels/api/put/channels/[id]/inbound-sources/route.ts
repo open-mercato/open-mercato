@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -35,6 +35,7 @@ export const metadata = {
 
 type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
+  auth?: AuthContext
 }
 
 type BodyErrorCode = 'empty' | 'too_many' | 'invalid_entry' | 'invalid_body'
@@ -82,7 +83,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
       { status: 400 },
     )
   }
-  const auth = await getAuthFromRequest(req)
+  const auth = context.auth ?? null
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

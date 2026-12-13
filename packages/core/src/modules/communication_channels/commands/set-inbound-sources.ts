@@ -178,7 +178,8 @@ async function resolveChannelCredentialsForSources(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials = (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
-    } catch {
+    } catch (error) {
+      reportInboundSourcesFailure(error, channel, 'credentials_read_failed')
       credentials = {}
     }
   }

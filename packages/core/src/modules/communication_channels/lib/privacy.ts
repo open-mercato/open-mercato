@@ -343,6 +343,7 @@ export function createCommunicationChannelsPrivacyHandler(
             channelType: ch.channelType,
             displayName: ch.displayName,
             externalIdentifier: ch.externalIdentifier ?? null,
+            inboundSources: ch.inboundSources ?? null,
             status: ch.status,
             isActive: ch.isActive,
             createdAt: toIso(ch.createdAt),

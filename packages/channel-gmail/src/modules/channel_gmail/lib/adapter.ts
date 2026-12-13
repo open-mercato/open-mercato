@@ -1106,7 +1106,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
       const labelIds = raw.labelIds ?? ref.labelIds ?? []
       if (labelIds.includes('DRAFT')) continue
-      if (sources && !acceptsGmailMessage(raw.labelIds, sources)) continue
+      if (sources && !acceptsGmailMessage(labelIds, sources)) continue
       const rawBuffer = decodeBase64Url(raw.raw)
       // `internalDate` is when Gmail received the message; the MIME Date header
       // is the sender's and must not date the platform message (#6095).

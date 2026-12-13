@@ -50,15 +50,23 @@ async function markReconcilePending(
   }
 }
 
+function isUnsupportedDelayError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'unsupported_delay'
+}
+
 export async function scheduleWatchReconciliation(
   channel: Pick<CommunicationChannel, 'id'>,
   scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
   try {
-    await getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch).enqueue(
-      { scope: { tenantId: scope.tenantId, organizationId: scope.organizationId }, channelId: channel.id },
-      { delayMs: WATCH_RECONCILE_DELAY_MS },
-    )
+    const queue = getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch)
+    const payload = { scope: { tenantId: scope.tenantId, organizationId: scope.organizationId }, channelId: channel.id }
+    try {
+      await queue.enqueue(payload, { delayMs: WATCH_RECONCILE_DELAY_MS })
+    } catch (error) {
+      if (!isUnsupportedDelayError(error)) throw error
+      await queue.enqueue(payload)
+    }
   } catch (error) {
     logger.warn('could not schedule watch reconciliation; the next renewal run picks it up', { channelId: channel.id, err: error })
     try {

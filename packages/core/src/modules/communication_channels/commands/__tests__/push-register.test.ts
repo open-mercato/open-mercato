@@ -24,7 +24,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getChannelAdapterRegistry } from '../../lib/adapter-registry-singleton'
 import { refreshCredentialsIfNeeded } from '../../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../../events'
-import { pushRegister } from '../push-register'
+import { pushRegister, scheduleWatchReconciliation } from '../push-register'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -390,4 +390,14 @@ it('marks the channel and schedules reconciliation when a retry after a newer sa
   await expect(pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })).rejects.toMatchObject({ status: 502 })
   expect(newer.channelState).toMatchObject({ pushReconcilePending: true })
   expect(enqueueMock).toHaveBeenCalledWith({ scope: { tenantId: TENANT, organizationId: ORG }, channelId: CHANNEL }, { delayMs: 60_000 })
+})
+
+it('schedules the reconcile without a delay when the queue driver does not support delays', async () => {
+  enqueueMock.mockClear()
+  enqueueMock
+    .mockRejectedValueOnce(Object.assign(new Error('[internal] delay'), { code: 'unsupported_delay' }))
+    .mockResolvedValueOnce('job')
+  await scheduleWatchReconciliation({ id: CHANNEL }, { tenantId: TENANT, organizationId: ORG })
+  expect(enqueueMock).toHaveBeenNthCalledWith(1, { scope: { tenantId: TENANT, organizationId: ORG }, channelId: CHANNEL }, { delayMs: 60_000 })
+  expect(enqueueMock).toHaveBeenNthCalledWith(2, { scope: { tenantId: TENANT, organizationId: ORG }, channelId: CHANNEL })
 })
