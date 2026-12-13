@@ -412,13 +412,12 @@ export default function CustomersPeoplePage() {
         const fallback: PeopleResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.people.list.error.load')
+          if (cancelled) return
+          const payload = call.result as { error?: string } | undefined
+          const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
+          setCacheStatus(null)
+          setLoadError(message)
           flash(message, 'error')
-          if (!cancelled) {
-            setCacheStatus(null)
-            setLoadError(message)
-          }
           return
         }
         const payload = call.result ?? fallback
@@ -433,11 +432,9 @@ export default function CustomersPeoplePage() {
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.people.list.error.load')
-          flash(message, 'error')
+          const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
+          flash(message, 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)

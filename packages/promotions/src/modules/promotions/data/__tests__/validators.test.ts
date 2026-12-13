@@ -16,6 +16,7 @@ import {
   promotionCodeUpdateSchema,
   clearableEndOfDayDateSchema,
   benefitInputSchema,
+  promotionCurrencyGuardSchema,
   ruleInputSchema,
   ruleInputSchemaFull,
   PROMOTIONS_HIDDEN_RULE_TYPES,
@@ -299,5 +300,86 @@ describe('rule types without a data source', () => {
 
   it.each(hiddenRules)('keeps the $ruleType model in the full schema', (rule) => {
     expect(ruleInputSchemaFull.safeParse(rule).success).toBe(true)
+  })
+})
+
+describe('promotionCurrencyGuardSchema (D-R4-27)', () => {
+  const fixedBenefit = {
+    benefitType: 'cart_discount',
+    config: { discountType: 'fixed', value: '10.00' },
+  }
+  const percentageBenefit = {
+    benefitType: 'cart_discount',
+    config: { discountType: 'percentage', value: '10' },
+  }
+
+  it('rejects empty eligibleCurrencies with missing_currency metadata for fixed-amount benefits', () => {
+    const result = promotionCurrencyGuardSchema.safeParse({
+      eligibleCurrencies: [],
+      rules: [],
+      benefits: [fixedBenefit],
+    })
+
+    expect(result.success).toBe(false)
+    if (result.success) return
+    expect(result.error.issues).toHaveLength(1)
+    expect(result.error.issues[0]).toMatchObject({
+      code: 'custom',
+      path: ['eligibleCurrencies'],
+      params: {
+        reason: 'missing_currency',
+        i18nKey: 'promotions.tree.errors.eligibleCurrencyRequired',
+      },
+    })
+    expect(result.error.issues[0].message).toContain('must set exactly one eligible currency')
+  })
+
+  it('rejects multiple eligibleCurrencies with too_many_currencies metadata for currency-sensitive rules and benefits', () => {
+    const result = promotionCurrencyGuardSchema.safeParse({
+      eligibleCurrencies: ['PLN', 'USD'],
+      rules: [{ ruleType: 'order_value' }],
+      benefits: [fixedBenefit],
+    })
+
+    expect(result.success).toBe(false)
+    if (result.success) return
+    expect(result.error.issues).toHaveLength(1)
+    expect(result.error.issues[0]).toMatchObject({
+      code: 'custom',
+      path: ['eligibleCurrencies'],
+      params: {
+        reason: 'too_many_currencies',
+        i18nKey: 'promotions.tree.errors.eligibleCurrencySingleRequired',
+      },
+    })
+    expect(result.error.issues[0].message).toContain('cannot have more than one eligible currency')
+  })
+
+  it('accepts a single eligible currency for fixed-amount benefits and order_value rules', () => {
+    const result = promotionCurrencyGuardSchema.safeParse({
+      eligibleCurrencies: ['PLN'],
+      rules: [{ ruleType: 'order_value' }],
+      benefits: [fixedBenefit],
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('accepts zero or multiple eligible currencies when rules and benefits are percentage-only', () => {
+    expect(
+      promotionCurrencyGuardSchema.safeParse({
+        eligibleCurrencies: [],
+        rules: [],
+        benefits: [percentageBenefit],
+      }).success,
+    ).toBe(true)
+
+    expect(
+      promotionCurrencyGuardSchema.safeParse({
+        eligibleCurrencies: ['PLN', 'USD'],
+        rules: [],
+        benefits: [percentageBenefit],
+      }).success,
+    ).toBe(true)
   })
 })
