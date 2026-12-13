@@ -2,15 +2,22 @@ import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesReg
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
-import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
+import { createLogger, OM_LOG_LEVEL_ENV, resetLogLevelCache, resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
-import { ensureRoles, setupInitialTenant, ensureDefaultRoleAcls, ensureCustomRoleAcls, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
+import { ensureRoles, setupInitialTenant, syncDefaultRoleAcls, syncCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
+import {
+  computeRoleAclSyncFingerprint,
+  formatRoleProvisioningWatermark,
+  readStoredRoleAclSyncFingerprint,
+  resolveRoleAclSyncStateStore,
+  ROLE_ACL_SYNC_FINGERPRINT_VERSION,
+  writeStoredRoleAclSyncFingerprint,
+} from './lib/roleAclSyncFingerprint'
 import { normalizeTenantId } from './lib/tenantAccess'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { computeEmailHash, emailHashLookupValues } from './lib/emailHash'
@@ -886,17 +893,135 @@ const setPassword: ModuleCli = {
  * deployment reach `em.findOne(CustomerRole)` and die there on `Metadata for
  * entity CustomerRole not found`, taking `mercato init` down with it.
  */
-async function syncCustomerRoleAcls(
-  em: EntityManager,
-  tenantId: string,
+type CustomerRoleAclSync = {
+  run: (
+    em: EntityManager,
+    tenantId: string,
+  ) => Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] }>
+  readProvisioningState: (em: EntityManager) => Promise<{ count: number; latestUpdatedAt: Date | null }>
+}
+
+const syncRoleAclsLogger = createLogger('auth').child({ component: 'sync-role-acls' })
+
+export const DEFAULT_SYNC_ROLE_ACLS_CONCURRENCY = 8
+export const MAX_SYNC_ROLE_ACLS_CONCURRENCY = 16
+
+export type SyncRoleAclsCliArgs = {
+  tenantArg: string | null
+  includeSuperadminRole: boolean
+  ifChanged: boolean
+  concurrency: number
+  invalidConcurrency: string | null
+}
+
+const SYNC_ROLE_ACLS_BOOLEAN_FLAGS = new Set(['no-superadmin', 'if-changed'])
+const SYNC_ROLE_ACLS_VALUE_FLAGS = new Set(['tenant', 'tenantId', 'tenant_id', 'concurrency'])
+
+export function parseSyncRoleAclsArgs(rest: readonly string[]): SyncRoleAclsCliArgs {
+  let tenantArg: string | null = null
+  let includeSuperadminRole = true
+  let ifChanged = false
+  let rawConcurrency: string | null = null
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    if (!token?.startsWith('--')) continue
+    const eqIdx = token.indexOf('=')
+    const key = eqIdx >= 0 ? token.slice(2, eqIdx) : token.slice(2)
+    const inlineValue = eqIdx >= 0 ? token.slice(eqIdx + 1) : null
+
+    if (SYNC_ROLE_ACLS_BOOLEAN_FLAGS.has(key)) {
+      if (key === 'no-superadmin') includeSuperadminRole = false
+      if (key === 'if-changed') ifChanged = true
+      continue
+    }
+
+    let value: string | null = inlineValue
+    if (value === null && SYNC_ROLE_ACLS_VALUE_FLAGS.has(key)) {
+      const next = rest[i + 1]
+      if (next !== undefined && !next.startsWith('--')) {
+        value = next
+        i += 1
+      } else {
+        value = ''
+      }
+    }
+
+    if (key === 'tenant' || key === 'tenantId' || key === 'tenant_id') {
+      tenantArg = value ?? ''
+    } else if (key === 'concurrency') {
+      rawConcurrency = value ?? ''
+    }
+  }
+
+  let concurrency = DEFAULT_SYNC_ROLE_ACLS_CONCURRENCY
+  let invalidConcurrency: string | null = null
+  if (rawConcurrency !== null) {
+    const trimmed = rawConcurrency.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      invalidConcurrency = rawConcurrency
+    } else {
+      const parsed = Number.parseInt(trimmed, 10)
+      if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        invalidConcurrency = rawConcurrency
+      } else {
+        concurrency = Math.min(MAX_SYNC_ROLE_ACLS_CONCURRENCY, Math.max(1, parsed))
+      }
+    }
+  }
+
+  if (tenantArg !== null && invalidConcurrency === null) {
+    concurrency = 1
+  }
+
+  return {
+    tenantArg,
+    includeSuperadminRole,
+    ifChanged,
+    concurrency,
+    invalidConcurrency,
+  }
+}
+
+async function prepareCustomerRoleAclSync(
   modules: Module[],
-): Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] } | null> {
+): Promise<CustomerRoleAclSync | null> {
   if (!isModuleEnabled('customer_accounts', modules)) return null
   // Imported lazily so a portal-less deployment never loads the module's entities.
-  const { ensureDefaultCustomerRoleAcls } = await import(
-    '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
+  const {
+    ensureDefaultCustomerRoleAcls,
+    collectDefaultCustomerRoleFeatures,
+    readCustomerRoleProvisioningState,
+  } = await import('@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls')
+  const precomputedFeaturesByRole = collectDefaultCustomerRoleFeatures(modules)
+  return {
+    run: (em, tenantId) => ensureDefaultCustomerRoleAcls(em, tenantId, modules, { precomputedFeaturesByRole }),
+    readProvisioningState: readCustomerRoleProvisioningState,
+  }
+}
+
+/**
+ * Captures how many staff and portal roles exist and when one last changed. A
+ * role created after the last full sync (`auth add-org` + `auth seed-roles`, the
+ * roles UI, a new organization's portal roles) changes the watermark, so the next
+ * `--if-changed` run syncs instead of skipping it.
+ */
+async function readRoleProvisioningWatermark(
+  em: EntityManager,
+  customerRoleSync: CustomerRoleAclSync | null,
+): Promise<string> {
+  const roleCount = await em.count(Role, {})
+  const latestRole = await em.findOne(
+    Role,
+    { updatedAt: { $ne: null } },
+    { orderBy: { updatedAt: 'desc' }, fields: ['id', 'updatedAt'] },
   )
-  return ensureDefaultCustomerRoleAcls(em, tenantId, modules)
+  const parts = [formatRoleProvisioningWatermark('staff', roleCount, latestRole?.updatedAt ?? null)]
+  if (customerRoleSync) {
+    const portal = await customerRoleSync.readProvisioningState(em)
+    parts.push(formatRoleProvisioningWatermark('portal', portal.count, portal.latestUpdatedAt))
+  }
+  return parts.join('|')
 }
 
 type TenantCacheInvalidator = { invalidateTenantCache?: (tenantId: string) => Promise<void> }
@@ -910,9 +1035,10 @@ function resolveOptional<T>(resolve: (name: string) => unknown, name: string): T
   }
 }
 
-async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<void> {
+async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<boolean> {
   try {
     await step()
+    return true
   } catch (err) {
     getTelemetryRuntime()?.reportError(err, {
       module: 'auth',
@@ -924,6 +1050,7 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
         'run `mercato configs cache purge --all` or wait for the cache TTL.',
       err,
     )
+    return false
   }
 }
 
@@ -933,53 +1060,57 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
  * `auth.acl.updateRole` runs. Without it the running app keeps serving the old
  * feature set until the RBAC entry expires.
  *
- * Each cache is invalidated on its own, so one failure does not skip the
- * others. The portal cache is invalidated on every run while the portal module
- * is enabled, not only when this run changed rows: a re-run must be able to
- * repair grants that an earlier run committed but failed to invalidate.
+ * Each cache is invalidated independently. Full runs retry invalidation even
+ * when no rows changed, since an earlier run may have committed the ACL writes.
  */
 async function invalidateSyncedRoleAclCaches(
   resolve: (name: string) => unknown,
   tenantId: string,
   portalEnabled: boolean,
-): Promise<void> {
+): Promise<boolean> {
+  const results: boolean[] = []
   const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
   if (typeof rbacService?.invalidateTenantCache === 'function') {
-    await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId))
+    results.push(await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId)))
   }
   // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
   const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
   if (typeof cache?.deleteByTags === 'function') {
-    await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`]))
+    results.push(await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`])))
   }
   if (portalEnabled) {
     const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
     if (typeof customerRbacService?.invalidateTenantCache === 'function') {
-      await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId))
+      results.push(await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId)))
     }
   }
+  return results.every(Boolean)
 }
 
 const syncRoleAcls: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'sync-role-acls',
   async run(rest) {
-    const args: Record<string, string> = {}
-    const flags = new Set<string>()
-    for (let i = 0; i < rest.length; i++) {
-      const token = rest[i]
-      if (!token?.startsWith('--')) continue
-      const key = token.replace(/^--/, '')
-      const next = rest[i + 1]
-      if (next && !next.startsWith('--')) {
-        args[key] = next
-        i++
-      } else {
-        flags.add(key)
-      }
+    const {
+      tenantArg,
+      includeSuperadminRole,
+      ifChanged,
+      concurrency,
+      invalidConcurrency,
+    } = parseSyncRoleAclsArgs(rest)
+
+    if (invalidConcurrency !== null) {
+      console.error(`❌ Invalid --concurrency value: ${invalidConcurrency} (expected a positive integer)`)
+      process.exitCode = 1
+      return
     }
-    const tenantArg = args.tenantId ?? args.tenant ?? args.tenant_id ?? null
-    const includeSuperadminRole = !flags.has('no-superadmin')
+
+    const normalizedTenantId = tenantArg === null ? null : normalizeTenantId(tenantArg) ?? null
+    if (tenantArg !== null && !normalizedTenantId) {
+      console.error(`❌ Invalid --tenant value: ${tenantArg}`)
+      process.exitCode = 1
+      return
+    }
 
     const modules = getCliModules()
     if (!modules.length) {
@@ -987,22 +1118,62 @@ const syncRoleAcls: ModuleCli = {
       return
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve<EntityManager>('em')
+    const stateStore = resolveRoleAclSyncStateStore(container)
+    const fingerprint = computeRoleAclSyncFingerprint(modules, { includeSuperadminRole })
+    const customerRoleSync = await prepareCustomerRoleAclSync(modules)
+
+    let provisioningWatermark: string | null = null
+    if (normalizedTenantId === null && stateStore) {
+      try {
+        provisioningWatermark = await readRoleProvisioningWatermark(em, customerRoleSync)
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_provisioning_watermark_failed',
+        })
+        console.warn('⚠️  Could not read the role provisioning watermark; running full sync.', error)
+      }
+    }
+
+    if (ifChanged && provisioningWatermark !== null && stateStore) {
+      try {
+        const stored = await readStoredRoleAclSyncFingerprint(stateStore)
+        if (
+          stored &&
+          stored.fingerprint === fingerprint &&
+          stored.includeSuperadminRole === includeSuperadminRole &&
+          stored.provisioningWatermark === provisioningWatermark
+        ) {
+          syncRoleAclsLogger.info('Skipped role ACL sync; module defaults and roles unchanged', {
+            fingerprint: fingerprint.slice(0, 12),
+            includeSuperadminRole,
+            syncedAt: stored.syncedAt,
+          })
+          console.log(
+            `✅ Role ACLs already up to date for current module defaults (${fingerprint.slice(0, 12)}); skipping.`,
+          )
+          return
+        }
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_fingerprint_read_failed',
+        })
+        console.warn('⚠️  Could not read stored role ACL sync fingerprint; running full sync.', error)
+      }
+    }
 
     const targetTenantIds: string[] = []
-    if (tenantArg) {
-      const normalized = normalizeTenantId(tenantArg)
-      if (!normalized) {
-        console.error(`❌ Invalid --tenant value: ${tenantArg}`)
-        return
-      }
-      const tenant = await em.findOne(Tenant, { id: normalized })
+    if (normalizedTenantId !== null) {
+      const tenant = await em.findOne(Tenant, { id: normalizedTenantId })
       if (!tenant) {
-        console.error(`❌ Tenant not found: ${normalized}`)
+        console.error(`❌ Tenant not found: ${normalizedTenantId}`)
         return
       }
-      targetTenantIds.push(normalized)
+      targetTenantIds.push(normalizedTenantId)
     } else {
       const tenants = await em.find(Tenant, {})
       if (!tenants.length) {
@@ -1015,14 +1186,34 @@ const syncRoleAcls: ModuleCli = {
       }
     }
 
+    const mergedStaffFeatures = mergeDefaultRoleFeatures(modules)
+    const portalEnabled = customerRoleSync !== null
+    const effectiveConcurrency = Math.max(1, Math.min(concurrency, targetTenantIds.length))
     const failedTenants: Array<{ tenantId: string; message: string }> = []
-    for (const tenantId of targetTenantIds) {
+    let cacheInvalidationFailed = false
+    let updatedTenants = 0
+    let cursor = 0
+
+    const syncSingleTenant = async (tenantId: string): Promise<void> => {
+      // Fork per tenant so concurrent workers have isolated transactions and identity maps stay bounded.
+      const tenantEm = typeof em.fork === 'function' ? em.fork() : em
       try {
-        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-        await ensureCustomRoleAcls(em, tenantId, modules)
-        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-        // `portal` is null only when customer_accounts is disabled.
-        await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
+        const staffChanged = await syncDefaultRoleAcls(tenantEm, tenantId, modules, {
+          includeSuperadminRole,
+          precomputedFeatures: mergedStaffFeatures,
+          includeCustomRoles: false,
+        })
+        const customChanged = await syncCustomRoleAcls(tenantEm, tenantId, modules, {
+          precomputedFeatures: mergedStaffFeatures,
+        })
+        const portal = customerRoleSync ? await customerRoleSync.run(tenantEm, tenantId) : null
+        const portalChanged = Boolean(portal && portal.updatedRoleSlugs.length > 0)
+        if (staffChanged || customChanged || portalChanged) {
+          updatedTenants += 1
+        }
+        if (!(await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled))) {
+          cacheInvalidationFailed = true
+        }
         console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
         if (portal && portal.addedFeatures.length) {
           console.log(
@@ -1038,15 +1229,62 @@ const syncRoleAcls: ModuleCli = {
           code: 'auth.sync_role_acls_tenant_failed',
           attributes: { tenantId },
         })
-        em.clear()
+        if (typeof tenantEm.clear === 'function') {
+          tenantEm.clear()
+        }
+        await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled)
       }
     }
+
+    const workers = Array.from({ length: effectiveConcurrency }, async () => {
+      while (true) {
+        const index = cursor
+        cursor += 1
+        if (index >= targetTenantIds.length) return
+        await syncSingleTenant(targetTenantIds[index])
+      }
+    })
+    await Promise.all(workers)
+
+    syncRoleAclsLogger.info('Completed role ACL sync', {
+      tenants: targetTenantIds.length,
+      updated: updatedTenants,
+      failed: failedTenants.length,
+      concurrency: effectiveConcurrency,
+      includeSuperadminRole,
+      ifChanged,
+    })
+
     if (failedTenants.length) {
       console.error(`❌ Role ACL sync failed for ${failedTenants.length} of ${targetTenantIds.length} tenant(s):`)
       for (const failure of failedTenants) {
         console.error(`   ↳ ${failure.tenantId}: ${failure.message}`)
       }
       process.exitCode = 1
+      return
+    }
+
+    if (!cacheInvalidationFailed && normalizedTenantId === null && stateStore && provisioningWatermark !== null && targetTenantIds.length > 0) {
+      try {
+        await writeStoredRoleAclSyncFingerprint(stateStore, {
+          version: ROLE_ACL_SYNC_FINGERPRINT_VERSION,
+          fingerprint,
+          includeSuperadminRole,
+          syncedAt: new Date().toISOString(),
+          tenantCount: targetTenantIds.length,
+          provisioningWatermark,
+        })
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_fingerprint_persist_failed',
+          attributes: { tenantCount: targetTenantIds.length },
+        })
+        console.warn(
+          '⚠️  Role ACLs synced, but the sync fingerprint could not be persisted; the next --if-changed run will re-sync.',
+          error,
+        )
+      }
     }
   },
 }
