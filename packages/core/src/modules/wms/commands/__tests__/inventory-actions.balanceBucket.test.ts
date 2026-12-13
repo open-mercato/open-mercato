@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import {
   InventoryBalance,
@@ -75,10 +76,11 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-  return ['wms:inventory-balance-bucket', WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
+  return ['wms:inventory-balance-bucket', TENANT, ORG, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
 }
 
 function createTrx(calls: string[]) {
+  const query = jest.fn(async () => [{ product_id: 'catalog-product' }])
   return {
     create: jest.fn((entity: unknown, payload: Record<string, unknown>) => {
       if (entity === InventoryBalance) calls.push('create-balance')
@@ -91,7 +93,8 @@ function createTrx(calls: string[]) {
       return [{ pg_advisory_xact_lock: '' }]
     }),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getConnection: jest.fn(() => ({ execute: query })),
+    query,
   }
 }
 
@@ -201,6 +204,31 @@ describe('wms inventory balance bucket creation', () => {
     ])
     expect(em.execute).not.toHaveBeenCalled()
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
+    const balanceReads = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
+    expect(balanceReads).toEqual(Array(2).fill([
+      em.trx,
+      InventoryBalance,
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { tenantId: TENANT, organizationId: ORG },
+    ]))
+  })
+
+  it('requires a catalog variant in the stock scope before creating a bucket', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    mockLookups(calls, [null, null])
+    em.trx.query.mockResolvedValue([])
+
+    await expect(
+      commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(5), createCtx(em) as never),
+    ).rejects.toMatchObject({ status: 422 })
+
+    expect(em.trx.query).toHaveBeenCalledWith(
+      expect.stringContaining('where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null'),
+      [VARIANT_ID, ORG, TENANT],
+    )
+    expect(em.trx.create).not.toHaveBeenCalled()
   })
 
   it('derives the same lock key regardless of uuid letter case', async () => {

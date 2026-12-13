@@ -422,6 +422,8 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -437,6 +439,8 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     PutawayTask,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,

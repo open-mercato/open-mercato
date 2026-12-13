@@ -4,6 +4,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { StartedTestContainer } from 'testcontainers'
+import { findExactBalanceForUpdate } from '../../commands/shared'
 import * as wmsEntities from '../../data/entities'
 import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
 import { inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
@@ -194,6 +195,26 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     await orm?.close(true)
     await postgres?.stop()
   }, 30_000)
+
+  it('locks a balance for its owning tenant and organization only', async () => {
+    const fixture = await seedFixture('10')
+    const otherScope = await seedFixture('4')
+    const bucket = {
+      warehouseId: fixture.warehouseId,
+      locationId: fixture.locationId,
+      catalogVariantId: fixture.catalogVariantId,
+    }
+
+    await activeOrm().em.fork().transactional(async (transaction) => {
+      const owner = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+      await expect(findExactBalanceForUpdate(transaction, owner, bucket))
+        .resolves.toMatchObject({ id: fixture.balanceId })
+      await expect(findExactBalanceForUpdate(transaction, { ...owner, organizationId: otherScope.organizationId }, bucket))
+        .resolves.toBeNull()
+      await expect(findExactBalanceForUpdate(transaction, { ...owner, tenantId: otherScope.tenantId }, bucket))
+        .resolves.toBeNull()
+    })
+  })
 
   it('keeps the reservation and the balance change when the caller transaction commits', async () => {
     const fixture = await seedFixture('10')
