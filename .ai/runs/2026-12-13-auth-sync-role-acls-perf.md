@@ -49,6 +49,8 @@ Eliminate the unconditional `O(T)` startup cost of `yarn mercato auth sync-role-
 
 ## Progress
 
+PR: #12438
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Precomputed role-feature merging, change tracking, and log demotion
@@ -65,3 +67,4 @@ Eliminate the unconditional `O(T)` startup cost of `yarn mercato auth sync-role-
 
 - [x] 3.1 Update init-or-migrate scripts, smoke/script tests, and CLI documentation — c3756f40c45
 - [x] 3.2 Add unit and integration tests for fingerprint skip, no-op cache skip, and concurrency isolation — 6bc2862f061
+- [x] Post-review fix: report fingerprint cache invalidation errors and document em.fork() rationale — c58cf98142c
