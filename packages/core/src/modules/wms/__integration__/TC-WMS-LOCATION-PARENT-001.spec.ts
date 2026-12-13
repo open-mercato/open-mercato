@@ -95,7 +95,7 @@ test.describe('TC-WMS-LOCATION-PARENT-001: WMS location parent cannot form a cyc
         apiRequest(request, 'PUT', '/api/wms/locations', { token, data: { id: raceA, parentId: raceB } }),
         apiRequest(request, 'PUT', '/api/wms/locations', { token, data: { id: raceB, parentId: raceA } }),
       ])
-      expect(raced.map((response) => response.status()).sort()).toEqual([200, 422])
+      expect(raced.map((response) => response.status()).sort((left, right) => left - right)).toEqual([200, 422])
       const loser = raced.find((response) => response.status() === 422)
       expect((await readJsonSafe<{ code?: string }>(loser!))?.code).toBe('location_parent_cycle')
       const raceParents = [await readParentId(request, token, raceA), await readParentId(request, token, raceB)]

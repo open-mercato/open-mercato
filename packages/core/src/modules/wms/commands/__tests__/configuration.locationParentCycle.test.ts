@@ -177,10 +177,6 @@ describe('wms.locations.update parent cycle guard', () => {
     expect(child.parent).toBe(other)
     expect(grandchild.parent).toBe(child)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
-    const walkFilters = harness.em.findOne.mock.calls
-      .filter(([entity, , options]) => entity === WarehouseLocation && options?.refresh === true)
-      .map(([, filters]) => filters)
-    expect(walkFilters).toContainEqual({ id: LOC_OTHER, tenantId: TENANT, organizationId: ORG })
   })
 
   it('stops walking an existing parent loop that does not contain the location', async () => {
@@ -195,10 +191,13 @@ describe('wms.locations.update parent cycle guard', () => {
 
     expect(root.parent).toBe(other)
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
-    const walkedIds = harness.em.findOne.mock.calls
+    const walkFilters = harness.em.findOne.mock.calls
       .filter(([entity, filters, options]) => entity === WarehouseLocation && options?.refresh === true && !('deletedAt' in filters))
-      .map(([, filters]) => filters.id)
-    expect(walkedIds).toEqual([LOC_OTHER, LOC_LOOP])
+      .map(([, filters]) => filters)
+    expect(walkFilters).toEqual([
+      { id: LOC_OTHER, tenantId: TENANT, organizationId: ORG },
+      { id: LOC_LOOP, tenantId: TENANT, organizationId: ORG },
+    ])
   })
 
   it('restores the location at the root on undo when its old parent now sits below it', async () => {
