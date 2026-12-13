@@ -39,3 +39,4 @@ PR: #12470
 ### Phase 2: Verification and review
 
 - [ ] 2.1 Run ordered repository validation and obtain independent review of the patch.
+- [x] Post-review fix: keep authorized relocation of existing stock working after catalog removal. — 03d2fff993
