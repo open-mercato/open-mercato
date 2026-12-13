@@ -325,10 +325,6 @@ export function SalesDocumentAdjustmentsSection({
     return () => onActionChange(null)
   }, [amountsReadOnly, canManage, handleOpenCreate, onActionChange, t])
 
-  const refreshAfterConflict = React.useCallback(() => {
-    emitSalesDocumentTotalsRefresh({ documentId, kind })
-  }, [documentId, kind])
-
   const handleFormSubmit = React.useCallback(
     async (values: AdjustmentSubmitPayload) => {
       if (!resolvedOrganizationId || !resolvedTenantId) {
@@ -378,7 +374,7 @@ export function SalesDocumentAdjustmentsSection({
           setActiveAdjustment(null)
         }
       } catch (err) {
-        handleSectionMutationError(err, t, refreshAfterConflict)
+        handleSectionMutationError(err, t, () => void loadAdjustments())
         throw err
       }
     },
@@ -389,7 +385,6 @@ export function SalesDocumentAdjustmentsSection({
       documentUpdatedAt,
       kind,
       loadAdjustments,
-      refreshAfterConflict,
       crudResourcePath,
       resolvedOrganizationId,
       resolvedTenantId,
@@ -420,12 +415,12 @@ export function SalesDocumentAdjustmentsSection({
           emitSalesDocumentTotalsRefresh({ documentId, kind })
         }
       } catch (err) {
-        if (handleSectionMutationError(err, t, refreshAfterConflict)) return
+        if (handleSectionMutationError(err, t, () => void loadAdjustments())) return
         logger.error('sales.document.adjustments.delete', { err })
         flash(t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'), 'error')
       }
     },
-    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, refreshAfterConflict, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
+    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   const columns = React.useMemo<ColumnDef<AdjustmentRow>[]>(

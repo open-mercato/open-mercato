@@ -128,14 +128,14 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     mockUpdateCrud.mockReset()
   })
 
-  it('keeps the edit dialog open on an optimistic-lock conflict and lets the draft be retried with the refreshed version', async () => {
+  it('keeps the edit dialog open on an optimistic-lock conflict without silently refreshing the stale draft version', async () => {
     quoteAdjustmentsItems = [{ id: 'adj-1', label: 'QA shipping', kind: 'shipping', amount_net: 5, amount_gross: 6.15, position: 0 }]
     const conflict = Object.assign(new Error('conflict'), { status: 409 })
-    mockUpdateCrud.mockRejectedValueOnce(conflict).mockResolvedValueOnce({ ok: true, result: {} })
+    mockUpdateCrud.mockRejectedValue(conflict)
     mockSurfaceRecordConflict.mockImplementation(() => true)
     const externalRefreshes: string[] = []
     const unsubscribe = subscribeSalesDocumentTotalsRefresh((detail) => { externalRefreshes.push(detail.documentId) })
-    const { getByTestId, queryByTestId, rerender } = render(
+    const { getByTestId } = render(
       <SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt="v1" />,
     )
     await waitFor(() => expect(getByTestId('row-adj-1')).toBeTruthy())
@@ -151,16 +151,14 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(conflict, expect.any(Function), expect.objectContaining({ onRefresh: expect.any(Function) }))
     expect(getByTestId('adjustment-dialog-open')).toBeTruthy()
     expect(dialogProps[dialogProps.length - 1].initialAdjustment).toEqual(expect.objectContaining({ id: 'adj-1' }))
-    expect(externalRefreshes).toContain('quote-1')
+    expect(externalRefreshes).not.toContain('quote-1')
     await waitFor(() => expect(countQuoteAdjustmentsGetCalls()).toBe(getsBefore + 1))
 
-    rerender(<SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt="v2" />)
     await act(async () => {
-      await (dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>)(draft)
+      await (dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>)(draft).catch(() => undefined)
     })
-    expect(mockBuildOptimisticLockHeader).toHaveBeenLastCalledWith('v2')
-    expect(mockUpdateCrud).toHaveBeenCalledTimes(2)
-    expect(queryByTestId('adjustment-dialog-open')).toBeNull()
+    expect(mockBuildOptimisticLockHeader).toHaveBeenLastCalledWith('v1')
+    expect(getByTestId('adjustment-dialog-open')).toBeTruthy()
     unsubscribe()
   })
 
