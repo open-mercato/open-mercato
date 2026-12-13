@@ -469,22 +469,14 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     setLayout(next)
   }, [queueLayoutSave])
 
-  const pendingAddRef = React.useRef<DashboardWidgetCatalogItem | null>(null)
-  const handleAddWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
+  const pendingAddsRef = React.useRef<DashboardWidgetCatalogItem[]>([])
+  const addLoadedWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
     const state = modules[meta.loaderKey]
     const mod = state?.module
     if (!mod) {
-      if (state?.error) {
-        pendingAddRef.current = null
-        setError(t('dashboard.v2.widgetLoadFailed'))
-        return
-      }
-      // A widget with a setup wizard must not land as an empty card, so the add waits for its module.
-      pendingAddRef.current = meta
-      loadModule(meta)
+      setError(t('dashboard.v2.widgetLoadFailed'))
       return
     }
-    pendingAddRef.current = null
     if (mod.SetupWizard) {
       setAddOpen(false)
       try {
@@ -501,14 +493,27 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     updateLayout((prev) => [...prev, { id: newId, widgetId: meta.id, order: prev.length, priority: prev.length, size: meta.defaultSize ?? DEFAULT_SIZE, settings: meta.defaultSettings ?? null }])
     // The drawer stays open so several widgets can be added in one pass.
     setPendingScrollId(newId)
-  }, [loadModule, modules, t, updateLayout])
+  }, [modules, t, updateLayout])
 
-  React.useEffect(() => {
-    const pending = pendingAddRef.current
-    if (!pending) return
-    const state = modules[pending.loaderKey]
-    if (state?.module || state?.error) handleAddWidget(pending)
-  }, [handleAddWidget, modules])
+  // Adds run in click order. One whose module is still loading waits for it (a widget with a setup
+  // wizard must not land as an empty card), and the adds clicked after it wait behind it.
+  const drainPendingAdds = React.useCallback(() => {
+    while (pendingAddsRef.current.length > 0) {
+      const [next, ...rest] = pendingAddsRef.current
+      const state = modules[next.loaderKey]
+      if (!state?.module && !state?.error) return
+      pendingAddsRef.current = rest
+      addLoadedWidget(next)
+    }
+  }, [addLoadedWidget, modules])
+
+  const handleAddWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
+    pendingAddsRef.current = [...pendingAddsRef.current, meta]
+    loadModule(meta)
+    drainPendingAdds()
+  }, [drainPendingAdds, loadModule])
+
+  React.useEffect(() => { drainPendingAdds() }, [drainPendingAdds])
 
   const handleCreateCustom = React.useCallback((kind: VisualizationKind) => {
     const meta = metaById.get(CUSTOM_METRIC_WIDGET_ID)

@@ -634,6 +634,43 @@ describe('DashboardScreenV2', () => {
     expect((apiCall as jest.Mock).mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
 
+  it('keeps every quickly clicked widget, in click order, when the first one is still loading', async () => {
+    const slowWidget = { ...layoutResponse.widgets[0], id: 'bar', title: 'Widget Bar', loaderKey: 'bar.loader' }
+    const fastWidget = { ...layoutResponse.widgets[0], id: 'baz', title: 'Widget Baz', loaderKey: 'baz.loader' }
+    let finishSlowLoad!: (module: DashboardWidgetModule) => void
+    const slowModule = new Promise<DashboardWidgetModule>((resolve) => { finishSlowLoad = resolve })
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { ...layoutResponse, widgets: [...layoutResponse.widgets, slowWidget, fastWidget], allowedWidgetIds: ['foo', 'bar', 'baz'] },
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockImplementation((loaderKey: string) => {
+      if (loaderKey === slowWidget.loaderKey) return slowModule
+      if (loaderKey === fastWidget.loaderKey) return Promise.resolve({ metadata: { id: 'baz', title: 'Widget Baz' }, Widget: () => null })
+      return Promise.resolve({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => null })
+    })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add widget' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add widget' })
+    fireEvent.click(within(drawer).getByRole('button', { name: /Widget Baz/ }))
+    await waitFor(() => expect(loadDashboardWidgetModule).toHaveBeenCalledWith(fastWidget.loaderKey))
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(within(drawer).getByRole('button', { name: /Widget Bar/ }))
+    fireEvent.click(within(drawer).getByRole('button', { name: /Widget Baz/ }))
+
+    await act(async () => {
+      finishSlowLoad({ metadata: { id: 'bar', title: 'Widget Bar' }, Widget: () => null })
+    })
+    fireEvent.keyDown(drawer, { key: 'Escape' })
+
+    await waitFor(() => {
+      const titles = screen.getAllByText(/^Widget (Foo|Bar|Baz)$/).map((node) => node.textContent)
+      expect(titles).toEqual(['Widget Foo', 'Widget Baz', 'Widget Bar', 'Widget Baz'])
+    })
+  })
+
   it('preserves an open wizard draft throughout a background layout reload', async () => {
     function MockWizard() {
       const [draft, setDraft] = React.useState('')
