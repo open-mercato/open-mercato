@@ -16,6 +16,9 @@ import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { E } from '#generated/entities.ids.generated'
 import { loadQuoteRecurrenceSnapshot, toRecurrenceResponse } from "../../../../lib/recurrenceStore";
 import { localToday, SALES_RECURRENCE_FREQUENCIES } from "../../../../lib/recurrence";
 import { hasRecurringQuoteStarted } from "../../../../lib/recurringOrderGuard";
@@ -49,6 +52,10 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
     if (isForeignTenantActor(auth, quote.tenantId)) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }
+    const recordAccess = createRecordReadGuard(container, systemAccessSubject(quote.tenantId, "public-quote-token"));
+    if (!(await recordAccess.canRead(E.sales.sales_quote, quote.id))) {
+      throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
+    }
 
     const now = new Date();
     const isExpired =
@@ -70,21 +77,23 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       loadQuoteRecurrenceSnapshot(em, quote),
     ]);
 
+    const quoteRecord = await recordAccess.projectRecord(E.sales.sales_quote, {
+      quoteNumber: quote.quoteNumber,
+      currencyCode: quote.currencyCode,
+      validFrom: quote.validFrom?.toISOString() ?? null,
+      validUntil: quote.validUntil?.toISOString() ?? null,
+      status: quote.status ?? null,
+      subtotalNetAmount: quote.subtotalNetAmount,
+      subtotalGrossAmount: quote.subtotalGrossAmount,
+      discountTotalAmount: quote.discountTotalAmount,
+      taxTotalAmount: quote.taxTotalAmount,
+      grandTotalNetAmount: quote.grandTotalNetAmount,
+      grandTotalGrossAmount: quote.grandTotalGrossAmount,
+    });
+
     const recurrence = toRecurrenceResponse(recurrenceSnapshot);
     return NextResponse.json({
-      quote: {
-        quoteNumber: quote.quoteNumber,
-        currencyCode: quote.currencyCode,
-        validFrom: quote.validFrom?.toISOString() ?? null,
-        validUntil: quote.validUntil?.toISOString() ?? null,
-        status: quote.status ?? null,
-        subtotalNetAmount: quote.subtotalNetAmount,
-        subtotalGrossAmount: quote.subtotalGrossAmount,
-        discountTotalAmount: quote.discountTotalAmount,
-        taxTotalAmount: quote.taxTotalAmount,
-        grandTotalNetAmount: quote.grandTotalNetAmount,
-        grandTotalGrossAmount: quote.grandTotalGrossAmount,
-      },
+      quote: quoteRecord,
       recurrence: recurrence
         ? {
             frequency: recurrence.frequency,

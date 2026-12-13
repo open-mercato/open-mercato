@@ -1,5 +1,7 @@
 "use client";
 
+import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
+import { ErrorMessage } from "@open-mercato/ui/backend/detail";
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
@@ -100,6 +102,7 @@ import {
   type ProductUnitConversionInput,
 } from "@open-mercato/core/modules/catalog/components/products/productFormUtils";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { transferDraftMedia } from "@open-mercato/core/modules/catalog/components/products/mediaTransfer";
 
 const logger = createLogger('catalog')
@@ -179,6 +182,8 @@ const STEP_FIELD_MATCHERS: Record<
     matchField("orderQtyIncrement"),
     matchField("requiresShipping"),
     matchField("isQuoteOnly"),
+    matchField("omnibusExempt"),
+    matchField("firstListedAt"),
     matchField("seoTitle"),
     matchField("seoDescription"),
     matchField("canonicalUrl"),
@@ -251,6 +256,7 @@ function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdi
 
 export default function CreateCatalogProductPage() {
   const t = useT();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const productFormTypedSchema = React.useMemo(
     () => buildLocaleAwareProductFormSchema(locale),
@@ -309,11 +315,12 @@ export default function CreateCatalogProductPage() {
   }, [t]);
 
   React.useEffect(() => {
+    if (!taxRatesPath) return;
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{
           items?: Array<Record<string, unknown>>;
-        }>("/api/sales/tax-rates?pageSize=100", undefined, {
+        }>(`${taxRatesPath}?pageSize=100`, undefined, {
           errorMessage: t(
             "catalog.products.create.taxRates.error",
             "Failed to load tax rates.",
@@ -350,12 +357,13 @@ export default function CreateCatalogProductPage() {
           }),
         );
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err });
+        logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };
     loadTaxRates().catch(() => {});
-  }, [t]);
+  }, [t, taxRatesPath]);
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -409,6 +417,10 @@ export default function CreateCatalogProductPage() {
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          isLoading={lookupLoading}
+          loadingMessage={t("catalog.commercialLookups.loading")}
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.create.title", "Create product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
@@ -610,7 +622,7 @@ export default function CreateCatalogProductPage() {
               unitPriceBaseQuantity: unitPriceEnabled
                 ? unitPriceBaseQuantity
                 : undefined,
-              ...buildComplianceProductPayload(formValues),
+              ...buildComplianceProductPayload(formValues, initialValuesRef.current?.firstListedAt),
             };
             if (optionSchemaDefinition) {
               productPayload.optionSchema = optionSchemaDefinition;
@@ -1930,6 +1942,7 @@ function ProductMetaSection({
   taxRates,
 }: ProductMetaSectionProps) {
   const t = useT();
+  const { taxSettingsHref } = useCatalogCommercialLookups();
   const handleValue = typeof values.handle === "string" ? values.handle : "";
   const titleSource = typeof values.title === "string" ? values.title : "";
   const autoHandleEnabledRef = React.useRef(handleValue.trim().length === 0);
@@ -2078,33 +2091,35 @@ function ProductMetaSection({
           <Label>
             {t("catalog.products.create.taxRates.label", "Tax class")}
           </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                window.open(
-                  "/backend/config/sales?section=tax-rates",
-                  "_blank",
-                  "noopener,noreferrer",
-                );
-              }
-            }}
-            title={t(
-              "catalog.products.create.taxRates.manage",
-              "Manage tax classes",
-            )}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Settings className="h-4 w-4" />
-            <span className="sr-only">
-              {t(
+          {taxSettingsHref ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    taxSettingsHref,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              }}
+              title={t(
                 "catalog.products.create.taxRates.manage",
                 "Manage tax classes",
               )}
-            </span>
-          </Button>
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Settings className="h-4 w-4" />
+              <span className="sr-only">
+                {t(
+                  "catalog.products.create.taxRates.manage",
+                  "Manage tax classes",
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Select
           value={values.taxRateId || undefined}

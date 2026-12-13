@@ -22,6 +22,7 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from '../schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../../lib/optionalBaseCurrency'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data-batch' })
@@ -109,6 +110,7 @@ export async function POST(req: Request) {
     analyticsRegistry,
     cache,
     resolveOptionalBaseCurrencyResolver(container),
+    resolveRouteRecordReadGuard(container, { request: req, auth }),
   )
 
   const rbacService = container.resolve<RbacService>('rbacService')

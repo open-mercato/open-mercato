@@ -135,7 +135,7 @@ test('Markdown customization budgets cover exact example and installed contracts
     const declaration = record.context.exampleRoots?.[0]
     assert.ok(declaration)
     assert.equal(declaration.maxFiles, 9)
-    assert.equal(declaration.maxBytes, 222_367)
+    assert.equal(declaration.maxBytes, 222_623)
     assert.equal(paths.length, declaration.maxFiles)
     const bytes = sumBytes(fixture, paths)
     context.diagnostic(`${paths.length} example and installed files / ${bytes} bytes`)

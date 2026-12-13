@@ -114,9 +114,9 @@ export async function POST(request: Request) {
         ? { code: warning.code, message: resolveCartWarningMessage('product_unavailable', translate) }
         : { code: warning.code, message: resolveCartWarningMessage('promotion_no_longer_valid', translate) },
     )
-    // `cart.promotions.apply` always dispatches `cart.reprice` internally, which always
-    // flushes the cart row inside its own transaction — `updatedAt` bumps every time,
-    // regardless of whether the resolved effects numerically changed.
+    // `cart.promotions.apply` always runs the trigger-6 reprice inside its own locked write,
+    // which always flushes the cart row — `updatedAt` bumps every time, regardless of
+    // whether the resolved effects numerically changed.
     const responseBody = await buildCartResponseEnvelope({
       container,
       cartId: cart.id,
@@ -140,15 +140,16 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Apply a promotion code',
       description:
-        'Reserves the code (§Code Lifecycle) and triggers an internal re-price so the code is evaluated immediately. Carries the standard optimistic-lock header (§8.1).',
+        'Reserves the code (§Code Lifecycle), then writes the application and re-prices the cart in one transaction under the cart lock (§8.1), so the code is evaluated immediately. Carries the standard optimistic-lock header (§8.1). A refused or failed write releases a reservation this request created.',
       requestBody: { contentType: 'application/json', schema: cartPromotionApplyRequestSchema },
       responses: [{ status: 200, description: 'Code applied; the cart envelope reflects its effects (if any)' }],
       errors: [
         { status: 400, description: 'Invalid request body' },
         { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
-        { status: 409, description: 'Optimistic-lock conflict, or `code_reservation_unavailable` (§15a)' },
+        { status: 409, description: 'Optimistic-lock conflict, `code_reservation_unavailable` (§15a), or `cart_not_active` when the cart stopped being active (for example a checkout lock that took the cart lock first); no promotion or price change was written and a reservation this request took is released' },
+        { status: 423, description: '`cart_locked`: the cart is locked for checkout' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'Store context or promotion rate limiter unavailable' },
+        { status: 503, description: 'Store context or promotion rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked promotion write and re-price phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
     },
   },

@@ -446,7 +446,45 @@ Built reusable fixture infrastructure:
 - [x] Integration fixture infra + `TC-CRM-072.spec.ts` written (deny WRITE/READ + allow-path)
 - [ ] `TC-CRM-072.spec.ts` validated in a coherent app+DB harness (`yarn test:integration:ephemeral`) — could not validate in-session (dev server DB ≠ fixtures DB)
 
+## Custom-handler authorized organization follow-up (#12014, 2026-12-09)
+
+Custom handlers in attachments, catalog, customers, data sync, directory, inbox operations,
+integrations, payment gateways and shipping carriers act in the organization authorized by
+`resolveFeatureCheckContext` for the same request. The additive
+`resolveAuthorizedOrganizationIdForRequest` helper reuses the dispatcher-bound scope, retaining
+superadministrator selected/all-organization behavior and adding no scope query on that path.
+Attachments pass the resolved organization to owner checks and mutation guards as well as storage
+queries; integration interceptors and enrichers receive the explicit authorized organization.
+
+An explicitly empty scope retains 403. A rejected organization selection uses the established
+422 `organization_selection_invalid` envelope with a localized error. GET responses expire
+`om_selected_org` so the next read can recover; writes keep the cookie and require explicit valid
+reselection. Both custom catches and the application/template dispatcher preserve typed-error headers.
+
+### Migration & Backward Compatibility
+
+No database migration, route rename, method removal, schema/response-field removal, event change or
+ACL identifier change is required. Previously unauthorized home-organization access is denied rather
+than retained as a fallback. Clients select an allowed organization, match the stable error code,
+and retry reads after cookie recovery; they must never automatically retry a write into a fallback
+organization. Operators verify per-organization grants and update custom handlers to pass the
+request and use the resolved organization consistently for lookups, guards and side effects.
+
+The exported integrations read-UMES functions preserve the old object-call shape:
+`organizationId` is optional and its omission retains `resolveActiveOrganizationId(auth)`.
+First-party handlers always pass their dispatcher-authorized organization, which takes precedence
+for before/after interceptors and enrichers. The compatibility fallback does not authorize or retarget
+a first-party handler's data access.
+
+Coverage includes the real RBAC grant/resolver path, changed-route selected/denied scope assertions,
+attachment owner checks, legacy/explicit UMES consumers, and
+`TC-DIR-024-custom-handler-scope-selection.spec.ts` for dispatcher versus custom-catch 422 responses,
+Polish error translation, read-only cookie recovery, write refusal and valid-selection controls.
+
 ## Changelog
+
+### 2026-12-09
+- Documented #12014 custom-handler authorized-organization alignment, 422 read recovery, and the optional integrations UMES context bridge with consuming-side regressions.
 ### 2026-11-25
 - Applied organization authorization to explicit scoped API payload targets. Sales document numbering verifies tenant membership and checks permissions in the target organization before allocation (#10338). The dispatcher integration in `TC-SALES-7877` now covers disallowed organizations, target-specific Sales grants, cross-tenant denial even for an unrestricted actor, and the persisted sequence before and after each request.
 - Closed the `record_locks` indirect-fallback follow-up (#10448): the shared record-lock API context helper denies an explicitly empty organization scope with `403`, with unit and integration coverage.
