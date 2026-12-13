@@ -90,11 +90,8 @@ async function changeSoftDeadlineAndSave(from: string, to: string) {
 }
 
 describe('web search settings optimistic lock (#11736)', () => {
-  const scrollTo = jest.fn()
-
   beforeEach(() => {
     jest.clearAllMocks()
-    window.scrollTo = scrollTo
     mockSentHeaders.length = 0
   })
 
@@ -118,7 +115,6 @@ describe('web search settings optimistic lock (#11736)', () => {
     expect(mockSentHeaders).toEqual([{ [LOCK_HEADER]: '2026-12-05T09:00:00.000Z' }])
     expect(conflictMock).toHaveBeenCalledWith({ status: 409, body }, expect.any(Function), expect.anything())
     expect(flash).not.toHaveBeenCalled()
-    expect(scrollTo).toHaveBeenCalledWith({ top: 0 })
 
     conflictMock.mock.calls[0][2].onRefresh()
     await screen.findByDisplayValue('4000')

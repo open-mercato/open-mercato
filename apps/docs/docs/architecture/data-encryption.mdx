@@ -41,6 +41,14 @@ This document outlines the data-encryption architecture so module owners can wir
 - `VAULT_REQUEST_TIMEOUT_MS`, `VAULT_RECOVERY_COOLDOWN_MS` – request time limit and recovery interval after a transient failure. The defaults are 1,000 ms and 30,000 ms, respectively.
 - Fallback secrets (the key source without Vault, a read-only key with Vault): `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, then legacy `TENANT_DATA_ENCRYPTION_KEY`. Auth/session secrets are intentionally excluded. The built-in dev fallback requires `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to the noop KMS.
 
+### Vault DEK cache lifetime
+
+Set `VAULT_DEK_CACHE_TTL_MS` to an integer from 1,000 to 900,000 milliseconds. Leave it unset or blank for the existing 15-minute default. Invalid values fail configuration when Vault is selected. Set it in every Vault-backed web process, worker, scheduler and CLI environment, then restart those processes. Custom registrations of `open-mercato/vault` pass the setting as `dekCacheTtlMs`, as the shipped app and template do.
+
+This setting covers cached positive Vault keys in implicit Vault mode (with or without the derived read fallback) and in the first-party `open-mercato/vault` driver. Both process-local cache layers share the deadline measured from the successful Vault read or creation. Cache hits preserve that deadline. During an outage, a last-known-good Vault key can serve a new lookup only until it expires. After expiry, the existing missing-key and outage rules apply. In implicit mode, reads that need an unavailable Vault key fail with 503, and `OM_ENCRYPTION_UNAVAILABLE_POLICY` governs ordinary writes. The derived read fallback can still open values originally sealed with that fallback. Explicit Vault selection continues to fail closed on outages and access refusals. The setting does not affect derived-key caching, other KMS drivers, negative caching, or the Vault recovery cooldown.
+
+The setting bounds reuse on new lookups. A key already handed to a caller or pinned for a running command can still be used by that operation. Distributed revocation, online key rotation and re-encryption are separate operations.
+
 ### Application KMS drivers
 
 Apps register KMS driver packages in `src/providers/kms.ts` (`kmsDrivers`), alongside the cache and queue registrations, and select one with `OM_KMS_DRIVER=<id>`. The host contract lives in `@open-mercato/shared/lib/encryption/kms-driver` (`defineKmsDriver`, `defineKmsDriverRegistration`). Both app templates ship the default `@open-mercato/kms-driver-vault` registration (`open-mercato/vault`).

@@ -138,7 +138,7 @@ async function resolveLocation(
   scope: ImportScope,
   warehouseId: string,
   row: InventoryImportRawRow,
-): Promise<{ id: string; code: string } | null> {
+): Promise<{ id: string; code: string; isActive: boolean } | null> {
   if (row.locationId) {
     const location = await findOneWithDecryption(
       em,
@@ -151,7 +151,7 @@ async function resolveLocation(
     const locationWarehouseId =
       typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
     if (locationWarehouseId !== warehouseId) return null
-    return { id: location.id, code: location.code }
+    return { id: location.id, code: location.code, isActive: location.isActive !== false }
   }
   const code = row.locationCode?.trim()
   if (!code) return null
@@ -163,7 +163,7 @@ async function resolveLocation(
     scope,
   )
   if (!location) return null
-  return { id: location.id, code: location.code }
+  return { id: location.id, code: location.code, isActive: location.isActive !== false }
 }
 
 type ResolvedCatalogVariant = { id: string; sku: string }
@@ -416,6 +416,17 @@ export async function validateInventoryImport(
       lotId: lot?.id,
       serialNumber,
     })
+    // Additive mode (default): quantity is the amount to receive into this bucket,
+    // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
+    // quantity as the target on-hand balance instead, so it can also reduce stock.
+    const delta = mode === 'additive' ? quantity : quantity - currentOnHand
+
+    if (!location.isActive && delta > 0.000001) {
+      errors.push('inactive_location')
+      rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+      continue
+    }
+
     const bucketKey = buildBucketKey({
       warehouseId: warehouse.id,
       locationId: location.id,
@@ -458,11 +469,6 @@ export async function validateInventoryImport(
       continue
     }
     seenBuckets.set(bucketKey, rowNumber)
-
-    // Additive mode (default): quantity is the amount to receive into this bucket,
-    // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
-    // quantity as the target on-hand balance instead, so it can also reduce stock.
-    const delta = mode === 'additive' ? quantity : quantity - currentOnHand
 
     if (mode === 'reconcile') {
       if (delta < 0 && currentOnHand < Math.abs(delta) - 0.000001) {

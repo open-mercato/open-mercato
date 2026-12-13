@@ -1,9 +1,49 @@
-import { resolveDemoAccountCandidates } from '@open-mercato/core/modules/auth/lib/demoAccounts'
+import {
+  isExplicitLocalDevelopment,
+  isLoopbackHostname,
+  resolveDemoAccountCandidates,
+  resolveLocalDevLoginGuidance,
+} from '@open-mercato/core/modules/auth/lib/demoAccounts'
 
 const demoEnv = { NODE_ENV: 'development', OM_LOGIN_DEMO_ACCOUNTS: 'true' }
 
+describe('isLoopbackHostname', () => {
+  it('accepts loopback hosts and rejects external hosts', () => {
+    expect(isLoopbackHostname('localhost:3000')).toBe(true)
+    expect(isLoopbackHostname('127.0.0.1:3000')).toBe(true)
+    expect(isLoopbackHostname('[::1]:3000')).toBe(true)
+    expect(isLoopbackHostname('app.localhost:3000')).toBe(true)
+    expect(isLoopbackHostname('qa1.openmercato.com')).toBe(false)
+    expect(isLoopbackHostname('preview-123.openmercato.com:443')).toBe(false)
+    expect(isLoopbackHostname('10.0.0.5:3000')).toBe(false)
+  })
+})
+
+describe('isExplicitLocalDevelopment', () => {
+  it('allows explicitly local development with loopback URLs and hosts', () => {
+    expect(isExplicitLocalDevelopment(
+      { NODE_ENV: 'development', APP_URL: 'http://localhost:3000', DEPLOY_ENV: 'local' },
+      { host: 'localhost:3000', requestUrl: 'http://localhost:3000/api/auth/demo-accounts' },
+    )).toBe(true)
+  })
+
+  it('rejects production, preview, QA, test, hosted platforms, and non-loopback hosts', () => {
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'production' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'test' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', OM_PREVIEW_DEPLOYMENT: '1' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', OM_TEST_MODE: '1' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', DEPLOY_ENV: 'qa' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', DEPLOY_ENV: 'preview' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', RAILWAY_ENVIRONMENT: 'production' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', VERCEL: '1' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development', APP_URL: 'https://qa1.openmercato.com' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { host: 'qa1.openmercato.com' })).toBe(false)
+    expect(isExplicitLocalDevelopment({ NODE_ENV: 'development' }, { host: 'localhost:3000', forwardedHost: 'preview.openmercato.com' })).toBe(false)
+  })
+})
+
 describe('resolveDemoAccountCandidates', () => {
-  it('lists the seeded roles with the default password in explicitly enabled development', () => {
+  it('lists the seeded roles with the default password in explicitly enabled local development', () => {
     expect(resolveDemoAccountCandidates(demoEnv)).toEqual([
       { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
       { role: 'admin', email: 'admin@acme.com', password: 'secret' },
@@ -16,8 +56,11 @@ describe('resolveDemoAccountCandidates', () => {
     expect(accounts.map((account) => account.email)).toEqual(['root@shop.test', 'admin@shop.test', 'staff@shop.test'])
   })
 
-  it('returns nothing in production', () => {
+  it('returns nothing in production, preview, or non-local profiles', () => {
     expect(resolveDemoAccountCandidates({ ...demoEnv, NODE_ENV: 'production' })).toEqual([])
+    expect(resolveDemoAccountCandidates({ ...demoEnv, OM_PREVIEW_DEPLOYMENT: '1' })).toEqual([])
+    expect(resolveDemoAccountCandidates({ ...demoEnv, APP_URL: 'https://qa1.openmercato.com' })).toEqual([])
+    expect(resolveDemoAccountCandidates(demoEnv, { host: 'qa1.openmercato.com' })).toEqual([])
   })
 
   it('requires explicit enablement', () => {
@@ -28,7 +71,7 @@ describe('resolveDemoAccountCandidates', () => {
     expect(resolveDemoAccountCandidates({ ...demoEnv, OM_LOGIN_DEMO_ACCOUNTS: 'false' })).toEqual([])
   })
 
-  it('uses configured OM_INIT_*_PASSWORD values in development', () => {
+  it('never exposes custom OM_INIT_*_PASSWORD values', () => {
     const accounts = resolveDemoAccountCandidates({
       ...demoEnv,
       OM_INIT_SUPERADMIN_PASSWORD: 'secret',
@@ -36,7 +79,6 @@ describe('resolveDemoAccountCandidates', () => {
     })
     expect(accounts).toEqual([
       { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
-      { role: 'admin', email: 'admin@acme.com', password: 'custom-dev-admin-password' },
       { role: 'employee', email: 'employee@acme.com', password: 'secret' },
     ])
   })
@@ -44,5 +86,35 @@ describe('resolveDemoAccountCandidates', () => {
   it('drops duplicate emails', () => {
     const accounts = resolveDemoAccountCandidates({ ...demoEnv, OM_INIT_ADMIN_EMAIL: 'superadmin@acme.com' })
     expect(accounts.map((account) => account.role)).toEqual(['superadmin', 'employee'])
+  })
+})
+
+describe('resolveLocalDevLoginGuidance', () => {
+  it('returns actionable secret-free guidance only in explicitly local development', () => {
+    expect(resolveLocalDevLoginGuidance({ NODE_ENV: 'development' }, { isMonorepo: true })).toEqual({
+      envFile: 'apps/mercato/.env',
+      setupLogPattern: '.mercato/logs/*-dev-setup-runner.log',
+      hasCustomInitPasswords: false,
+      hasScopedDemoAccounts: false,
+    })
+
+    expect(
+      resolveLocalDevLoginGuidance(
+        { NODE_ENV: 'development', OM_INIT_ADMIN_PASSWORD: 'My-Custom-Password-99!' },
+        { isMonorepo: false },
+      ),
+    ).toEqual({
+      envFile: '.env',
+      setupLogPattern: '.mercato/logs/*-dev-setup-runner.log',
+      hasCustomInitPasswords: true,
+      hasScopedDemoAccounts: false,
+    })
+  })
+
+  it('returns null outside local development or when explicitly opted out', () => {
+    expect(resolveLocalDevLoginGuidance({ NODE_ENV: 'production' })).toBeNull()
+    expect(resolveLocalDevLoginGuidance({ NODE_ENV: 'development', OM_PREVIEW_DEPLOYMENT: '1' })).toBeNull()
+    expect(resolveLocalDevLoginGuidance({ NODE_ENV: 'development', OM_LOGIN_DEMO_ACCOUNTS: 'false' })).toBeNull()
+    expect(resolveLocalDevLoginGuidance({ NODE_ENV: 'development' }, { host: 'preview.openmercato.com' })).toBeNull()
   })
 })

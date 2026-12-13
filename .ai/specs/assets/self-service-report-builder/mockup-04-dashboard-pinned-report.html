@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup 04 — Pinned Self-Service Reports on Open Mercato Dashboard</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #fafafa;
+    --fg: #171717;
+    --muted: #f5f5f5;
+    --muted-fg: #6b7280;
+    --border: #e5e5e5;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --chart-blue: #2563eb;
+    --chart-blue-prev: #bfdbfe;
+    --chart-emerald: #10b981;
+    --chart-amber: #f59e0b;
+    --chart-rose: #f43f5e;
+    --chart-violet: #8b5cf6;
+    --status-success-bg: #f0fdf4;
+    --status-success-text: #14532d;
+    --status-success-border: #bbf7d0;
+    --status-info-bg: #eef2ff;
+    --status-info-text: #312e81;
+    --status-info-border: #c7d2fe;
+    --status-neutral-bg: #f5f5f5;
+    --status-neutral-text: #404040;
+    --status-neutral-border: #e5e5e5;
+    --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
+    --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: #f3f4f6; color: var(--fg); padding: 20px; font-size: 14px; line-height: 1.45; }
+  .doc-header { max-width: 1400px; margin: 0 auto 14px; }
+  .doc-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-sub { font-size: 13px; color: var(--muted-fg); margin-top: 2px; }
+  .tag-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .meta-tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: #fff; border: 1px solid var(--border); color: var(--muted-fg); }
+
+  .browser-frame {
+    max-width: 1400px; margin: 0 auto; background: #fff; border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-md);
+  }
+  .browser-bar {
+    height: 36px; background: #f8f9fa; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 14px; gap: 10px;
+  }
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #d4d4d8; }
+  .url-pill { background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-family: var(--font-mono); font-size: 11px; color: #52525b; }
+
+  .shell { display: grid; grid-template-columns: 224px 1fr; min-height: 760px; }
+  .sidebar { background: #fafafa; border-right: 1px solid var(--border); padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; font-weight: 700; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 999px; background: #0c0c0c; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .nav-item { padding: 7px 10px; border-radius: 8px; font-size: 13px; color: #404040; display: flex; justify-content: space-between; }
+  .nav-item.active { background: #efefef; font-weight: 600; color: var(--fg); }
+
+  .main { display: flex; flex-direction: column; background: var(--bg-subtle); }
+  .topbar { height: 52px; background: #fff; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; }
+  .content { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; }
+  .dash-header { display: flex; justify-content: space-between; align-items: center; }
+  .btn {
+    height: 34px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: #fff; color: var(--fg);
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+
+  .dash-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .widget-card {
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px;
+    box-shadow: var(--shadow-xs); display: flex; flex-direction: column; gap: 12px;
+  }
+  .widget-card.span-2 { grid-column: span 2; }
+  .widget-card.custom-report { border-color: #c7d2fe; }
+  .w-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .w-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .w-sub { font-size: 11px; color: var(--muted-fg); margin-top: 2px; }
+  .w-controls { display: flex; align-items: center; gap: 6px; }
+  .mini-select {
+    font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: #fff; color: var(--fg);
+  }
+  .badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
+  .badge-success { background: var(--status-success-bg); color: var(--status-success-text); border-color: var(--status-success-border); }
+  .badge-info { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+  .badge-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); border-color: var(--status-neutral-border); }
+
+  .mini-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .mini-table th { text-align: left; color: var(--muted-fg); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+  .mini-table td { padding: 8px 4px; border-bottom: 1px solid var(--border); }
+  .mini-table tr:last-child td { border-bottom: 0; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .footnotes { max-width: 1400px; margin: 14px auto 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #3f3f46; }
+  .fn { display: flex; align-items: baseline; gap: 8px; }
+  .fn-num { width: 18px; height: 18px; border-radius: 999px; background: #171717; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+</style>
+</head>
+<body>
+  <div class="doc-header">
+    <div class="doc-title">4. Pinned Self-Service Reports on DashboardScreen (Alongside Built-in Widgets)</div>
+    <div class="doc-sub">Multiple saved reports coexist in DashboardLayout via dashboards.saved-report (allowMultiple: true), fetching through the existing WidgetDataBatchProvider.</div>
+    <div class="tag-row">
+      <span class="meta-tag">Proposal Mockup</span>
+      <span class="meta-tag">/backend</span>
+      <span class="meta-tag">Phase 4 — Dashboard Pinning</span>
+      <span class="meta-tag">useWidgetData Batching</span>
+    </div>
+  </div>
+
+  <div class="browser-frame">
+    <div class="browser-bar">
+      <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="url-pill">/backend</div>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+        <div class="nav-item active"><span>🏠 Dashboard</span></div>
+        <div class="nav-item"><span>📊 Reports</span><span>6</span></div>
+        <div class="nav-item"><span>📦 Orders</span></div>
+        <div class="nav-item"><span>🏢 Companies</span></div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div style="font-size:13px;font-weight:600;">Dashboard — Mercato EU</div>
+          <div style="display:flex;gap:8px;">
+            <div class="btn">📊 Open Report Builder</div>
+            <div class="btn">⚙️ Customize</div>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="dash-grid">
+            <!-- Existing built-in KPI widget -->
+            <div class="widget-card">
+              <div class="w-head">
+                <div>
+                  <div class="w-title">Revenue <span class="badge badge-neutral">Built-in</span></div>
+                  <div class="w-sub">sales.dashboard.revenueKpi</div>
+                </div>
+                <span class="mini-select">This Month ▾</span>
+              </div>
+              <div style="margin-top:8px;">
+                <div style="font-size:30px;font-weight:700;letter-spacing:-0.02em;">€412,900</div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                  <span class="badge badge-success">↑ +12.4%</span>
+                  <span style="font-size:12px;color:var(--muted-fg);">vs. previous month</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Existing built-in Orders by Status widget (mentioned in user brief!) -->
+            <div class="widget-card span-2">
+              <div class="w-head">
+                <div>
+                  <div class="w-title">Orders by Status <span class="badge badge-neutral">Built-in</span></div>
+                  <div class="w-sub">sales.dashboard.ordersByStatus — entity, aggregate & grouping fixed in code</div>
+                </div>
+                <span class="mini-select">This Month ▾</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:28px;">
+                <svg viewBox="0 0 140 140" width="132" height="132">
+                  <circle cx="70" cy="70" r="46" fill="none" stroke="#2563eb" stroke-width="22" stroke-dasharray="110 290" stroke-dashoffset="0" />
+                  <circle cx="70" cy="70" r="46" fill="none" stroke="#10b981" stroke-width="22" stroke-dasharray="85 290" stroke-dashoffset="-110" />
+                  <circle cx="70" cy="70" r="46" fill="none" stroke="#f59e0b" stroke-width="22" stroke-dasharray="55 290" stroke-dashoffset="-195" />
+                  <circle cx="70" cy="70" r="46" fill="none" stroke="#f43f5e" stroke-width="22" stroke-dasharray="40 290" stroke-dashoffset="-250" />
+                  <text x="70" y="74" text-anchor="middle" font-size="16" font-weight="700" fill="#171717">214</text>
+                </svg>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 24px;font-size:12px;">
+                  <div><span style="color:#2563eb;">●</span> Confirmed — <strong>82</strong></div>
+                  <div><span style="color:#10b981;">●</span> Delivered — <strong>64</strong></div>
+                  <div><span style="color:#f59e0b;">●</span> Processing — <strong>41</strong></div>
+                  <div><span style="color:#f43f5e;">●</span> Pending — <strong>27</strong></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- NEW: Pinned Saved Report #1 -->
+            <div class="widget-card span-2 custom-report">
+              <div class="w-head">
+                <div>
+                  <div class="w-title">Order Value by Account Owner — Germany <span class="badge badge-info">Saved Report</span></div>
+                  <div class="w-sub">dashboards.saved-report — Country = DE — Click any bar to inspect matching orders</div>
+                </div>
+                <div class="w-controls">
+                  <span class="mini-select">This Month ▾</span>
+                  <span class="mini-select" style="color:var(--accent-indigo);border-color:#c7d2fe;">Open builder ↗</span>
+                </div>
+              </div>
+              <svg viewBox="0 0 600 170" width="100%" height="170">
+                <g stroke="#e5e5e5" stroke-dasharray="3 3" stroke-width="1">
+                  <line x1="42" y1="16" x2="585" y2="16" />
+                  <line x1="42" y1="56" x2="585" y2="56" />
+                  <line x1="42" y1="96" x2="585" y2="96" />
+                  <line x1="42" y1="136" x2="585" y2="136" />
+                </g>
+                <g fill="#6b7280" font-size="10" text-anchor="end">
+                  <text x="36" y="20">€50k</text>
+                  <text x="36" y="60">€33k</text>
+                  <text x="36" y="100">€16k</text>
+                  <text x="36" y="140">€0</text>
+                </g>
+                <rect x="66" y="22" width="26" height="114" rx="4" fill="#2563eb" /><rect x="96" y="36" width="26" height="100" rx="4" fill="#bfdbfe" />
+                <text x="94" y="156" text-anchor="middle" font-size="11" font-weight="600" fill="#171717">Anna N.</text>
+
+                <rect x="176" y="36" width="26" height="100" rx="4" fill="#2563eb" /><rect x="206" y="54" width="26" height="82" rx="4" fill="#bfdbfe" />
+                <text x="204" y="156" text-anchor="middle" font-size="11" fill="#404040">Lukas W.</text>
+
+                <rect x="286" y="48" width="26" height="88" rx="4" fill="#2563eb" /><rect x="316" y="44" width="26" height="92" rx="4" fill="#bfdbfe" />
+                <text x="314" y="156" text-anchor="middle" font-size="11" fill="#404040">Marek K.</text>
+
+                <rect x="396" y="56" width="26" height="80" rx="4" fill="#2563eb" /><rect x="426" y="75" width="26" height="61" rx="4" fill="#bfdbfe" />
+                <text x="424" y="156" text-anchor="middle" font-size="11" fill="#404040">Elena R.</text>
+
+                <rect x="506" y="72" width="26" height="64" rx="4" fill="#2563eb" /><rect x="536" y="88" width="26" height="48" rx="4" fill="#bfdbfe" />
+                <text x="534" y="156" text-anchor="middle" font-size="11" fill="#404040">Tomasz Z.</text>
+              </svg>
+            </div>
+
+            <!-- NEW: Pinned Saved Report #2 (proves allowMultiple: true) -->
+            <div class="widget-card custom-report">
+              <div class="w-head">
+                <div>
+                  <div class="w-title">Avg Quote by Channel <span class="badge badge-info">Saved Report</span></div>
+                  <div class="w-sub">dashboards.saved-report — Second pinned instance</div>
+                </div>
+                <span class="mini-select">Q4 ▾</span>
+              </div>
+              <table class="mini-table">
+                <thead>
+                  <tr><th>Channel</th><th class="num">Avg Quote</th><th class="num">MoM</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>B2B Direct</td><td class="num"><strong>€4,820</strong></td><td class="num"><span class="badge badge-success">+9%</span></td></tr>
+                  <tr><td>Partner Portal</td><td class="num"><strong>€3,190</strong></td><td class="num"><span class="badge badge-success">+4%</span></td></tr>
+                  <tr><td>Web Storefront</td><td class="num"><strong>€1,450</strong></td><td class="num"><span class="badge badge-neutral">0%</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnotes">
+    <div class="fn"><span class="fn-num">1</span><span><strong>Multiple pinned reports (<code>allowMultiple: true</code>):</strong> Two independent <code>dashboards.saved-report</code> instances coexist beside built-in widgets (<code>revenueKpi</code>, <code>ordersByStatus</code>) while keeping single-instance deduplication for existing widgets.</span></div>
+    <div class="fn"><span class="fn-num">2</span><span><strong>Batched fetching:</strong> Both pinned report widgets execute via <code>useWidgetData()</code> inside <code>WidgetDataBatchProvider</code> (<code>POST /api/dashboards/widgets/data/batch</code>) — zero per-widget fetch waterfalls.</span></div>
+  </div>
+</body>
+</html>
