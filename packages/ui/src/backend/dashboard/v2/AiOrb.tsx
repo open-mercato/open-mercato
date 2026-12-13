@@ -7,10 +7,29 @@ type AiOrbProps = {
   className?: string
 }
 
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+const EASE_IN_OUT = { calcMode: 'spline', keyTimes: '0;0.5;1', keySplines: '0.42 0 0.58 1;0.42 0 0.58 1' } as const
+
+function subscribeReducedMotion(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const query = window.matchMedia(REDUCED_MOTION_QUERY)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+
+function readReducedMotion(): boolean {
+  return typeof window === 'undefined' || typeof window.matchMedia !== 'function' || window.matchMedia(REDUCED_MOTION_QUERY).matches
+}
+
+function usePrefersReducedMotion(): boolean {
+  return React.useSyncExternalStore(subscribeReducedMotion, readReducedMotion, () => true)
+}
+
 /**
  * Glassy orb in the Open Mercato brand gradient (lime, yellow, violet) that marks AI entry points. Colour blobs
  * drift and turn inside the sphere like liquid, the body floats and the coloured halo breathes. Colours
- * come from the brand tokens; all motion stops under `prefers-reduced-motion`.
+ * come from the brand tokens; all motion stops under `prefers-reduced-motion`. The motion is SVG animation
+ * rather than CSS keyframes, so it needs no global stylesheet and no inline style element.
  */
 export function AiOrb({ className }: AiOrbProps) {
   const id = React.useId().replace(/:/g, '')
@@ -21,6 +40,7 @@ export function AiOrb({ className }: AiOrbProps) {
   const clip = `${id}-clip`
   const blur = `${id}-blur`
   const soft = `${id}-soft`
+  const animate = !usePrefersReducedMotion()
   return (
     <svg viewBox="0 0 120 120" className={cn('size-32 overflow-visible', className)} aria-hidden="true" focusable="false">
       <defs>
@@ -52,16 +72,26 @@ export function AiOrb({ className }: AiOrbProps) {
           <feGaussianBlur stdDeviation="10" />
         </filter>
       </defs>
-      <circle cx="60" cy="62" r="58" fill={`url(#${halo})`} filter={`url(#${soft})`} className="origin-center animate-orb-breathe motion-reduce:animate-none" />
-      <g className="animate-orb-float motion-reduce:animate-none">
+      <circle cx="60" cy="62" r="58" fill={`url(#${halo})`} filter={`url(#${soft})`} className="origin-center">
+        {animate ? (
+          <>
+            <animate attributeName="opacity" values="0.7;1;0.7" dur="6s" repeatCount="indefinite" {...EASE_IN_OUT} />
+            <animateTransform attributeName="transform" type="scale" values="0.94;1.04;0.94" dur="6s" repeatCount="indefinite" {...EASE_IN_OUT} />
+          </>
+        ) : null}
+      </circle>
+      <g>
+        {animate ? <animateTransform attributeName="transform" type="translate" values="0 0;0 -4;0 0" dur="6s" repeatCount="indefinite" {...EASE_IN_OUT} /> : null}
         <g clipPath={`url(#${clip})`}>
           <rect x="20" y="20" width="80" height="80" fill={`url(#${base})`} />
-          <g className="origin-center animate-orb-swirl motion-reduce:animate-none">
+          <g>
+            {animate ? <animateTransform attributeName="transform" type="rotate" from="0 60 60" to="360 60 60" dur="12s" repeatCount="indefinite" /> : null}
             <circle cx="40" cy="44" r="20" style={{ fill: 'var(--brand-lime)' }} filter={`url(#${blur})`} />
             <circle cx="82" cy="78" r="22" style={{ fill: 'var(--brand-violet)' }} filter={`url(#${blur})`} />
             <circle cx="76" cy="38" r="14" style={{ fill: 'var(--brand-yellow)' }} filter={`url(#${blur})`} />
           </g>
-          <g className="origin-center animate-orb-swirl-reverse motion-reduce:animate-none">
+          <g>
+            {animate ? <animateTransform attributeName="transform" type="rotate" from="360 60 60" to="0 60 60" dur="18s" repeatCount="indefinite" /> : null}
             <circle cx="44" cy="84" r="18" style={{ fill: 'var(--brand-violet)' }} opacity={0.85} filter={`url(#${blur})`} />
             <circle cx="62" cy="58" r="12" style={{ fill: 'var(--brand-yellow)' }} opacity={0.7} filter={`url(#${blur})`} />
           </g>
