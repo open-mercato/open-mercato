@@ -24,6 +24,7 @@ import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRe
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
+import { withTenantHintPath } from '../lib/tenantHint'
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -624,7 +625,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               </Button>
               {!authOverride?.hideForgotPassword && (
                 <div className="text-xs text-muted-foreground mt-2">
-                  <Link className="underline" href="/reset">
+                  <Link className="underline" href={withTenantHintPath('/reset', tenantId)}>
                     {translate('auth.login.forgotPassword', 'Forgot password?')}
                   </Link>
                 </div>
