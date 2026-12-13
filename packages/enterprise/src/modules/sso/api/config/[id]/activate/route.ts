@@ -3,8 +3,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoActivateSchema } from '../../../../data/validators'
-import { resolveSsoAdminContext } from '../../../admin-context'
-import { handleSsoAdminApiError } from '../../../error-handler'
+import { resolveSsoAdminConfigContext } from '../context'
+import { handleSsoAdminApiError, ssoErrorResponse } from '../../../error-handler'
 
 type RouteContext = { params: Promise<{ id: string }> }
 
@@ -14,18 +14,17 @@ export const metadata = {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoActivateSchema.safeParse(body)
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
+      return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400)
     }
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.activate(scope, id, parsed.data.active)
+    const config = await service.activate(scope, id, parsed.data.active, { container, request: req })
 
     return NextResponse.json(config)
   } catch (err) {
@@ -47,6 +46,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Activation failed — no domains or discovery failed' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Config not found' },
+        { status: 409, description: 'Configuration changed since it was loaded, or a domain is already claimed' },
       ],
     },
   },

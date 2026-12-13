@@ -6,7 +6,7 @@ Issue #8736 identifies an authorization-state integrity race: staff role deletio
 
 ## Implementation
 
-Reuse the existing staff-auth row-lock pattern inside `customer_accounts`. Every role assignment reads fresh live role rows with `PESSIMISTIC_WRITE` inside the transaction that persists the links. Multi-role lookups lock by ascending role ID. Deletion reads the same role under the same lock, then checks the default-role guard, optimistic version, and active holders before atomically soft-deleting the role and its ACL.
+Reuse the existing staff-auth row-lock pattern inside `customer_accounts`. Every role assignment reads fresh live role rows with `PESSIMISTIC_WRITE` inside the transaction that persists the links. Multi-role lookups lock by ascending role ID. Deletion reads the same role under the same lock, then checks the default-role guard, optimistic version, and active holders before atomically soft-deleting the role and its ACL. Metadata and ACL writes also hold the lock through persistence, so a concurrent write checks the latest version before changing the aggregate.
 
 Writers covered:
 
@@ -16,7 +16,7 @@ Writers covered:
 - Public signup's default role assignment.
 - Example-account seeding (one transaction per account).
 
-If assignment wins, deletion retains its existing assigned-user `400`. If deletion wins, a later explicit assignment retains its existing missing-role `400`; invitation/signup/seeding continue their existing skip-missing-role behavior. Events and cache invalidation happen after the transaction commits. Customer ACL cache reads/writes use their validated tenant explicitly, so public portal requests and staff mutations share the same tenant namespace. User/role invalidation accepts an optional tenant override; existing correctly scoped callers still inherit the ambient tenant. A versioned private cache key prevents pre-fix stale grants from surviving rollout.
+If assignment wins, deletion retains its existing assigned-user `400`. If deletion wins, a later explicit assignment retains its existing missing-role `400`. Invitation, signup and seeding continue to skip missing roles. An admin user update commits its profile changes and role links together once role validation succeeds. Events and cache invalidation happen after the transaction commits. Customer ACL cache reads and writes use their validated tenant explicitly, so public portal requests and staff mutations share the same tenant namespace. User and role invalidation accept an optional tenant override and otherwise inherit the ambient tenant. A versioned private cache key prevents pre-fix stale grants from surviving rollout.
 
 ## Migration & Backward Compatibility
 
@@ -26,7 +26,7 @@ No schema, migrations, dependencies, exported signatures, routes, startup comman
 
 - Existing role-delete/default/optimistic-lock and tenant/organization-denial tests remain regression coverage.
 - Unit regression pauses an assignment while deletion runs: deletion must wait and then refuse to delete the now-held role.
-- `TC-PORTAL-011-role-deletion-race.spec.ts` uses a real PostgreSQL row lock, queues the admin assignment and deletion HTTP requests in both orders, verifies each existing `400` outcome, and checks persisted role/link state. It creates and cleans its own role and user fixtures.
+- `TC-PORTAL-011-role-deletion-race.spec.ts` uses a real PostgreSQL row lock and queues the admin assignment and deletion HTTP requests in both orders. It checks each `400`, the persisted role and links, and that a rejected assignment leaves the user's status and version intact. It creates and cleans its own role and user fixtures.
 - Relevant admin-create/update, portal-role, invitation and signup unit suites verify preserved behavior and transaction rollback/error paths.
 
 ## Risks
@@ -42,3 +42,5 @@ Same-role writers now wait for each other. Multi-role locks use ID order; exampl
 - 2026-11-07: QA found that editing a role with no description sent a null rejected by the existing string-only API validator before optimistic locking ran. The role form now sends an empty string; the first-version browser suite also covers blank descriptions. API validation and persisted response shapes stay unchanged.
 
 - 2026-11-07: Complex QA exposed a portal/staff cache-tenant mismatch that retained previous role grants after committed reassignment. Scoped ACL cache reads and invalidations explicitly, preserved ambient-context callers, and added real-cache unit plus cross-request integration coverage.
+
+- 2026-12-13: Reconciled the lock with current signup, invitation, seeding, and role error-handling behavior on `main`. Role and ACL writes now serialize on the same row. Rejected admin assignments leave profile data intact, and portal assignment checks the target organization alongside its company link. The blank-description browser case exercises the current nullable API contract.

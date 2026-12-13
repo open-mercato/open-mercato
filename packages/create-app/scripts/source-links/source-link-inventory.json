@@ -8,10 +8,10 @@
     "cases": "packages/create-app/agentic/shared/ai/harness/cases.json"
   },
   "derived": {
-    "ownerCount": 33,
-    "recordCount": 159,
-    "sourceRequiredCount": 133,
-    "renderedLinkCount": 135,
+    "ownerCount": 35,
+    "recordCount": 172,
+    "sourceRequiredCount": 146,
+    "renderedLinkCount": 148,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -32,12 +32,14 @@
       "targetAuthoringPath": "template/src/modules/example/components/TodoForm.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-014",
@@ -120,7 +122,15 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-243",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -130,7 +140,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -238,7 +249,15 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-243",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -248,7 +267,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -351,7 +371,15 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-243",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -361,7 +389,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -466,7 +495,15 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-243",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -476,7 +513,140 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/contracts:.ai/guides/privacy.md",
+      "referenceId": "guides/contracts:.ai/guides/privacy.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/contracts.md",
+      "originAuthoringPath": "agentic/guides/contracts.md",
+      "heading": "Module and Data Contracts",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/guides/privacy.md",
+      "targetAuthoringPath": "agentic/guides/privacy.md",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-004",
+        "OMH-009",
+        "OMH-010",
+        "OMH-011",
+        "OMH-012",
+        "OMH-013",
+        "OMH-017",
+        "OMH-018",
+        "OMH-019",
+        "OMH-020",
+        "OMH-021",
+        "OMH-022",
+        "OMH-024",
+        "OMH-033",
+        "OMH-034",
+        "OMH-055",
+        "OMH-057",
+        "OMH-059",
+        "OMH-060",
+        "OMH-063",
+        "OMH-064",
+        "OMH-066",
+        "OMH-068",
+        "OMH-071",
+        "OMH-072",
+        "OMH-073",
+        "OMH-074",
+        "OMH-075",
+        "OMH-076",
+        "OMH-077",
+        "OMH-078",
+        "OMH-079",
+        "OMH-080",
+        "OMH-081",
+        "OMH-082",
+        "OMH-087",
+        "OMH-093",
+        "OMH-094",
+        "OMH-095",
+        "OMH-096",
+        "OMH-097",
+        "OMH-098",
+        "OMH-099",
+        "OMH-100",
+        "OMH-101",
+        "OMH-102",
+        "OMH-103",
+        "OMH-105",
+        "OMH-106",
+        "OMH-107",
+        "OMH-108",
+        "OMH-109",
+        "OMH-110",
+        "OMH-111",
+        "OMH-112",
+        "OMH-113",
+        "OMH-114",
+        "OMH-116",
+        "OMH-117",
+        "OMH-118",
+        "OMH-119",
+        "OMH-120",
+        "OMH-121",
+        "OMH-122",
+        "OMH-123",
+        "OMH-124",
+        "OMH-125",
+        "OMH-126",
+        "OMH-127",
+        "OMH-128",
+        "OMH-130",
+        "OMH-131",
+        "OMH-133",
+        "OMH-137",
+        "OMH-139",
+        "OMH-140",
+        "OMH-141",
+        "OMH-142",
+        "OMH-152",
+        "OMH-153",
+        "OMH-155",
+        "OMH-169",
+        "OMH-171",
+        "OMH-172",
+        "OMH-177",
+        "OMH-180",
+        "OMH-183",
+        "OMH-185",
+        "OMH-186",
+        "OMH-187",
+        "OMH-188",
+        "OMH-192",
+        "OMH-193",
+        "OMH-219",
+        "OMH-222",
+        "OMH-225",
+        "OMH-249",
+        "OMH-250",
+        "OMH-256"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "privacy.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -520,7 +690,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -562,7 +733,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -612,7 +784,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -654,7 +827,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -696,7 +870,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -729,7 +904,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -764,7 +940,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -799,7 +976,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -846,7 +1024,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -888,7 +1067,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -930,7 +1110,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1043,7 +1224,20 @@
         "OMH-203",
         "OMH-208",
         "OMH-220",
-        "OMH-238"
+        "OMH-238",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -1053,7 +1247,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1086,7 +1281,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1121,7 +1317,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1156,7 +1353,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1191,7 +1389,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1226,7 +1425,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1261,7 +1461,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1296,7 +1497,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1331,7 +1533,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1340,6 +1543,166 @@
       ],
       "packageName": "@open-mercato/shared",
       "packageRelativePath": "src/modules/events/factory.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/cache.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/cache.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/cache.ts",
+      "targetAuthoringPath": "template/src/providers/cache.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/cache.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/kms.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/kms.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/kms.ts",
+      "targetAuthoringPath": "template/src/providers/kms.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/kms.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/queue.example.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/queue.example.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/queue.example.ts",
+      "targetAuthoringPath": "template/src/providers/queue.example.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/queue.example.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/scheduler.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/scheduler.ts",
+      "targetAuthoringPath": "template/src/providers/scheduler.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/scheduler.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/search-token.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/search-token.ts",
+      "targetAuthoringPath": "template/src/providers/search-token.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/search-token.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
     },
     {
       "topicId": "guides/module-tool:node_modules/@open-mercato/cli/src/lib/eject.ts",
@@ -1366,7 +1729,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1401,7 +1765,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1436,7 +1801,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "automation",
@@ -1475,7 +1841,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1494,18 +1861,21 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:8"
@@ -1519,7 +1889,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1538,18 +1909,21 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/create/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:7"
@@ -1563,7 +1937,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1582,19 +1957,22 @@
       "targetAuthoringPath": "template/src/modules/example/components/TodoForm.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:4",
@@ -1618,7 +1996,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1674,7 +2053,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1716,7 +2096,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1755,7 +2136,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1802,7 +2184,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1845,7 +2228,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -1871,7 +2255,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1883,7 +2268,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -1914,7 +2299,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1926,7 +2312,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -1957,7 +2343,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -1969,7 +2356,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2000,7 +2387,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2012,7 +2400,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2043,7 +2431,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2055,7 +2444,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2086,7 +2475,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2098,7 +2488,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2129,7 +2519,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2141,7 +2532,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2203,7 +2594,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2223,7 +2615,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2235,7 +2628,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2297,7 +2690,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2317,7 +2711,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2329,7 +2724,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2391,7 +2786,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2420,7 +2816,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2463,7 +2860,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2506,7 +2904,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2549,7 +2948,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2592,7 +2992,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2635,7 +3036,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2678,7 +3080,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2721,7 +3124,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2764,7 +3168,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2807,7 +3212,8 @@
             "classic": "source-only",
             "crm": "source-only",
             "empty": "source-only",
-            "wms": "source-only"
+            "wms": "source-only",
+            "wms-inventory": "source-only"
           },
           "featureId": "design_system.view",
           "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -2870,7 +3276,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2904,7 +3311,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2942,7 +3350,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -2982,7 +3391,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3016,7 +3426,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3107,7 +3518,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3117,7 +3535,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3136,17 +3555,20 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-185",
         "OMH-188",
         "OMH-192",
-        "OMH-193"
+        "OMH-193",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3156,7 +3578,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3201,7 +3624,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3253,7 +3677,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3286,7 +3711,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3319,7 +3745,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3352,7 +3779,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3379,7 +3807,8 @@
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/SKILL.md#fence:13"
@@ -3393,7 +3822,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3413,16 +3843,20 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-250",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:1",
@@ -3460,7 +3894,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3486,7 +3921,8 @@
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:6"
@@ -3500,7 +3936,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3520,19 +3957,22 @@
       "moduleId": "example",
       "capabilityIds": [
         "api.crud-query-engine-custom-fields",
+        "example.crud-form-extensions.c11",
         "search.encrypted-column-list-filter"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-002-query-index-failure.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
         "src/modules/example/__integration__/todo-priority-validation.spec.ts",
         "src/modules/example/api/__tests__/todos.encrypted-search.test.ts",
         "src/modules/example/api/__tests__/todos.request-scope.test.ts"
       ],
       "affectedCaseIds": [
         "OMH-185",
-        "OMH-193"
+        "OMH-193",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3542,7 +3982,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3580,7 +4021,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3612,7 +4054,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3651,7 +4094,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3722,7 +4166,10 @@
         "OMH-188",
         "OMH-192",
         "OMH-193",
-        "OMH-219"
+        "OMH-219",
+        "OMH-249",
+        "OMH-250",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3732,7 +4179,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3769,7 +4217,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3789,14 +4238,18 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
-      "affectedCaseIds": [],
+      "affectedCaseIds": [
+        "OMH-250"
+      ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:5",
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:6"
@@ -3811,7 +4264,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3846,7 +4300,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3881,7 +4336,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3921,7 +4377,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3958,7 +4415,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -3987,7 +4445,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4043,7 +4502,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4088,7 +4548,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4131,7 +4592,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4174,7 +4636,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4211,7 +4674,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4248,7 +4712,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4289,7 +4754,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4331,7 +4797,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4376,7 +4843,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4415,7 +4883,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4456,7 +4925,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4476,12 +4946,14 @@
       "moduleId": "example",
       "capabilityIds": [
         "api.crud-query-engine-custom-fields",
+        "example.crud-form-extensions.c11",
         "search.encrypted-column-list-filter"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-002-query-index-failure.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
         "src/modules/example/__integration__/todo-priority-validation.spec.ts",
         "src/modules/example/api/__tests__/todos.encrypted-search.test.ts",
         "src/modules/example/api/__tests__/todos.request-scope.test.ts"
@@ -4493,7 +4965,8 @@
         "OMH-193",
         "OMH-219",
         "OMH-222",
-        "OMH-223"
+        "OMH-223",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:3",
@@ -4509,7 +4982,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4560,7 +5034,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4596,7 +5071,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4616,15 +5092,18 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
       "affectedCaseIds": [
-        "OMH-223"
+        "OMH-223",
+        "OMH-250"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:2"
@@ -4638,7 +5117,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4677,7 +5157,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4710,7 +5191,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4743,7 +5225,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4786,7 +5269,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4824,7 +5308,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4865,7 +5350,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4919,7 +5405,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -4965,7 +5452,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5003,7 +5491,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5046,7 +5535,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5087,7 +5577,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5125,7 +5616,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5162,7 +5654,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5200,7 +5693,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5239,7 +5733,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5285,7 +5780,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5329,7 +5825,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5444,7 +5941,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5553,7 +6051,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5582,7 +6081,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:12",
@@ -5600,7 +6112,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5636,7 +6149,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5646,7 +6172,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5676,7 +6203,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:9",
@@ -5702,7 +6242,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5731,7 +6272,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:13"
@@ -5745,7 +6299,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5775,7 +6330,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5785,11 +6353,188 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
       ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:form-sections.ts",
+      "referenceId": "om-system-extension/extension-branches:form-sections.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/form-sections.ts",
+      "targetAuthoringPath": "template/src/modules/example/form-sections.ts",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c1",
+        "example.crud-form-extensions.c10",
+        "example.crud-form-extensions.c11",
+        "example.crud-form-extensions.c12",
+        "example.crud-form-extensions.c2",
+        "example.crud-form-extensions.c3",
+        "example.crud-form-extensions.c4",
+        "example.crud-form-extensions.c5",
+        "example.crud-form-extensions.c6",
+        "example.crud-form-extensions.c7",
+        "example.crud-form-extensions.c8",
+        "example.crud-form-extensions.c9"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-003-uncovered.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-004-status.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-005-priority.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-006-season.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-008-observer.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-009-erp.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-010-mask.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
+        "src/modules/example/__tests__/module-overrides-reference.test.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/form-sections.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:node_modules/@open-mercato/ui/src/backend/inputs/MarkdownField.tsx",
+      "referenceId": "om-system-extension/extension-branches:node_modules/@open-mercato/ui/src/backend/inputs/MarkdownField.tsx",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "Markdown code-block language choices",
+      "targetKind": "installed-package",
+      "readStatus": "readable",
+      "resolvedPath": "node_modules/@open-mercato/ui/src/backend/inputs/MarkdownField.tsx",
+      "targetAuthoringPath": null,
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../node_modules/@open-mercato/ui/src/backend/inputs/MarkdownField.tsx",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "core"
+      ],
+      "packageName": "@open-mercato/ui",
+      "packageRelativePath": "src/backend/inputs/MarkdownField.tsx"
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:node_modules/@open-mercato/ui/src/backend/markdown/codeBlockLanguages.ts",
+      "referenceId": "om-system-extension/extension-branches:node_modules/@open-mercato/ui/src/backend/markdown/codeBlockLanguages.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "Markdown code-block language choices",
+      "targetKind": "installed-package",
+      "readStatus": "readable",
+      "resolvedPath": "node_modules/@open-mercato/ui/src/backend/markdown/codeBlockLanguages.ts",
+      "targetAuthoringPath": null,
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../node_modules/@open-mercato/ui/src/backend/markdown/codeBlockLanguages.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "core"
+      ],
+      "packageName": "@open-mercato/ui",
+      "packageRelativePath": "src/backend/markdown/codeBlockLanguages.ts"
     },
     {
       "topicId": "om-system-extension/extension-branches:notifications.client.ts",
@@ -5815,7 +6560,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5825,7 +6583,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5854,7 +6613,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5864,7 +6636,116 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/crud-form-extensions/required-coverage.md",
+      "referenceId": "om-system-extension/extension-branches:references/crud-form-extensions/required-coverage.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "targetAuthoringPath": "template/src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c3"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-003-uncovered.spec.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/module-overrides.reference.ts",
+      "referenceId": "om-system-extension/extension-branches:references/module-overrides.reference.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/references/module-overrides.reference.ts",
+      "targetAuthoringPath": "template/src/modules/example/references/module-overrides.reference.ts",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c10",
+        "overrides.compileable-reference"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-010-mask.spec.ts",
+        "src/modules/example/__tests__/module-overrides-reference.test.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/references/module-overrides.reference.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5893,7 +6774,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:16"
@@ -5907,7 +6801,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5936,7 +6831,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:15"
@@ -5950,7 +6858,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -5977,7 +6886,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5987,7 +6909,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6016,7 +6939,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:16"
@@ -6030,7 +6966,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6062,7 +6999,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:14"
@@ -6076,7 +7026,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6113,7 +7064,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-integration-builder/SKILL.md#fence:25",
@@ -6131,7 +7095,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6160,7 +7125,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:8"
@@ -6174,7 +7152,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6203,7 +7182,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:4"
@@ -6217,7 +7209,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6246,7 +7239,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-integration-builder/SKILL.md#fence:23",
@@ -6262,7 +7268,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6291,7 +7298,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:4",
@@ -6313,7 +7333,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6342,7 +7363,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:5",
@@ -6358,7 +7392,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6387,7 +7422,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:7"
@@ -6401,7 +7449,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6431,7 +7480,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:11"
@@ -6445,7 +7507,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6475,7 +7538,20 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -6485,7 +7561,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6510,7 +7587,8 @@
         "src/modules/example/__integration__/TC-UMES-022-overrides.spec.ts"
       ],
       "affectedCaseIds": [
-        "OMH-089"
+        "OMH-089",
+        "OMH-243"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-integration-builder/SKILL.md#fence:28",
@@ -6526,7 +7604,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6636,7 +7715,20 @@
         "OMH-203",
         "OMH-208",
         "OMH-220",
-        "OMH-238"
+        "OMH-238",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -6646,7 +7738,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6686,7 +7779,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6705,13 +7799,17 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
-      "affectedCaseIds": [],
+      "affectedCaseIds": [
+        "OMH-255"
+      ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../../../src/modules/example/backend/todos/%5Bid%5D/edit/page.tsx",
@@ -6720,7 +7818,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6757,7 +7856,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6800,7 +7900,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6834,7 +7935,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6867,7 +7969,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6902,7 +8005,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6939,7 +8043,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -6984,7 +8089,8 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
@@ -7027,7 +8133,8 @@
         "OMH-174",
         "OMH-175",
         "OMH-176",
-        "OMH-215"
+        "OMH-215",
+        "OMH-246"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -7037,10 +8144,589 @@
         "classic",
         "crm",
         "empty",
-        "wms"
+        "wms",
+        "wms-inventory"
       ],
       "tiers": [
         "core"
+      ]
+    },
+    {
+      "topicId": "root:.ai/guides/infrastructure-providers.md",
+      "referenceId": "root:.ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "originAsset": "AGENTS.md",
+      "originAuthoringPath": "agentic/shared/AGENTS.md.template",
+      "heading": "Always",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/guides/infrastructure-providers.md",
+      "targetAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-001",
+        "OMH-002",
+        "OMH-003",
+        "OMH-004",
+        "OMH-005",
+        "OMH-006",
+        "OMH-007",
+        "OMH-008",
+        "OMH-009",
+        "OMH-010",
+        "OMH-011",
+        "OMH-012",
+        "OMH-013",
+        "OMH-014",
+        "OMH-015",
+        "OMH-016",
+        "OMH-017",
+        "OMH-018",
+        "OMH-019",
+        "OMH-020",
+        "OMH-021",
+        "OMH-022",
+        "OMH-023",
+        "OMH-024",
+        "OMH-025",
+        "OMH-026",
+        "OMH-027",
+        "OMH-028",
+        "OMH-029",
+        "OMH-030",
+        "OMH-031",
+        "OMH-032",
+        "OMH-033",
+        "OMH-034",
+        "OMH-035",
+        "OMH-036",
+        "OMH-037",
+        "OMH-038",
+        "OMH-039",
+        "OMH-040",
+        "OMH-041",
+        "OMH-042",
+        "OMH-043",
+        "OMH-044",
+        "OMH-045",
+        "OMH-046",
+        "OMH-047",
+        "OMH-048",
+        "OMH-049",
+        "OMH-050",
+        "OMH-051",
+        "OMH-052",
+        "OMH-053",
+        "OMH-054",
+        "OMH-055",
+        "OMH-056",
+        "OMH-057",
+        "OMH-058",
+        "OMH-059",
+        "OMH-060",
+        "OMH-061",
+        "OMH-062",
+        "OMH-063",
+        "OMH-064",
+        "OMH-065",
+        "OMH-066",
+        "OMH-067",
+        "OMH-068",
+        "OMH-069",
+        "OMH-070",
+        "OMH-071",
+        "OMH-072",
+        "OMH-073",
+        "OMH-074",
+        "OMH-075",
+        "OMH-076",
+        "OMH-077",
+        "OMH-078",
+        "OMH-079",
+        "OMH-080",
+        "OMH-081",
+        "OMH-082",
+        "OMH-083",
+        "OMH-084",
+        "OMH-085",
+        "OMH-086",
+        "OMH-087",
+        "OMH-088",
+        "OMH-089",
+        "OMH-090",
+        "OMH-091",
+        "OMH-092",
+        "OMH-093",
+        "OMH-094",
+        "OMH-095",
+        "OMH-096",
+        "OMH-097",
+        "OMH-098",
+        "OMH-099",
+        "OMH-100",
+        "OMH-101",
+        "OMH-102",
+        "OMH-103",
+        "OMH-104",
+        "OMH-105",
+        "OMH-106",
+        "OMH-107",
+        "OMH-108",
+        "OMH-109",
+        "OMH-110",
+        "OMH-111",
+        "OMH-112",
+        "OMH-113",
+        "OMH-114",
+        "OMH-115",
+        "OMH-116",
+        "OMH-117",
+        "OMH-118",
+        "OMH-119",
+        "OMH-120",
+        "OMH-121",
+        "OMH-122",
+        "OMH-123",
+        "OMH-124",
+        "OMH-125",
+        "OMH-126",
+        "OMH-127",
+        "OMH-128",
+        "OMH-129",
+        "OMH-130",
+        "OMH-131",
+        "OMH-132",
+        "OMH-133",
+        "OMH-134",
+        "OMH-135",
+        "OMH-136",
+        "OMH-137",
+        "OMH-138",
+        "OMH-139",
+        "OMH-140",
+        "OMH-141",
+        "OMH-142",
+        "OMH-143",
+        "OMH-144",
+        "OMH-145",
+        "OMH-146",
+        "OMH-147",
+        "OMH-148",
+        "OMH-149",
+        "OMH-150",
+        "OMH-151",
+        "OMH-152",
+        "OMH-153",
+        "OMH-154",
+        "OMH-155",
+        "OMH-156",
+        "OMH-157",
+        "OMH-158",
+        "OMH-159",
+        "OMH-160",
+        "OMH-161",
+        "OMH-162",
+        "OMH-163",
+        "OMH-164",
+        "OMH-165",
+        "OMH-166",
+        "OMH-167",
+        "OMH-168",
+        "OMH-169",
+        "OMH-170",
+        "OMH-171",
+        "OMH-172",
+        "OMH-173",
+        "OMH-174",
+        "OMH-175",
+        "OMH-176",
+        "OMH-177",
+        "OMH-178",
+        "OMH-179",
+        "OMH-180",
+        "OMH-181",
+        "OMH-182",
+        "OMH-183",
+        "OMH-184",
+        "OMH-185",
+        "OMH-186",
+        "OMH-187",
+        "OMH-188",
+        "OMH-189",
+        "OMH-190",
+        "OMH-191",
+        "OMH-192",
+        "OMH-193",
+        "OMH-194",
+        "OMH-195",
+        "OMH-196",
+        "OMH-197",
+        "OMH-198",
+        "OMH-199",
+        "OMH-200",
+        "OMH-201",
+        "OMH-202",
+        "OMH-203",
+        "OMH-204",
+        "OMH-205",
+        "OMH-206",
+        "OMH-207",
+        "OMH-208",
+        "OMH-209",
+        "OMH-210",
+        "OMH-211",
+        "OMH-212",
+        "OMH-213",
+        "OMH-214",
+        "OMH-215",
+        "OMH-216",
+        "OMH-217",
+        "OMH-218",
+        "OMH-219",
+        "OMH-220",
+        "OMH-221",
+        "OMH-222",
+        "OMH-223",
+        "OMH-224",
+        "OMH-225",
+        "OMH-226",
+        "OMH-227",
+        "OMH-228",
+        "OMH-229",
+        "OMH-230",
+        "OMH-231",
+        "OMH-232",
+        "OMH-233",
+        "OMH-234",
+        "OMH-235",
+        "OMH-236",
+        "OMH-237",
+        "OMH-238",
+        "OMH-239",
+        "OMH-240",
+        "OMH-241",
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255",
+        "OMH-256"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": ".ai/guides/infrastructure-providers.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "topicId": "root:.ai/skills/om-system-extension/references/extension-branches.md",
+      "referenceId": "root:.ai/skills/om-system-extension/references/extension-branches.md",
+      "requirement": "source-required",
+      "originAsset": "AGENTS.md",
+      "originAuthoringPath": "agentic/shared/AGENTS.md.template",
+      "heading": "Axis 2 — Work Units",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "targetAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-001",
+        "OMH-002",
+        "OMH-003",
+        "OMH-004",
+        "OMH-005",
+        "OMH-006",
+        "OMH-007",
+        "OMH-008",
+        "OMH-009",
+        "OMH-010",
+        "OMH-011",
+        "OMH-012",
+        "OMH-013",
+        "OMH-014",
+        "OMH-015",
+        "OMH-016",
+        "OMH-017",
+        "OMH-018",
+        "OMH-019",
+        "OMH-020",
+        "OMH-021",
+        "OMH-022",
+        "OMH-023",
+        "OMH-024",
+        "OMH-025",
+        "OMH-026",
+        "OMH-027",
+        "OMH-028",
+        "OMH-029",
+        "OMH-030",
+        "OMH-031",
+        "OMH-032",
+        "OMH-033",
+        "OMH-034",
+        "OMH-035",
+        "OMH-036",
+        "OMH-037",
+        "OMH-038",
+        "OMH-039",
+        "OMH-040",
+        "OMH-041",
+        "OMH-042",
+        "OMH-043",
+        "OMH-044",
+        "OMH-045",
+        "OMH-046",
+        "OMH-047",
+        "OMH-048",
+        "OMH-049",
+        "OMH-050",
+        "OMH-051",
+        "OMH-052",
+        "OMH-053",
+        "OMH-054",
+        "OMH-055",
+        "OMH-056",
+        "OMH-057",
+        "OMH-058",
+        "OMH-059",
+        "OMH-060",
+        "OMH-061",
+        "OMH-062",
+        "OMH-063",
+        "OMH-064",
+        "OMH-065",
+        "OMH-066",
+        "OMH-067",
+        "OMH-068",
+        "OMH-069",
+        "OMH-070",
+        "OMH-071",
+        "OMH-072",
+        "OMH-073",
+        "OMH-074",
+        "OMH-075",
+        "OMH-076",
+        "OMH-077",
+        "OMH-078",
+        "OMH-079",
+        "OMH-080",
+        "OMH-081",
+        "OMH-082",
+        "OMH-083",
+        "OMH-084",
+        "OMH-085",
+        "OMH-086",
+        "OMH-087",
+        "OMH-088",
+        "OMH-089",
+        "OMH-090",
+        "OMH-091",
+        "OMH-092",
+        "OMH-093",
+        "OMH-094",
+        "OMH-095",
+        "OMH-096",
+        "OMH-097",
+        "OMH-098",
+        "OMH-099",
+        "OMH-100",
+        "OMH-101",
+        "OMH-102",
+        "OMH-103",
+        "OMH-104",
+        "OMH-105",
+        "OMH-106",
+        "OMH-107",
+        "OMH-108",
+        "OMH-109",
+        "OMH-110",
+        "OMH-111",
+        "OMH-112",
+        "OMH-113",
+        "OMH-114",
+        "OMH-115",
+        "OMH-116",
+        "OMH-117",
+        "OMH-118",
+        "OMH-119",
+        "OMH-120",
+        "OMH-121",
+        "OMH-122",
+        "OMH-123",
+        "OMH-124",
+        "OMH-125",
+        "OMH-126",
+        "OMH-127",
+        "OMH-128",
+        "OMH-129",
+        "OMH-130",
+        "OMH-131",
+        "OMH-132",
+        "OMH-133",
+        "OMH-134",
+        "OMH-135",
+        "OMH-136",
+        "OMH-137",
+        "OMH-138",
+        "OMH-139",
+        "OMH-140",
+        "OMH-141",
+        "OMH-142",
+        "OMH-143",
+        "OMH-144",
+        "OMH-145",
+        "OMH-146",
+        "OMH-147",
+        "OMH-148",
+        "OMH-149",
+        "OMH-150",
+        "OMH-151",
+        "OMH-152",
+        "OMH-153",
+        "OMH-154",
+        "OMH-155",
+        "OMH-156",
+        "OMH-157",
+        "OMH-158",
+        "OMH-159",
+        "OMH-160",
+        "OMH-161",
+        "OMH-162",
+        "OMH-163",
+        "OMH-164",
+        "OMH-165",
+        "OMH-166",
+        "OMH-167",
+        "OMH-168",
+        "OMH-169",
+        "OMH-170",
+        "OMH-171",
+        "OMH-172",
+        "OMH-173",
+        "OMH-174",
+        "OMH-175",
+        "OMH-176",
+        "OMH-177",
+        "OMH-178",
+        "OMH-179",
+        "OMH-180",
+        "OMH-181",
+        "OMH-182",
+        "OMH-183",
+        "OMH-184",
+        "OMH-185",
+        "OMH-186",
+        "OMH-187",
+        "OMH-188",
+        "OMH-189",
+        "OMH-190",
+        "OMH-191",
+        "OMH-192",
+        "OMH-193",
+        "OMH-194",
+        "OMH-195",
+        "OMH-196",
+        "OMH-197",
+        "OMH-198",
+        "OMH-199",
+        "OMH-200",
+        "OMH-201",
+        "OMH-202",
+        "OMH-203",
+        "OMH-204",
+        "OMH-205",
+        "OMH-206",
+        "OMH-207",
+        "OMH-208",
+        "OMH-209",
+        "OMH-210",
+        "OMH-211",
+        "OMH-212",
+        "OMH-213",
+        "OMH-214",
+        "OMH-215",
+        "OMH-216",
+        "OMH-217",
+        "OMH-218",
+        "OMH-219",
+        "OMH-220",
+        "OMH-221",
+        "OMH-222",
+        "OMH-223",
+        "OMH-224",
+        "OMH-225",
+        "OMH-226",
+        "OMH-227",
+        "OMH-228",
+        "OMH-229",
+        "OMH-230",
+        "OMH-231",
+        "OMH-232",
+        "OMH-233",
+        "OMH-234",
+        "OMH-235",
+        "OMH-236",
+        "OMH-237",
+        "OMH-238",
+        "OMH-239",
+        "OMH-240",
+        "OMH-241",
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255",
+        "OMH-256"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
       ]
     },
     {
@@ -7126,7 +8812,9 @@
         "OMH-176",
         "OMH-184",
         "OMH-192",
-        "OMH-215"
+        "OMH-215",
+        "OMH-246",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -7194,7 +8882,9 @@
         "OMH-176",
         "OMH-184",
         "OMH-192",
-        "OMH-215"
+        "OMH-215",
+        "OMH-246",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [
@@ -7946,7 +9636,22 @@
         "OMH-238",
         "OMH-239",
         "OMH-240",
-        "OMH-241"
+        "OMH-241",
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [
@@ -8209,7 +9914,22 @@
         "OMH-238",
         "OMH-239",
         "OMH-240",
-        "OMH-241"
+        "OMH-241",
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254",
+        "OMH-255",
+        "OMH-256"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [

@@ -1,9 +1,10 @@
 'use client'
 
 import * as React from 'react'
-import { formatDistanceToNow } from 'date-fns'
+import { formatDistanceToNow, type Locale as DateFnsLocale } from 'date-fns'
 import { Loader2, Mail, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -11,6 +12,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import type { MfaMethod } from '../types'
 import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type OtpEmailProviderDetailsProps = {
   methods?: MfaMethod[]
@@ -29,11 +31,11 @@ type OtpConfirmResponse = {
   recoveryCodes?: string[]
 }
 
-function formatRelative(value: string | null, fallback: string): string {
+function formatRelative(value: string | null, fallback: string, locale?: DateFnsLocale): string {
   if (!value) return fallback
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return fallback
-  return formatDistanceToNow(parsed, { addSuffix: true })
+  return formatDistanceToNow(parsed, { addSuffix: true, locale })
 }
 
 function readMetadataEmail(method: MfaMethod): string | null {
@@ -49,6 +51,8 @@ export default function OtpEmailProviderDetails({
   onMethodsChanged,
 }: OtpEmailProviderDetailsProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
+  const dateLocale = useDateFnsLocale()
   const [loading, setLoading] = React.useState(false)
 
   const configuredMethod = methods[0] ?? null
@@ -59,7 +63,7 @@ export default function OtpEmailProviderDetails({
     setLoading(true)
     try {
       const setup = await readApiResultOrThrow<OtpSetupResponse>(
-        '/api/security/mfa/provider/otp_email',
+        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -70,7 +74,7 @@ export default function OtpEmailProviderDetails({
         throw new Error('Missing setupId')
       }
       await readApiResultOrThrow<OtpConfirmResponse>(
-        '/api/security/mfa/provider/otp_email',
+        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -85,7 +89,7 @@ export default function OtpEmailProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [configuredMethod, loading, onMethodsChanged, t])
+  }, [apiBase, configuredMethod, loading, onMethodsChanged, t])
 
   return (
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-100">
@@ -120,7 +124,7 @@ export default function OtpEmailProviderDetails({
             ) : null}
             <p className="truncate text-xs text-slate-400">
               {t('security.profile.mfa.method.lastUsed', 'Last used')}:{' '}
-              {formatRelative(configuredMethod.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'))}
+              {formatRelative(configuredMethod.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'), dateLocale)}
             </p>
           </div>
           {onRemoveMethod ? (

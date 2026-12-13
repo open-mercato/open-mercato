@@ -1347,8 +1347,9 @@ function importsSharedComponent(facts, name) {
 function hasArbitraryTailwindValue(value) {
   return [...value.matchAll(/(?:^|\s)\S*\[[^\]]+\]/g)].some((match) => {
     const token = match[0].trim()
-    return /^(?:[a-z@][\w@/-]*:)*-?[a-z][\w/-]*-\[[^\]]+\]$/.test(token)
-      || /^\[(?:[&@*.]|[a-z-]+:)[^\]]+\]/.test(token)
+    // Same predicate as isPolicyMatch in template/scripts/ds-check.mjs.
+    return /^(?:[a-z@][\w@/-]*:)*-?[a-z][\w/-]*-\[[^\]\s]+\]$/.test(token)
+      || /^\[(?:[&@*]|\.(?!\.)|[a-z-]+:)[^\]\s]+\]/.test(token)
   })
 }
 

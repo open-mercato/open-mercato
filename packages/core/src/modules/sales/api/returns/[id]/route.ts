@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { decimalToNumber, decimalToString, parseDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -11,6 +12,8 @@ import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/l
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesReturn, SalesReturnLine } from '../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('sales')
 
@@ -19,15 +22,6 @@ export const metadata = {
 }
 
 const paramsSchema = z.object({ id: z.string().uuid() })
-
-const toNumber = (value: unknown): number => {
-  if (typeof value === 'number') return value
-  if (typeof value === 'string') {
-    const parsed = Number(value)
-    if (!Number.isNaN(parsed)) return parsed
-  }
-  return 0
-}
 
 export async function GET(req: Request, ctx: { params: { id: string } }) {
   try {
@@ -59,6 +53,14 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     if (!header || !header.order) {
       throw notFound(translate('sales.returns.notFound', 'Return not found.'))
     }
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const headerOrderId = typeof header.order === 'string' ? header.order : header.order.id
+    if (
+      !(await recordAccess.canRead(E.sales.sales_return, header.id))
+      || !(await recordAccess.canRead(E.sales.sales_order, headerOrderId))
+    ) {
+      throw notFound(translate('sales.returns.notFound', 'Return not found.'))
+    }
 
     const lines = await findWithDecryption(
       em,
@@ -69,29 +71,32 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     )
 
     const totals = lines.reduce(
-      (acc, line) => {
-        acc.net += toNumber(line.totalNetAmount)
-        acc.gross += toNumber(line.totalGrossAmount)
-        return acc
-      },
-      { net: 0, gross: 0 },
+      (acc, line) => ({
+        net: acc.net.plus(parseDecimal(line.totalNetAmount) ?? 0),
+        gross: acc.gross.plus(parseDecimal(line.totalGrossAmount) ?? 0),
+      }),
+      { net: toDecimal(0), gross: toDecimal(0) },
     )
 
+    const returnRecord = await recordAccess.projectRecord(E.sales.sales_return, {
+      id: header.id,
+      orderId: headerOrderId,
+      returnNumber: header.returnNumber,
+      statusEntryId: header.statusEntryId ?? null,
+      status: header.status ?? null,
+      reason: header.reason ?? null,
+      notes: header.notes ?? null,
+      returnedAt: header.returnedAt ? header.returnedAt.toISOString() : null,
+      createdAt: header.createdAt ? header.createdAt.toISOString() : null,
+      updatedAt: header.updatedAt ? header.updatedAt.toISOString() : null,
+      totalNetAmount: decimalToNumber(totals.net),
+      totalNetAmountExact: decimalToString(totals.net),
+      totalGrossAmount: decimalToNumber(totals.gross),
+      totalGrossAmountExact: decimalToString(totals.gross),
+    })
+
     return NextResponse.json({
-      return: {
-        id: header.id,
-        orderId: typeof header.order === 'string' ? header.order : header.order.id,
-        returnNumber: header.returnNumber,
-        statusEntryId: header.statusEntryId ?? null,
-        status: header.status ?? null,
-        reason: header.reason ?? null,
-        notes: header.notes ?? null,
-        returnedAt: header.returnedAt ? header.returnedAt.toISOString() : null,
-        createdAt: header.createdAt ? header.createdAt.toISOString() : null,
-        updatedAt: header.updatedAt ? header.updatedAt.toISOString() : null,
-        totalNetAmount: totals.net,
-        totalGrossAmount: totals.gross,
-      },
+      return: returnRecord,
       lines: lines.map((line) => ({
         id: line.id,
         orderLineId: typeof line.orderLine === 'string' ? line.orderLine : line.orderLine?.id ?? null,
@@ -146,7 +151,9 @@ export const openApi: OpenApiRouteDoc = {
               createdAt: z.string().nullable(),
               updatedAt: z.string().nullable(),
               totalNetAmount: z.number(),
+              totalNetAmountExact: z.string(),
               totalGrossAmount: z.number(),
+              totalGrossAmountExact: z.string(),
             }),
             lines: z.array(returnLineSchema),
           }),

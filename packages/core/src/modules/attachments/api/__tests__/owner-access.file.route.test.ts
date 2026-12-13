@@ -26,7 +26,7 @@ const mockAttachment = {
 }
 const mockPartition = {
   code: 'privateAttachments', isPublic: false,
-  accessResolverRequirements: [{ resolverId: 'documents.document-attachments', targetEntity: 'documents:document' }],
+  accessResolverRequirements: [] as { resolverId: string; targetEntity: string }[],
 }
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => (
@@ -35,7 +35,7 @@ const mockEm = {
 }
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : key === 'storageDriverFactory' ? { resolveForPartition: mockResolveDriver } : key === 'rbacService' ? { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['documents.view'] } : null,
+    resolve: (key: string) => key === 'em' ? mockEm : key === 'storageDriverFactory' ? { resolveForPartition: mockResolveDriver } : key === 'rbacService' ? { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['documents.view', 'attachments.view'] } : null,
   })),
 }))
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
@@ -53,21 +53,40 @@ function requestFile() {
   )
 }
 
+function requestImage() {
+  return GET_IMAGE(
+    new Request('http://localhost/api/attachments/image/attachment-1?width=200') as Parameters<typeof GET_IMAGE>[0],
+    { params: Promise.resolve({ id: mockAttachment.id }) },
+  )
+}
+
 afterEach(() => { registerAttachmentAccessResolvers([]); jest.useRealTimers() })
 
 describe('host file access with an unavailable owning-module resolver', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     registerAttachmentAccessResolvers([])
+    mockPartition.accessResolverRequirements = []
     mockAttachment.mimeType = 'text/plain'
     mockAttachment.entityId = 'documents:document'
     mockAttachment.recordId = 'document-1'
     mockAttachment.storageMetadata = {}
   })
 
-  it('denies a same-organization caller before storage when the required Documents provider is disabled', async () => {
+  it('denies a same-organization caller when a legacy partition has no stored Documents requirement', async () => {
     expect((await requestFile()).status).toBe(403)
     expect(mockResolveDriver).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  it('denies a Messages assignment when its provider is unavailable on a legacy partition', async () => {
+    mockAttachment.entityId = 'attachments:library'
+    mockAttachment.storageMetadata = { assignments: [{ type: 'messages:message', id: 'message-1' }] }
+    mockAttachment.mimeType = 'image/png'
+    expect((await requestFile()).status).toBe(403)
+    expect((await requestImage()).status).toBe(403)
+    expect(mockResolveDriver).not.toHaveBeenCalled()
+    expect(mockReadThumbnail).not.toHaveBeenCalled()
     expect(mockRead).not.toHaveBeenCalled()
   })
 
@@ -79,10 +98,28 @@ describe('host file access with an unavailable owning-module resolver', () => {
   })
 
   it('keeps unrelated owners accessible in the same shared private partition', async () => {
+    mockPartition.accessResolverRequirements = [
+      { resolverId: 'documents.document-attachments', targetEntity: 'documents:document' },
+    ]
     mockAttachment.entityId = 'sync_excel:upload'
     const response = await requestFile()
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('private document text')
+  })
+
+  it('evaluates the Messages owner when its resolver is available without a stored requirement', async () => {
+    mockAttachment.entityId = 'messages:message'
+    mockAttachment.recordId = 'message-1'
+    mockAttachment.mimeType = 'image/png'
+    const resolve = jest.fn(async () => ({ ok: false as const, status: 404 as const, reason: 'message_not_found' }))
+    registerAttachmentAccessResolvers([{ moduleId: 'messages', resolvers: [{
+      id: 'messages.message-attachments', targetPartition: '*', targetEntity: 'messages:message', resolve,
+    }] }])
+    expect((await requestFile()).status).toBe(404)
+    expect((await requestImage()).status).toBe(404)
+    expect(resolve.mock.calls).toHaveLength(2)
+    expect(mockResolveDriver).not.toHaveBeenCalled()
+    expect(mockReadThumbnail).not.toHaveBeenCalled()
   })
 })
 

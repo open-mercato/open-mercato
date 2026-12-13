@@ -2,6 +2,7 @@ import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-his
 import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
+import { encodeCursor } from '../../lib/email-mime'
 
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
@@ -58,6 +59,8 @@ describe('gmail-history-sync worker behaviour', () => {
     deadLetterLookup: jest.Mock = jest.fn(async () => null),
   ) {
     const em = {
+      fork: jest.fn(),
+      transactional: jest.fn(),
       findOne: jest.fn(async (entity: unknown) =>
         entity === ChannelIngestDeadLetter ? deadLetterLookup() : channel,
       ),
@@ -65,6 +68,8 @@ describe('gmail-history-sync worker behaviour', () => {
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
       persist: jest.fn(),
     }
+    em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation((callback: (transaction: typeof em) => Promise<unknown>) => callback(em))
     const ctx = {
       jobId: 'job-1',
       attemptNumber: 1,
@@ -95,6 +100,42 @@ describe('gmail-history-sync worker behaviour', () => {
       ...overrides,
     }
   }
+
+
+  it('discards a stale page and its drain when another writer advanced the cursor', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100' } })
+    const current = baseChannel({ channelState: { historyId: '300', pushStatus: 'active' } })
+    const { ctx, em } = makeCtx(initial, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'), hasMore: true,
+    }) })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(current.channelState).toEqual({ historyId: '300', pushStatus: 'active' })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves push keys updated during fetch and removes completed drain tokens', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100', pendingHistoryPageToken: 'old-page', pushStatus: 'active' } })
+    const current = baseChannel({ channelState: { historyId: '100', pendingHistoryPageToken: 'old-page', pushStatus: 'inactive', watchExpirationMs: null } })
+    const { ctx, em } = makeCtx(initial, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }) })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(current.channelState).toEqual({ historyId: '200', pushStatus: 'inactive', watchExpirationMs: null })
+    expect(current.lastPolledAt).toBeInstanceOf(Date)
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not drain after a failed cursor commit', async () => {
+    const { ctx, em } = makeCtx(baseChannel(), { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from('{}').toString('base64'), hasMore: true,
+    }) })
+    em.flush.mockRejectedValueOnce(new Error('commit failed'))
+    await handler(makeJob(), ctx)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
 
   // (a) early-returns when the channel is missing.
   it('skips when channel is not found', async () => {
@@ -241,6 +282,33 @@ describe('gmail-history-sync worker behaviour', () => {
     expect(ingestExecute).toHaveBeenCalledTimes(1)
     expect(em.create).not.toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('advances Gmail push history past a skipped email and dispatches a later reply', async () => {
+    const startingState = { historyId: '100' }
+    const skippedState = { historyId: '200' }
+    const endingState = { historyId: '300' }
+    const channel = baseChannel({ channelState: startingState })
+    const unrelated = { externalMessageId: 'unrelated' }
+    const eligibleReply = { externalMessageId: 'eligible-reply' }
+    const applyPushNotification = jest.fn()
+      .mockResolvedValueOnce({ messages: [unrelated], nextCursor: encodeCursor(skippedState) })
+      .mockResolvedValueOnce({ messages: [eligibleReply], nextCursor: encodeCursor(endingState) })
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { status: 'skipped' } })
+      .mockResolvedValueOnce({ result: { status: 'created' } })
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, execute)
+
+    await handler(makeJob(), ctx)
+    expect(channel.channelState).toEqual(skippedState)
+
+    await handler(makeJob(), ctx)
+    expect(channel.channelState).toEqual(endingState)
+    expect(applyPushNotification.mock.calls.map(([input]) => input.channelState)).toEqual([
+      startingState, skippedState,
+    ])
+    expect(execute.mock.calls.map(([, { input }]) => input.message)).toEqual([unrelated, eligibleReply])
+    expect(em.create).not.toHaveBeenCalled()
   })
 
   // Happy path: dispatches each message through the ingest command with the

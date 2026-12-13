@@ -44,13 +44,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  // Verify target user belongs to same company
+  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const targetUser = await findOneWithDecryption(em, CustomerUser, {
+    ...scope,
     id: params.id,
     customerEntityId: auth.customerEntityId,
-    tenantId: auth.tenantId,
     deletedAt: null,
-  }, undefined, { tenantId: auth.tenantId, organizationId: auth.orgId })
+  }, undefined, scope)
   if (!targetUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
@@ -65,18 +65,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       ? await findWithDecryption(
           tx,
           CustomerRole,
-          {
-            id: { $in: requestedRoleIds },
-            tenantId: auth.tenantId,
-            organizationId: auth.orgId,
-            deletedAt: null,
-          } as any,
+          { ...scope, id: { $in: requestedRoleIds }, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-          { tenantId: auth.tenantId, organizationId: auth.orgId },
+          scope,
         )
       : []
     const fetchedRolesById = new Map(fetchedRoles.map((role) => [role.id, role]))
-    const validatedRoles: InstanceType<typeof CustomerRole>[] = []
+    const validatedRoles: CustomerRole[] = []
     for (const roleId of requestedRoleIds) {
       const role = fetchedRolesById.get(roleId)
       if (!role || !role.customerAssignable) {
@@ -85,14 +80,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       validatedRoles.push(role)
     }
 
-    await tx.nativeDelete(CustomerUserRole, { user: targetUser.id as any })
+    await tx.nativeDelete(CustomerUserRole, { user: targetUser.id })
     for (const role of validatedRoles) {
-      const userRole = tx.create(CustomerUserRole, {
+      tx.persist(tx.create(CustomerUserRole, {
         user: targetUser,
         role,
         createdAt: new Date(),
-      } as any)
-      tx.persist(userRole)
+      }))
     }
   })
   if (assignmentError) return assignmentError

@@ -12,7 +12,7 @@ import { CustomerRbacService } from '@open-mercato/core/modules/customer_account
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { isOwnedCompanyEntity, isOwnedPersonEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
@@ -87,6 +87,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   return NextResponse.json({
     ok: true,
     id: user.id,
+    tenantId: user.tenantId,
+    organizationId: user.organizationId,
     email: user.email,
     displayName: user.displayName,
     emailVerifiedAt: user.emailVerifiedAt || null,
@@ -159,12 +161,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // Without this check a mislinked company FK cross-links the user into another
   // org/company's portal context and persists indefinitely (#2693). A null value
   // (unlink) needs no ownership check.
-  if (parsed.data.customerEntityId) {
-    const owned = await isOwnedCompanyEntity(em, parsed.data.customerEntityId, {
+  const { customerEntityId, personEntityId } = parsed.data
+  if (customerEntityId) {
+    const owned = await isOwnedCompanyEntity(em, customerEntityId, {
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
     })
-    if (!owned) {
+    if (!owned && (customerEntityId !== user.customerEntityId || await isCustomerEntityRegistered(em))) {
       return NextResponse.json({ ok: false, error: 'Company not found' }, { status: 400 })
     }
   }
@@ -174,86 +177,65 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // It persists (autoLinkCrm short-circuits on any non-null value) and leaks
   // account status into the other org's people list via the account-status
   // enricher. A null value (unlink) needs no ownership check.
-  if (parsed.data.personEntityId) {
-    const owned = await isOwnedPersonEntity(em, parsed.data.personEntityId, {
+  if (personEntityId) {
+    const owned = await isOwnedPersonEntity(em, personEntityId, {
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
     })
-    if (!owned) {
+    if (!owned && (personEntityId !== user.personEntityId || await isCustomerEntityRegistered(em))) {
       return NextResponse.json({ ok: false, error: 'Person not found' }, { status: 400 })
     }
   }
 
-  // `display_name` is encrypted at rest, and `nativeUpdate` skips the flush hooks the
-  // tenant-encryption subscriber relies on, so persisting it below would write plaintext PII
-  // into a ciphertext column (#3837). Route it through the service, which writes it via the
-  // managed entity. Runs before the `nativeUpdate` so the explicit `updated_at` below stays
-  // the value this response reports back as the optimistic-lock version.
-  if (parsed.data.displayName !== undefined) {
-    const customerUserService = container.resolve('customerUserService') as CustomerUserService
-    await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
-  }
+  const requestedRoleIds = parsed.data.roleIds
+  const result = await em.transactional(async (tx) => {
+    const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
+    const validRoles = requestedRoleIds?.length
+      ? await findWithDecryption(
+          tx,
+          CustomerRole,
+          { ...scope, id: { $in: requestedRoleIds }, deletedAt: null },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+          scope,
+        )
+      : []
+    if (requestedRoleIds && validRoles.length !== requestedRoleIds.length) {
+      const foundIds = new Set(validRoles.map((role) => role.id))
+      const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
+      return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
+    }
 
-  // Always bump updated_at so the optimistic-lock version advances on every save.
-  // `nativeUpdate` bypasses MikroORM's `onUpdate` hook, so set it explicitly — without
-  // this the version never changes and concurrent edits cannot be detected (#2055).
-  const nextUpdatedAt = new Date()
-  const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
-  if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
-  if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
-  if (parsed.data.personEntityId !== undefined) updates.personEntityId = parsed.data.personEntityId
-  if (parsed.data.customerEntityId !== undefined) updates.customerEntityId = parsed.data.customerEntityId
+    // Display name writes use the managed entity so the encryption subscriber runs (#3837).
+    if (parsed.data.displayName !== undefined) {
+      const customerUserService = container.resolve('customerUserService') as CustomerUserService
+      await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
+    }
 
-  await em.nativeUpdate(CustomerUser, {
-    id: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }, updates)
+    const nextUpdatedAt = new Date()
+    const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
+    if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
+    if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
+    if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
+    if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
 
-  let rolesChanged = false
-  if (parsed.data.roleIds !== undefined) {
-    const requestedRoleIds = parsed.data.roleIds
-    const assignmentError = await em.transactional(async (tx) => {
-      // Scope role resolution to the caller's organization too — CustomerRole is
-      // org-scoped, so a tenant-only filter would let an admin link roles from
-      // another org in the same tenant (#2693).
-      const validRoles = requestedRoleIds.length > 0
-        ? await findWithDecryption(
-            tx,
-            CustomerRole,
-            {
-              id: { $in: requestedRoleIds } as any,
-              tenantId: auth.tenantId,
-              organizationId: auth.orgId,
-              deletedAt: null,
-            } as any,
-            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-            { tenantId: auth.tenantId, organizationId: auth.orgId },
-          )
-        : []
-      if (validRoles.length !== requestedRoleIds.length) {
-        const foundIds = new Set(validRoles.map((role) => role.id))
-        const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
-        return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
-      }
+    await tx.nativeUpdate(CustomerUser, { ...scope, id: user.id }, updates)
 
-      await tx.nativeDelete(CustomerUserRole, { user: user.id } as Record<string, unknown>)
-
+    if (requestedRoleIds !== undefined) {
+      await tx.nativeDelete(CustomerUserRole, { user: user.id })
       for (const role of validRoles) {
-        const userRole = tx.create(CustomerUserRole, {
+        tx.persist(tx.create(CustomerUserRole, {
           user,
           role,
           createdAt: new Date(),
-        } as any)
-        tx.persist(userRole)
+        }))
       }
       await tx.flush()
-    })
-    if (assignmentError) return assignmentError
-    rolesChanged = true
-  }
+    }
+    return nextUpdatedAt
+  })
+  if (result instanceof Response) return result
 
-  if (rolesChanged) {
+  if (requestedRoleIds !== undefined) {
     const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
     await customerRbacService.invalidateUserCache(user.id, user.tenantId)
   }
@@ -267,7 +249,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     updatedBy: auth.sub,
   }).catch(() => undefined)
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: result.toISOString() })
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {

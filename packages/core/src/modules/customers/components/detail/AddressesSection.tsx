@@ -3,11 +3,17 @@
 import * as React from 'react'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { AddressesSection as SharedAddressesSection } from '@open-mercato/ui/backend/detail'
 import type { AddressDataAdapter, AddressTypesAdapter, AddressFormatStrategy, SectionAction } from '@open-mercato/ui/backend/detail'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useCustomerAddressCustomFields } from './hooks/useCustomerAddressCustomFields'
+import type { GuardedMutationRunner } from './hooks/useInteractionMutations'
 
 export type AddressesSectionProps = {
   entityId: string | null
@@ -17,6 +23,9 @@ export type AddressesSectionProps = {
   onActionChange?: (action: SectionAction | null) => void
   translator?: (key: string, fallback?: string, params?: Record<string, string | number>) => string
   onLoadingChange?: (isLoading: boolean) => void
+  readOnly?: boolean
+  canManageSettings?: boolean
+  runGuardedMutation?: GuardedMutationRunner
 }
 
 type ApiAddressPayload = Record<string, unknown>
@@ -29,10 +38,48 @@ export function AddressesSection({
   onActionChange,
   translator,
   onLoadingChange,
+  readOnly = false,
+  canManageSettings = true,
+  runGuardedMutation,
 }: AddressesSectionProps) {
   const tHook = useT()
   const fallbackTranslator = React.useMemo(() => createTranslatorWithFallback(tHook), [tHook])
   const t = translator ?? fallbackTranslator
+  const scopeVersion = useOrganizationScopeVersion()
+  const { payload: chrome, isReady } = useBackendChrome()
+  const canManage = isReady && hasFeature(chrome?.grantedFeatures, 'customers.activities.manage')
+  const customFields = useCustomerAddressCustomFields(t, Boolean(entityId))
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: 'customers.address',
+    blockedMessage: t('ui.forms.flash.saveBlocked'),
+  })
+  const mutationRunnerRef = React.useRef({ runGuardedMutation, runMutation, retryLastMutation })
+  React.useEffect(() => {
+    mutationRunnerRef.current = { runGuardedMutation, runMutation, retryLastMutation }
+  }, [runGuardedMutation, runMutation, retryLastMutation])
+
+  const runWriteMutation = React.useCallback(<Result,>(
+    operation: () => Promise<Result>,
+    metadata: Record<string, unknown>,
+    { customValues, ...payload }: Record<string, unknown> = {},
+    recordId?: string,
+  ) => {
+    const customFieldMetadata = customValues && typeof customValues === 'object'
+      ? { customValueKeys: Object.keys(customValues) }
+      : {}
+    const runners = mutationRunnerRef.current
+    if (runners.runGuardedMutation) {
+      return runners.runGuardedMutation(operation, { ...metadata, ...customFieldMetadata }).catch((error: unknown) => {
+        if (recordId) surfaceRecordConflict(error, t)
+        throw error
+      })
+    }
+    return runners.runMutation({
+      operation,
+      mutationPayload: { ...payload, ...metadata, ...customFieldMetadata },
+      context: { formId: 'customers.address', resourceKind: 'customers.address', recordId, retryLastMutation: runners.retryLastMutation },
+    })
+  }, [t])
 
   const dataAdapter = React.useMemo<AddressDataAdapter>(() => ({
     list: async ({ entityId: listEntityId }) => {
@@ -65,6 +112,12 @@ export function AddressesSection({
           return {
             id,
             name: typeof record.name === 'string' ? record.name : null,
+            recipientName: typeof record.recipient_name === 'string'
+              ? record.recipient_name
+              : typeof record.recipientName === 'string'
+                ? record.recipientName
+                : null,
+            phone: typeof record.phone === 'string' ? record.phone : null,
             purpose: typeof record.purpose === 'string' ? record.purpose : null,
             companyName: typeof record.company_name === 'string'
               ? record.company_name
@@ -109,53 +162,58 @@ export function AddressesSection({
                 : typeof record.updatedAt === 'string'
                   ? record.updatedAt
                   : null,
+            ...(record.customValues && typeof record.customValues === 'object' && !Array.isArray(record.customValues)
+              ? { customValues: record.customValues as Record<string, unknown> }
+              : {}),
           }
         })
         .filter((value): value is NonNullable<typeof value> => value !== null)
     },
     create: async ({ entityId: targetId, payload }) => {
-      const response = await apiCallOrThrow<Record<string, unknown>>(
-        '/api/customers/addresses',
-        {
-          // optimistic-lock-exempt: address create-only (no prior version to compare)
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            entityId: targetId,
-            ...payload,
-            country: payload.country ? payload.country.toUpperCase() : undefined,
-          }),
-        },
-        { errorMessage: t('customers.people.detail.addresses.error') },
+      const input = {
+        entityId: targetId,
+        ...payload,
+        country: payload.country ? payload.country.toUpperCase() : undefined,
+      }
+      const response = await runWriteMutation(
+        () => apiCallOrThrow<Record<string, unknown>>(
+          '/api/customers/addresses',
+          {
+            // optimistic-lock-exempt: address create-only (no prior version to compare)
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(input),
+          },
+          { errorMessage: t('customers.people.detail.addresses.error') },
+        ),
+        { entityId: targetId, operation: 'createAddress' },
+        input,
       )
       return response.result ?? {}
     },
     update: async ({ id, payload, updatedAt }) => {
-      try {
-        await withScopedApiRequestHeaders(
+      const input = { id, ...payload, country: payload.country ? payload.country.toUpperCase() : undefined }
+      await runWriteMutation(
+        () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt ?? null),
           () => apiCallOrThrow(
             '/api/customers/addresses',
             {
               method: 'PUT',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                id,
-                ...payload,
-                country: payload.country ? payload.country.toUpperCase() : undefined,
-              }),
+              body: JSON.stringify(input),
             },
             { errorMessage: t('customers.people.detail.addresses.error') },
           ),
-        )
-      } catch (err) {
-        surfaceRecordConflict(err, t)
-        throw err
-      }
+        ),
+        { addressId: id, operation: 'updateAddress' },
+        input,
+        id,
+      )
     },
     delete: async ({ id, updatedAt }) => {
-      try {
-        await withScopedApiRequestHeaders(
+      await runWriteMutation(
+        () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt ?? null),
           () => apiCallOrThrow(
             '/api/customers/addresses',
@@ -166,13 +224,13 @@ export function AddressesSection({
             },
             { errorMessage: t('customers.people.detail.addresses.error') },
           ),
-        )
-      } catch (err) {
-        surfaceRecordConflict(err, t)
-        throw err
-      }
+        ),
+        { addressId: id, operation: 'deleteAddress' },
+        { id },
+        id,
+      )
     },
-  }), [t])
+  }), [runWriteMutation, t])
 
   const addressTypesAdapter = React.useMemo<AddressTypesAdapter>(() => ({
     list: async () => {
@@ -193,24 +251,27 @@ export function AddressesSection({
         })
         .filter((entry): entry is { value: string; label: string } => !!entry)
     },
-    create: async (value: string) => {
-      const response = await apiCallOrThrow<Record<string, unknown>>(
-        '/api/customers/dictionaries/address-types',
-        {
-          // optimistic-lock-exempt: address-type dictionary create-only
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ value }),
-        },
-        { errorMessage: t('customers.people.detail.addresses.types.saveError', 'Failed to save address type') },
+    create: canManageSettings ? async (value: string) => {
+      const response = await runWriteMutation(
+        () => apiCallOrThrow<Record<string, unknown>>(
+          '/api/customers/dictionaries/address-types',
+          {
+            // optimistic-lock-exempt: address-type dictionary create-only
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ value }),
+          },
+          { errorMessage: t('customers.people.detail.addresses.types.saveError', 'Failed to save address type') },
+        ),
+        { operation: 'createAddressType' },
       )
       const payload = response.result ?? {}
       const createdValue = typeof payload.value === 'string' ? payload.value : value
       const label = typeof payload.label === 'string' && payload.label.trim().length ? payload.label : createdValue
       return { value: createdValue, label }
-    },
-    manageHref: '/backend/config/customers',
-  }), [t])
+    } : undefined,
+    manageHref: canManageSettings ? '/backend/config/customers' : undefined,
+  }), [canManageSettings, runWriteMutation, t])
 
   const loadFormat = React.useCallback(async (): Promise<AddressFormatStrategy> => {
     const call = await apiCall<{ addressFormat?: string; error?: string }>(
@@ -234,17 +295,22 @@ export function AddressesSection({
 
   return (
     <SharedAddressesSection
+      key={`${scopeVersion}:${entityId ?? ''}`}
       entityId={entityId}
       emptyLabel={emptyLabel}
       addActionLabel={addActionLabel}
       emptyState={emptyState}
       onActionChange={onActionChange}
       onLoadingChange={onLoadingChange}
+      readOnly={readOnly || !canManage}
       translator={t}
       dataAdapter={dataAdapter}
       addressTypesAdapter={addressTypesAdapter}
-      loadFormat={loadFormat}
+      loadFormat={canManageSettings ? loadFormat : undefined}
+      customFields={customFields}
       showCoordinateFields
+      showRecipientNameField
+      showPhoneField
     />
   )
 }

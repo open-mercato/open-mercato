@@ -12,4 +12,4 @@ if [ ! -d ".mercato/generated" ]; then
   yarn generate
 fi
 
-exec yarn start
+exec sh ./scripts/start-production.sh

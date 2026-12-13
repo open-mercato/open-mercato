@@ -1,11 +1,23 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerRoleFixture,
   createCustomerUserFixture,
+  customerTestPassword,
   deleteCustomerRoleFixture,
   deleteCustomerUserFixture,
+  uniqueSuffix,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 
 for (const firstWriter of ['assignment', 'deletion'] as const) {
@@ -17,6 +29,9 @@ for (const firstWriter of ['assignment', 'deletion'] as const) {
       const user = await createCustomerUserFixture(request, adminToken, {})
       userId = user.id
       await withClient(async (locker) => {
+        const original = await locker.query<{ is_active: boolean; updated_at: Date | null }>(
+          'select is_active, updated_at from customer_users where id = $1', [user.id],
+        )
         await locker.query('begin')
         const identity = await locker.query<{ pid: number }>('select pg_backend_pid() as pid')
         const lockerPid = identity.rows[0].pid
@@ -24,7 +39,7 @@ for (const firstWriter of ['assignment', 'deletion'] as const) {
         const pending: Array<ReturnType<typeof apiRequest>> = []
         const assign = () => apiRequest(request, 'PUT', `/api/customer_accounts/admin/users/${user.id}`, {
           token: adminToken,
-          data: { roleIds: [role.id] },
+          data: { roleIds: [role.id], isActive: false },
         })
         const remove = () => apiRequest(request, 'DELETE', `/api/customer_accounts/admin/roles/${role.id}`, {
           token: adminToken,
@@ -61,6 +76,11 @@ for (const firstWriter of ['assignment', 'deletion'] as const) {
         )
         expect(result.rows[0].holders).toBe(firstWriter === 'assignment' ? '1' : '0')
         expect(result.rows[0].deleted_at === null).toBe(firstWriter === 'assignment')
+        const saved = await locker.query<{ is_active: boolean; updated_at: Date | null }>(
+          'select is_active, updated_at from customer_users where id = $1', [user.id],
+        )
+        if (firstWriter === 'assignment') expect(saved.rows[0].is_active).toBe(false)
+        else expect(saved.rows[0]).toEqual(original.rows[0])
       })
     } finally {
       if (userId) {
@@ -74,3 +94,39 @@ for (const firstWriter of ['assignment', 'deletion'] as const) {
     }
   })
 }
+
+test('TC-PORTAL-011: deletion requires role management and the active organization', async ({ request }) => {
+  const adminToken = await getAuthToken(request, 'admin')
+  const { tenantId } = getTokenContext(adminToken)
+  const role = await createCustomerRoleFixture(request, adminToken)
+  const rolePath = `/api/customer_accounts/admin/roles/${role.id}`
+  const suffix = uniqueSuffix()
+  let organizationId: string | null = null
+  let staffRoleId: string | null = null
+  let staffUserId: string | null = null
+  try {
+    organizationId = await createOrganizationFixture(request, adminToken, { name: `Role deletion scope ${suffix}` })
+    staffRoleId = await createRoleFixture(request, adminToken, { name: `Role deletion staff ${suffix}`, tenantId })
+    await setRoleAclFeatures(request, adminToken, { roleId: staffRoleId, features: ['customer_accounts.view'] })
+    const email = `role-deletion-${suffix}@test.local`
+    const password = customerTestPassword()
+    staffUserId = await createUserFixture(request, adminToken, {
+      email, password, organizationId, roles: [staffRoleId],
+    })
+    const staffToken = await getAuthToken(request, email, password)
+    expect((await apiRequest(request, 'DELETE', rolePath, { token: staffToken })).status()).toBe(403)
+
+    await setRoleAclFeatures(request, adminToken, {
+      roleId: staffRoleId,
+      features: ['customer_accounts.view', 'customer_accounts.roles.manage'],
+    })
+    expect((await apiRequest(request, 'GET', rolePath, { token: staffToken })).status()).toBe(404)
+    expect((await apiRequest(request, 'DELETE', rolePath, { token: staffToken })).status()).toBe(404)
+    expect((await apiRequest(request, 'GET', rolePath, { token: adminToken })).status()).toBe(200)
+  } finally {
+    await deleteUserIfExists(request, adminToken, staffUserId)
+    await deleteRoleIfExists(request, adminToken, staffRoleId)
+    await deleteOrganizationIfExists(request, adminToken, organizationId)
+    await deleteCustomerRoleFixture(request, adminToken, role.id)
+  }
+})

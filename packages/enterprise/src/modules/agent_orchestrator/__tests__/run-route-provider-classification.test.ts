@@ -11,6 +11,11 @@
  * survive the crossing.
  */
 import { POST } from '../api/agents/[id]/run/route'
+import { AttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({
+  t: (key: string, fallback?: string) => key === 'attachments.errors.storageConfigurationInvalid' ? 'Localized storage unavailable' : fallback ?? key,
+}) }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -24,9 +29,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => undefined),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -113,6 +117,16 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     expect(await res.json()).toMatchObject({ code: 'api_key_missing' })
   })
 
+  it.each(['partition_missing', 'invalid_config', 'validator_rejected'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(new AttachmentStorageConfigurationError(reason))
+    const response = await POST(makeRequest(), { params })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
+    })
+  })
+
   it('still reports an unrelated failure as an unclassified 500 that names itself', async () => {
     await mockAuthAndScope()
     await setupContainerThrowing(new TypeError('column "nope" does not exist'))
@@ -122,5 +136,97 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     const body = await res.json()
     expect(body.code).toBe('agent_run_failed')
     expect(body.reason).toContain('column "nope" does not exist')
+  })
+})
+
+/** An `AI_APICallError` as it reaches the route: name, status, message, body. */
+function apiCallError(statusCode: number, message: string, responseBody = '{"error":{"message":"echo of the request"}}') {
+  const error = new Error(message)
+  error.name = 'AI_APICallError'
+  Object.assign(error, { statusCode, responseBody })
+  return error
+}
+
+function retryError(lastError: unknown) {
+  const error = new Error('Failed after 3 attempts. Last error: quota exceeded')
+  error.name = 'AI_RetryError'
+  Object.assign(error, { lastError, errors: [lastError, lastError, lastError] })
+  return error
+}
+
+describe('POST /api/agent_orchestrator/agents/:id/run — structured output and retries (A-2)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('answers 503 provider_rejected when the SDK exhausted its retries on a quota refusal', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(retryError(apiCallError(429, 'You exceeded your current quota')))
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(503)
+    expect(await res.json()).toMatchObject({ code: 'provider_rejected' })
+  })
+
+  it('names a provider that rejected the output schema, without echoing its response body', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(
+      apiCallError(
+        400,
+        "Invalid schema for response_format 'support_resolution_advisor': In context=('properties', 'payload'), 'required' is required",
+        '{"secret":"request echo"}',
+      ),
+    )
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(500)
+    const body = await res.json()
+    expect(body.code).toBe('outcome_schema_rejected')
+    expect(body.reason).toContain('Invalid schema for response_format')
+    expect(JSON.stringify(body)).not.toContain('request echo')
+  })
+
+  it('keeps an ordinary provider 400 unclassified', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(apiCallError(400, 'messages: text content blocks must be non-empty'))
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(500)
+    expect((await res.json()).code).toBe('agent_run_failed')
+  })
+})
+
+/** `AgentPolicyError('runtime_override_disabled')` as it reaches the route: name and code, no prototype. */
+function prototypeLessRuntimeOverrideDisabledError() {
+  const error = new Error('Agent "deals.health_check" has runtime override disabled (allowRuntimeOverride: false).')
+  error.name = 'AgentPolicyError'
+  ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
+  return error
+}
+
+describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRuntimeOverride: false', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('answers 400 runtime_override_disabled instead of an unclassified 500', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(prototypeLessRuntimeOverrideDisabledError())
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
+  })
+
+  it('leaves other AgentPolicyError codes to the unclassified 500', async () => {
+    await mockAuthAndScope()
+    const error = new Error('policy denied')
+    error.name = 'AgentPolicyError'
+    ;(error as Error & { code?: string }).code = 'agent_features_denied'
+    await setupContainerThrowing(error)
+
+    const res = await POST(makeRequest(), { params })
+    expect(res.status).toBe(500)
+    expect((await res.json()).code).toBe('agent_run_failed')
   })
 })

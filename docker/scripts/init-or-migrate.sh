@@ -1,6 +1,23 @@
 #!/bin/sh
 set -e
 
+SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+PREFLIGHT_SCRIPT="${SCRIPT_DIR}/encryption-preflight.mjs"
+if [ ! -f "${PREFLIGHT_SCRIPT}" ]; then
+  PREFLIGHT_SCRIPT="${SCRIPT_DIR}/../../scripts/dev-encryption-preflight.mjs"
+fi
+if [ ! -f "${PREFLIGHT_SCRIPT}" ]; then
+  echo "Encryption compatibility preflight is unavailable; setup writes are blocked. Update the setup scripts and application packages." >&2
+  exit 1
+fi
+
+# Run the encryption compatibility preflight once at the outer boot boundary and execute
+# the entire setup sequence inside the verified child process with its frozen environment.
+# Passing the boot body directly avoids any env-var or flag bypass while ensuring
+# init, migrate, and role-ACL sync share a single preflight scan per container boot.
+BOOT_SCRIPT=$(cat <<'__OM_BOOT_EOF__'
+set -e
+
 MARKER_FILE="${INIT_MARKER_FILE:-/tmp/init-marker/.seeded}"
 INIT_COMMAND="${INIT_COMMAND:-yarn initialize}"
 MIGRATE_COMMAND="${MIGRATE_COMMAND:-yarn db:migrate}"
@@ -41,8 +58,13 @@ sync_role_acls() {
   if run_command_with_cli_recovery "${SYNC_ROLE_ACLS_COMMAND}" "${SYNC_LOG_FILE}"; then
     cat "${SYNC_LOG_FILE}"
   else
-    echo "WARNING: role ACL sync failed; newly enabled modules may be inaccessible until it is run manually."
+    SYNC_STATUS=$?
     cat "${SYNC_LOG_FILE}"
+    if [ "${SYNC_STATUS}" -eq 78 ]; then
+      rm -f "${SYNC_LOG_FILE}"
+      return "${SYNC_STATUS}"
+    fi
+    echo "WARNING: role ACL sync failed; newly enabled modules may be inaccessible until it is run manually."
   fi
 
   rm -f "${SYNC_LOG_FILE}"
@@ -101,3 +123,7 @@ else
   rm -f "${LOG_FILE}"
   exit "${STATUS}"
 fi
+__OM_BOOT_EOF__
+)
+
+exec node "${PREFLIGHT_SCRIPT}" --run-setup-command "${BOOT_SCRIPT}" --non-login-shell 2>&1

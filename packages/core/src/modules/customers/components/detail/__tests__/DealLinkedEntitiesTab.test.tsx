@@ -14,9 +14,7 @@ const flashMock = jest.fn()
 const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({
-    reportError: (...args: unknown[]) => reportErrorMock(...args),
-  }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({

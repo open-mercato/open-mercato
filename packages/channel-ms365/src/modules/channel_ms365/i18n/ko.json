@@ -1,0 +1,13 @@
+{
+  "channel_ms365.credentials.clientId.helpText": "Entra 관리 센터의 App registrations → 내 앱 → Overview에서 웹 리디렉션 URI <yourdomain>/api/communication_channels/oauth/ms365/callback 및 위임된 Graph 권한 Mail.ReadWrite, Mail.Send, User.Read, offline_access를 추가하세요.",
+  "channel_ms365.credentials.clientId.label": "애플리케이션(클라이언트) ID",
+  "channel_ms365.credentials.clientId.placeholder": "00000000-0000-0000-0000-000000000000",
+  "channel_ms365.credentials.clientSecret.helpText": "Certificates & secrets → New client secret에서 ID가 아닌 값(VALUE)을 복사하세요. 암호화하여 저장합니다.",
+  "channel_ms365.credentials.clientSecret.label": "클라이언트 보안 비밀",
+  "channel_ms365.credentials.scopes.helpText": "비워 두면 발송, 수신, 프로필 조회 권한을 사용합니다. 갱신 토큰에 필요한 offline_access는 항상 추가됩니다.",
+  "channel_ms365.credentials.scopes.label": "OAuth 범위(공백 또는 쉼표로 구분)",
+  "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
+  "channel_ms365.credentials.tenantId.helpText": "비워 두면 organizations를 사용해 모든 디렉터리의 회사 및 학교 계정만 허용합니다. 특정 디렉터리로 제한하려면 해당 GUID 또는 확인된 도메인을 입력하고, 개인 계정도 허용하려면 common을 입력하세요.",
+  "channel_ms365.credentials.tenantId.label": "디렉터리(테넌트) ID",
+  "channel_ms365.credentials.tenantId.placeholder": "organizations"
+}

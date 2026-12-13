@@ -2,9 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
@@ -91,6 +91,13 @@ const normalizeErrorMessage = (error: unknown, fallback: string): string => {
   return fallback
 }
 
+const environmentHints: Record<string, { key: string; fallback: string }> = {
+  MEILISEARCH_HOST: { key: 'search.settings.fulltext.hints.host', fallback: 'The URL of your Meilisearch server (e.g., http://localhost:7700)' },
+  MEILISEARCH_API_KEY: { key: 'search.settings.fulltext.hints.apiKey', fallback: 'API key for authentication with Meilisearch' },
+  MEILISEARCH_INDEX_PREFIX: { key: 'search.settings.fulltext.hints.indexPrefix', fallback: 'Prefix for index names to namespace indexes per tenant' },
+  SEARCH_EXCLUDE_ENCRYPTED_FIELDS: { key: 'search.settings.fulltext.hints.excludeEncrypted', fallback: 'Exclude encrypted fields from full-text indexing for security' },
+}
+
 export function FulltextSearchSection({
   fulltextConfig,
   fulltextConfigLoading,
@@ -110,9 +117,11 @@ export function FulltextSearchSection({
   const fetchActivityLogs = React.useCallback(async () => {
     setActivityLoading(true)
     try {
-      const response = await fetch('/api/query_index/status')
-      if (response.ok) {
-        const body = await response.json() as { logs?: ActivityLog[]; errors?: ActivityLog[] }
+      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
+      const body = call.result
+      if (call.ok && body) {
         // Combine logs and errors
         const allLogs: ActivityLog[] = []
         if (body.logs) {
@@ -153,7 +162,7 @@ export function FulltextSearchSection({
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 
-  useAppEvent('om:bridge:reconnected', () => {
+  useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, () => {
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 
@@ -173,16 +182,16 @@ export function FulltextSearchSection({
     setReindexing(action)
 
     try {
-      const response = await fetch('/api/search/reindex', {
+      const call = await apiCall<ReindexResponse>('/api/search/reindex', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, useQueue: action === 'reindex' }),
       })
 
-      const body = await response.json() as ReindexResponse
+      const body = call.result
 
-      if (!response.ok || body.error) {
-        throw new Error(body.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
+      if (!call.ok || !body || body.error || body.ok === false) {
+        throw new Error(body?.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
       }
 
       if (body.stats) {
@@ -238,7 +247,7 @@ export function FulltextSearchSection({
   )
 
   return (
-    <div className="rounded-lg border border-border bg-card p-5 shadow-sm">
+    <div className="min-w-0 rounded-lg border border-border bg-card p-5 shadow-sm">
       <h2 className="text-lg font-semibold mb-2">
         {t('search.settings.fulltext.sectionTitle', 'Full-Text Search')}
       </h2>
@@ -247,7 +256,7 @@ export function FulltextSearchSection({
       </p>
 
       <Tabs defaultValue="configuration">
-        <TabsList className="mb-4">
+        <TabsList className="mb-4 h-auto max-w-full flex-wrap">
           <TabsTrigger value="configuration">
             {t('search.settings.tabs.configuration', 'Configuration')}
           </TabsTrigger>
@@ -316,14 +325,14 @@ export function FulltextSearchSection({
                           </svg>
                         )}
                       </div>
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <code className="text-sm font-mono bg-muted px-1.5 py-0.5 rounded">{key}</code>
                           <span className={`text-xs ${status.set ? 'text-status-success-text' : 'text-status-error-text'}`}>
                             {status.set ? t('search.settings.fulltext.envSet', 'Set') : t('search.settings.fulltext.envMissing', 'Missing')}
                           </span>
                         </div>
-                        <p className="text-xs text-muted-foreground mt-1">{status.hint}</p>
+                        <p className="text-xs text-muted-foreground mt-1">{environmentHints[key] ? t(environmentHints[key].key, environmentHints[key].fallback) : status.hint}</p>
                       </div>
                     </div>
                   ))}
@@ -337,10 +346,10 @@ export function FulltextSearchSection({
                 </h3>
                 <div className="space-y-2">
                   {fulltextConfig?.optionalEnvVars && Object.entries(fulltextConfig.optionalEnvVars).map(([key, status]) => (
-                    <div key={key} className="flex items-start gap-3 p-2 rounded-md bg-muted/30">
-                      <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded">{key}</code>
-                      <div className="flex-1 text-xs text-muted-foreground">
-                        <span>{status.hint}</span>
+                    <div key={key} className="flex min-w-0 flex-col items-start gap-3 p-2 rounded-md bg-muted/30 sm:flex-row">
+                      <code className="max-w-full break-all text-xs font-mono bg-muted px-1.5 py-0.5 rounded">{key}</code>
+                      <div className="min-w-0 max-w-full break-words text-xs text-muted-foreground sm:flex-1">
+                        <span>{environmentHints[key] ? t(environmentHints[key].key, environmentHints[key].fallback) : status.hint}</span>
                         {status.set ? (
                           <span className="ml-2 text-status-success-text">
                             ({t('search.settings.fulltext.currentValue', 'Current')}: {String(status.value)})

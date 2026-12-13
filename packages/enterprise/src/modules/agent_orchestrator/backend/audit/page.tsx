@@ -17,7 +17,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
-import { subjectLabelOf } from '../../components/subjectRef'
+import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
+import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
 
 type Disposition = 'pending' | 'approved' | 'edited' | 'rejected' | 'auto_approved'
 type DispositionFilter = 'all' | Disposition
@@ -30,6 +31,7 @@ type AuditRow = {
   subjectRef: string
   disposition: Disposition
   operator: string | null
+  operatorLabel: string | null
   reason: string | null
   workflowInstanceId: string | null
 }
@@ -131,12 +133,25 @@ export default function AgentAuditPage() {
         }
       }
 
+      const dealSubjects = new Map(proposals.map((proposal) => {
+        const runId = fieldOf(proposal, 'run_id', 'runId')
+        return [runId, readDealSubject(runById.get(runId)?.input)]
+      }))
+      const [dealLabels, operatorLabels] = await Promise.all([
+        loadAuditDealLabels([...dealSubjects.values()].map((deal) => deal.id)),
+        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by', 'dispositionBy'))),
+      ])
+      if (cancelled) return
+
       const built: AuditRow[] = proposals.map((proposal) => {
         const agentId = fieldOf(proposal, 'agent_id', 'agentId')
         const runId = fieldOf(proposal, 'run_id', 'runId')
         const run = runById.get(runId)
         const input = run ? asObject(run.input) : null
-        const subjectRef = subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
+        const deal = dealSubjects.get(runId)
+        const subjectRef = (deal?.id && (dealLabels.get(deal.id) ?? deal.label ?? shortCaseId(deal.id))) ||
+          subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
+        const operator = fieldOf(proposal, 'disposition_by', 'dispositionBy') || null
         return {
           id: fieldOf(proposal, 'id'),
           when: fieldOf(proposal, 'created_at', 'createdAt') || null,
@@ -144,7 +159,8 @@ export default function AgentAuditPage() {
           agentLabel: agentLabels.get(agentId) || agentId || '—',
           subjectRef,
           disposition: dispositionOf(fieldOf(proposal, 'disposition') || 'pending'),
-          operator: fieldOf(proposal, 'disposition_by', 'dispositionBy') || null,
+          operator,
+          operatorLabel: operator ? operatorLabels.get(operator) ?? shortCaseId(operator) : null,
           reason: fieldOf(proposal, 'disposition_reason', 'dispositionReason') || null,
           workflowInstanceId: fieldOf(proposal, 'workflow_instance_id', 'workflowInstanceId') || null,
         }
@@ -186,7 +202,7 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'subjectRef',
       header: t('agent_orchestrator.audit.col.claim', 'Claim'),
-      cell: ({ row }) => <span className="font-mono text-xs text-foreground">{row.original.subjectRef}</span>,
+      cell: ({ row }) => <span className="text-sm text-foreground">{row.original.subjectRef}</span>,
     },
     {
       accessorKey: 'disposition',
@@ -200,16 +216,23 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'operator',
       header: t('agent_orchestrator.audit.col.operator', 'Operator'),
-      cell: ({ row }) => row.original.operator
+      cell: ({ row }) => row.original.operator === 'rule:threshold'
+        ? <span className="text-sm text-foreground">{t('agent_orchestrator.traces.detail.disposedByRule')}</span>
+        : row.original.operator?.startsWith('rule:')
+          ? <span className="text-sm text-foreground" title={row.original.operator}>{t('agent_orchestrator.audit.operator.rule')}</span>
+          : row.original.operator
         ? (
           <button
             type="button"
-            onClick={() => router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)}
-            title={t('agent_orchestrator.audit.actions.chains', 'On-behalf-of chains')}
+            onClick={(event) => {
+              event.stopPropagation()
+              router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)
+            }}
+            title={row.original.operator}
             aria-label={t('agent_orchestrator.audit.actions.chains', 'On-behalf-of chains')}
             className="text-sm text-brand-violet transition-opacity hover:opacity-80"
           >
-            {row.original.operator}
+            {row.original.operatorLabel}
           </button>
         )
         : <span className="text-sm text-muted-foreground">—</span>,

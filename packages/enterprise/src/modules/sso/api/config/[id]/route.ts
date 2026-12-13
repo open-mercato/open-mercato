@@ -3,8 +3,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../services/ssoConfigService'
 import { ssoConfigAdminUpdateSchema } from '../../../data/validators'
-import { resolveSsoAdminContext } from '../../admin-context'
-import { handleSsoAdminApiError } from '../../error-handler'
+import { resolveSsoAdminConfigContext } from './context'
+import { handleSsoAdminApiError, ssoErrorResponse } from '../../error-handler'
 import { ScimToken } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -18,15 +18,14 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.getById(scope, id)
 
     if (!config) {
-      return NextResponse.json({ error: 'SSO configuration not found' }, { status: 404 })
+      return ssoErrorResponse('sso.admin.error.notFound', 'SSO configuration not found', 404)
     }
 
     const em = container.resolve<EntityManager>('em')
@@ -40,18 +39,17 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function PUT(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoConfigAdminUpdateSchema.safeParse(body)
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 })
+      return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.update(scope, id, parsed.data)
+    const config = await service.update(scope, id, parsed.data, { container, request: req })
 
     return NextResponse.json(config)
   } catch (err) {
@@ -61,12 +59,11 @@ export async function PUT(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    await service.delete(scope, id)
+    await service.delete(scope, id, { container, request: req })
 
     return NextResponse.json({ ok: true })
   } catch (err) {
@@ -96,7 +93,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Config not found' },
-        { status: 409, description: 'Conflict — JIT and SCIM are mutually exclusive' },
+        { status: 409, description: 'Configuration changed since it was loaded, or JIT and SCIM are both enabled' },
       ],
     },
     DELETE: {
@@ -106,6 +103,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Config deleted' }],
       errors: [
         { status: 400, description: 'Cannot delete active config' },
+        { status: 409, description: 'Configuration changed since it was loaded' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Config not found' },
       ],

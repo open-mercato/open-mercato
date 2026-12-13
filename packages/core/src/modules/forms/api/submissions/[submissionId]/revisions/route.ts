@@ -12,6 +12,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { SubmissionService } from '../../../../services/submission-service'
 import { mapSubmissionError, serializeRevision, serializeSubmission } from '../../../runtime-helpers'
+import { resolveAccessAuditActorId } from '../../../../services/access-audit-logger'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -40,6 +41,7 @@ export async function GET(
       organizationId: auth.orgId,
       tenantId: auth.tenantId,
       viewerUserId: auth.sub,
+      auditActorId: resolveAccessAuditActorId(auth),
       viewerRole: 'admin',
     })
     return NextResponse.json({

@@ -1,6 +1,9 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 
@@ -41,10 +44,10 @@ function readBooleanEnv(env: NodeJS.ProcessEnv, keys: string[]): boolean | undef
 
 /**
  * Reads sandbox/production Autopay credentials from env. There is no
- * publicly-usable default here (unlike some providers) — the sandbox
- * worked-example values (ServiceID=2, sharedKey=2test2) authenticate the
- * hash math only, never an actual redirect, per the `paytalk/autopay-sandbox`
- * reference project's own findings.
+ * publicly-usable default here (unlike some providers) — the worked-example
+ * values in the official docs (ServiceID=2, sharedKey=2test2) only serve to
+ * reproduce the documented hash examples; a real session needs the
+ * credentials issued for the tenant's own Partner Service registration.
  */
 export function readAutopayEnvPreset(env: NodeJS.ProcessEnv = process.env): AutopayEnvPreset | null {
   const credentialKeys = {
@@ -83,11 +86,11 @@ async function hasExistingAutopayConfiguration(
   scope: IntegrationScope,
 ): Promise<boolean> {
   const [credentials, state] = await Promise.all([
-    credentialsService.getRaw(AUTOPAY_INTEGRATION_ID, scope),
+    inspectStoredCredentials(credentialsService, AUTOPAY_INTEGRATION_ID, scope, { via: 'getRaw' }),
     integrationStateService.get(AUTOPAY_INTEGRATION_ID, scope),
   ])
 
-  return Boolean(credentials) || Boolean(state)
+  return credentials.state !== 'absent' || Boolean(state)
 }
 
 export async function applyAutopayEnvPreset(params: {

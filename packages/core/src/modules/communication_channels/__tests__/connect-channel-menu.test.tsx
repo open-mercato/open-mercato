@@ -59,9 +59,10 @@ beforeEach(() => {
 })
 
 describe('ConnectChannelMenu (#5595)', () => {
-  it('renders nothing when no channel provider injects a connect control', async () => {
-    const { container } = await renderMenu([])
-    expect(container).toBeEmptyDOMElement()
+  it('shows an empty state when no channel provider injects a connect control', async () => {
+    await renderMenu([])
+    expect(screen.getByText('No channel connection options are available')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /connect channel/i })).not.toBeInTheDocument()
   })
 
   it('collapses every injected provider control behind one trigger instead of a widening button row', async () => {
