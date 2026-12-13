@@ -40,7 +40,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 ## 3. Data Integrity & ORM
 
-- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted when paired with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
+- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted; schema changes must come with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
 - [ ] When entities changed, the corresponding migration file and updated `.snapshot-open-mercato.json` are included in the diff
 - [ ] UUID primary keys with `defaultRaw: 'gen_random_uuid()'`
 - [ ] Standard columns present: `id`, `created_at`, `updated_at`, `organization_id`, `tenant_id`
@@ -255,6 +255,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS.md`). A violation is **Critical** unless the deprecation protocol is fully followed.
 
+Modules listed under "Pre-GA Modules Exemption" in `BACKWARD_COMPATIBILITY.md` are exempt from this section for their own surfaces; shared/core contracts they touch are not.
+
 ### Convention Files & Auto-Discovery
 - [ ] No convention file renamed or removed (`index.ts`, `acl.ts`, `setup.ts`, `ce.ts`, `search.ts`, `events.ts`, `translations.ts`, `notifications.ts`, `di.ts`, `cli.ts`, etc.)
 - [ ] No convention file export name renamed (e.g., `features`, `setup`, `searchConfig`, `eventsConfig`, `translatableFields`)
@@ -363,7 +365,7 @@ Flag any of these patterns as violations:
 | Custom table instead of `DataTable` | Medium | Refactor to use `DataTable` |
 | `any` type | Medium | Use zod + `z.infer` |
 | Hardcoded user-facing string | Medium | Use i18n translation key |
-| Unsynced or unscoped hand-written migration (missing `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
+| Unsynced or unscoped hand-written migration (schema change without a `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
 | Behavior change without unit/integration test coverage | High | Add focused unit/integration tests for changed paths |
 | `alert()` or custom toast | Medium | Use `flash()` |
 | One-letter variable name | Low | Use descriptive name |
