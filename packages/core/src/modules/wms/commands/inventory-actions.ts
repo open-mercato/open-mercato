@@ -242,7 +242,7 @@ async function loadScopedCatalogProductId(
   catalogVariantId: string,
   scope: Scope,
 ): Promise<string | null> {
-  const rows = await em.getConnection().execute<Array<{ product_id: string }>>(
+  const rows = await em.execute<Array<{ product_id: string }>>(
     `select product_id from catalog_product_variants
      where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
      limit 1`,

@@ -80,7 +80,7 @@ function bucketKey(locationId: string): string {
 }
 
 function createTrx(calls: string[]) {
-  const query = jest.fn(async () => [{ product_id: 'catalog-product' }])
+  const query = jest.fn(async (_sql: string, _params: unknown[]) => [{ product_id: 'catalog-product' }])
   return {
     create: jest.fn((entity: unknown, payload: Record<string, unknown>) => {
       if (entity === InventoryBalance) calls.push('create-balance')
@@ -88,12 +88,12 @@ function createTrx(calls: string[]) {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(async (_sql: string, params: unknown[]) => {
+    execute: jest.fn(async (sql: string, params: unknown[]) => {
+      if (sql !== LOCK_SQL) return query(sql, params)
       calls.push(`lock:${String(params[0])}`)
       return [{ pg_advisory_xact_lock: '' }]
     }),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    getConnection: jest.fn(() => ({ execute: query })),
     query,
   }
 }
@@ -102,8 +102,9 @@ function createEm(calls: string[]) {
   const trx = createTrx(calls)
   const em = {
     trx,
-    execute: jest.fn(async () => {
-      throw new Error('advisory lock must run on the transactional EntityManager')
+    execute: jest.fn(async (sql: string) => {
+      if (sql === LOCK_SQL) throw new Error('advisory lock must run on the transactional EntityManager')
+      return []
     }),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
     fork: jest.fn(),
@@ -202,7 +203,7 @@ describe('wms inventory balance bucket creation', () => {
       `find-balance:${LOCATION_ID}`,
       'create-balance',
     ])
-    expect(em.execute).not.toHaveBeenCalled()
+    expect(em.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
     const balanceReads = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
     expect(balanceReads).toEqual(Array(2).fill([
