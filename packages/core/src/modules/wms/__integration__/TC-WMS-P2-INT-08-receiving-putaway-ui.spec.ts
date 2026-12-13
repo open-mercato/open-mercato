@@ -36,7 +36,7 @@ type FixtureLifecycle = {
 }
 
 const test = base.extend<{ fixtureLifecycle: FixtureLifecycle }>({
-  fixtureLifecycle: async ({ baseURL }, use) => {
+  fixtureLifecycle: async ({ baseURL }, provideFixture) => {
     const request = await playwrightRequest.newContext({ baseURL })
     let cleanup: (() => Promise<void>) | null = null
     let cleanupPromise: Promise<void> | null = null
@@ -46,7 +46,7 @@ const test = base.extend<{ fixtureLifecycle: FixtureLifecycle }>({
       return cleanupPromise
     }
     try {
-      await use({
+      await provideFixture({
         request,
         registerCleanup: (callback) => {
           cleanup = callback

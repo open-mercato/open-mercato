@@ -36,6 +36,11 @@ export type AnalyticsLabelResolverConfig = {
 
 export type AnalyticsEntityConfig = {
   entityId: string
+  /**
+   * Registered record entity id (for example `sales:sales_order`) behind this analytics source.
+   * Record access providers are consulted with this id; when omitted it is derived from `tableName`.
+   */
+  recordEntityId?: string
   requiredFeatures: string[]
   /** @deprecated Scoped alternatives for existing grants. Migrate to requiredFeatures. earliest-removal=0.13.0 */
   legacyRequiredFeatures?: string[][]

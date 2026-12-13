@@ -97,10 +97,12 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - With Attachments disabled, try sending, replying, forwarding and saving a draft through the message composer. The unavailable attachment control should stay hidden.
 - With Configs disabled, saving custom-entity settings should explain why storage is unavailable. With Translations disabled, initializing the query index should leave the translation error log clear.
+- With Customers disabled, open manual address editors in Sales quote/order forms: no `/api/customers/*` request should fire, Customers settings links stay hidden, and the address type selector exposes an accessible name.
 
 ## Undo and audit
 
 - Undo and redo must restore linked balances, stock and child rows.
+- Undo of a sales-order warehouse reassignment must restore the prior warehouse rather than leaving the new assignment unchanged.
 - A refused undo must leave the data unchanged and say why.
 
 ## Keyboard and dialogs

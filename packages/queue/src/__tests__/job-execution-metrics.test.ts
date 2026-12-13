@@ -3,13 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { createQueue } from '../factory'
+import { registerLoggerExtension } from '@open-mercato/shared/lib/logger'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
   type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
-import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import type {
   QueueDriverCapabilities,
   QueueDriverConsumerOptions,
@@ -243,6 +244,77 @@ describe('queue execution metrics', () => {
           outcome: 'failed',
         }),
       ).not.toThrow()
+    })
+  })
+
+  describe('recordJobExhausted helper', () => {
+    it('records om.queue.job.exhausted counter with unit {job} and queue.name label only', () => {
+      const { runtime, metrics } = runtimeStub()
+      registerTelemetryRuntime(runtime)
+
+      recordJobExhausted('orders')
+
+      expect(metrics).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.queue.job.exhausted',
+          value: 1,
+          labels: { 'queue.name': 'orders' },
+          unit: '{job}',
+        },
+      ])
+      expect(Object.keys(metrics[0].labels ?? {})).toEqual(['queue.name'])
+    })
+
+    it('is a no-op when telemetry is off or runtime lacks recordMetric, and warns without throwing or reporting when the sink throws', () => {
+      expect(() => recordJobExhausted('orders')).not.toThrow()
+
+      // Older telemetry bootstrap without recordMetric.
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: <T>(_carrier: unknown, _name: string, fn: () => T) => fn(),
+        recordHttpDuration: () => {},
+        reportError: () => {},
+        shutdown: async () => {},
+      })
+      expect(() => recordJobExhausted('orders')).not.toThrow()
+
+      const { runtime } = runtimeStub()
+      const reportErrorSpy = jest.fn()
+      runtime.reportError = reportErrorSpy
+      runtime.recordMetric = () => {
+        throw new Error('metrics sink failed')
+      }
+      registerTelemetryRuntime(runtime)
+
+      const emit = jest.fn()
+      const dispose = registerLoggerExtension({ emit })
+      try {
+        expect(() => recordJobExhausted('orders')).not.toThrow()
+        expect(reportErrorSpy).not.toHaveBeenCalled()
+        expect(emit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            level: 'warn',
+            message: 'Failed to record queue exhausted metric to telemetry',
+          }),
+        )
+
+        emit.mockClear()
+        runtime.recordMetric = () => {
+          throw 'non-error sink failure'
+        }
+        expect(() => recordJobExhausted('orders')).not.toThrow()
+        expect(reportErrorSpy).not.toHaveBeenCalled()
+        expect(emit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            level: 'warn',
+            message: 'Failed to record queue exhausted metric to telemetry',
+          }),
+        )
+      } finally {
+        dispose()
+      }
     })
   })
 

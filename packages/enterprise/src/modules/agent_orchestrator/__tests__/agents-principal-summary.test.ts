@@ -119,12 +119,28 @@ async function getAgent(id: string): Promise<{ status: number; body: Record<stri
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
 }
 
+afterEach(() => {
+  delete process.env.OM_AGENT_TOOL_ACL_MODE
+})
+
 describe('summarizeAgentPrincipal', () => {
   it('is null when the agent neither declares nor has a principal', () => {
     expect(summarizeAgentPrincipal(PLAIN, undefined)).toBeNull()
   })
 
-  it('reports a declared but unsynced principal with the caller default tool ACL', () => {
+  it('reports a declared but unsynced principal with the intersect default tool ACL', () => {
+    expect(summarizeAgentPrincipal(DECLARED_UNSYNCED, undefined)).toEqual({
+      declared: true,
+      provisioned: false,
+      enabled: false,
+      toolAcl: 'intersect',
+      required: false,
+      roleFeatures: [],
+    })
+  })
+
+  it('reflects OM_AGENT_TOOL_ACL_MODE=caller when the agent declares no toolAcl', () => {
+    process.env.OM_AGENT_TOOL_ACL_MODE = 'caller'
     expect(summarizeAgentPrincipal(DECLARED_UNSYNCED, undefined)).toEqual({
       declared: true,
       provisioned: false,
@@ -140,7 +156,7 @@ describe('summarizeAgentPrincipal', () => {
       declared: false,
       provisioned: true,
       enabled: true,
-      toolAcl: 'caller',
+      toolAcl: 'intersect',
       required: false,
     })
   })
@@ -164,12 +180,12 @@ describe('GET /api/agent_orchestrator/agents principal', () => {
       },
       {
         id: 'external.agent',
-        principal: { declared: false, provisioned: true, enabled: false, toolAcl: 'caller', required: false },
+        principal: { declared: false, provisioned: true, enabled: false, toolAcl: 'intersect', required: false },
       },
       { id: 'plain.agent', principal: null },
       {
         id: 'reports.agent',
-        principal: { declared: true, provisioned: false, enabled: false, toolAcl: 'caller', required: false, roleFeatures: [] },
+        principal: { declared: true, provisioned: false, enabled: false, toolAcl: 'intersect', required: false, roleFeatures: [] },
       },
     ])
     expect(findWithDecryption).toHaveBeenCalledTimes(1)
