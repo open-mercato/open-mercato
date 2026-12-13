@@ -57,9 +57,9 @@ function isLinkTypeDefinition(value: unknown): value is ScheduleLinkTypeDefiniti
 
 export function resolveScheduleLinkTypes(modules: readonly InjectionWidgetModule[]): ScheduleLinkTypeDefinition[] {
   const types = new Map(builtInLinkTypes.map((definition) => [definition.id, definition]))
-  for (const module of modules) {
-    if (!('linkTypes' in module) || !Array.isArray(module.linkTypes)) continue
-    for (const definition of module.linkTypes) {
+  for (const moduleEntry of modules) {
+    if (!('linkTypes' in moduleEntry) || !Array.isArray(moduleEntry.linkTypes)) continue
+    for (const definition of moduleEntry.linkTypes) {
       if (isLinkTypeDefinition(definition) && !types.has(definition.id)) {
         types.set(definition.id, definition)
       }

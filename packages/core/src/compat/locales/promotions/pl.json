@@ -302,6 +302,7 @@
   "promotions.tree.empty.benefits": "Brak korzyści.",
   "promotions.tree.empty.rules": "Dodaj regułę lub podgrupę, aby określić, kiedy ta promocja się aktywuje.",
   "promotions.tree.errors.eligibleCurrencyRequired": "Dodaj odpowiednią walutę w ustawieniach promocji przed zapisaniem reguły lub korzyści, która jej wymaga",
+  "promotions.tree.errors.eligibleCurrencySingleRequired": "Wybierz tylko jedną dopuszczalną walutę w ustawieniach promocji i zapisz promocję przed zapisaniem reguły lub korzyści, która jej wymaga",
   "promotions.tree.errors.missingLabels": "Każda korzyść wymaga co najmniej jednej etykiety przed zapisaniem",
   "promotions.tree.errors.nonNegativeDecimal": "Wpisz liczbę nieujemną",
   "promotions.tree.errors.percentageTooLarge": "Rabat procentowy nie może przekraczać 100",

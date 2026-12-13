@@ -1216,6 +1216,8 @@ test('resolveStepScope forces full unit tests when root test infrastructure chan
     'jest.dom.setup.ts',
     'scripts/jest-mikroorm-transformer.cjs',
     'scripts/jest-typescript-resolver.cjs',
+    '.github/workflows/ci.yml',
+    'scripts/ci/run-related-unit-tests.mts',
     'tsconfig.json',
     'tsconfig.base.json',
   ]) {
@@ -1246,18 +1248,23 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(check({ level: 'targeted', areaModules: ['sales'] }).runFullUnitTests, true)
   assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runFullUnitTests, false)
   assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runTypecheck, true)
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label risk-high implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label security implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label backport release/v1 implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
+  for (const reason of ['label risk-high implies ci-targeted', 'label security implies ci-targeted', 'label backport release/v1 implies ci-targeted', 'label ci-targeted']) {
+    assert.equal(
+      check({ level: 'targeted', areaModules: ['sales'], reasons: [reason, 'label ci-area:commerce'] }).runFullUnitTests,
+      false,
+      `${reason} widens integration, not unit tests`,
+    )
+  }
+  for (const reason of [
+    'shared code changed (1 file, e.g. packages/shared/src/lib/a.ts)',
+    'CI scope files changed (.github/ci-scope.json)',
+    'targeted requested but no module changed and no ci-area label',
+  ]) {
+    assert.equal(check({ level: 'full', reasons: [reason] }).runFullUnitTests, false, reason)
+  }
+  for (const reason of ['label ci-full', 'stabilization branch stabilize/qa-2026-12-10', 'push event']) {
+    assert.equal(check({ level: 'full', reasons: [reason] }).runFullUnitTests, true, reason)
+  }
   assert.equal(check({ changedFiles: [] }).runFullUnitTests, true)
 
   assert.equal(check({ changedFiles: ['packages/cache/src/index.ts'] }).runRedisTests, true)
@@ -1320,6 +1327,16 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(check({ changedFiles: ['README.md'] }).runDockerBuild, false)
 
   assert.equal(check({ changedModules: ['auth'] }).runAuthRateLimit, true)
+  assert.equal(
+    check({ level: 'full', changedFiles: ['packages/shared/src/lib/ratelimit/limiter.ts'], reasons: ['shared code changed (1 file, e.g. packages/shared/src/lib/ratelimit/limiter.ts)'] }).runAuthRateLimit,
+    true,
+    'a full integration level keeps the auth rate-limit gate even when unit tests stay related-only',
+  )
+  assert.equal(
+    check({ level: 'full', changedFiles: ['scripts/ci/test-configs-omitted.sh'], reasons: ['shared code changed (1 file, e.g. scripts/ci/test-configs-omitted.sh)'] }).runConfigsOmitted,
+    true,
+    'a full integration level keeps the configs-omitted gate even when unit tests stay related-only',
+  )
   assert.equal(check({ areaModules: ['customer_accounts'] }).runAuthRateLimit, true)
   assert.equal(check({ changedModules: ['ratelimit_probe'] }).runAuthRateLimit, true)
   assert.equal(
@@ -1364,7 +1381,7 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
     })
     assert.equal(elevatedWithArea.status, 0, elevatedWithArea.stderr)
     assert.equal(elevatedWithArea.values.level, 'targeted', label)
-    assert.equal(elevatedWithArea.values.run_full_unit_tests, 'true', `${label} + ci-area:commerce`)
+    assert.equal(elevatedWithArea.values.run_full_unit_tests, 'false', `${label} + ci-area:commerce`)
   }
 
   const areaAlone = runCiScopeStep({
@@ -1374,6 +1391,36 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
   assert.equal(areaAlone.status, 0, areaAlone.stderr)
   assert.equal(areaAlone.values.level, 'targeted')
   assert.equal(areaAlone.values.run_full_unit_tests, 'false')
+
+  const explicitFull = runCiScopeStep({ changedFiles: ['packages/core/src/modules/sales/a.ts'], labels: ['ci-full'] })
+  assert.equal(explicitFull.status, 0, explicitFull.stderr)
+  assert.equal(explicitFull.values.level, 'full')
+  assert.equal(explicitFull.values.run_full_unit_tests, 'true', 'label ci-full')
+
+  const stabilization = runCiScopeStep({
+    changedFiles: ['packages/core/src/modules/sales/a.ts'],
+    headRef: 'stabilize/qa-2026-12-10',
+  })
+  assert.equal(stabilization.status, 0, stabilization.stderr)
+  assert.equal(stabilization.values.level, 'full')
+  assert.equal(stabilization.values.run_full_unit_tests, 'true', 'stabilization branch')
+
+  const sharedPath = runCiScopeStep({ changedFiles: ['packages/shared/src/lib/a.ts'] })
+  assert.equal(sharedPath.status, 0, sharedPath.stderr)
+  assert.equal(sharedPath.values.level, 'full')
+  assert.equal(sharedPath.values.run_full_unit_tests, 'false', 'a fullSuitePatterns path widens integration, not unit tests')
+  assert.equal(sharedPath.values.run_typecheck, 'true')
+  assert.equal(sharedPath.values.run_auth_rate_limit, 'true')
+  assert.equal(sharedPath.values.run_configs_omitted, 'true')
+
+  for (const file of ['.github/workflows/ci.yml', 'scripts/ci/run-related-unit-tests.mts']) {
+    const infra = runCiScopeStep({ changedFiles: [file] })
+    assert.equal(infra.status, 0, infra.stderr)
+    assert.equal(infra.values.run_full_unit_tests, 'true', file)
+    assert.equal(infra.values.run_typecheck, 'true', file)
+    assert.equal(infra.values.run_redis_tests, 'true', file)
+    assert.equal(infra.values.run_markitdown, 'true', file)
+  }
 
   const outsideModules = runCiScopeStep({
     changedFiles: ['packages/core/__integration__/smoke.spec.ts'],

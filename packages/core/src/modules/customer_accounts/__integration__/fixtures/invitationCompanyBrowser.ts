@@ -14,10 +14,10 @@ export const test = base.extend<{
   invitationCompany: InvitationCompanyFixture
 }>({
   invitationActorModes: [['manager', 'second-manager', 'viewer'], { option: true }],
-  invitationCompany: async ({ request, invitationActorModes }, use) => {
+  invitationCompany: async ({ request, invitationActorModes }, provideFixture) => {
     const fixture = await createInvitationCompanyFixture(request, { actorModes: invitationActorModes })
     try {
-      await use(fixture)
+      await provideFixture(fixture)
     } finally {
       await fixture.cleanup()
     }

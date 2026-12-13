@@ -1,4 +1,8 @@
 import { POST } from '@open-mercato/core/modules/auth/api/reset'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
+import { after, NextResponse } from 'next/server'
+import { bindRequestScopeContainer, getRequestScopeContainer, runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { createElement } from 'react'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { SendEmailOptions } from '@open-mercato/shared/lib/email/send'
@@ -14,7 +18,10 @@ const mockFindOneWithDecryption = jest.fn()
 const mockResetPasswordEmail = jest.fn<unknown, [{ resetUrl: string }]>((props) => props)
 const mockEmitAuthEvent = jest.fn(async (_eventId: string, _payload: Record<string, unknown>, _options?: Record<string, unknown>) => undefined)
 
+const mockCreateNotification = jest.fn()
+
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((name: string) => {
     if (name === 'authService') {
       return {
@@ -25,8 +32,20 @@ const mockContainer = {
   }),
 }
 
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: jest.fn(),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => mockContainer),
+  createRequestContainer: jest.fn(async () => {
+    const { bindRequestScopeContainer } = jest.requireActual(
+      '@open-mercato/shared/lib/di/request-scope',
+    ) as typeof import('@open-mercato/shared/lib/di/request-scope')
+    const container = { ...mockContainer }
+    bindRequestScopeContainer(container)
+    return container
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -58,13 +77,13 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', ()
 
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
   resolveNotificationService: jest.fn(() => ({
-    create: jest.fn(async () => undefined),
+    create: (...args: unknown[]) => mockCreateNotification(...args),
   })),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/notifications', () => ({
   __esModule: true,
-  default: [],
+  default: [{ type: 'auth.password_reset.requested' }],
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
@@ -102,6 +121,16 @@ function makeResetRequest(url: string, headers: Record<string, string> = {}) {
   })
 }
 
+const mockAfter = jest.mocked(after)
+
+async function runReset(request: Request) {
+  const response = await POST(request)
+  for (const [callback] of mockAfter.mock.calls) {
+    if (typeof callback === 'function') await callback()
+  }
+  return response
+}
+
 describe('POST /api/auth/reset', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -129,8 +158,61 @@ describe('POST /api/auth/reset', () => {
     process.env = originalEnv
   })
 
+  test('runs account work after the HTTP response closes with independently owned scopes', async () => {
+    const disposeRequestScope = jest.fn(async () => undefined)
+    const requestScope = { resolve: jest.fn(), dispose: disposeRequestScope }
+    const lookupContext = jest.fn()
+    const mailContext = jest.fn()
+    const callbacks: Array<() => Promise<void>> = []
+    mockAfter.mockImplementationOnce((callback) => {
+      if (typeof callback !== 'function') throw new Error('Expected a reset callback')
+      const runInCapturedContext = AsyncLocalStorage.snapshot()
+      callbacks.push(async () => { await runInCapturedContext(callback) })
+    })
+    mockRequestPasswordReset.mockImplementationOnce(async () => {
+      lookupContext(getRequestScopeContainer(), getCurrentCacheTenant())
+      return { user: tenantUser, token: 'test-token' }
+    })
+
+    mockSendEmail.mockImplementationOnce(async () => {
+      mailContext(getCurrentCacheTenant(), mockContainer.dispose.mock.calls.length)
+    })
+    const response = await runWithCacheTenant('request-tenant', () => runInOwnedRequestScope(async () => {
+      bindRequestScopeContainer(requestScope)
+      return POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    }))
+
+    expect(await response.json()).toEqual({ ok: true })
+    expect(mockAfter).toHaveBeenCalledTimes(1)
+    expect(mockRequestPasswordReset).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+
+    expect(disposeRequestScope).toHaveBeenCalledTimes(1)
+    for (const callback of callbacks) await callback()
+
+    expect(lookupContext).toHaveBeenCalledWith(
+      expect.objectContaining({ resolve: mockContainer.resolve }),
+      null,
+    )
+    expect(mailContext).toHaveBeenCalledWith('tenant-1', 1)
+    expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    expect(mockCreateNotification).toHaveBeenCalledWith({}, { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockContainer.dispose).toHaveBeenCalledTimes(2)
+  })
+
+  test('returns the original rate-limit response without scheduling account work', async () => {
+    const blocked = NextResponse.json({ error: 'Rate limited' }, { status: 429, headers: { 'Retry-After': '60' } })
+    mockCheckAuthRateLimit.mockResolvedValueOnce({ error: blocked })
+
+    const response = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+    expect(response).toBe(blocked)
+    expect(mockAfter).not.toHaveBeenCalled()
+    expect(mockRequestPasswordReset).not.toHaveBeenCalled()
+  })
+
   test('builds the reset link from APP_URL', async () => {
-    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(res.status).toBe(200)
     expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
@@ -148,7 +230,7 @@ describe('POST /api/auth/reset', () => {
       token: 'reset-token-1',
     })
 
-    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(res.status).toBe(200)
     expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'staff@example.com' }))
@@ -162,7 +244,7 @@ describe('POST /api/auth/reset', () => {
       NODE_ENV: 'test',
     }
 
-    const res = await POST(makeResetRequest('http://127.0.0.1:5001/api/auth/reset'))
+    const res = await runReset(makeResetRequest('http://127.0.0.1:5001/api/auth/reset'))
 
     expect(res.status).toBe(200)
     expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
@@ -180,7 +262,7 @@ describe('POST /api/auth/reset', () => {
       NODE_ENV: 'production',
     }
 
-    const res = await POST(makeResetRequest('http://127.0.0.1:3000/api/auth/reset', {
+    const res = await runReset(makeResetRequest('http://127.0.0.1:3000/api/auth/reset', {
       host: '127.0.0.1:3000',
       'x-forwarded-host': 'localhost:3000',
       'x-forwarded-proto': 'https',
@@ -196,7 +278,7 @@ describe('POST /api/auth/reset', () => {
   })
 
   test('rejects a poisoned host before issuing a reset token', async () => {
-    const res = await POST(makeResetRequest('https://evil.example/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://evil.example/api/auth/reset'))
     const body = await res.json()
 
     expect(res.status).toBe(400)
@@ -212,7 +294,7 @@ describe('POST /api/auth/reset', () => {
       NODE_ENV: 'production',
     }
 
-    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
     const body = await res.json()
 
     expect(res.status).toBe(500)
@@ -232,7 +314,7 @@ describe('POST /api/auth/reset', () => {
       token: 'reset-token-1',
     })
 
-    await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.password.reset.requested', {
       id: 'user-1',
@@ -245,14 +327,14 @@ describe('POST /api/auth/reset', () => {
   test('does not emit auth.password.reset.requested for an unknown account', async () => {
     mockRequestPasswordReset.mockResolvedValueOnce(null)
 
-    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(res.status).toBe(200)
     expect(mockEmitAuthEvent).not.toHaveBeenCalled()
   })
 
   test('never carries the reset token in the emitted payload', async () => {
-    await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(mockEmitAuthEvent).toHaveBeenCalledTimes(1)
     const payload = mockEmitAuthEvent.mock.calls[0]?.[1] as Record<string, unknown>
@@ -260,7 +342,7 @@ describe('POST /api/auth/reset', () => {
   })
 
   test('identifies the user by id only, keeping the email out of the durable payload', async () => {
-    await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(mockEmitAuthEvent).toHaveBeenCalledTimes(1)
     const payload = mockEmitAuthEvent.mock.calls[0]?.[1] as Record<string, unknown>
@@ -271,7 +353,7 @@ describe('POST /api/auth/reset', () => {
   test('returns success even when email delivery fails', async () => {
     mockSendEmail.mockRejectedValueOnce(new Error('RESEND_API_KEY is not set'))
 
-    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
     const body = await res.json()
 
     expect(res.status).toBe(200)
@@ -283,7 +365,7 @@ describe('POST /api/auth/reset', () => {
     mockRequestPasswordReset.mockResolvedValueOnce({ user: tenantUser, token: 'test-token' })
     mockIsUserEffectivelySuperAdmin.mockRejectedValueOnce(new Error('ACL unavailable'))
 
-    const response = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+    const response = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(await response.json()).toEqual({ ok: true })
     expect(response.status).toBe(200)
@@ -335,7 +417,7 @@ describe('POST /api/auth/reset', () => {
     mockSendEmail.mockImplementationOnce(sendEmail)
 
     try {
-      const response = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+      const response = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       expect(await response.json()).toEqual({ ok: true })
       expect(sendMessage).toHaveBeenCalledTimes(1)
@@ -366,7 +448,7 @@ describe('POST /api/auth/reset', () => {
     test('carries the resolved tenant so the link lands on the tenant login entry', async () => {
       resolveTenantBoundUser('tenant-1')
 
-      await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+      await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       expect(mockResetPasswordEmail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -376,7 +458,7 @@ describe('POST /api/auth/reset', () => {
     })
 
     test('leaves a tenantless user on the generic reset link', async () => {
-      await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+      await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       expect(mockResetPasswordEmail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -388,7 +470,7 @@ describe('POST /api/auth/reset', () => {
     test('escapes a tenant id that would otherwise alter the link', async () => {
       resolveTenantBoundUser('a&b=c')
 
-      await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+      await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       const { resetUrl } = mockResetPasswordEmail.mock.calls[0]?.[0] as { resetUrl: string }
       const parsed = new URL(resetUrl)
@@ -403,7 +485,7 @@ describe('POST /api/auth/reset', () => {
       body.set('email', 'staff@example.com')
       body.set('tenant', 'forged-tenant')
 
-      await POST(new Request('https://app.example.com/api/auth/reset?tenant=forged-tenant', {
+      await runReset(new Request('https://app.example.com/api/auth/reset?tenant=forged-tenant', {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
@@ -417,7 +499,7 @@ describe('POST /api/auth/reset', () => {
     test('keeps the generic response for an unknown account without sending mail', async () => {
       mockRequestPasswordReset.mockResolvedValueOnce(null)
 
-      const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })

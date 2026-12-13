@@ -354,6 +354,39 @@ describe('CalendarEventEditor catalog host', () => {
     expect(screen.queryByText('customers.calendar.editor.catalogLoading')).not.toBeInTheDocument()
   })
 
+  it.each([
+    { scenario: 'preserves untouched legacy scheduling fields on a location-only edit', editSchedule: false },
+    { scenario: 'saves explicitly edited scheduling fields on a legacy event', editSchedule: true },
+  ])('$scenario', async ({ editSchedule }) => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const item = buildCalendarItem({
+      raw: { id: 'item-1', interactionType: 'meeting', status: 'planned', timezone: null, allDay: null },
+    })
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    const timezone = initialValues.timezone === 'UTC' ? 'Europe/Warsaw' : 'UTC'
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => {
+      await submit({
+        ...initialValues,
+        relatedTo: { id: 'person-1', kind: 'person', label: 'Person' },
+        location: 'Conference room',
+        ...(editSchedule ? { timezone, allDay: true } : {}),
+      })
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(apiCallOrThrowMock.mock.calls[0]?.[1].method).toBe('PUT')
+    expect(payload).toMatchObject({ id: item.id, location: 'Conference room' })
+    if (editSchedule) {
+      expect(payload).toMatchObject({ timezone, allDay: true, time: '00:00' })
+    } else {
+      expect(payload).not.toHaveProperty('timezone')
+      expect(payload).not.toHaveProperty('allDay')
+    }
+  })
+
   it('saves the chosen timezone and rejects a DST gap without sending a write', async () => {
     catalogState = { status: 'ready', items: [meetingType] }
     renderWithProviders(<CalendarEventEditor open mode="edit" item={buildCalendarItem({ raw: { id: 'item-1', interactionType: 'meeting', status: 'planned', timezone: 'Europe/Warsaw' } })} typeLabels={{}} onOpenChange={() => {}} onSaved={() => {}} />)

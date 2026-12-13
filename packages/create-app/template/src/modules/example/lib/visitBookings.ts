@@ -1,4 +1,6 @@
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import type { SystemAccessSubject } from '@open-mercato/shared/lib/access/types'
 import { calendarInteractionPayloadSchema } from '@open-mercato/core/helpers/calendar/interactionPayload'
 import { projectCalendarInteractionTiming } from '@open-mercato/core/helpers/calendar/interactionTiming'
 import { expandOccurrencesWithLimit, parseRecurrenceRule } from '@open-mercato/core/helpers/calendar/recurrence'
@@ -10,6 +12,13 @@ const MAX_RELEVANT_BOOKING_RECORDS = 1000
 const BOOKING_PAGE_SIZE = 100
 const MAX_SERIES_DAYS = 36600
 const MAX_SHORT_BOOKING_MINUTES = 2 * 24 * 60
+
+export const VISIT_AVAILABILITY_ACCESS_REASON = 'example-visit-availability'
+
+export function visitAvailabilityAccessSubject(tenantId: string): SystemAccessSubject {
+  return systemAccessSubject(tenantId, VISIT_AVAILABILITY_ACCESS_REASON)
+}
+
 const fields = ['id', 'tenant_id', 'organization_id', 'deleted_at', 'status', 'interaction_type', 'scheduled_at', 'occurred_at', 'duration_minutes', 'timezone', 'all_day', 'participants', 'owner_user_id', 'linked_entities', 'recurrence_rule', 'recurrence_end']
 
 function value(row: Row, camel: string, snake: string): unknown {
@@ -74,6 +83,7 @@ export async function bookedVisitSubjects(args: {
         } } : {}),
       },
       fields, sort: [{ field: 'id' }], page: { page: 1, pageSize: BOOKING_PAGE_SIZE },
+      accessSubject: visitAvailabilityAccessSubject(scope.tenantId),
     })
     if (!Number.isSafeInteger(result.total) || result.total < 0 || result.items.length > BOOKING_PAGE_SIZE) {
       throw new Error('[internal] Booking result limit')

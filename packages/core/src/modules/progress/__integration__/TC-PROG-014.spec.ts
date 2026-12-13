@@ -18,7 +18,7 @@ async function readActiveJobs(request: APIRequestContext, token: string) {
   return body?.active ?? []
 }
 
-test('TC-PROG-014: active progress reports cancellation access per authenticated caller', async ({ request }) => {
+test('TC-PROG-014: active progress scopes visibility and cancellation access per authenticated caller', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'admin')
   let owner: RestrictedProgressUser | null = null
   let adminJobId: string | null = null
@@ -38,8 +38,8 @@ test('TC-PROG-014: active progress reports cancellation access per authenticated
       const ownedJob = ownerJobs.find((job) => job.id === ownedJobId)
       const otherJob = ownerJobs.find((job) => job.id === adminJobId)
       expect(ownedJob).toMatchObject({ cancellable: true, canCancel: true })
-      expect(otherJob).toMatchObject({ cancellable: true, canCancel: false })
-      expect(otherJob).not.toHaveProperty('startedByUserId')
+      expect(ownedJob).not.toHaveProperty('startedByUserId')
+      expect(otherJob).toBeUndefined()
     })
 
     const adminJobs = await readActiveJobs(request, adminToken)
