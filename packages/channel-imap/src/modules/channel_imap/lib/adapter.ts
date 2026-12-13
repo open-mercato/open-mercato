@@ -245,7 +245,10 @@ class ImapChannelAdapter implements ChannelAdapter {
         issues.push({ source: status.path, code: status.error.code, message: status.error.message })
         continue
       }
-      if (status.state.uidNext === undefined) continue
+      if (status.state.uidNext === undefined) {
+        issues.push({ source: status.path, code: 'unavailable' })
+        continue
+      }
       starts[status.path] = { uidValidity: status.state.uidValidity, uidNext: status.state.uidNext }
     }
     return { data: { starts }, ...(issues.length > 0 ? { issues } : {}) }

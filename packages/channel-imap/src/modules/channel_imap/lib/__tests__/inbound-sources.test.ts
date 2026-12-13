@@ -374,6 +374,14 @@ describe('IMAP source listing and changes', () => {
     })
   })
 
+  it('reports an added folder whose STATUS has no UIDNEXT instead of capturing a start', async () => {
+    fakeClient({ statuses: [{ path: 'Offers', state: { uidValidity: 3 } }] })
+    const plan = await getImapChannelAdapter().prepareInboundSourcesChange({
+      credentials, scope, previousSources: null, nextSources: ['INBOX', 'Offers'],
+    })
+    expect(plan).toEqual({ data: { starts: {} }, issues: [{ source: 'Offers', code: 'unavailable' }] })
+  })
+
   it('makes no provider call when nothing is added', async () => {
     const { statusCalls } = fakeClient({})
     await expect(
