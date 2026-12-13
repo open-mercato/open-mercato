@@ -309,3 +309,96 @@ describe('Tabs panel relationship', () => {
     expect(alpha).toHaveAttribute('aria-controls', getByRole('tabpanel').id)
   })
 })
+
+// Tab parts used to destructure a fixed prop list and drop everything else,
+// so `data-testid`, `title` or handlers passed by a page never reached the DOM.
+describe('Tabs forward remaining HTML props', () => {
+  const VARIANTS = ['pill', 'underline', 'card', 'list'] as const
+
+  it.each(VARIANTS)('%s passes data-* and title to the tablist, trigger and panel', (variant) => {
+    const { getByTestId } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList data-testid="strip" title="Sections">
+          <TabsTrigger value="a" data-testid="tab-a" title="Alpha tab">Alpha</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a" data-testid="panel-a" title="Alpha panel">Alpha content</TabsContent>
+      </Tabs>,
+    )
+
+    expect(getByTestId('strip')).toHaveAttribute('role', 'tablist')
+    expect(getByTestId('strip')).toHaveAttribute('title', 'Sections')
+    expect(getByTestId('tab-a')).toHaveAttribute('role', 'tab')
+    expect(getByTestId('tab-a')).toHaveAttribute('title', 'Alpha tab')
+    expect(getByTestId('panel-a')).toHaveAttribute('role', 'tabpanel')
+    expect(getByTestId('panel-a')).toHaveAttribute('title', 'Alpha panel')
+  })
+
+  it.each(VARIANTS)('%s keeps its own role, id and tab wiring over passed attributes', (variant) => {
+    const override = { role: 'presentation', id: 'custom-id', tabIndex: 5, 'aria-selected': false } as Record<string, unknown>
+    const { getByRole } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList aria-label="Sections" {...override}>
+          <TabsTrigger value="a" {...override}>Alpha</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a" {...override}>Alpha content</TabsContent>
+      </Tabs>,
+    )
+
+    const tab = getByRole('tab', { name: 'Alpha' })
+    const panel = getByRole('tabpanel')
+    expect(getByRole('tablist')).toBeInTheDocument()
+    expect(tab.id).not.toBe('custom-id')
+    expect(tab).toHaveAttribute('aria-selected', 'true')
+    expect(tab).toHaveAttribute('tabindex', '0')
+    expect(tab).toHaveAttribute('aria-controls', panel.id)
+    expect(panel.id).not.toBe('custom-id')
+    expect(panel).toHaveAttribute('aria-labelledby', tab.id)
+    expect(panel).toHaveAttribute('tabindex', '0')
+  })
+
+  it('runs passed onClick and onKeyDown before the built-in behaviour', () => {
+    const onClick = jest.fn()
+    const onKeyDown = jest.fn()
+    const { getByRole } = render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="Sections" onKeyDown={onKeyDown}>
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b" onClick={onClick}>Beta</TabsTrigger>
+        </TabsList>
+      </Tabs>,
+    )
+    const alpha = getByRole('tab', { name: 'Alpha' })
+    const beta = getByRole('tab', { name: 'Beta' })
+
+    fireEvent.click(beta)
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(beta).toHaveAttribute('aria-selected', 'true')
+
+    beta.focus()
+    fireEvent.keyDown(beta, { key: 'ArrowLeft' })
+    expect(onKeyDown).toHaveBeenCalledTimes(1)
+    expect(alpha).toHaveFocus()
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('lets a passed handler skip the built-in behaviour with preventDefault', () => {
+    const { getByRole } = render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="Sections" onKeyDown={(event) => event.preventDefault()}>
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b" onClick={(event) => event.preventDefault()}>Beta</TabsTrigger>
+        </TabsList>
+      </Tabs>,
+    )
+    const alpha = getByRole('tab', { name: 'Alpha' })
+    const beta = getByRole('tab', { name: 'Beta' })
+
+    fireEvent.click(beta)
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+
+    alpha.focus()
+    fireEvent.keyDown(alpha, { key: 'ArrowRight' })
+    expect(alpha).toHaveFocus()
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+  })
+})
