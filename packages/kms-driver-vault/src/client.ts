@@ -14,10 +14,22 @@ export const DEFAULT_VAULT_REQUEST_TIMEOUT_MS = 1_000
 export const DEFAULT_VAULT_RECOVERY_COOLDOWN_MS = 30_000
 export const DEFAULT_VAULT_DEK_TTL_MS = 15 * 60 * 1000
 
+export const vaultDekCacheExpiresAt = Symbol.for('open-mercato.vault.dek-cache-expires-at')
+
+export function parseVaultDekCacheTtlMs(raw: unknown): number | undefined | null {
+  if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return undefined
+  const ttl = typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : raw
+  if (typeof ttl !== 'number' || !Number.isInteger(ttl) || ttl < 1_000 || ttl > DEFAULT_VAULT_DEK_TTL_MS) {
+    return null
+  }
+  return ttl
+}
+
 export type VaultTenantDek = {
   tenantId: string
   key: string
   fetchedAt: number
+  [vaultDekCacheExpiresAt]?: number
 }
 
 export type VaultKmsLogger = {
@@ -31,6 +43,7 @@ export type VaultKmsClientOptions = {
   vaultTokenFile?: string
   mountPath?: string
   ttlMs?: number
+  dekCacheTtlMs?: number | string
   requestTimeoutMs?: number
   recoveryCooldownMs?: number
   redactSensitiveLogs?: boolean
@@ -228,6 +241,7 @@ export class VaultKmsClient {
   private readonly vaultToken: string
   private readonly mountPath: string
   private readonly ttlMs: number
+  private readonly dekCacheTtlMs?: number
   private readonly requestTimeoutMs: number
   private readonly recoveryCooldownMs: number
   private healthy = true
@@ -246,6 +260,11 @@ export class VaultKmsClient {
     this.vaultToken = normalizeVaultSetting(opts.vaultToken)
     this.mountPath = trimTrailingSlashes(opts.mountPath || DEFAULT_VAULT_MOUNT_PATH)
     this.ttlMs = opts.ttlMs ?? DEFAULT_VAULT_DEK_TTL_MS
+    const dekCacheTtlMs = parseVaultDekCacheTtlMs(opts.dekCacheTtlMs)
+    if (dekCacheTtlMs === null) {
+      throw new RangeError('[internal] VAULT_DEK_CACHE_TTL_MS must be an integer from 1000 to 900000.')
+    }
+    this.dekCacheTtlMs = dekCacheTtlMs
     this.requestTimeoutMs = resolvePositiveMs(opts.requestTimeoutMs, DEFAULT_VAULT_REQUEST_TIMEOUT_MS)
     this.recoveryCooldownMs = resolvePositiveMs(opts.recoveryCooldownMs, DEFAULT_VAULT_RECOVERY_COOLDOWN_MS)
     this.logger = opts.logger ?? NOOP_LOGGER
@@ -294,7 +313,8 @@ export class VaultKmsClient {
   private cacheHit(tenantId: string): VaultTenantDek | null {
     const entry = this.cache.get(tenantId)
     if (!entry) return null
-    if (this.now() - entry.fetchedAt > this.ttlMs) {
+    const now = this.now()
+    if (now >= (entry[vaultDekCacheExpiresAt] ?? Infinity) || now - entry.fetchedAt > this.ttlMs) {
       this.cache.delete(tenantId)
       return null
     }
@@ -340,7 +360,7 @@ export class VaultKmsClient {
     if (pending) return pending
     const read = this.readVault(this.buildKeyPath(tenantId)).then((outcome) => {
       const key = this.storedKey(outcome)
-      const entry = key ? { tenantId, key, fetchedAt: this.now() } : null
+      const entry = key ? this.newDek(tenantId, key) : null
       if (this.pendingReads.get(tenantId) === read) {
         if (entry) this.remember(entry)
         else this.noteMissing(tenantId, outcome)
@@ -496,6 +516,15 @@ export class VaultKmsClient {
     return `${normalizedMount}/${suffix}`
   }
 
+  private newDek(tenantId: string, key: string): VaultTenantDek {
+    const fetchedAt = this.now()
+    const dek: VaultTenantDek = { tenantId, key, fetchedAt }
+    if (this.dekCacheTtlMs !== undefined) {
+      dek[vaultDekCacheExpiresAt] = fetchedAt + this.dekCacheTtlMs
+    }
+    return dek
+  }
+
   private remember(entry: VaultTenantDek): VaultTenantDek {
     if (this.closed) return entry
     this.missing.delete(entry.tenantId)
@@ -569,7 +598,7 @@ export class VaultKmsClient {
       }
       const existingKey = this.strict ? this.strictKey(existing) : this.storedKey(existing)
       if (existingKey) {
-        return this.remember({ tenantId, key: existingKey, fetchedAt: this.now() })
+        return this.remember(this.newDek(tenantId, existingKey))
       }
       if (existing.status !== 'not_found') return null
       const key = generateVaultDek()
@@ -580,7 +609,7 @@ export class VaultKmsClient {
       }
       if (outcome === 'ok') {
         this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-        return this.remember({ tenantId, key, fetchedAt: this.now() })
+        return this.remember(this.newDek(tenantId, key))
       }
       if (outcome === 'conflict' || this.strict) {
         const winner = await this.readVault(path)
@@ -591,7 +620,7 @@ export class VaultKmsClient {
         const winnerKey = this.storedKey(winner)
         if (winnerKey) {
           this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-          return this.remember({ tenantId, key: winnerKey, fetchedAt: this.now() })
+          return this.remember(this.newDek(tenantId, winnerKey))
         }
       }
       this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
@@ -635,20 +664,20 @@ export class VaultKmsClient {
       if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
       this.noteMissing(tenantId, read)
       const existing = this.strictKey(read)
-      if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
+      if (existing) return this.remember(this.newDek(tenantId, existing))
       const key = generateVaultDek()
       const outcome = await this.writeVault(path, key, { cas: 0 })
       if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
       if (outcome === 'ok') {
         this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-        return this.remember({ tenantId, key, fetchedAt: this.now() })
+        return this.remember(this.newDek(tenantId, key))
       }
       if (outcome === 'conflict') {
         const winner = this.strictKey(await this.readVault(path))
         if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
         if (winner) {
           this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
-          return this.remember({ tenantId, key: winner, fetchedAt: this.now() })
+          return this.remember(this.newDek(tenantId, winner))
         }
       }
       this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))

@@ -25,6 +25,7 @@ describe('parseExportArgs', () => {
       tenantId: TENANT,
       organizationId: null,
       mode: 'encrypted',
+      profile: 'standard',
       includeFiles: true,
       partSizeBytes: DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
       moduleIds: null,

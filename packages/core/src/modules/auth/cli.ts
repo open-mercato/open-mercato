@@ -28,6 +28,8 @@ import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
+import type { ConsentLogService } from './lib/consentLogService'
+import { createInterface } from 'node:readline/promises'
 
 async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId: string | null) {
   const existing = await em.findOne(Role, { name, tenantId: normalizedTenantId })
@@ -1049,5 +1051,118 @@ const syncRoleAcls: ModuleCli = {
   },
 }
 
+const ERASE_CONSENT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type EraseConsentSubjectCliArgs = {
+  userId: string
+  tenantId: string | null
+  yes: boolean
+}
+
+export function parseEraseConsentSubjectArgs(rest: string[]): EraseConsentSubjectCliArgs {
+  let userId = ''
+  let tenantId: string | null = null
+  let tenantProvided = false
+  let yes = false
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]
+    if (arg === '--user-id') {
+      userId = (rest[i + 1] ?? '').trim()
+      i += 1
+    } else if (arg.startsWith('--user-id=')) {
+      userId = arg.slice('--user-id='.length).trim()
+    } else if (arg === '--tenant-id') {
+      const val = (rest[i + 1] ?? '').trim()
+      tenantProvided = true
+      tenantId = val.toLowerCase() === 'null' ? null : val
+      i += 1
+    } else if (arg.startsWith('--tenant-id=')) {
+      const val = arg.slice('--tenant-id='.length).trim()
+      tenantProvided = true
+      tenantId = val.toLowerCase() === 'null' ? null : val
+    } else if (arg === '--yes' || arg === '-y') {
+      yes = true
+    } else {
+      throw new Error(`Unknown option: ${arg}`)
+    }
+  }
+
+  if (!userId || !ERASE_CONSENT_UUID_RE.test(userId)) {
+    throw new Error('Missing or invalid --user-id <uuid>.')
+  }
+  if (!tenantProvided) {
+    throw new Error('Missing required --tenant-id <uuid|null>.')
+  }
+  if (tenantId !== null && !ERASE_CONSENT_UUID_RE.test(tenantId)) {
+    throw new Error(`Invalid --tenant-id "${tenantId}". Expected a UUID or "null".`)
+  }
+
+  return { userId, tenantId, yes }
+}
+
+export async function runEraseConsentSubjectCommand(
+  args: EraseConsentSubjectCliArgs,
+  deps: {
+    consentLogService: ConsentLogService
+    confirm?: (prompt: string) => Promise<boolean>
+    log?: (message: string) => void
+  },
+): Promise<{ eventsAnonymized: number; projectionsDeleted: number; subjectDeleted: boolean }> {
+  const log = deps.log ?? ((msg: string) => console.log(msg))
+
+  if (!args.yes) {
+    if (!deps.confirm) {
+      throw new Error('Refusing to erase consent subject without confirmation. Pass --yes in non-interactive shells.')
+    }
+    const confirmed = await deps.confirm(
+      `Permanently erase consent subject ${args.userId} (tenant=${args.tenantId ?? 'null'})? This destroys the subject salt and cannot be undone. [y/N] `,
+    )
+    if (!confirmed) {
+      throw new Error('Aborted by operator.')
+    }
+  }
+
+  const result = await deps.consentLogService.eraseConsentSubject({
+    userId: args.userId,
+    tenantId: args.tenantId,
+  })
+  if (!result.found) {
+    throw new Error(`Consent subject not found for user=${args.userId} tenant=${args.tenantId ?? 'null'}.`)
+  }
+
+  log(
+    `Erased consent subject ${args.userId} (tenant=${args.tenantId ?? 'null'}): ` +
+      `eventsAnonymized=${result.eventsAnonymized}, projectionsDeleted=${result.projectionsDeleted}, subjectDeleted=${result.subjectDeleted}`,
+  )
+  return {
+    eventsAnonymized: result.eventsAnonymized,
+    projectionsDeleted: result.projectionsDeleted,
+    subjectDeleted: result.subjectDeleted,
+  }
+}
+
+const eraseConsentSubject: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'erase-consent-subject',
+  async run(rest) {
+    const args = parseEraseConsentSubjectArgs(rest)
+    const container = await createRequestContainer()
+    const consentLogService = container.resolve<ConsentLogService>('consentLogService')
+    const confirm = process.stdin.isTTY
+      ? async (prompt: string) => {
+          const rl = createInterface({ input: process.stdin, output: process.stdout })
+          try {
+            const answer = await rl.question(prompt)
+            return answer.trim().toLowerCase() === 'y' || answer.trim().toLowerCase() === 'yes'
+          } finally {
+            rl.close()
+          }
+        }
+      : undefined
+    await runEraseConsentSubjectCommand(args, { consentLogService, confirm })
+  },
+}
+
 // Export the full CLI list
-export default [addUser, seedRoles, syncRoleAcls, rotateEncryptionKey, addOrganization, setupApp, listOrganizations, listTenants, listUsers, setPassword]
+export default [addUser, seedRoles, syncRoleAcls, rotateEncryptionKey, addOrganization, setupApp, listOrganizations, listTenants, listUsers, setPassword, eraseConsentSubject]

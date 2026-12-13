@@ -35,6 +35,7 @@ const SANDBOXED_FILE_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
 const SANDBOXED_FILE_ROUTE_SOURCES = [
   '/api/attachments/file/:path*',
   '/api/agent_orchestrator/artifacts/file/:path*',
+  '/api/branding_profiles/logo/:path*',
   '/api/documents/:documentId/attachments/:attachmentId',
   '/api/forms/submissions/:submissionId/attachments/:attachmentId',
   '/api/forms/public/submissions/:submissionId/attachments/:attachmentId',
