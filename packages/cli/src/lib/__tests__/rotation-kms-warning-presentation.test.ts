@@ -53,9 +53,11 @@ test.each([['entities', 'rotate-encryption-key', true], ['entities', 'list', fal
         export const isTelemetryBackendEnabled = () => false
         export const getTelemetryRuntime = () => undefined
         export const recordTelemetryMetric = () => false
+        export const registerTelemetryMetricObserver = () => () => {}
+        export const readTelemetryMetricObserverErrorCount = () => 0
       `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
-      './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'; export const requiresDatabaseRuntimeForMigration = () => false",
+      './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'; export const requiresDatabaseRuntimeForMigration = () => false; export const resolveApmProcessRole = () => null",
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/resolver.js': 'export const createResolver = () => ({getAppDir: () => "/fixture-app"})',
       './lib/load-env.js': warningImport + 'export const loadAppEnv = async () => { process.env.OM_ROTATION_PROGRESS="json"; writeKmsWarning(["environment custody warning"]) }',
