@@ -1,5 +1,7 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
+
 import * as React from 'react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
@@ -62,6 +64,7 @@ export default function EditCatalogPricePage({ params }: { params?: { id?: strin
   const t = useT()
   const locale = useLocale()
   const { fields, groups } = usePriceFormFields()
+  const { loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const [initialValues, setInitialValues] = React.useState<PriceFormValues | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -169,6 +172,8 @@ export default function EditCatalogPricePage({ params }: { params?: { id?: strin
     <Page>
       <PageBody>
         <CrudForm<PriceFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={t('catalog.prices.form.editTitle', 'Edit price rule')}
           titleHeadingLevel={1}
           backHref="/backend/catalog/prices"
@@ -178,8 +183,8 @@ export default function EditCatalogPricePage({ params }: { params?: { id?: strin
           entityId={E.catalog.catalog_product_price}
           initialValues={initialValues ?? { id: priceId }}
           optimisticLockUpdatedAt={initialValues?.updatedAt}
-          isLoading={loading}
-          loadingMessage={t('catalog.prices.form.loading', 'Loading price rule...')}
+          isLoading={loading || lookupLoading}
+          loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.prices.form.loading', 'Loading price rule...')}
           submitLabel={t('catalog.prices.form.action.save', 'Save')}
           cancelHref="/backend/catalog/prices"
           successRedirect={`/backend/catalog/prices?flash=${encodeURIComponent(t('catalog.prices.flash.updated', 'Price rule updated'))}&type=success`}

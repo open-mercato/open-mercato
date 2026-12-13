@@ -1,6 +1,7 @@
 import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible'
 import { createLogger } from '../logger'
 import { parseRedisUrl } from '../redis/connection'
+import { reportTelemetryError } from '../telemetry/runtime'
 import type { RateLimitConfig, RateLimitResult, RateLimitGlobalConfig } from './types'
 
 const logger = createLogger('ratelimit')
@@ -27,11 +28,18 @@ export class RateLimiterService {
   async initialize(): Promise<void> {
     if (this.globalConfig.strategy === 'redis' && this.globalConfig.redisUrl) {
       const { default: Redis } = await import('ioredis')
-      this.redisClient = new Redis({
+      const redisClient = new Redis({
         ...parseRedisUrl(this.globalConfig.redisUrl),
         enableOfflineQueue: false,
         maxRetriesPerRequest: 1,
       })
+      redisClient.on('error', () => {
+        reportTelemetryError(new Error('[internal] Rate limiter Redis connection error'), {
+          module: 'ratelimit',
+          code: 'ratelimit.redis_connection_error',
+        })
+      })
+      this.redisClient = redisClient
     }
   }
 
@@ -51,7 +59,7 @@ export class RateLimiterService {
         return this.toResult(error, false)
       }
       logger.error('Rate limiter unavailable, request was not counted', {
-        err: error,
+        ...(config.requireShared ? {} : { err: error }),
         keyPrefix: config.keyPrefix,
         strategy: this.globalConfig.strategy,
       })

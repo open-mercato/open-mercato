@@ -24,6 +24,9 @@ describe('resolveCliBootstrapMode', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '--help'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '-h'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'help'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'theme', 'init'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral', '--detach'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral:stop'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato'])).toBe('none')
   })
 
@@ -51,9 +54,16 @@ describe('CLI binary bootstrap', () => {
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
       '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
-      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
+      '@open-mercato/queue/driver-runtime': `
+        export const closeQueueProviders = async () => { console.log("closed queue providers") }
+        export const isExternalQueueSelected = () => false
+      `,
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
-      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
+      '@open-mercato/shared/lib/telemetry/runtime': `
+        export const isTelemetryBackendEnabled = () => false
+        export const getTelemetryRuntime = () => undefined
+        export const recordTelemetryMetric = () => false
+      `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
         export const bootstrapFromAppRoot = async () => {
@@ -65,7 +75,7 @@ describe('CLI binary bootstrap', () => {
           }
           return { modules: [] }
         }`,
-      './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor = () => false; export const loadDevSupervisorManifest = () => null; export const registerDevSupervisorManifest = () => {}',
+      './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor = () => process.env.TEST_LIGHTWEIGHT_DEV === "1"; export const loadDevSupervisorManifest = () => ({ version: 1, workers: [], schedulerStartStatus: "ok", requiresFullBootstrap: false }); export const registerDevSupervisorManifest = () => { console.log("registered dev supervisor manifest") }',
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/load-env.js': 'export const loadAppEnv = async () => { process.env.OM_TENANT_RLS = process.env.TEST_APP_RLS; console.log("loaded env") }',
       './lib/resolver.js': 'export const createResolver = () => ({ getAppDir: () => "/fixture-app" })',
@@ -163,6 +173,26 @@ describe('CLI binary bootstrap', () => {
     const result = start({ TEST_APP_RLS: 'on' })
     expect(result.status).toBe(0)
     expect(result.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    ])
+  })
+
+  it('keeps server dev lightweight when RLS is off and upgrades to full bootstrap when RLS is on', () => {
+    const off = spawnSync(process.execPath, [binary, 'server', 'dev'], {
+      env: { ...process.env, TEST_LIGHTWEIGHT_DEV: '1', TEST_APP_RLS: 'off' }, encoding: 'utf8', timeout: 5000,
+    })
+    expect(off.stderr).toBe('')
+    expect(off.status).toBe(0)
+    expect(off.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered dev supervisor manifest', 'dispatched', 'closed queue providers',
+    ])
+
+    const on = spawnSync(process.execPath, [binary, 'server', 'dev'], {
+      env: { ...process.env, TEST_LIGHTWEIGHT_DEV: '1', TEST_APP_RLS: 'on' }, encoding: 'utf8', timeout: 5000,
+    })
+    expect(on.stderr).toBe('')
+    expect(on.status).toBe(0)
+    expect(on.stdout.trim().split('\n')).toEqual([
       'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
     ])
   })

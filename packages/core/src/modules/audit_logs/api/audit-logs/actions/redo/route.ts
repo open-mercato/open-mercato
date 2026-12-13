@@ -120,6 +120,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
 
+  if (log.strippedAt) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        code: 'audit_logs.history_stripped',
+        error: translate('audit_logs.error.history_stripped', 'Undo history has been removed for this action.'),
+      },
+      { status: 410 },
+    )
+  }
+
   const lookupActorId = canRedoTenant
     ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
     : authSubject.subject
@@ -289,6 +300,7 @@ export const openApi: OpenApiRouteDoc = {
             'The command refuses the action in the record\'s current state, for example an invoice line replacement while a payment is allocated to the invoice. The body carries a translated message and may carry a `code`.',
           schema: coded409ErrorSchema,
         },
+        { status: 410, description: 'Undo/redo history was stripped', schema: errorSchema },
       ],
     },
   },

@@ -1,18 +1,26 @@
+import { registerDekInvalidationListener } from '../dekInvalidation'
 import { z } from 'zod'
 import {
+  assertKmsDatabaseBindingCompatible,
   closeKmsDriver,
   defineKmsDriver,
   defineKmsDriverRegistration,
+  defineKmsMaintenanceProfile,
   describeKmsDriverSelection,
   getSelectedKmsDriverService,
   isKmsDriverError,
   prepareKmsDriver,
   probeKmsDriverReadiness,
+  probeOptionalKmsDatabaseBinding,
   readKmsDriverManifest,
+  readKmsMaintenanceProfiles,
   readSelectedKmsDriverId,
+  registerKmsDatabaseBindingChecker,
   resetKmsDriverStateForTests,
+  resolveKmsMaintenanceProfile,
   setKmsDriverManifestLoader,
   setKmsDriverRegistrations,
+  setKmsMaintenanceProfiles,
   validateKmsDriverRegistrations,
   type KmsDriverDefinition,
   type KmsDriverEdition,
@@ -210,6 +218,23 @@ describe('prepareKmsDriver', () => {
     await expect(service.getTenantDek('tenant-1')).resolves.toMatchObject({ tenantId: 'tenant-1', key: DEK_B })
     await expect(service.getTenantDek('tenant-2')).resolves.toBeNull()
     await expect(service.createTenantDek('tenant-2')).resolves.toMatchObject({ key: DEK_A })
+  })
+
+  it('publishes key invalidation from the selected driver', async () => {
+    const invalidateDek = jest.fn()
+    const service = createFakeService(new Map(), { invalidateDek })
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { service }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await prepareKmsDriver()
+    const listener = jest.fn()
+    const unsubscribe = registerDekInvalidationListener(listener)
+    try {
+      getSelectedKmsDriverService()?.invalidateDek?.('tenant-1')
+      expect(invalidateDek).toHaveBeenCalledWith('tenant-1')
+      expect(listener).toHaveBeenCalledWith('tenant-1')
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('initializes once per process even with concurrent callers', async () => {
@@ -527,5 +552,221 @@ describe('env isolation and manifest reload resilience', () => {
     setKmsDriverManifestLoader(async () => ({ kmsDrivers: [reg] }))
     releaseFirst()
     await expect(pending).resolves.toEqual({ kind: 'driver', id: 'example/reloaded', edition: 'oss' })
+  })
+})
+
+describe('optional database binding check', () => {
+  it('allows stock selection when table is absent (PostgreSQL 42P01) or unadopted', async () => {
+    const absent = await probeOptionalKmsDatabaseBinding(async () => {
+      const err = new Error('relation does not exist') as Error & { code: string }
+      err.code = '42P01'
+      throw err
+    })
+    expect(absent).toEqual({ status: 'absent' })
+
+    const empty = await probeOptionalKmsDatabaseBinding(async () => [])
+    expect(empty).toEqual({ status: 'unadopted' })
+
+    const unadopted = await probeOptionalKmsDatabaseBinding(async () => [{ status: 'unadopted' }])
+    expect(unadopted).toEqual({ status: 'unadopted' })
+  })
+
+  it('blocks legacy and explicit startup when the database is maintenance-fenced', async () => {
+    registerKmsDatabaseBindingChecker(async () => ({
+      status: 'fenced',
+      reason: 'rewrap-in-progress',
+      checkpointId: 'chk-1',
+    }))
+    await expectCode(prepareKmsDriver({ env: {} }), 'maintenance_fenced')
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a'))])
+    await expectCode(prepareKmsDriver({ env: { OM_KMS_DRIVER: 'example/a' } }), 'maintenance_fenced')
+  })
+
+  it('rejects missing, wrong, disabled-encryption or disabled-enterprise selection against an active binding', async () => {
+    registerKmsDatabaseBindingChecker(async () => ({
+      status: 'active',
+      driverId: 'open-mercato/aws-kms',
+      edition: 'enterprise',
+      profileId: 'prod-aws',
+      deploymentNamespace: 'prod',
+      epoch: 3,
+    }))
+    await expectCode(prepareKmsDriver({ env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' } }), 'binding_mismatch')
+    await expectCode(
+      prepareKmsDriver({ env: { OM_KMS_DRIVER: 'example/other', OM_ENABLE_ENTERPRISE_MODULES: 'true' } }),
+      'binding_mismatch',
+    )
+    await expectCode(
+      prepareKmsDriver({ env: { OM_KMS_DRIVER: 'open-mercato/aws-kms', OM_ENABLE_ENTERPRISE_MODULES: 'false' } }),
+      'edition_unavailable',
+    )
+    await expectCode(
+      prepareKmsDriver({
+        env: {
+          OM_KMS_DRIVER: 'open-mercato/aws-kms',
+          OM_ENABLE_ENTERPRISE_MODULES: 'true',
+          TENANT_DATA_ENCRYPTION: 'false',
+        },
+      }),
+      'encryption_disabled',
+    )
+  })
+
+  it('allows matching driver and fails closed on unreadable or malformed bindings', async () => {
+    setKmsDriverRegistrations([
+      defineKmsDriverRegistration({
+        packageMetadata: packageMetadata('open-mercato/aws-kms', {
+          name: '@open-mercato/enterprise-kms-driver-aws',
+          edition: 'enterprise',
+        }),
+        load: async () => fakeDriver('open-mercato/aws-kms', { edition: 'enterprise' }),
+        settings: () => ({ namespace: 'prod' }),
+      }),
+    ])
+    registerKmsDatabaseBindingChecker(async () => ({
+      status: 'active',
+      driverId: 'open-mercato/aws-kms',
+      edition: 'enterprise',
+      epoch: 1,
+    }))
+    await expect(
+      prepareKmsDriver({ env: { OM_KMS_DRIVER: 'open-mercato/aws-kms', OM_ENABLE_ENTERPRISE_MODULES: 'true' } }),
+    ).resolves.toEqual({ kind: 'driver', id: 'open-mercato/aws-kms', edition: 'enterprise' })
+
+    await expect(probeOptionalKmsDatabaseBinding(async () => [{ status: 'unknown' }])).rejects.toMatchObject({
+      code: 'binding_unreadable',
+    })
+    await expect(
+      probeOptionalKmsDatabaseBinding(async () => {
+        throw new Error('connection refused')
+      }),
+    ).rejects.toMatchObject({ code: 'binding_unreadable' })
+    expect(() =>
+      assertKmsDatabaseBindingCompatible(
+        { status: 'active', driverId: 'bad-id', epoch: 1 },
+        { selectedDriverId: 'bad-id', enterpriseEnabled: true, encryptionEnabled: true },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'binding_unreadable' }))
+  })
+})
+
+describe('database binding check memoization', () => {
+  it('checks a compatible binding once per process and retries after a failed check', async () => {
+    let calls = 0
+    let failNext = true
+    registerKmsDatabaseBindingChecker(async () => {
+      calls += 1
+      if (failNext) {
+        failNext = false
+        throw new Error('connection refused')
+      }
+      return { status: 'absent' }
+    })
+    await expectCode(prepareKmsDriver({ env: {} }), 'binding_unreadable')
+    await expect(prepareKmsDriver({ env: {} })).resolves.toEqual({ kind: 'legacy' })
+    await expect(prepareKmsDriver({ env: {} })).resolves.toEqual({ kind: 'legacy' })
+    await Promise.all([prepareKmsDriver({ env: {} }), prepareKmsDriver({ env: {} })])
+    expect(calls).toBe(2)
+
+    await expect(prepareKmsDriver({ env: { TENANT_DATA_ENCRYPTION: 'false' } })).resolves.toEqual({ kind: 'legacy' })
+    expect(calls).toBe(3)
+
+    registerKmsDatabaseBindingChecker(async () => {
+      calls += 1
+      return { status: 'fenced', reason: 'rewrap-in-progress', checkpointId: 'chk-2' }
+    })
+    await expectCode(prepareKmsDriver({ env: {} }), 'maintenance_fenced')
+    await expectCode(prepareKmsDriver({ env: {} }), 'maintenance_fenced')
+    expect(calls).toBe(5)
+  })
+})
+
+describe('kmsMaintenanceProfiles', () => {
+  it('resolves distinct source and target profiles against the same registered driver with edition gating', async () => {
+    const load = jest.fn(async () =>
+      defineKmsDriver({
+        contractVersion: 1,
+        id: 'open-mercato/aws-kms',
+        edition: 'enterprise',
+        settingsSchema: z.object({ keyArn: z.string().min(1) }).strict(),
+        create: () => ({
+          service: createFakeService(new Map()),
+          probe: async () => undefined,
+          close: () => undefined,
+        }),
+      }),
+    )
+    setKmsDriverRegistrations([
+      defineKmsDriverRegistration({
+        packageMetadata: packageMetadata('open-mercato/aws-kms', {
+          name: '@open-mercato/enterprise-kms-driver-aws',
+          edition: 'enterprise',
+        }),
+        load,
+        settings: () => ({ keyArn: 'arn:aws:kms:us-east-1:111122223333:key/active' }),
+      }),
+    ])
+    setKmsMaintenanceProfiles({
+      'aws-source': defineKmsMaintenanceProfile({
+        driverId: 'open-mercato/aws-kms',
+        settingsRevision: 'rev-1',
+        settings: () => ({ keyArn: 'arn:aws:kms:us-east-1:111122223333:key/source' }),
+      }),
+      'aws-target': defineKmsMaintenanceProfile({
+        driverId: 'open-mercato/aws-kms',
+        settingsRevision: 'rev-2',
+        settings: () => ({ keyArn: 'arn:aws:kms:us-east-1:111122223333:key/target' }),
+      }),
+    })
+
+    // Enterprise disabled refuses before calling load()
+    await expectCode(
+      resolveKmsMaintenanceProfile('aws-source', { env: { OM_ENABLE_ENTERPRISE_MODULES: 'false' } }),
+      'edition_unavailable',
+    )
+    expect(load).not.toHaveBeenCalled()
+
+    const source = await resolveKmsMaintenanceProfile('aws-source', {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    const target = await resolveKmsMaintenanceProfile('aws-target', {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    expect(source.settingsRevision).toBe('rev-1')
+    expect(source.settings).toEqual({ keyArn: 'arn:aws:kms:us-east-1:111122223333:key/source' })
+    expect(target.settingsRevision).toBe('rev-2')
+    expect(target.settings).toEqual({ keyArn: 'arn:aws:kms:us-east-1:111122223333:key/target' })
+    expect(readKmsMaintenanceProfiles({ kmsDrivers: [] })).toEqual({})
+  })
+
+  it('sanitizes invalid profile settings without leaking raw secret values', async () => {
+    setKmsDriverRegistrations([
+      defineKmsDriverRegistration({
+        packageMetadata: packageMetadata('example/secret-driver'),
+        load: async () =>
+          defineKmsDriver({
+            contractVersion: 1,
+            id: 'example/secret-driver',
+            edition: 'oss',
+            settingsSchema: z.object({ endpoint: z.string().url() }).strict(),
+            create: () => ({
+              service: createFakeService(new Map()),
+              probe: async () => undefined,
+              close: () => undefined,
+            }),
+          }),
+        settings: () => ({}),
+      }),
+    ])
+    setKmsMaintenanceProfiles({
+      'bad-profile': defineKmsMaintenanceProfile({
+        driverId: 'example/secret-driver',
+        settings: () => ({ endpoint: 'super-secret-token-value' }),
+      }),
+    })
+    const error = await resolveKmsMaintenanceProfile('bad-profile').catch((err: unknown) => err)
+    expect(isKmsDriverError(error)).toBe(true)
+    expect((error as { code: string; message: string }).code).toBe('invalid_settings')
+    expect((error as Error).message).not.toContain('super-secret-token-value')
   })
 })

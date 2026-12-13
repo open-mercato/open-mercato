@@ -54,6 +54,8 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import { isCrudCacheEnabled, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { buildPersonDetailCacheTags } from '../../../lib/personDetailCacheTags'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 
@@ -277,6 +279,7 @@ async function resolveTodoDetails(
   tenantId: string | null,
   organizationIds: Array<string | null>,
   profiler?: RouteProfiler,
+  accessSubject?: AccessSubject | null,
 ): Promise<Map<string, TodoDetail>> {
   const details = new Map<string, TodoDetail>()
   if (!links.length || !tenantId) return details
@@ -306,6 +309,7 @@ async function resolveTodoDetails(
         filters: { id: { $in: ids } },
         includeCustomFields: ['priority', 'due_at', 'severity', 'description'],
         page: { page: 1, pageSize: Math.max(ids.length, 1) },
+        ...(accessSubject ? { accessSubject } : {}),
       })
       const itemCount = Array.isArray(result.items) ? result.items.length : 0
       profiler?.mark('todo_query_complete', { source, itemCount })
@@ -533,6 +537,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       return organizationReadDenied
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: _req, auth })
+    if (!(await recordAccess.canRead(E.customers.customer_entity, person.id))) {
+      statusCode = 404
+      profileMeta = { reason: 'record_access_denied' }
+      return notFound('Person not found')
+    }
+
     // Gated get-then-set cache. Key on the resolved person plus the effective
     // RBAC scope (caller identity, selected/visible orgs) and the payload-shaping
     // inputs (interaction mode + include set). The lookup sits before the
@@ -557,7 +568,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     const includeInteractions = include.has('interactions')
     const includeTodos = include.has('todos')
     const plannedPreviewLimit = 5
-    const personDetailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+    const personDetailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
           personId: person.id,
@@ -598,7 +609,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     ])
     profile = profileResult
     profiler.mark('profile_loaded', { found: !!profile })
-    companies = canViewCompanies ? summarizePersonCompanies(profile, personCompanyLinks) : []
+    companies = canViewCompanies
+      ? await recordAccess.filterRows(
+          E.customers.customer_entity,
+          summarizePersonCompanies(profile, personCompanyLinks),
+          (entry) => entry.companyId,
+        )
+      : []
 
     // Per-user email privacy (CRM email integration spec, "Layer 1 — DB filter"):
     // exclude private email interactions owned by other users from every read
@@ -641,7 +658,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       tagAssignmentsResult,
       labelAssignments,
       commentsResult,
-      canonicalInteractionRows,
+      loadedInteractionRows,
     ] = await Promise.all([
       includeAddresses
         ? findWithDecryption(em, CustomerAddress, { entity: person.id }, { orderBy: { isPrimary: 'desc', createdAt: 'desc' } }, personScope)
@@ -663,6 +680,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           )
         : Promise.resolve<CustomerInteraction[]>([]),
     ])
+    const canonicalInteractionRows = await recordAccess.filterRows(
+      E.customers.customer_interaction,
+      loadedInteractionRows,
+      (interaction) => interaction.id,
+    )
     addresses = addressesResult
     tagAssignments = tagAssignmentsResult
     comments = commentsResult
@@ -703,7 +725,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             container,
             auth,
             selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
-            interactions: await findWithDecryption(
+            interactions: await recordAccess.filterRows(E.customers.customer_interaction, await findWithDecryption(
               em,
               CustomerInteraction,
               {
@@ -717,12 +739,16 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
               },
               { orderBy: { scheduledAt: 'ASC', createdAt: 'ASC' }, limit: plannedPreviewLimit },
               { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null },
-            ),
+            ), (interaction) => interaction.id),
             enrich: true,
           })
 
     if (includeActivities && !interactionFlags.unified) {
-      activities = await findWithDecryption(em, CustomerActivity, { entity: person.id }, { orderBy: { occurredAt: 'desc', createdAt: 'desc' }, limit: 50 }, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null })
+      activities = await recordAccess.filterRows(
+        E.customers.customer_activity,
+        await findWithDecryption(em, CustomerActivity, { entity: person.id }, { orderBy: { occurredAt: 'desc', createdAt: 'desc' }, limit: 50 }, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null }),
+        (activity) => activity.id,
+      )
       profiler.mark('activities_loaded', { count: activities.length })
     }
 
@@ -742,6 +768,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             person.tenantId ?? auth.tenantId ?? null,
             [person.organizationId ?? null, ...(scope?.filterIds ?? [])],
             profiler,
+            recordAccess.subject,
           )
         } catch (err) {
           logger.warn('customers.people.detail: failed to enrich todo links', { err })
@@ -805,9 +832,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         { populate: ['deal'] },
         { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null },
       )
-      deals = dealLinks
-        .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
-        .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string')
+      deals = await recordAccess.filterRows(
+        E.customers.customer_deal,
+        dealLinks
+          .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
+          .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string'),
+        (deal) => deal.id,
+      )
       profiler.mark('deals_loaded', { count: deals.length })
     }
 
@@ -1132,6 +1163,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         email: viewerUserIdFinal ? userMap.get(viewerUserIdFinal)?.email ?? auth.email ?? null : auth.email ?? null,
       },
     }
+
+    payload.person = await recordAccess.projectRecord(E.customers.customer_entity, payload.person)
+    payload.profile = payload.profile
+      ? await recordAccess.projectRecord(E.customers.customer_person_profile, payload.profile)
+      : null
+    payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
+    payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 
     if (personDetailCache && personDetailCacheKey) {
       try {

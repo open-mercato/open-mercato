@@ -1,11 +1,6 @@
 #!/bin/sh
 set -e
 
-MARKER_FILE="${INIT_MARKER_FILE:-/tmp/init-marker/.seeded}"
-INIT_COMMAND="${INIT_COMMAND:-yarn initialize}"
-MIGRATE_COMMAND="${MIGRATE_COMMAND:-yarn db:migrate}"
-SYNC_ROLE_ACLS_COMMAND="${SYNC_ROLE_ACLS_COMMAND:-yarn mercato auth sync-role-acls}"
-ALREADY_INITIALIZED_PATTERN='Initialization aborted: found [0-9][0-9]* existing user\(s\) in the database\.'
 SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 PREFLIGHT_SCRIPT="${SCRIPT_DIR}/encryption-preflight.mjs"
 if [ ! -f "${PREFLIGHT_SCRIPT}" ]; then
@@ -15,6 +10,19 @@ if [ ! -f "${PREFLIGHT_SCRIPT}" ]; then
   echo "Encryption compatibility preflight is unavailable; setup writes are blocked. Update the setup scripts and application packages." >&2
   exit 1
 fi
+
+# Run the encryption compatibility preflight once at the outer boot boundary and execute
+# the entire setup sequence inside the verified child process with its frozen environment.
+# Passing the boot body directly avoids any env-var or flag bypass while ensuring
+# init, migrate, and role-ACL sync share a single preflight scan per container boot.
+BOOT_SCRIPT=$(cat <<'__OM_BOOT_EOF__'
+set -e
+
+MARKER_FILE="${INIT_MARKER_FILE:-/tmp/init-marker/.seeded}"
+INIT_COMMAND="${INIT_COMMAND:-yarn initialize}"
+MIGRATE_COMMAND="${MIGRATE_COMMAND:-yarn db:migrate}"
+SYNC_ROLE_ACLS_COMMAND="${SYNC_ROLE_ACLS_COMMAND:-yarn mercato auth sync-role-acls}"
+ALREADY_INITIALIZED_PATTERN='Initialization aborted: found [0-9][0-9]* existing user\(s\) in the database\.'
 CLI_NOT_FOUND_PATTERN='command not found: mercato'
 
 run_command_with_cli_recovery() {
@@ -25,7 +33,7 @@ run_command_with_cli_recovery() {
   # status, which POSIX defines as 0 — so every failure used to be reported as success and
   # a broken migration silently fell through to `yarn start`. Capture the status directly.
   STATUS=0
-  node "${PREFLIGHT_SCRIPT}" --run-setup-command "${COMMAND}" >"${LOG_FILE}" 2>&1 || STATUS=$?
+  sh -lc "${COMMAND}" >"${LOG_FILE}" 2>&1 || STATUS=$?
 
   if [ "${STATUS}" -eq 0 ]; then
     return 0
@@ -37,7 +45,7 @@ run_command_with_cli_recovery() {
 
   echo "Open Mercato CLI missing; running yarn install and retrying..."
   yarn install
-  node "${PREFLIGHT_SCRIPT}" --run-setup-command "${COMMAND}" >"${LOG_FILE}" 2>&1
+  sh -lc "${COMMAND}" >"${LOG_FILE}" 2>&1
 }
 
 # Modules enabled after the database was first seeded declare new `defaultRoleFeatures`
@@ -115,3 +123,7 @@ else
   rm -f "${LOG_FILE}"
   exit "${STATUS}"
 fi
+__OM_BOOT_EOF__
+)
+
+exec node "${PREFLIGHT_SCRIPT}" --run-setup-command "${BOOT_SCRIPT}" --non-login-shell 2>&1

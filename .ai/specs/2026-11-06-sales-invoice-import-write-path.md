@@ -326,27 +326,27 @@ No cached read path is added. The command bus already invalidates the CRUD cache
 
 No data migration. The three phases ship in one PR, one commit per phase, so after a squash merge the change rolls back as a whole. Before merge, phases can be dropped newest first, because Phase 3 builds on Phase 1's transaction and Phase 2's amounts; Phases 1 and 2 do not depend on each other. Rows written while the change was live stay valid after a revert. Undo of a `replaceLines` entry after a revert restores the header only, so it would put old totals on newer lines.
 
-Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
+Each phase adds its rows to this table and to the upgrade note `upgrade-notes/unreleased/2026-11-15-sales-invoice-write-path.md`.
 
-`BACKWARD_COMPATIBILITY.md` carries a short dated entry that links to this table, which is the full record; `UPGRADE_NOTES.md` carries the migration notes. No step of the deprecation protocol is waived: nothing is removed or renamed, status codes change only where the old answer was a 500, a generic 400, a success that did nothing, or a 2xx that dropped or overwrote data; one key that used to be stripped, `replaceLines: true`, is now validated (400 when incomplete); and the request widening is reachable only through input that used to be ignored.
+The compatibility change record `upgrade-notes/compatibility-records/2026-11-15-sales-invoice-import-write-path.md` links to this table, which is the full record; the upgrade note carries the migration notes. No step of the deprecation protocol is waived: nothing is removed or renamed, status codes change only where the old answer was a 500, a generic 400, a success that did nothing, or a 2xx that dropped or overwrote data; one key that used to be stripped, `replaceLines: true`, is now validated (400 when incomplete); and the request widening is reachable only through input that used to be ignored.
 
 | Surface | Change | Class |
 |---|---|---|
 | POST and PUT `/api/sales/invoices` | Custom fields sent as `customFields` (object or `[{ key, value }]`), `customValues`, `cf_<key>` or `cf:<key>` are stored, dropped until now (Phase 1); the five line fields, `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount` accept negatives (Phase 2) | Additive |
-| PUT `/api/sales/invoices` | A missing or soft-deleted invoice, or one in another organization the caller may access, answers 404 instead of 500; `sales.invoices.update` throws `CrudHttpError(404)` instead of MikroORM `NotFoundError` (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
+| PUT `/api/sales/invoices` | A missing or soft-deleted invoice, or one in another organization the caller may access, answers 404 instead of 500; `sales.invoices.update` throws `CrudHttpError(404)` instead of MikroORM `NotFoundError` (Phase 1) | Bug fix, upgrade note |
 | PUT `/api/sales/invoices` | A live invoice id from another tenant keeps its 403 (Phase 1) | Unchanged |
-| Redo of `sales.invoices.update` | Answers 404 instead of `400 Redo failed` when the invoice is gone; the redo route's `openApi` lists 404 and the undo route's lists 409 (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
+| Redo of `sales.invoices.update` | Answers 404 instead of `400 Redo failed` when the invoice is gone; the redo route's `openApi` lists 404 and the undo route's lists 409 (Phase 1) | Bug fix, upgrade note |
 | `invoiceCreateSchema`, `invoiceUpdateSchema` | Stay unrefined and keep `customFields` (and `replaceLines`) in their parsed output; new exports `invoiceCreateInputSchema`, `invoiceUpdateInputSchema`, `InvoiceLineInput`, `INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS`, `INVOICE_LINES_HELD_BY_PAYMENT_CODE` and the message-key constants; `lockSalesDocumentRow` also accepts `'sales_invoices'` (Phases 1–3) | Additive |
-| PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line, and answers 409 while a payment allocation references the invoice (Phase 3) | Behavior change, `UPGRADE_NOTES.md` |
-| Invoice create and update undo | A command-bus caller outside the organization gets 403 even when the invoice is gone; it used to report success. The undo route refuses such a caller earlier with 400, as before (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
+| PUT `/api/sales/invoices` | `replaceLines: true` without `lines` or the five summing totals answers 400; it used to be stripped. A complete `replaceLines: true` request now replaces every line, and answers 409 while a payment allocation references the invoice (Phase 3) | Behavior change, upgrade note |
+| Invoice create and update undo | A command-bus caller outside the organization gets 403 even when the invoice is gone; it used to report success. The undo route refuses such a caller earlier with 400, as before (Phase 1) | Behavior change, upgrade note |
 | `sales.invoices.update` audit log | `changes` include `customFields`; redo replays them and undo resets them (Phase 1) | Additive |
-| POST and PUT `/api/sales/invoices` | Custom-field values that cannot be stored, such as more than 128 keys or a non-numeric value for an integer definition, used to be dropped with a 2xx. They now answer 500 and roll the invoice back; the 500 is not retryable, because the same body fails again (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
+| POST and PUT `/api/sales/invoices` | Custom-field values that cannot be stored, such as more than 128 keys or a non-numeric value for an integer definition, used to be dropped with a 2xx. They now answer 500 and roll the invoice back; the 500 is not retryable, because the same body fails again (Phase 1) | Behavior change, upgrade note |
 | PUT `/api/sales/invoices` | New optional `replaceLines`; `lines` without it stays ignored (Phase 3) | Additive |
-| POST and PUT `/api/sales/invoices` | A line's `orderLineId` is stored as its order line, dropped until now; one that is not a live order line in the invoice's organization and tenant answers 400 (Phases 1 and 3) | Bug fix, `UPGRADE_NOTES.md` |
+| POST and PUT `/api/sales/invoices` | A line's `orderLineId` is stored as its order line, dropped until now; one that is not a live order line in the invoice's organization and tenant answers 400 (Phases 1 and 3) | Bug fix, upgrade note |
 | GET `/api/sales/invoices` | `cf_<key>` values now appear (Phase 1); the three header amounts can be negative (Phase 2) | Additive |
-| `PUT /api/sales/invoices` with the optimistic-lock header | The version is also checked against the row read under the lock: the later of two updates sent with the same version answers 409 instead of overwriting the first (Phase 1) | Bug fix, `UPGRADE_NOTES.md` |
-| `sales.invoices.update` undo | Answers 409 when the invoice no longer matches the update's `after`, including when it was deleted or a custom field was edited through another path. Before, it overwrote the row, rewrote a soft-deleted invoice, or did nothing and reported success (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
-| `sales.invoices.create` undo | Answers 409 when the invoice no longer matches the create's `after`, when it was deleted, or when a payment allocation, credit memo or note references it, soft-deleted ones included. Before, it deleted the row and unlinked them, hard-deleted a soft-deleted invoice, or did nothing and reported success (Phase 1) | Behavior change, `UPGRADE_NOTES.md` |
+| `PUT /api/sales/invoices` with the optimistic-lock header | The version is also checked against the row read under the lock: the later of two updates sent with the same version answers 409 instead of overwriting the first (Phase 1) | Bug fix, upgrade note |
+| `sales.invoices.update` undo | Answers 409 when the invoice no longer matches the update's `after`, including when it was deleted or a custom field was edited through another path. Before, it overwrote the row, rewrote a soft-deleted invoice, or did nothing and reported success (Phase 1) | Behavior change, upgrade note |
+| `sales.invoices.create` undo | Answers 409 when the invoice no longer matches the create's `after`, when it was deleted, or when a payment allocation, credit memo or note references it, soft-deleted ones included. Before, it deleted the row and unlinked them, hard-deleted a soft-deleted invoice, or did nothing and reported success (Phase 1) | Behavior change, upgrade note |
 | Invoice undo side effects | Undo of create and update now runs index side effects, and replaced lines leave the index; no `sales.invoice.*` event is published (Phases 1 and 3) | Additive |
 | Events, DB schema, import paths, widget spots, ACL, notification IDs, DI, CLI, generated files | None | N/A |
 
@@ -391,7 +391,7 @@ Built on Q1 and on Phases 1 and 2.
 | `sales/commands/shared.ts` | Modify | `sales_invoices` in `lockSalesDocumentRow`; `INVOICE_LINES_HELD_BY_PAYMENT_CODE` |
 | `sales/i18n/*.json` | Modify | New keys |
 | `sales/AGENTS.md` | Modify | Exemption, in Phase 2 |
-| `BACKWARD_COMPATIBILITY.md`, `UPGRADE_NOTES.md` | Modify | Dated entries, per phase |
+| `upgrade-notes/unreleased/2026-11-15-sales-invoice-write-path.md`, `upgrade-notes/compatibility-records/2026-11-15-sales-invoice-import-write-path.md` | Create | Upgrade note and compatibility record, per phase |
 | `packages/core/src/modules/audit_logs/api/audit-logs/actions/undo/route.ts`, `…/redo/route.ts` | Modify | 409 (undo) and 404 (redo) statuses in `openApi` |
 | `sales/commands/__tests__/documents.invoice-write-path.test.ts`, `sales/data/__tests__/validators.invoice-write-path.test.ts` | Create | Unit coverage |
 | `sales/commands/__tests__/documents.invoice-credit-memo-update.test.ts` | Modify | Pins the locked, transactional update instead of `findOneOrFail` |
@@ -488,7 +488,7 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 - **Scenario**: A different actor changed an invoice, and an operator's undo that used to overwrite it now gets 409.
 - **Severity**: Medium
 - **Affected area**: Audit log undo of `sales.invoices.create` and `sales.invoices.update`
-- **Mitigation**: A translated message, an `UPGRADE_NOTES.md` entry, and a comparison that ignores empty custom-field values, so an ordinary cleared field does not cause a refusal.
+- **Mitigation**: A translated message, an upgrade note, and a comparison that ignores empty custom-field values, so an ordinary cleared field does not cause a refusal.
 - **Residual risk**: An operator must redo the correction by hand. After a custom-field definition is removed, a value can read back in another shape and an unchanged invoice can be refused. Both are the intended trade for not corrupting newer data.
 
 #### A client assumes header amounts are ≥ 0

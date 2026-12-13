@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { LockMode, QueryOrder } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { PrivacyRecordRef, PrivacyScope } from '@open-mercato/shared/modules/privacy'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -197,6 +198,9 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
       captured: 'payment_gateways.payment.captured',
+      partially_captured: 'payment_gateways.payment.partially_captured',
+      partially_refunded: 'payment_gateways.payment.partially_refunded',
+      expired: 'payment_gateways.session.expired',
       failed: 'payment_gateways.payment.failed',
       refunded: 'payment_gateways.payment.refunded',
       cancelled: 'payment_gateways.payment.cancelled',
@@ -923,9 +927,11 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
         const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
-        const implied = resolveImpliedCaptureStatus(recoverableFailure ? 'pending' : currentStatus, update.unifiedStatus)
-        const recoversFailedPayment = recoverableFailure && update.unifiedStatus === 'captured'
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recoversFailedPayment
+        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
+        const canRecoverCapture = recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true)
+        const implied = resolveImpliedCaptureStatus(canRecoverCapture ? 'pending' : currentStatus, update.unifiedStatus)
+        const recordsProviderCapture = update.unifiedStatus === 'captured' && canRecoverCapture
+        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)
@@ -1053,6 +1059,67 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         },
         scope,
       )
+    },
+
+    async clearPersonalData(
+      scope: PrivacyScope,
+      transactionIds: readonly string[],
+      options?: { dryRun?: boolean; em?: EntityManager },
+    ): Promise<PrivacyRecordRef[]> {
+      if (!scope.tenantId || transactionIds.length === 0) return []
+      const normalizedIds = Array.from(
+        new Set(transactionIds.filter((id) => typeof id === 'string' && id.trim().length > 0)),
+      )
+      if (normalizedIds.length === 0) return []
+
+      const targetEm = options?.em ?? em
+      const baseWhere: Record<string, unknown> = {
+        tenantId: scope.tenantId,
+        ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+      }
+
+      const transactions = await findWithDecryption(
+        targetEm,
+        GatewayTransaction,
+        { ...baseWhere, id: { $in: normalizedIds } },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
+      if (transactions.length === 0) return []
+
+      const foundTxIds = transactions.map((tx) => tx.id)
+      const operations = await targetEm.find(GatewayPaymentOperation, {
+        ...baseWhere,
+        transactionId: { $in: foundTxIds },
+      })
+
+      const touched: PrivacyRecordRef[] = [
+        ...transactions.map((tx) => ({
+          entityType: 'payment_gateways:gateway_transaction',
+          recordId: tx.id,
+          organizationId: tx.organizationId ?? null,
+        })),
+        ...operations.map((op) => ({
+          entityType: 'payment_gateways:gateway_payment_operation',
+          recordId: op.id,
+          organizationId: op.organizationId ?? null,
+        })),
+      ]
+
+      if (!options?.dryRun) {
+        for (const tx of transactions) {
+          tx.gatewayMetadata = null
+          tx.webhookLog = null
+          tx.redirectUrl = null
+          tx.clientSecret = null
+        }
+        for (const op of operations) {
+          op.result = null
+        }
+        await targetEm.flush()
+      }
+
+      return touched
     },
   }
 }

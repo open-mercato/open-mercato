@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { analyzeModuleCoupling } from '../module-coupling/analyze'
 import { runModuleDiagnostics } from '../module-diagnostics'
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from '../module-index'
@@ -204,4 +205,61 @@ it('does not count a widget whose required module is absent', () => {
 
   register('reader', 'provider', 'addon')
   expect(analyzeModuleCoupling(buildModuleIndex(resolver)).contributions).toEqual([])
+})
+
+it('reports legacy core activation of moved modules and fails only when the new package is missing', () => {
+  fixture('src/modules.ts', [
+    'export const enabledModules = [',
+    "  { id: 'auth', from: '@app' }, { id: 'directory', from: '@app' }, { id: 'api_keys', from: '@app' },",
+    "  { id: 'customers', from: '@open-mercato/core' }, { id: 'cart' }, { id: 'promotions', from: '@open-mercato/core' },",
+    ']',
+  ].join('\n'))
+  descriptor('auth')
+  descriptor('directory')
+  descriptor('api_keys')
+  fixture('node_modules/@open-mercato/core/package.json', '{"name":"@open-mercato/core","version":"2.0.0"}')
+  fixture('node_modules/@open-mercato/core/dist/modules/customers/index.js', "exports.metadata = { name: 'customers' }")
+  fixture('node_modules/@open-mercato/cart/package.json', '{"name":"@open-mercato/cart","version":"2.0.0"}')
+  fixture('node_modules/@open-mercato/cart/dist/modules/cart/index.js', "exports.metadata = { name: 'cart' }")
+  const output = jest.spyOn(console, 'log').mockImplementation(() => {})
+  jest.spyOn(console, 'warn').mockImplementation(() => {})
+  const resolver = createResolver(root)
+
+  expect(runModuleDiagnostics('doctor', ['--json'], resolver)).toBe(1)
+  const doctor = JSON.parse(output.mock.calls.at(-1)?.[0] ?? '{}')
+  expect(doctor.findings.filter((finding: { group: string }) => finding.group === 'moved-module')).toEqual([
+    expect.objectContaining({ module: 'cart', target: '@open-mercato/cart', kind: 'legacy-activation', message: expect.stringContaining('[deprecated] Module "cart" moved to @open-mercato/cart.') }),
+    expect.objectContaining({ module: 'promotions', target: '@open-mercato/promotions', kind: 'missing-package', message: expect.stringContaining('Install @open-mercato/promotions') }),
+  ])
+  expect(doctor.findings.some((finding: { group: string; module: string }) => finding.group === 'dangling' || finding.module === 'customers')).toBe(false)
+
+  fixture('node_modules/@open-mercato/promotions/package.json', '{"name":"@open-mercato/promotions","version":"2.0.0"}')
+  fixture('node_modules/@open-mercato/promotions/dist/modules/promotions/index.js', "exports.metadata = { name: 'promotions' }")
+  expect(runModuleDiagnostics('doctor', [], resolver)).toBe(0)
+  expect(output.mock.calls.map(([line]) => String(line))).toContain('moved-module (2)')
+  expect(runModuleDiagnostics('doctor', ['--strict'], resolver)).toBe(1)
+})
+
+it('keeps the app-module scan fallback when the modules config cannot be read', () => {
+  descriptor('auth')
+  descriptor('directory')
+  descriptor('api_keys')
+  fs.mkdirSync(path.join(root, 'src/modules.ts'))
+  const output = jest.spyOn(console, 'log').mockImplementation(() => {})
+  jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+  const reportError = jest.fn()
+  const releaseReporter = registerTelemetryErrorReporter(reportError)
+  try {
+    expect(runModuleDiagnostics('doctor', ['--json'], createResolver(root))).toBe(0)
+    const result = JSON.parse(output.mock.calls.at(-1)?.[0] ?? '{}')
+    expect(result.enabled.sort()).toEqual(['api_keys', 'auth', 'directory'])
+    expect(result.findings).toEqual([])
+    expect(reportError).toHaveBeenCalledWith(expect.objectContaining({ code: 'EISDIR' }), {
+      module: 'cli',
+      code: 'cli.module_diagnostics_config_read_failed',
+    })
+  } finally {
+    releaseReporter()
+  }
 })

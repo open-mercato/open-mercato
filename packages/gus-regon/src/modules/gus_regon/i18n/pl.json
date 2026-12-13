@@ -1,4 +1,12 @@
 {
+  "gus_regon.credentials.apiKey.helpText": "Klucz użytkownika wydany przez GUS dla API BIR1.1. Wymagany w produkcji i na karcie firmy w CRM. W trybie testowym pozostaw puste, aby korzystać z publicznego klucza testowego GUS wyłącznie do wyszukiwania.",
+  "gus_regon.credentials.apiKey.label": "Klucz API BIR",
+  "gus_regon.credentials.environment.helpText": "W trybie testowym używany jest rejestr testowy GUS z danymi syntetycznymi. Środowisko produkcyjne wymaga własnego klucza API BIR.",
+  "gus_regon.credentials.environment.label": "Środowisko",
+  "gus_regon.credentials.environment.options.production": "Produkcyjne",
+  "gus_regon.credentials.environment.options.test": "Testowe (syntetyczne dane GUS)",
+  "gus_regon.credentials.showOnCompanyForms.helpText": "Dodaje kartę „Pobierz z GUS” do formularzy tworzenia i edycji firmy. Domyślnie wyłączone. Wymaga podania klucza API.",
+  "gus_regon.credentials.showOnCompanyForms.label": "Pokaż w formularzach firm w CRM",
   "gus_regon.errors.internal": "Wewnętrzny błąd serwera",
   "gus_regon.errors.nipInvalid": "Nieprawidłowy NIP (błędna suma kontrolna)",
   "gus_regon.errors.nipRequired": "Parametr nip jest wymagany",

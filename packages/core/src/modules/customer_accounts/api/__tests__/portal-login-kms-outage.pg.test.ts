@@ -2,7 +2,7 @@
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, type TenantDek, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import {
   defineKmsDriver,
   defineKmsDriverRegistration,
@@ -114,6 +114,7 @@ describeWithPostgres('portal login on a Vault-only instance during a Vault outag
   let userId = ''
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()

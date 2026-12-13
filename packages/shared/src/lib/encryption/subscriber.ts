@@ -99,6 +99,7 @@ function isJsonColumnProperty(prop: unknown): boolean {
  * @deprecated The subscriber no longer writes plaintext on its own; a write without a key follows
  * `OM_ENCRYPTION_UNAVAILABLE_POLICY` inside `TenantDataEncryptionService.requireWriteDek`, which owns
  * the throttled warning. Kept for import compatibility; resets that throttle.
+ * earliest-removal=0.13.0
  */
 export function resetEncryptionPausedWarnThrottle(): void {
   resetPlaintextWriteWarningsForTests()
