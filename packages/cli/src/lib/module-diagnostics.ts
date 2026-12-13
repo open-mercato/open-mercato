@@ -1,12 +1,21 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { getModuleRequirementHint } from '@open-mercato/shared/modules/module-locators'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { analyzeModuleCoupling, optionalCapabilityLabel, PLATFORM_KERNEL } from './module-coupling/analyze'
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from './module-index'
-import { createResolver, type PackageResolver } from './resolver'
+import {
+  movedCoreModuleDeprecationMessage,
+  movedCoreModuleMissingPackageMessage,
+  resolveMovedCoreModuleEntries,
+  type MovedCoreModuleRedirect,
+} from './moved-core-modules'
+import { createResolver, readEnabledModulesFromConfig, type ModuleEntry, type PackageResolver } from './resolver'
 
 const GROUPS = [
   'missing-kernel',
   'missing-hard',
+  'moved-module',
   'inactive-optional',
   'undeclared-or-upstream',
   'missing-contributions',
@@ -68,7 +77,30 @@ function instructionFor(target: string, modules: IndexedModule[]): string {
   return getModuleRequirementHint(target)
 }
 
-function doctorFindings(modules: IndexedModule[], root: string): Finding[] {
+function readMovedCoreModules(resolver: PackageResolver): { entries: ModuleEntry[]; redirects: MovedCoreModuleRedirect[] } {
+  const configPath = resolver.getModulesConfigPath()
+  if (!fs.existsSync(configPath)) return { entries: [], redirects: [] }
+  try {
+    return resolveMovedCoreModuleEntries(readEnabledModulesFromConfig(configPath), resolver)
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cli', code: 'cli.module_diagnostics_config_read_failed' })
+    return { entries: [], redirects: [] }
+  }
+}
+
+function movedModuleFindings(redirects: MovedCoreModuleRedirect[]): Finding[] {
+  return redirects.map((redirect) => ({
+    group: 'moved-module',
+    module: redirect.moduleId,
+    target: redirect.packageName,
+    kind: redirect.installed ? 'legacy-activation' : 'missing-package',
+    message: redirect.installed
+      ? movedCoreModuleDeprecationMessage(redirect)
+      : movedCoreModuleMissingPackageMessage(redirect),
+  }))
+}
+
+function doctorFindings(modules: IndexedModule[], root: string, movedFindings: Finding[] = []): Finding[] {
   const enabled = modules.filter((module) => module.enabled)
   const enabledIds = new Set(enabled.map((module) => module.id))
   const findings: Finding[] = PLATFORM_KERNEL.filter((id) => !enabledIds.has(id)).map((module) => ({
@@ -76,6 +108,7 @@ function doctorFindings(modules: IndexedModule[], root: string): Finding[] {
     module,
     message: `Enable kernel module '${module}' in src/modules.ts.`,
   }))
+  findings.push(...movedFindings)
   for (const module of enabled) {
     for (const { requirement, path: chain } of missingModuleRequirements(module, modules)) {
       findings.push({
@@ -154,7 +187,11 @@ export function runModuleDiagnostics(
     return 1
   }
   const json = args.includes('--json')
-  const modules = buildModuleIndex(resolver, command === 'doctor' || args.includes('--all'))
+  const moved = readMovedCoreModules(resolver)
+  const indexResolver = moved.redirects.some((redirect) => !redirect.installed)
+    ? { ...resolver, loadEnabledModules: () => moved.entries }
+    : resolver
+  const modules = buildModuleIndex(indexResolver, command === 'doctor' || args.includes('--all'))
   if (command === 'list') {
     listModules(modules, json, args.includes('--all'))
     return 0
@@ -162,7 +199,7 @@ export function runModuleDiagnostics(
   const enabled = modules.filter((module) => module.enabled).map((module) => module.id)
   const notAnalyzed = modules.filter((module) => module.enabled && module.notAnalyzed)
     .map((module) => ({ module: module.id, reason: module.notAnalyzed }))
-  const findings = doctorFindings(modules, resolver.getAppDir())
+  const findings = doctorFindings(modules, resolver.getAppDir(), movedModuleFindings(moved.redirects))
   if (json) console.log(JSON.stringify({ version: 1, enabled, findings, ...(notAnalyzed.length ? { notAnalyzed } : {}) }, null, 2))
   else {
     for (const group of GROUPS) {
@@ -178,5 +215,6 @@ export function runModuleDiagnostics(
   const strict = args.includes('--strict')
   return findings.some((finding) =>
     finding.group === 'missing-kernel' || finding.group === 'missing-hard'
+    || (finding.group === 'moved-module' && finding.kind === 'missing-package')
     || (strict && finding.group !== 'inactive-optional')) ? 1 : 0
 }

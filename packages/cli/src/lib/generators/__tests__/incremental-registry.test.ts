@@ -232,6 +232,63 @@ it('preserves unselected plugin ownership and reconciles it on the next full gen
   expect(JSON.parse(full['.generator-plugin-outputs.json'].content)).toEqual(['database-declarations.generated.ts'])
 })
 
+function putValidatingPlugin(required: boolean): void {
+  put('orders', 'generators.ts', `module.exports = { generatorPlugins: [{
+    id: 'orders.checked', conventionFile: 'checked.ts', importPrefix: 'CHECKED', required: ${required},
+    configExpr: (name) => name,
+    outputFileName: 'checked.generated.ts',
+    buildOutput: ({ importSection, entriesLiteral }) => importSection + '\\nexport const entries = [' + entriesLiteral + ']\\n',
+    validate: ({ pluginId, entries }) => {
+      globalThis.__checkedPluginValidation = { pluginId, entries: entries.map((entry) => ({
+        moduleId: entry.moduleId, importName: entry.importName, importPath: entry.importPath, source: entry.readSource(),
+      })) }
+      if (entries.some((entry) => entry.readSource().includes('invalid'))) throw new Error('declares an invalid value')
+    },
+  }] }\n`)
+}
+
+describe('generator plugin validate hook', () => {
+  const state = globalThis as { __checkedPluginValidation?: unknown }
+  afterEach(() => {
+    delete state.__checkedPluginValidation
+  })
+
+  it('passes discovered entries and source text to validate', async () => {
+    putValidatingPlugin(true)
+    put('contacts', 'checked.ts', 'export const value = 1\n')
+    await generateModuleRegistries({ resolver: resolver(), quiet: true })
+    expect(state.__checkedPluginValidation).toEqual({
+      pluginId: 'orders.checked',
+      entries: [expect.objectContaining({
+        moduleId: 'contacts',
+        importPath: '@open-mercato/core/modules/contacts/checked',
+        source: 'export const value = 1\n',
+      })],
+    })
+    expect(capture()['checked.generated.ts']).toBeDefined()
+  })
+
+  it('fails generation when a required plugin rejects its entries', async () => {
+    putValidatingPlugin(true)
+    put('contacts', 'checked.ts', 'export const value = "invalid"\n')
+    await expect(generateModuleRegistries({ resolver: resolver(), quiet: true }))
+      .rejects.toThrow('Required generator plugin "orders.checked" rejected its entries: declares an invalid value')
+  })
+
+  it('warns and still writes the output when an optional plugin rejects its entries', async () => {
+    putValidatingPlugin(false)
+    put('contacts', 'checked.ts', 'export const value = "invalid"\n')
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await generateModuleRegistries({ resolver: resolver(), quiet: true })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('[generate] Generator plugin "orders.checked" validation failed'))
+      expect(capture()['checked.generated.ts']).toBeDefined()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 it('emits the aggregate command loader once without unrelated registry families', async () => {
   for (const id of ['orders', 'contacts']) {
     put(id, 'commands/create.ts', `const command = { id: '${id}.create' }\nregisterCommand(command)\n`)

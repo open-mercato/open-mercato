@@ -1,3 +1,4 @@
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -48,8 +49,10 @@ import {
   CatalogProductTag,
   CatalogProductTagAssignment,
 } from "../data/entities";
-import { SalesTaxRate } from "@open-mercato/core/modules/sales/data/entities";
-import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
+import {
+  resolveCatalogCommerceLookup,
+  type CatalogCommerceLookup,
+} from "../services/catalogCommerceLookup";
 import {
   productCreateSchema,
   productUpdateSchema,
@@ -157,6 +160,8 @@ type ProductSnapshot = {
   orderQtyIncrement: number | null;
   requiresShipping: boolean;
   isQuoteOnly: boolean;
+  omnibusExempt?: boolean;
+  firstListedAt?: string | null;
   seoTitle: string | null;
   seoDescription: string | null;
   canonicalUrl: string | null;
@@ -281,11 +286,13 @@ function resolveUnitPriceInput(
 type ProductUndoPayload = {
   before?: ProductSnapshot | null;
   after?: ProductSnapshot | null;
+  deletedTranslations?: DeletedTranslationSnapshot[];
   children?: ProductDeleteChildrenSnapshot | null;
 };
 
 type ProductDeleteSnapshots = {
   before?: ProductSnapshot;
+  deletedTranslations?: DeletedTranslationSnapshot[];
   children?: ProductDeleteChildrenSnapshot;
 };
 
@@ -348,6 +355,7 @@ async function emitProductCrudChange(opts: {
   dataEngine: DataEngine;
   action: CrudEventAction;
   product: CatalogProduct;
+  translationsHandled?: boolean;
 }) {
   const { dataEngine, action, product } = opts;
   await emitCrudSideEffects({
@@ -356,7 +364,16 @@ async function emitProductCrudChange(opts: {
     entity: product,
     identifiers: buildProductCrudIdentifiers(product),
     events: productCrudEvents,
-    indexer: productCrudIndexer,
+    indexer: opts.translationsHandled ? {
+      ...productCrudIndexer,
+      buildDeletePayload: () => ({
+        entityType: E.catalog.catalog_product,
+        recordId: product.id,
+        tenantId: product.tenantId,
+        organizationId: product.organizationId,
+        translationsHandled: true,
+      }),
+    } : productCrudIndexer,
   });
 }
 
@@ -389,6 +406,7 @@ type OfferSnapshot = {
 
 async function resolveScopedTaxRate(
   em: EntityManager,
+  lookup: CatalogCommerceLookup | undefined,
   taxRateId: string | null | undefined,
   taxRateInput: number | string | null | undefined,
   organizationId: string,
@@ -407,14 +425,11 @@ async function resolveScopedTaxRate(
   if (!taxRateId) {
     return { taxRateId: null, taxRate: normalizedRate };
   }
-  const record = isSalesModuleAvailable(em, SalesTaxRate)
-    ? await findOneWithDecryption(em, SalesTaxRate, {
-        id: taxRateId,
-        organizationId,
-        tenantId,
-        deletedAt: null,
-      })
-    : null;
+  const record = await lookup?.loadTaxRate(
+    em,
+    { organizationId, tenantId },
+    taxRateId,
+  );
   if (!record) {
     const { translate } = await resolveTranslations();
     throw new CrudHttpError(400, {
@@ -1252,6 +1267,7 @@ async function emitProductVariantCleanupSideEffects(opts: {
   dataEngine: DataEngine;
   ctx: CommandRuntimeContext;
   cleanupEntries: VariantCleanupSnapshot[];
+  translationsHandled: boolean;
 }): Promise<void> {
   const { dataEngine, ctx, cleanupEntries } = opts;
   for (const cleanup of cleanupEntries) {
@@ -1274,6 +1290,7 @@ async function emitProductVariantCleanupSideEffects(opts: {
       organizationId: cleanup.organizationId,
       tenantId: cleanup.tenantId,
       action: "deleted",
+      translationsHandled: opts.translationsHandled,
     });
   }
 }
@@ -1424,6 +1441,10 @@ async function loadProductSnapshot(
     orderQtyIncrement: record.orderQtyIncrement ?? null,
     requiresShipping: record.requiresShipping ?? true,
     isQuoteOnly: record.isQuoteOnly ?? false,
+    omnibusExempt: record.omnibusExempt ?? false,
+    firstListedAt: record.firstListedAt
+      ? record.firstListedAt.toISOString()
+      : null,
     seoTitle: record.seoTitle ?? null,
     seoDescription: record.seoDescription ?? null,
     canonicalUrl: record.canonicalUrl ?? null,
@@ -1498,6 +1519,8 @@ function productSeedFromSnapshot(
     orderQtyIncrement: snapshot.orderQtyIncrement ?? null,
     requiresShipping: snapshot.requiresShipping ?? true,
     isQuoteOnly: snapshot.isQuoteOnly ?? false,
+    omnibusExempt: snapshot.omnibusExempt ?? false,
+    firstListedAt: snapshot.firstListedAt === null ? null : new Date(snapshot.firstListedAt ?? snapshot.createdAt),
     seoTitle: snapshot.seoTitle ?? null,
     seoDescription: snapshot.seoDescription ?? null,
     canonicalUrl: snapshot.canonicalUrl ?? null,
@@ -1571,6 +1594,10 @@ function applyProductSnapshot(
   record.orderQtyIncrement = snapshot.orderQtyIncrement ?? null;
   record.requiresShipping = snapshot.requiresShipping ?? true;
   record.isQuoteOnly = snapshot.isQuoteOnly ?? false;
+  if (snapshot.omnibusExempt !== undefined) record.omnibusExempt = snapshot.omnibusExempt;
+  if (snapshot.firstListedAt !== undefined) {
+    record.firstListedAt = snapshot.firstListedAt ? new Date(snapshot.firstListedAt) : null;
+  }
   record.seoTitle = snapshot.seoTitle ?? null;
   record.seoDescription = snapshot.seoDescription ?? null;
   record.canonicalUrl = snapshot.canonicalUrl ?? null;
@@ -1615,6 +1642,7 @@ const createProductCommand: CommandHandler<
     const now = new Date();
     const { taxRateId, taxRate } = await resolveScopedTaxRate(
       em,
+      resolveCatalogCommerceLookup(ctx.container),
       parsed.taxRateId ?? null,
       parsed.taxRate,
       parsed.organizationId,
@@ -1703,6 +1731,8 @@ const createProductCommand: CommandHandler<
       orderQtyIncrement: parsed.orderQtyIncrement ?? null,
       requiresShipping: parsed.requiresShipping ?? true,
       isQuoteOnly: parsed.isQuoteOnly ?? false,
+      omnibusExempt: parsed.omnibusExempt ?? false,
+      firstListedAt: parsed.firstListedAt === undefined ? now : parsed.firstListedAt,
       seoTitle: parsed.seoTitle ?? null,
       seoDescription: parsed.seoDescription ?? null,
       canonicalUrl: parsed.canonicalUrl ?? null,
@@ -2015,6 +2045,7 @@ const updateProductCommand = {
     const resolvedTaxRate = taxRateProvided
       ? await resolveScopedTaxRate(
           lookupEm,
+          resolveCatalogCommerceLookup(ctx.container),
           parsed.taxRateId ?? null,
           parsed.taxRate,
           organizationId,
@@ -2218,6 +2249,10 @@ const updateProductCommand = {
       record.requiresShipping = parsed.requiresShipping;
     if (parsed.isQuoteOnly !== undefined)
       record.isQuoteOnly = parsed.isQuoteOnly;
+    if (parsed.omnibusExempt !== undefined)
+      record.omnibusExempt = parsed.omnibusExempt ?? false;
+    if (parsed.firstListedAt !== undefined)
+      record.firstListedAt = parsed.firstListedAt ?? null;
     if (parsed.seoTitle !== undefined)
       record.seoTitle = parsed.seoTitle ?? null;
     if (parsed.seoDescription !== undefined)
@@ -2341,6 +2376,8 @@ const updateProductCommand = {
         "orderQtyIncrement",
         "requiresShipping",
         "isQuoteOnly",
+        "omnibusExempt",
+        "firstListedAt",
         "seoTitle",
         "seoDescription",
         "canonicalUrl",
@@ -2397,6 +2434,7 @@ const updateProductCommand = {
         productType: before.productType ?? "simple",
         isConfigurable: before.isConfigurable,
         isActive: before.isActive,
+        firstListedAt: new Date(before.createdAt),
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       });
@@ -2452,9 +2490,19 @@ const deleteProductCommand: CommandHandler<
     if (!snapshot) return {};
     ensureTenantScope(ctx, snapshot.tenantId);
     ensureOrganizationScope(ctx, snapshot.organizationId);
+    const children = await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot);
+    const owners = [
+      { entityType: E.catalog.catalog_product, entityId: snapshot.id },
+      ...children.variants.map(({ id }) => ({ entityType: E.catalog.catalog_product_variant, entityId: id })),
+      ...(snapshot.offers ?? []).map(({ id }) => ({ entityType: E.catalog.catalog_offer, entityId: id })),
+    ];
     const snapshots: ProductDeleteSnapshots = {
       before: snapshot,
-      children: await captureProductDeleteChildren(em.fork({ keepTransactionContext: true }), snapshot),
+      children,
+      deletedTranslations: ctx.transactionalEm && await captureDeletedTranslations(em, {
+        tenantId: snapshot.tenantId,
+        organizationId: snapshot.organizationId,
+      }, owners),
     };
     return snapshots;
   },
@@ -2547,7 +2595,9 @@ const deleteProductCommand: CommandHandler<
       prices: deletedPrices,
       action: "deleted",
     });
+    const translationsHandled = wereDeletedTranslationsCaptured(em);
     await emitProductVariantCleanupSideEffects({
+      translationsHandled,
       dataEngine,
       ctx,
       cleanupEntries,
@@ -2566,6 +2616,7 @@ const deleteProductCommand: CommandHandler<
       }
     }
     await emitProductCrudChange({
+      translationsHandled,
       dataEngine,
       action: "deleted",
       product: record,
@@ -2590,6 +2641,7 @@ const deleteProductCommand: CommandHandler<
         undo: {
           before,
           children: (snapshots as ProductDeleteSnapshots).children ?? null,
+          deletedTranslations: (snapshots as ProductDeleteSnapshots).deletedTranslations,
         } satisfies ProductUndoPayload,
       },
       context: { cacheAliases: [...PRODUCT_DELETE_CACHE_ALIASES] },
@@ -2650,6 +2702,7 @@ const deleteProductCommand: CommandHandler<
         productType: before.productType ?? "simple",
         isConfigurable: before.isConfigurable,
         isActive: before.isActive,
+        firstListedAt: new Date(before.createdAt),
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       });
@@ -2665,6 +2718,7 @@ const deleteProductCommand: CommandHandler<
           () => syncCategoryAssignments(em, record, before.categoryIds),
           () => syncProductTags(em, record, before.tags),
           ...buildProductDeleteChildrenRestorePhases(em, owner, childrenPlan),
+          () => restoreDeletedTranslations(em, owner, payload?.deletedTranslations),
         ],
         { transaction: true },
       );

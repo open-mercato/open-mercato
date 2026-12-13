@@ -119,9 +119,6 @@ export async function categorizeProductsWithProgress(params: {
       commandContext,
     })
 
-  await progressService.startJob(progressJobId, progressContext)
-  await progressService.updateProgress(progressJobId, { totalCount: ids.length, processedCount: 0 }, progressContext)
-
   const summary: CatalogProductAiCategorizeSummary = {
     processedCount: 0,
     suggestedCount: 0,
@@ -129,6 +126,17 @@ export async function categorizeProductsWithProgress(params: {
     failedCount: 0,
     failedItems: [],
   }
+
+  const startedJob = await progressService.startJob(progressJobId, progressContext)
+  if (
+    startedJob?.status === 'completed'
+    || startedJob?.status === 'cancelled'
+    || startedJob?.status === 'failed'
+  ) {
+    return summary
+  }
+
+  await progressService.updateProgress(progressJobId, { totalCount: ids.length, processedCount: 0 }, progressContext)
 
   const recordFailure = (productId: string, code: string) => {
     summary.failedCount += 1

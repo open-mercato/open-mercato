@@ -104,12 +104,14 @@ function createService(args: {
   moduleConfigs: VectorModuleConfig[]
   encryptionService?: TenantDataEncryptionService | null
   encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver | null
+  resolveExcludedIndexFields?: (entityId: string, tenantId: string) => Promise<string[]>
 }): VectorIndexService {
   return new VectorIndexService({
     drivers: [args.driver],
     embeddingService: args.embeddingService,
     queryEngine: args.queryEngine,
     moduleConfigs: args.moduleConfigs,
+    ...(args.resolveExcludedIndexFields ? { resolveExcludedIndexFields: args.resolveExcludedIndexFields } : {}),
     ...(args.encryptedCustomFieldKeysResolver === null
       ? {}
       : { encryptedCustomFieldKeysResolver: args.encryptedCustomFieldKeysResolver ?? (async () => new Set()) }),
@@ -156,6 +158,36 @@ describe('VectorIndexService default source field protection (issue #2716)', () 
     expect(lines).not.toContain('organization_id')
     expect(lines).not.toContain('created_at')
     expect(lines).not.toContain('updated_at')
+  })
+
+  it('keeps access-excluded index fields out of the default embedding source and presenter', async () => {
+    const captured: CapturedEmbeddingInput = { value: null }
+    const driver = createDriver()
+    const record = {
+      id: 'rec-3',
+      name: 'Visible Name',
+      salary: 'secret-salary',
+      'cf:ssn': 'secret-ssn',
+      'cf:nickname': 'Visible Nick',
+    }
+    const resolveExcludedIndexFields = jest.fn(async () => ['salary', 'ssn'])
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService(captured),
+      queryEngine: createQueryEngine(record),
+      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+      resolveExcludedIndexFields,
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-3', tenantId: 'tenant-1' })
+
+    const lines = Array.isArray(captured.value) ? captured.value.join('\n') : String(captured.value)
+    expect(resolveExcludedIndexFields).toHaveBeenCalledWith('demo:item', 'tenant-1')
+    expect(lines).toContain('Visible Name')
+    expect(lines).toContain('Visible Nick')
+    expect(lines).not.toContain('secret-salary')
+    expect(lines).not.toContain('secret-ssn')
+    expect(JSON.stringify(driver.upsertCalls)).not.toContain('secret-')
   })
 
   it('honors fieldPolicy.excluded/hashOnly and the searchable allowlist for record and custom fields', async () => {
@@ -515,10 +547,13 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
       const previousToggle = process.env.TENANT_DATA_ENCRYPTION
       try {
         process.env.TENANT_DATA_ENCRYPTION = 'true'
-        const execute = jest.fn(async (_sql: string, params?: readonly unknown[]) => [{
-          entity_id: params?.[0], tenant_id: 'tenant-privacy', organization_id: 'org-privacy',
-          fields_json: [{ field: params?.[0] === 'customers:customer_company_profile' ? 'size_bucket' : 'status' }],
-        }])
+        const policyRow = (entityId: string) => ({
+          entity_id: entityId, tenant_id: 'tenant-privacy', organization_id: 'org-privacy',
+          fields_json: [{ field: entityId === 'customers:customer_company_profile' ? 'size_bucket' : 'status' }],
+        })
+        const execute = jest.fn(async (sql: string, params?: readonly unknown[]) => /entity_id = \?/.test(sql)
+          ? [policyRow(String(params?.[0]))]
+          : ['customers:customer_company_profile', 'customers:customer_entity'].map(policyRow))
         const encryptionService = new TenantDataEncryptionService({ execute } as unknown as EntityManager, {
           kms: { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null },
         })
@@ -826,27 +861,34 @@ describe('VectorIndexService encryption fail-closed (issue #2716)', () => {
     ).rejects.toThrow('KMS outage')
   })
 
-  it('falls back to plaintext when encryption is explicitly disabled', async () => {
-    const driver = createDriver()
-    const captured: CapturedEmbeddingInput = { value: null }
-    const record = { id: 'rec-5', tenant_id: 'tenant-1', name: 'Title' }
-    const disabledEncryption = {
-      isEnabled: () => false,
-      encryptEntityPayload: async () => {
-        throw new Error('should not be called when disabled')
-      },
-    } as unknown as TenantDataEncryptionService
-    const service = createService({
-      driver,
-      embeddingService: createEmbeddingService(captured),
-      queryEngine: createQueryEngine(record),
-      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
-      encryptionService: disabledEncryption,
-    })
+  it('stores plaintext when encryption is switched off, deciding through the service rather than isEnabled()', async () => {
+    const previousToggle = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    try {
+      const driver = createDriver()
+      const captured: CapturedEmbeddingInput = { value: null }
+      const record = { id: 'rec-5', tenant_id: 'tenant-1', name: 'Title' }
+      const execute = jest.fn(async () => [])
+      const disabledEncryption = new TenantDataEncryptionService({ execute } as unknown as EntityManager, {
+        kms: { isHealthy: () => true, getTenantDek: async () => null, createTenantDek: async () => null },
+        isolatedKeyCache: true,
+      })
+      const service = createService({
+        driver,
+        embeddingService: createEmbeddingService(captured),
+        queryEngine: createQueryEngine(record),
+        moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+        encryptionService: disabledEncryption,
+      })
 
-    await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-5', tenantId: 'tenant-1' })
-    expect(driver.upsertCalls).toHaveLength(1)
-    expect(driver.upsertCalls[0].resultTitle).toBe('Title')
+      await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-5', tenantId: 'tenant-1' })
+      expect(driver.upsertCalls).toHaveLength(1)
+      expect(driver.upsertCalls[0].resultTitle).toBe('Title')
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      if (previousToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previousToggle
+    }
   })
 })
 
@@ -903,3 +945,56 @@ jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
     tenantGlobalEntityTypes: jest.requireActual('@open-mercato/core/modules/query_index/lib/tenant-global').listTenantGlobalEntityTypes(),
   }),
 }))
+
+describe('Vector entry write without a tenant key (KMS-unavailable policy)', () => {
+  const originalEnv = { ...process.env }
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  function keylessService(): TenantDataEncryptionService {
+    const execute = jest.fn(async (_sql: string, params?: readonly unknown[]) => [{
+      entity_id: params?.[0], tenant_id: null, organization_id: null, fields_json: [{ field: 'resultTitle' }],
+    }])
+    return new TenantDataEncryptionService({ execute } as unknown as EntityManager, {
+      kms: { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null, getCachedTenantDek: () => null },
+      isolatedKeyCache: true,
+    })
+  }
+
+  it('writes no vector row under reject and never a plaintext presenter', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.OM_KMS_DRIVER
+    const driver = createDriver()
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine: createQueryEngine({ id: 'rec-1', name: 'Sensitive Title' }),
+      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+      encryptionService: keylessService(),
+    })
+
+    await expect(service.indexRecord({ entityId: 'demo:item', recordId: 'rec-1', tenantId: 'tenant-cold' }))
+      .rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(driver.upsertCalls).toHaveLength(0)
+  })
+
+  it('stores the vector row as is under plaintext', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    delete process.env.OM_KMS_DRIVER
+    const driver = createDriver()
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine: createQueryEngine({ id: 'rec-1', name: 'Plain Title' }),
+      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+      encryptionService: keylessService(),
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'rec-1', tenantId: 'tenant-cold' })
+    expect(driver.upsertCalls).toHaveLength(1)
+  })
+})

@@ -9,6 +9,7 @@ import {
   assertCustomerDictionaryReadAccess,
   mapDictionaryKind,
   paramsSchema,
+  requireDictionaryOrganizationId,
   resolveDictionaryActorId,
   resolveDictionaryRouteContext,
 } from '../context'
@@ -25,12 +26,14 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../lib/dictionaries'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../lib/companyRelationshipTypeConstants'
+import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/companyRelationshipTypes'
+import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
+import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
-import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 
 const logger = createLogger('customers')
 
@@ -65,16 +68,17 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
       organizationId: url.searchParams.get('organizationId') ?? undefined,
       labels: url.searchParams.get('labels') ?? undefined,
     })
-    const { auth, translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
+    const routeContext = await resolveDictionaryRouteContext(req, {
       selectedId: query.organizationId ?? undefined,
     })
+    const { auth, translate, em, readableOrganizationIds, tenantId, cache, container } = routeContext
     const parsedKind = paramsSchema.safeParse({ kind: ctx.params?.kind })
     const resolvedKind = parsedKind.success ? mapDictionaryKind(parsedKind.data.kind) : null
     await assertCustomerDictionaryReadAccess({
       container,
       auth,
       tenantId,
-      organizationId,
+      organizationId: routeContext.organizationId,
       translate,
       mappedKind: resolvedKind?.mappedKind,
     })
@@ -91,22 +95,19 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         ),
       }
     }
-    if (!organizationId) {
-      throw new CrudHttpError(400, {
-        error: translate('customers.errors.organization_required', 'Organization context is required'),
-        code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
-      })
-    }
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
-    if (mappedKind === 'activity_type') {
-      const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService
-      const ancestors = await hierarchy.resolveAncestorIds({ tenantId, organizationId })
-      if (ancestors === null) {
+    if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+      scopedOrganizationIds = await resolveCompanyRelationshipTypeOrganizationChain(container, { tenantId, organizationId })
+    }
+    if (mappedKind === DEAL_TYPE_KIND) {
+      const chain = await resolveDealTypeOrganizationChain(em, { tenantId, organizationId })
+      if (chain === null) {
         throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
       }
-      scopedOrganizationIds = Array.from(new Set([organizationId, ...ancestors.slice().reverse()]))
+      scopedOrganizationIds = chain
     }
     const canUseCache = Boolean(cache) && mappedKind !== 'person_company_role'
 
@@ -226,10 +227,8 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
 export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
   try {
     const context = await resolveDictionaryRouteContext(req)
-    if (!context.organizationId) {
-      throw new CrudHttpError(400, { error: context.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const organizationId = requireDictionaryOrganizationId(context, mappedKind)
     let body = postSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(context.auth)
     const guardResult = await runRouteMutationGuards({
@@ -237,7 +236,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       req,
       auth: {
         tenantId: context.tenantId,
-        organizationId: context.organizationId,
+        organizationId,
         userId: guardUserId,
       },
       input: {
@@ -259,7 +258,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       (await commandBus.execute('customers.dictionaryEntries.create', {
         input: {
           tenantId: context.tenantId,
-          organizationId: context.organizationId,
+          organizationId,
           kind: mappedKind,
           value: body.value,
           label: body.label,
@@ -270,7 +269,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
-    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId: context.organizationId })
+    const entry = await findOneWithDecryption(context.em.fork(), CustomerDictionaryEntry, result.entryId, {}, { tenantId: context.tenantId, organizationId })
     if (!entry) {
       throw new CrudHttpError(400, { error: context.translate('customers.errors.lookup_failed', 'Failed to save dictionary entry') })
     }
@@ -359,7 +358,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed.',
+      description: 'Returns dictionary entries for the requested kind. Company relationship types, activity types and deal types include the selected organization and its ancestors. For deal types the nearest entry takes precedence. Labels are localized for the request locale unless `labels=base` is passed.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },

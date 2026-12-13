@@ -713,6 +713,7 @@ describe('GmailChannelAdapter OAuth flow', () => {
   })
 
   it('exchangeOAuthCode persists tokens + fetches user email', async () => {
+    setGmailApiClient(emptyApi())
     setGoogleOAuthClient(
       stubOAuth({
         exchangeCode: async () => ({
@@ -798,6 +799,7 @@ describe('GmailChannelAdapter OAuth flow', () => {
       expect(result.externalIdentifier).toBe('alice@gmail.com')
       expect(result.displayName).toBe('alice@gmail.com')
       expect((result.credentials as { email?: string }).email).toBe('alice@gmail.com')
+      expect(result.initialChannelState).toEqual({ historyId: '100' })
     })
 
     it('falls back to the Gmail profile address when userinfo returns no email', async () => {
@@ -810,6 +812,7 @@ describe('GmailChannelAdapter OAuth flow', () => {
       expect(result.externalIdentifier).toBe('alice@gmail.com')
       expect(result.displayName).toBe('Alice')
       expect((result.credentials as { email?: string }).email).toBe('alice@gmail.com')
+      expect(result.initialChannelState).toEqual({ historyId: '100' })
     })
 
     it('fails the exchange instead of connecting without an address when no lookup resolves one', async () => {
@@ -838,15 +841,34 @@ describe('GmailChannelAdapter OAuth flow', () => {
       await expect(exchange()).rejects.toThrow('could not resolve the mailbox address')
     })
 
-    it('does not call the Gmail profile when userinfo returns the address', async () => {
+    it('still connects and reports when the history cursor cannot be read', async () => {
+      setGoogleOAuthClient(
+        stubOAuth({ exchangeCode: tokenResponse, fetchUserInfo: async () => ({ email: 'alice@gmail.com' }) }),
+      )
+      const reportError = captureTelemetry()
+      const cursorError = new GmailApiError('Gmail API GET failed: 503', 503, 'Service Unavailable')
+      stubProfile(async () => {
+        throw cursorError
+      })
+      const result = await exchange()
+      expect(result.externalIdentifier).toBe('alice@gmail.com')
+      expect(result.initialChannelState).toBeUndefined()
+      expect(reportError).toHaveBeenCalledWith(cursorError, {
+        module: 'channel_gmail',
+        code: 'channel_gmail.connect_history_id_failed',
+      })
+    })
+
+    it('reads only the history cursor from the Gmail profile when userinfo returns the address', async () => {
       setGoogleOAuthClient(
         stubOAuth({ exchangeCode: tokenResponse, fetchUserInfo: async () => ({ email: 'alice@gmail.com', name: 'Alice' }) }),
       )
       const reportError = captureTelemetry()
       const profileCalls = stubProfile(async () => ({ emailAddress: 'other@gmail.com', historyId: '100' }))
       const result = await exchange()
-      expect(profileCalls).toEqual([])
+      expect(profileCalls).toEqual([{ accessToken: 'new-access', options: { maxRetries: 1, timeoutMs: 10_000 } }])
       expect(reportError).not.toHaveBeenCalled()
+      expect(result.initialChannelState).toEqual({ historyId: '100' })
       expect(result.externalIdentifier).toBe('alice@gmail.com')
       expect(result.displayName).toBe('Alice')
     })

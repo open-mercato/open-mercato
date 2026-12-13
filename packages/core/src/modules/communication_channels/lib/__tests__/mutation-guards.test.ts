@@ -1,8 +1,17 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polish from '../../i18n/pl.json'
 import {
   ChannelMutationBlockedError,
   guardChannelDelete,
   guardOutboundCreate,
 } from '../mutation-guards'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    t: (_key: string, fallback: string) => fallback,
+  })),
+}))
 
 const scope = { tenantId: '11111111-1111-1111-1111-111111111111', organizationId: null }
 
@@ -92,5 +101,17 @@ describe('guardOutboundCreate', () => {
   it('attaches errors as a CrudForm-compatible map keyed by channelId', () => {
     const error = new ChannelMutationBlockedError('channel_requires_reauth', 'ch-99', 'Reconnect required')
     expect(error.errors).toEqual({ channelId: 'Reconnect required' })
+  })
+
+  it.each([
+    { channel: null, reason: 'channel_not_found', message: 'Nie znaleziono kanału' },
+    { channel: { id: 'ch-1', status: 'requires_reauth' }, reason: 'channel_requires_reauth', message: 'Aby wysyłać wiadomości, połącz kanał ponownie w sekcji Profil → Kanały komunikacji.' },
+    { channel: { id: 'ch-1', status: 'disconnected' }, reason: 'channel_disconnected', message: 'Ten kanał jest rozłączony i nie może wysyłać wiadomości.' },
+  ])('localizes $reason refusals', async ({ channel, reason, message }) => {
+    const t = createTranslator(polish)
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ locale: 'pl', dict: polish, t, translate: t })
+    await expect(
+      guardOutboundCreate(makeEm({ channel }), { channelId: 'ch-1', scope }),
+    ).rejects.toMatchObject({ reason, message, errors: { channelId: message } })
   })
 })

@@ -3,19 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Open Mercato Dev</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&display=swap"
-    />
+    <title>Open Mercato</title>
     <style>
       :root {
-        --bg: #090909;
-        --bg-deep: #090909;
-        --panel: #1c1c1c;
-        --panel-strong: #1c1c1c;
+        --bg: #1b1b1b;
+        --bg-deep: #1b1b1b;
+        --panel: #252723;
+        --panel-strong: #252723;
         --panel-border: rgba(255, 255, 255, 0.12);
         --surface: rgba(255, 255, 255, 0.03);
         --surface-strong: rgba(255, 255, 255, 0.05);
@@ -29,25 +23,25 @@
         --danger-surface: rgba(239, 68, 68, 0.12);
         --activity-text: #f5f5f5;
         --activity-time: #a1a1aa;
-        --shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+        --shadow: none;
       }
       html[data-theme="light"] {
-        --bg: #f5f5f5;
-        --bg-deep: #ebebeb;
-        --panel: rgba(255, 255, 255, 0.96);
-        --panel-strong: rgba(255, 255, 255, 0.98);
-        --panel-border: rgba(17, 24, 39, 0.1);
+        --bg: #f3f3f0;
+        --bg-deep: #f3f3f0;
+        --panel: #ffffff;
+        --panel-strong: #ffffff;
+        --panel-border: #e5e5e5;
         --surface: rgba(17, 24, 39, 0.035);
         --surface-strong: rgba(17, 24, 39, 0.055);
         --muted: #5f5f67;
-        --text: #111111;
+        --text: #252723;
         --warning: #111111;
         --danger: #b91c1c;
         --danger-strong: #991b1b;
         --danger-surface: rgba(185, 28, 28, 0.08);
         --activity-text: #111111;
         --activity-time: #52525b;
-        --shadow: 0 22px 52px rgba(15, 23, 42, 0.08);
+        --shadow: none;
       }
       * { box-sizing: border-box; }
       body {
@@ -55,9 +49,7 @@
         min-height: 100vh;
         font-family: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         color: var(--text);
-        background:
-          radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.03), transparent 28%),
-          linear-gradient(180deg, var(--bg), var(--bg-deep));
+        background: var(--bg);
         display: grid;
         place-items: center;
         padding: 24px;
@@ -67,34 +59,42 @@
         height: min(860px, calc(100vh - 48px));
         display: grid;
         grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.85fr);
-        gap: 24px;
+        gap: 0;
+        border: 1px solid var(--panel-border);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--panel);
         align-items: stretch;
       }
       .panel {
         background: var(--panel);
-        border: 1px solid var(--panel-border);
-        border-radius: 28px;
-        box-shadow: var(--shadow);
+        border: 0;
+        border-radius: 0;
         min-height: 0;
         overflow: hidden;
       }
       .hero {
         padding: 28px 34px 30px;
         display: grid;
-        grid-template-rows: auto auto auto minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-rows: auto auto minmax(0, 1fr);
         gap: 18px;
         min-height: 0;
       }
       .hero-top {
+        grid-column: 2;
+        grid-row: 1;
         display: flex;
         justify-content: flex-end;
         align-items: center;
       }
       .hero-mark {
         display: grid;
-        justify-items: center;
+        justify-items: start;
+        grid-column: 1;
+        grid-row: 1;
         gap: 14px;
-        text-align: center;
+        text-align: left;
       }
       .hero-logo {
         display: inline-flex;
@@ -110,8 +110,8 @@
         line-height: 0;
       }
       .hero-logo svg {
-        width: 156px;
-        height: 156px;
+        width: 44px;
+        height: 44px;
         display: block;
       }
       .control-row {
@@ -121,16 +121,16 @@
         justify-content: flex-end;
       }
       .control-button {
-        min-height: 42px;
+        min-height: 36px;
         padding: 0 14px;
-        border-radius: 999px;
+        border-radius: 6px;
         border: 1px solid var(--panel-border);
         background: var(--surface);
         color: var(--text);
         font: inherit;
         font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
+        font-weight: 500;
+        letter-spacing: 0;
         cursor: pointer;
       }
       .locale-control {
@@ -138,9 +138,9 @@
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        min-height: 42px;
+        min-height: 36px;
         padding: 0 36px 0 14px;
-        border-radius: 999px;
+        border-radius: 6px;
         border: 1px solid var(--panel-border);
         background: var(--surface);
         color: var(--text);
@@ -164,8 +164,8 @@
       .locale-selected-label {
         color: inherit;
         font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
+        font-weight: 500;
+        letter-spacing: 0;
         line-height: 1;
         pointer-events: none;
       }
@@ -186,11 +186,12 @@
       }
       .summary {
         color: var(--muted);
-        font-size: 18px;
+        font-size: 15px;
         line-height: 1.5;
         max-width: 34rem;
-        margin: 0 auto;
-        text-align: center;
+        margin: 0;
+        grid-column: 1 / -1;
+        text-align: left;
       }
       .stream-shell {
         display: grid;
@@ -200,6 +201,7 @@
         min-height: 0;
       }
       .hero-body {
+        grid-column: 1 / -1;
         display: grid;
         grid-template-rows: minmax(0, 1fr);
         gap: 14px;
@@ -224,12 +226,12 @@
       }
       .stream-heading {
         font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.11em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
         color: var(--muted);
       }
       .status-card {
+        border-left: 1px solid var(--panel-border);
         padding: 28px 28px 30px;
         display: flex;
         flex-direction: column;
@@ -243,31 +245,27 @@
         color: var(--muted);
       }
       .phase {
-        font-size: 32px;
+        font-size: 26px;
         line-height: 1.12;
         margin: 0;
-        letter-spacing: -0.04em;
-        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-weight: 500;
       }
       .spinner {
-        width: 56px;
-        height: 56px;
+        width: 24px;
+        height: 24px;
         border-radius: 999px;
-        border: 5px solid rgba(255, 255, 255, 0.12);
+        border: 3px solid rgba(255, 255, 255, 0.12);
         border-top-color: var(--accent);
         animation: spin 1s linear infinite;
       }
       .ready .spinner {
         animation: none;
-        border-color: rgba(115, 239, 194, 0.26);
-        position: relative;
-      }
-      .ready .spinner::after {
-        content: "";
-        position: absolute;
-        inset: 11px;
-        border-radius: 999px;
-        background: var(--accent);
+        width: 12px;
+        height: 12px;
+        border: 0;
+        background: #b4f372;
+        outline: 1px solid var(--panel-border);
       }
       .failed {
         border-color: rgba(239, 68, 68, 0.35);
@@ -284,8 +282,8 @@
         position: absolute;
         top: 50%;
         left: 50%;
-        width: 26px;
-        height: 4px;
+        width: 12px;
+        height: 2px;
         border-radius: 999px;
         background: var(--danger-strong);
         transform-origin: center;
@@ -332,132 +330,13 @@
       .building-status[data-kind="success"] {
         color: var(--text);
       }
-      .coding-shell {
-        display: grid;
-        gap: 10px;
-        min-width: 0;
-        flex: 0 0 auto;
-      }
-      .coding-menu {
-        position: relative;
-        width: fit-content;
-        max-width: 100%;
-      }
       .building-controls {
         display: flex;
         align-items: stretch;
       }
-      .building-controls:has(.coding-summary:not([hidden])) .building-button {
-        border-top-right-radius: 0;
-        border-bottom-right-radius: 0;
-      }
-      .building-controls .coding-summary {
-        border-top-left-radius: 0;
-        border-bottom-left-radius: 0;
-        border-left: 0;
-        cursor: pointer;
-        user-select: none;
-        max-width: 100%;
-      }
-      .coding-summary[hidden] {
-        display: none;
-      }
-      .coding-summary[disabled] {
-        opacity: 0.55;
-        pointer-events: none;
-      }
-      .coding-menu-panel {
-        position: absolute;
-        top: calc(100% + 10px);
-        left: 0;
-        min-width: 320px;
-        max-width: min(380px, calc(100vw - 64px));
-        display: grid;
-        gap: 8px;
-        padding: 10px;
-        border-radius: 18px;
-        border: 1px solid var(--panel-border);
-        background: var(--panel-strong);
-        box-shadow: var(--shadow);
-        z-index: 20;
-      }
-      .coding-menu-panel[hidden] {
-        display: none;
-      }
-      .coding-menu-panel::before {
-        content: '';
-        position: absolute;
-        inset: -10px 0 auto;
-        height: 10px;
-      }
-      .coding-menu[data-align="end"] .coding-menu-panel {
-        left: auto;
-        right: 0;
-      }
-      .coding-menu[data-layout="stacked"] {
-        width: 100%;
-      }
-      .coding-menu[data-layout="stacked"] .building-controls {
-        width: 100%;
-      }
-      .coding-menu[data-layout="stacked"] .coding-menu-panel {
-        position: static;
-        top: auto;
-        left: auto;
-        right: auto;
-        min-width: 0;
-        max-width: none;
-        width: 100%;
-        margin-top: 10px;
-      }
-      .coding-item {
-        width: 100%;
-        display: grid;
-        gap: 4px;
-        padding: 14px 16px;
-        border-radius: 14px;
-        border: 1px solid var(--panel-border);
-        background: var(--surface);
-        color: var(--text);
-        text-align: left;
-        font: inherit;
-        cursor: pointer;
-      }
-      .coding-item[disabled] {
-        opacity: 0.55;
-        cursor: not-allowed;
-      }
-      .coding-item-title {
-        font-size: 14px;
-        font-weight: 700;
-      }
-      .coding-item-description {
-        color: var(--muted);
-        font-size: 12px;
-        line-height: 1.45;
-      }
-      .coding-status {
-        max-width: 360px;
-        font-size: 13px;
-        line-height: 1.5;
-        color: var(--muted);
-      }
-      .coding-status[hidden] {
-        display: none;
-      }
-      .coding-status[data-kind="error"] {
-        color: var(--danger);
-      }
-      .coding-status[data-kind="success"] {
-        color: var(--text);
-      }
       .git-repo-shell {
         display: grid;
         gap: 12px;
-        padding: 16px 18px;
-        border-radius: 18px;
-        border: 1px solid var(--panel-border);
-        background: var(--surface);
       }
       .git-repo-shell[hidden] {
         display: none;
@@ -468,9 +347,8 @@
       }
       .git-repo-heading {
         font-size: 12px;
-        font-weight: 800;
-        letter-spacing: 0.11em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
         color: var(--muted);
       }
       .git-repo-message {
@@ -493,15 +371,14 @@
       .git-repo-label {
         color: var(--muted);
         font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
       }
       .git-repo-input,
       .git-repo-select {
         width: 100%;
         min-height: 44px;
-        border-radius: 12px;
+        border-radius: 6px;
         border: 1px solid var(--panel-border);
         background: var(--panel-strong);
         color: var(--text);
@@ -559,13 +436,13 @@
         align-items: center;
         justify-content: flex-start;
         gap: 10px;
-        min-height: 52px;
-        padding: 0 18px;
-        border-radius: 14px;
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: 6px;
         border: 1px solid transparent;
         text-decoration: none;
         text-align: left;
-        font-weight: 600;
+        font-weight: 500;
         font: inherit;
         cursor: pointer;
         background: transparent;
@@ -574,7 +451,7 @@
       .button.primary {
         background: #f4f4f5;
         color: #111111;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+        box-shadow: none;
       }
       .button.secondary {
         border-color: var(--panel-border);
@@ -583,10 +460,10 @@
       .button.danger {
         background: var(--danger-strong);
         color: #fff5f5;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        box-shadow: none;
       }
       html[data-theme="light"] .button.primary {
-        background: #111111;
+        background: #252723;
         color: #fafafa;
         box-shadow: none;
       }
@@ -619,11 +496,11 @@
       .terminal-hint {
         display: inline-flex;
         align-items: center;
-        min-height: 52px;
+        min-height: 0;
         padding: 0 4px;
         color: var(--muted);
         font-size: 14px;
-        font-weight: 600;
+        font-weight: 500;
       }
       .list {
         list-style: none;
@@ -656,7 +533,7 @@
       }
       .list li {
         padding: 14px 16px;
-        border-radius: 20px;
+        border-radius: 6px;
         background: var(--surface);
         border: 1px solid var(--panel-border);
         scroll-snap-align: start;
@@ -670,16 +547,15 @@
       .activity-time {
         color: var(--activity-time);
         font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
         white-space: nowrap;
       }
       .activity-message {
         color: var(--activity-text);
         font-size: 16px;
         line-height: 1.45;
-        font-weight: 600;
+        font-weight: 500;
         min-width: 0;
         flex: 1 1 auto;
       }
@@ -690,10 +566,6 @@
       .incident-box {
         display: grid;
         gap: 8px;
-        padding: 16px 18px;
-        border-radius: 18px;
-        border: 1px solid rgba(239, 68, 68, 0.24);
-        background: var(--danger-surface);
         min-width: 0;
         max-width: 100%;
         overflow: hidden;
@@ -701,34 +573,14 @@
       .incident-box[hidden] {
         display: none;
       }
-      .incident-box[data-severity="warning"] {
-        border-color: rgba(234, 179, 8, 0.3);
-      }
-      .incident-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
       .incident-badge {
-        border-radius: 999px;
-        padding: 2px 10px;
         font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
         color: var(--danger);
-        border: 1px solid rgba(239, 68, 68, 0.35);
       }
       .incident-box[data-severity="warning"] .incident-badge {
-        color: #b45309;
-        border-color: rgba(234, 179, 8, 0.45);
-      }
-      .incident-title {
-        color: var(--text);
-        font-size: 15px;
-        font-weight: 700;
-        word-break: break-word;
+        color: var(--warning);
       }
       .incident-detail {
         color: var(--text);
@@ -745,7 +597,7 @@
         font-size: 12px;
       }
       .incident-meta dt {
-        font-weight: 600;
+        font-weight: 500;
       }
       .incident-meta dd {
         margin: 0;
@@ -757,19 +609,15 @@
         flex-wrap: wrap;
         gap: 8px;
       }
-      .incident-actions:empty {
+      .incident-detail:empty, .incident-hint:empty, .incident-actions:empty {
         display: none;
       }
       .incident-action {
         min-height: 34px;
-        padding: 0 12px;
-        border-radius: 999px;
-        border: 1px solid var(--panel-border);
-        background: var(--surface);
         color: var(--text);
         font: inherit;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
         cursor: pointer;
       }
       .incident-action[disabled] {
@@ -780,6 +628,10 @@
         color: var(--danger);
         border-color: rgba(239, 68, 68, 0.4);
       }
+      :is(.incident-hint, .status-guidance, .failure-command) code {
+        font: 400 .92em/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        color: var(--ink);
+      }
       .incident-hint {
         color: var(--muted);
         font-size: 12px;
@@ -788,10 +640,6 @@
       .failure-box {
         display: grid;
         gap: 10px;
-        padding: 16px 18px;
-        border-radius: 18px;
-        border: 1px solid rgba(239, 68, 68, 0.24);
-        background: var(--danger-surface);
         min-width: 0;
         min-height: 0;
         max-width: 100%;
@@ -803,9 +651,8 @@
       .failure-heading {
         color: var(--danger);
         font-size: 12px;
-        font-weight: 800;
-        letter-spacing: 0.11em;
-        text-transform: uppercase;
+        font-weight: 500;
+        letter-spacing: 0;
       }
       .failure-command {
         color: var(--muted);
@@ -867,153 +714,475 @@
         .actions {
           align-items: stretch;
         }
-        .building-shell,
-        .coding-menu {
+        .building-shell {
           width: 100%;
-        }
-        .coding-menu-panel {
-          position: static;
-          top: auto;
-          left: auto;
-          right: auto;
-          min-width: 0;
-          max-width: none;
-          width: 100%;
-          margin-top: 10px;
         }
       }
-    </style>
+          .list {
+        gap: 0;
+      }
+      .list li {
+        border-radius: 0;
+        border-width: 0 0 1px;
+        background: transparent;
+      }
+      html[data-theme="light"] .list li {
+        background: transparent;
+        border-color: var(--panel-border);
+      }
+      :root {
+        color-scheme: dark;
+        --ink: #eee; --muted: #b0b0b0; --line: #373737; --paper: #151515; --paper-top: #202020;
+        --panel: #222; --hover: #303030; --icon-hover: #333; --focus: #bbb;
+        --ui-font: "Helvetica Neue", Helvetica, Arial, sans-serif;
+        --button: #e8e8e5; --button-text: #161616; --button-hover: #fafaf7;
+        --button-edge: #999995; --secondary-edge: #222; --key-shadow: rgb(0 0 0 / 40%);
+        --ease: cubic-bezier(.2, .72, .24, 1);
+        --bg: var(--paper); --bg-deep: var(--paper); --panel-strong: var(--panel);
+        --panel-border: var(--line); --text: var(--ink);
+        --surface: var(--hover); --surface-strong: var(--icon-hover);
+        --activity-text: var(--ink); --activity-time: var(--muted);
+      }
+      html[data-theme="light"] {
+        color-scheme: light;
+        --ink: #292929; --muted: #666666; --line: #dedede; --paper: #ededeb; --paper-top: #f5f5f3;
+        --panel: #fff; --hover: #f2f2f2; --icon-hover: #ebebeb; --focus: #606060;
+        --button: #232323; --button-text: #f6f6f3; --button-hover: #343434;
+        --button-edge: #101010;
+        --secondary-edge: #c1c1c1; --key-shadow: rgb(0 0 0 / 14%);
+        --bg: var(--paper); --bg-deep: var(--paper); --panel-strong: var(--panel);
+        --panel-border: var(--line); --text: var(--ink);
+        --surface: var(--hover); --surface-strong: var(--icon-hover);
+        --activity-text: var(--ink); --activity-time: var(--muted);
+      }
+      body {
+        display: block;
+        padding: 0;
+        min-height: 100svh;
+        font: 400 16px/1.45 var(--ui-font);
+        color: var(--ink);
+        background: linear-gradient(160deg, var(--paper-top), var(--paper) 60%);
+        -webkit-font-smoothing: antialiased;
+      }
+      .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      :where(button, a, select, input, summary, textarea, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+      html { scrollbar-gutter: stable both-edges; }
+      .masthead, .start { width: min(calc(100% - 48px), 880px); margin-inline: auto; }
+      .masthead { display: flex; align-items: center; justify-content: space-between; min-height: 72px; }
+      .brand { display: flex; align-items: baseline; column-gap: .6rem; white-space: nowrap; }
+      .product-name { white-space: nowrap; font-size: 14px; line-height: 1.25; font-weight: 500; letter-spacing: -.025em; }
+      .mode-path { display: inline-flex; gap: .6rem; align-items: baseline; min-width: 0; color: var(--muted); font: 400 13px/1.5 var(--ui-font); }
+      .mode-path:has(#mode-line:empty) { display: none; }
+      .path-slash { color: var(--muted); font-size: 15px; }
+      .preferences { display: flex; align-items: center; gap: 4px; position: relative; z-index: 2; }
+      .theme-toggle,
+      .locale-control {
+        position: relative; width: 44px; height: 44px; min-height: 0; padding: 0; display: grid; place-items: center;
+        border: 0; border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer;
+      }
+      .locale-control::after { content: none; }
+      .locale-control:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 3px; }
+      .theme-toggle svg { grid-area: 1 / 1; transition: opacity 180ms, transform 240ms var(--ease); }
+      html[data-theme="light"] .theme-toggle .sun,
+      html:not([data-theme="light"]) .theme-toggle .moon { opacity: 0; transform: rotate(-25deg) scale(.8); }
+      .start { padding-block: clamp(24px, 6vh, 64px) 48px; }
+      .status-guidance:empty, .status-detail:empty { display: none; }
+      .status-guidance { max-width: 60ch; margin: 12px 0 0; color: var(--muted); font-size: 15px; line-height: 1.55; }
+      .status-title {
+        margin: 0; font: 400 clamp(25px, 3.2vw, 33px)/1.14 var(--ui-font);
+        letter-spacing: -.038em; text-wrap: balance; overflow-wrap: anywhere;
+      }
+      .progress-caption { margin: 16px 0 0; font-size: 13px; font-weight: 550; }
+      .ascii-mark {
+        display: block; width: clamp(108px, 16vh, 144px); height: auto;
+        margin: 0 auto 24px; overflow: visible; color: var(--ink);
+      }
+      .ascii-mark text { white-space: pre; fill: currentColor; font: 600 4px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .ascii-solid, #ascii-rows { transition: opacity 240ms ease-out; }
+      .ascii-solid { opacity: 0; }
+      .start.ready .ascii-solid { opacity: 1; }
+      .start.ready #ascii-rows { opacity: 0; }
+      .start:has(.ascii-mark:not([hidden])) .overview { text-align: center; }
+      .meter { margin-top: 8px; color: var(--muted); font: 500 14px/1.5 ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+      .start:is(.ready, .failed, .disconnected, .recovering, :has(.incident-box:not([hidden]))) :is(.meter, .progress-caption) { display: none; }
+      .status-detail { display: none; margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+      .start.failed .status-detail:not(:empty) { display: block; }
+      .startup-info { margin-top: 32px; }
+      .startup-stream { max-width: 640px; margin-inline: auto; }
+      .start.ready .startup-info { margin-top: 24px; }
+      .stream-top { display: flex; min-height: 40px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+      .follow-log { border: 0; background: transparent; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; padding: 8px 0; font: inherit; font-size: 13px; cursor: pointer; }
+      .stream-wait { margin: 0; padding-block: 12px; color: var(--muted); font-size: 14px; }
+      .stream-wait::before { content: ""; display: inline-block; vertical-align: middle; width: 12px; height: 12px; margin-right: 8px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--muted); animation: spin 1.2s linear infinite; }
+      .logs:not(:has(li)) { display: none; }
+      .stream-label { margin: 0; font-size: 14px; font-weight: 500; letter-spacing: -.01em; }
+      .start:is(.failed, .disconnected, :has(.incident-box:not([hidden]))) {
+        max-width: 32rem; padding-top: clamp(32px, 11vh, 100px);
+      }
+      .start:is(.failed, .disconnected, :has(.incident-box:not([hidden]))) .overview,
+      .start > :is(.status-detail, .incident-box, .recovery-tools) { text-align: center; }
+      .status-guidance { margin-inline: auto; }
+      .recovery-tools .recovery-buttons, .recovery-buttons .incident-actions { justify-content: center; }
+      #diagnostic-preview { text-align: start; }
+      #diagnostic-preview summary { margin-inline: auto; }
+      .error-mark { display: none; }
+      .start:is(.failed, .disconnected, :has(.incident-box:not([hidden]))) .error-mark {
+        display: grid; place-items: center; width: 44px; height: 44px; margin: 0 auto 16px;
+        border-radius: 50%; color: var(--danger); background: color-mix(in srgb, currentColor 9%, transparent);
+      }
+      .start:has(.incident-box[data-severity="warning"]:not([hidden])) .error-mark { color: var(--muted); }
+      #status-card.recovering .error-mark { color: var(--muted); background: transparent; }
+      #status-card.recovering .error-mark svg { display: none; }
+      #status-card.recovering .error-mark::before {
+        content: ""; width: 26px; height: 26px; border-radius: 50%;
+        border: 2px solid var(--line); border-top-color: var(--ink); animation: spin 1s linear infinite;
+      }
+      @media (prefers-reduced-motion: reduce) { #status-card.recovering .error-mark::before { animation-duration: 3s; } }
+      .error-excerpt { display: block; margin: 14px auto 0; color: var(--muted); text-align: center;
+        font: 400 12px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+      .error-excerpt:empty, .start.disconnected .error-excerpt { display: none; }
+      .recovery-tools { display: grid; gap: 8px; margin-top: 16px; }
+      .recovery-buttons { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; }
+      #diagnostic-feedback:empty, .incident-meta:empty, .incident-badge:empty { display: none; }
+      #diagnostic-feedback { font-size: 14px; color: var(--muted); }
+      #diagnostic-preview { margin-top: 6px; }
+      #diagnostic-preview .failure-box { margin-block: 8px 12px; }
+      #diagnostic-heading { display: block; margin-block: 12px 4px; color: var(--muted); font-size: 13px; }
+      #diagnostic-preview summary { width: fit-content; min-height: 36px; padding-block: 7px; color: var(--muted); font-size: 14px; cursor: pointer; }
+      #diagnostic-report { display: block; width: 100%; padding: 4px 0; border: 0; background: transparent; color: var(--ink); font: 13px/1.6 ui-monospace, monospace; }
+      body:has(.start.disconnected) .restart-button,
+      .start.disconnected :is(.start-actions, .git-repo-shell, .incident-box, .incident-actions, #incident-action-status, .incident-badge, .incident-meta, .failure-box, .status-detail, .startup-stream) { display: none; }
+      .start:is(.failed, .disconnected) .startup-stream:not(:has(.logs li)),
+      .start.ready .startup-stream,
+      .start:not(.ready) .start-actions,
+      .start:has(.incident-box:not([hidden])) .start-actions { display: none; }
+      .logs { list-style: none; margin: 0; padding: 0 6px 0 0; height: clamp(136px, 28vh, 240px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+      .logs li { padding: 0; min-height: 32px; display: grid; align-items: center; color: var(--muted); font-size: 14px; line-height: 20px; }
+      .logs li:last-child { animation: entry 320ms var(--ease) both; }
+      .logs li:last-child,
+      .logs li:last-child .activity-message { color: var(--ink); }
+      .logs .activity-entry { display: grid; grid-template-columns: 8px max-content minmax(0, 1fr); gap: 12px; align-items: baseline; }
+      .logs li:last-child .activity-entry::before {
+        content: ""; grid-column: 1; width: 6px; height: 6px; align-self: start; margin-top: 7px;
+        border-block-start: 1.5px solid currentColor; border-inline-end: 1.5px solid currentColor; transform: rotate(45deg);
+      }
+      .logs[data-state="failed"] li:last-child,
+      .logs[data-state="failed"] li:last-child .activity-message { color: var(--danger); }
+      .logs[data-state="failed"] li:last-child .activity-entry::before {
+        width: 10px; height: 10px; margin-top: 5px; border: 0; transform: none; background: currentColor;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E") center / contain no-repeat;
+      }
+      .logs .activity-time { grid-column: 2; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--muted); }
+      .logs .activity-message { overflow-wrap: anywhere; color: inherit; font: 400 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      html[data-theme="light"] .logs .activity-time { color: var(--muted); }
+      html[data-theme="light"] .logs .activity-message { color: inherit; }
+      .start-actions { display: grid; width: min(100%, 13rem); gap: 32px; margin-inline: auto; }
+      .start.ready .start-actions > .button { width: 100%; }
+      .start-actions:not(:has(> :not([hidden]))) { display: none; }
+      .start .button,
+      .start .incident-action {
+        min-height: 44px; width: fit-content; padding: 8px 0; gap: 8px;
+        border: 0; border-radius: 0; background: transparent; box-shadow: none;
+        color: var(--ink); font: inherit; font-size: 14px; text-align: left;
+        text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--muted);
+      }
+      .start.ready .start-actions .button {
+        justify-content: center;
+        min-height: 34px;
+        padding: 5px 12px;
+        border-radius: 8px;
+        font: 400 14px/1.4 var(--ui-font);
+        letter-spacing: -.01em;
+        text-decoration: none;
+      }
+      .start.ready .start-actions > .primary,
+      .start.ready .building-controls {
+        --edge: var(--secondary-edge);
+        --lift: 2px;
+        border-radius: 8px;
+        box-shadow: 0 var(--lift) 0 var(--edge), 0 calc(var(--lift) + 2px) 7px var(--key-shadow);
+        transition: transform 120ms ease, box-shadow 120ms ease;
+      }
+      .start.ready .start-actions > .primary {
+        position: relative;
+        --edge: var(--button-edge);
+        --face: var(--button);
+        color: var(--button-text);
+      }
+      .start.ready .building-controls .button { --face: var(--hover); }
+      .start.ready .start-actions .button {
+        background: linear-gradient(to bottom, rgb(255 255 255 / 10%), transparent 75%), var(--face);
+        border-block-start: 1px solid color-mix(in srgb, var(--face), white 22%);
+      }
+      @keyframes rim-orbit { to { transform: rotate(1turn); } }
+      .login-rim {
+        pointer-events: none; position: absolute; overflow: hidden;
+        inset: -1px; border-radius: inherit; padding: 2px;
+        mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+        mask-composite: exclude;
+      }
+      .login-rim::before {
+        content: ""; position: absolute; inset: 50% auto auto 50%;
+        width: 110%; aspect-ratio: 1; translate: -50% -50%;
+        background: conic-gradient(transparent 0deg 235deg, #b4f372 269deg, #eefb63 318deg, #bc9aff 340deg, transparent 360deg);
+        animation: rim-orbit 3.2s linear infinite;
+      }
+      .start.ready .start-actions > .primary:hover { --face: var(--button-hover); }
+      .start.ready .building-controls .button:not(:disabled):hover,
+      .start.ready .building-controls .button[aria-expanded="true"] { --face: var(--icon-hover); }
+      .start.ready .start-actions > .primary:active,
+      .start.ready .building-controls:has(.button:not(:disabled):active) {
+        --lift: 0px;
+        transform: translateY(2px);
+      }
+      .start .incident-action[data-tone="danger"] { color: var(--danger); }
+      .start :is(.button, .incident-action, .follow-log):hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+      .building-shell { max-width: 100%; }
+      .building-controls { display: flex; width: 100%; }
+      .building-controls .building-button { flex: 1; }
+      .building-button::before {
+        content: ""; flex: none; width: 10px; height: 15px; background: currentColor;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='177.9 78.7 348.2 546.6'%3E%3Cpolygon points='354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3'/%3E%3Cpolygon points='177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7'/%3E%3Cpolygon points='354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8'/%3E%3Cpolygon points='483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8'/%3E%3C/svg%3E") center / contain no-repeat;
+      }
+      .building-status { margin: 12px 0 0; min-height: 0; padding: 0; font-size: 14px; font-weight: 400; color: var(--muted); }
+      .start > :is(.git-repo-shell, .failure-box) { margin-top: 24px; }
+      .start > .incident-box { margin-top: 12px; }
+      .incident-detail { color: var(--muted); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
+
+      .start .recovery-buttons :is(.button, .incident-action) {
+        display: inline-flex; align-items: center; gap: 6px;
+        min-height: 34px; padding: 6px 12px; border-radius: 8px;
+        --face: var(--hover);
+        background: linear-gradient(to bottom, rgb(255 255 255 / 9%), transparent 75%), var(--face); color: var(--ink); font-size: 13px; text-decoration: none;
+        box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 2px 0 var(--secondary-edge), 0 3px 6px var(--key-shadow);
+      }
+      .start .recovery-buttons .incident-actions:not([data-severity="warning"]) .incident-action:first-child:not([data-tone="danger"]),
+      .start .recovery-buttons #status-retry,
+      .start .recovery-buttons #failure-restart {
+        --face: var(--ink); color: var(--paper);
+      }
+      .start .recovery-buttons .incident-action[data-tone="danger"] { color: var(--danger); }
+      .start .recovery-buttons :is(.incident-action, .button):not(:disabled):hover { filter: brightness(1.07); }
+      .start .recovery-buttons :is(.incident-action, .button):not(:disabled):active { transform: translateY(1px); }
+      .failure-command:empty, .failure-lines:empty { display: none; }
+      .failure-command-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .failure-command-row:has(.failure-command:empty) { display: none; }
+      .failure-command-copy {
+        display: inline-flex; align-items: center; gap: 6px;
+        flex: none; min-height: 28px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px;
+        background: transparent; color: var(--ink); font: inherit; font-size: 12px; cursor: pointer;
+      }
+      .failure-command-copy:hover { background: var(--hover); }
+      #diagnostic-preview summary { display: flex; align-items: center; gap: 6px; list-style: none; }
+      #diagnostic-preview summary::-webkit-details-marker { display: none; }
+      #diagnostic-preview summary::before {
+        content: ""; width: 14px; height: 14px; background: currentColor; transition: transform 160ms var(--ease);
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 18 6-6-6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+      }
+      #diagnostic-preview[open] summary::before { transform: rotate(90deg); }
+      #diagnostic-preview .incident-badge { display: none; }
+      #diagnostic-preview .incident-meta { gap: 6px 16px; margin: 4px 0 12px; font-size: 13px; }
+      #diagnostic-preview .incident-meta dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+      #diagnostic-preview .failure-box { gap: 8px; }
+      #diagnostic-preview .failure-heading { color: var(--muted); font-size: 12px; font-weight: 400; }
+      #diagnostic-preview .failure-command { font-size: 13px; }
+      #diagnostic-preview .failure-lines {
+        padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+        font-weight: 400; font-size: 12px; scrollbar-color: var(--line) transparent;
+      }
+      #diagnostic-preview:not([data-manual]) :is(#diagnostic-heading, #diagnostic-report) { display: none; }
+      :focus-visible) { background: var(--hover); outline: none; }
+      .locale-trigger {
+        width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
+        border: 0; border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer;
+      }
+      .locale-trigger:hover, .theme-toggle:hover { background: var(--icon-hover); }
+      .locale-control:has(:focus-visible) { outline: none; }
+      .locale-menu {
+        position: absolute; top: calc(100% + 5px); right: 0; width: 166px; padding: 5px;
+        display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); z-index: 30;
+      }
+      .locale-item {
+        display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 0 11px;
+        border: 0; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+      }
+      .locale-item svg { color: var(--muted); visibility: hidden; }
+      .locale-item[aria-checked="true"] svg { visibility: visible; }
+      .locale-item:is(:hover, :focus-visible) { background: var(--hover); outline: none; }
+      .restart-button {
+        flex: none; width: 44px; height: 44px; margin: -8px 0; display: grid; place-items: center; padding: 0;
+        border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
+      }
+      .restart-button:hover { background: var(--hover); color: var(--ink); }
+      .restart-button:disabled { opacity: .5; cursor: progress; }
+      @keyframes entry { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+      @media (max-width: 630px) {
+        .masthead, .start { width: calc(100% - 32px); }
+        .masthead { min-height: 60px; flex-wrap: wrap; column-gap: 8px; }
+        .preferences { margin-inline-start: auto; gap: 0; }
+        .brand, .mode-path { column-gap: .375rem; }
+        .start { padding-top: 20px; }
+        .logs { height: min(232px, 34dvh); }
+        .logs li { min-height: 0; padding: 1px 0; line-height: 19px; font-size: 13px; }
+      }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+      [hidden] {
+        display: none !important;
+      }
+</style>
   </head>
   <body>
-    <main class="shell">
-      <section class="panel hero">
-        <div class="hero-top">
-          <div class="control-row">
-            <button class="control-button" id="theme-toggle" type="button">🌙 Dark</button>
-            <label class="locale-control">
-              <span class="locale-icon" aria-hidden="true">🌐</span>
-              <span class="locale-selected-label" id="locale-selected-label"></span>
-              <select class="locale-select" id="locale-select" aria-label="Language"></select>
-            </label>
+    <header class="masthead">
+      <div class="brand">
+        <span class="product-name">Open Mercato</span>
+        <span class="mode-path"><span class="path-slash" aria-hidden="true">/</span><span id="mode-line"></span></span>
+      </div>
+      <div class="preferences">
+        <button class="restart-button" id="restart-button" type="button" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button class="theme-toggle" id="theme-toggle" type="button">
+          <svg class="moon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M20.3 14.3A8.6 8.6 0 0 1 9.7 3.7a8.6 8.6 0 1 0 10.6 10.6Z"/></svg>
+          <svg class="sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        </button>
+        <div class="locale-control" id="locale-control">
+          <button class="locale-trigger" id="locale-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="locale-menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+            <span class="sr-only" id="locale-selected-label"></span>
+          </button>
+          <div class="locale-menu" id="locale-menu" role="menu" aria-labelledby="locale-trigger" hidden></div>
+          <div hidden>
+            <select class="locale-select" id="locale-select" aria-label="Language"></select>
           </div>
         </div>
-        <div class="hero-mark" aria-hidden="true">
-          <div class="hero-logo">__SPLASH_INLINE_LOGO_SVG__</div>
-        </div>
-        <p class="summary" id="hero-summary">
-          The workspace is being prepared in the terminal. This page switches to a ready state as soon as the dev server becomes available.
-        </p>
-        <div class="hero-body">
-          <section class="stream-shell" aria-labelledby="stream-heading">
-            <div class="stream-heading" id="stream-heading">✨ Live startup stream</div>
-            <ul class="list" id="activity-list">
-              <li>🪟 Preparing dev environment…</li>
-            </ul>
-          </section>
+      </div>
+    </header>
+    <main class="start" id="status-card">
+      <section class="overview" aria-labelledby="phase-text">
+        <template id="mark-source">__SPLASH_INLINE_LOGO_SVG__</template>
+        <svg id="ascii-mark" class="ascii-mark" viewBox="37 32 102 112" aria-hidden="true" focusable="false" hidden>
+          <g id="ascii-rows" xml:space="preserve"></g>
+          <path class="ascii-solid" fill="currentColor" fill-rule="evenodd"></path>
+        </svg>
+        <span class="error-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/></svg>
+        </span>
+        <h1 class="status-title" id="phase-text" aria-live="polite">Preparing app runtime</h1>
+        <p class="status-guidance" id="status-guidance"></p>
+        <p class="progress-caption" id="progress-label" hidden></p>
+        <div class="meter" id="progress-track" role="progressbar" aria-labelledby="phase-text" aria-valuenow="0">
+          <span class="status-percent" id="progress-value" aria-hidden="true">0%</span>
         </div>
       </section>
-      <aside class="panel status-card" id="status-card">
-        <div class="spinner" aria-hidden="true"></div>
-        <div class="status-line" id="mode-line">Waiting for current status…</div>
-        <h2 class="phase" id="phase-text">Preparing app runtime</h2>
-        <div class="status-line" id="detail-text">Builds, generators, queue workers, and scheduler will start automatically.</div>
-        <div class="progress-stack">
-          <div class="progress-meta">
-            <span id="progress-label">Preparing startup pipeline</span>
-            <span id="progress-value">0%</span>
-          </div>
-          <div class="progress-track" aria-hidden="true">
-            <div class="progress-fill" id="progress-fill"></div>
-          </div>
+      <p class="status-detail" id="detail-text"></p>
+      <section class="incident-box" id="incident-box" hidden>
+        <div class="incident-detail" id="incident-detail"></div>
+        <div class="incident-hint" id="incident-hint"></div>
+      </section>
+      <code class="error-excerpt" id="error-excerpt"></code>
+      <div class="recovery-tools" id="recovery-tools" hidden>
+        <div class="recovery-buttons">
+          <div class="incident-actions" id="incident-actions"></div>
+          <button class="button secondary" id="failure-restart" type="button" hidden></button>
+          <button class="button secondary" id="status-retry" type="button" hidden></button>
+          <button class="button secondary" id="diagnostic-copy" type="button"></button>
         </div>
-        <div class="status-line"><span id="target-label">Current target:</span> <span class="url" id="ready-url">pending</span></div>
-        <div class="actions">
-          <a class="button primary" id="login-button" href="#" aria-disabled="true">🚀 App is preparing…</a>
+        <div class="incident-hint" id="incident-action-status" role="status" aria-live="polite"></div>
+        <span id="diagnostic-feedback" role="status"></span>
+        <details id="diagnostic-preview">
+          <summary id="incident-details-label"></summary>
+          <span class="incident-badge" id="incident-badge"></span>
+          <dl class="incident-meta" id="incident-meta"></dl>
+          <section class="failure-box" id="failure-box" hidden>
+            <div class="failure-heading" id="failure-heading">Recent failure output</div>
+            <div class="failure-command-row">
+              <div class="failure-command" id="failure-command"></div>
+              <button class="failure-command-copy" id="failure-command-copy" type="button"></button>
+            </div>
+            <pre class="failure-lines" id="failure-lines"></pre>
+          </section>
+          <label for="diagnostic-report" id="diagnostic-heading"></label>
+          <textarea id="diagnostic-report" rows="8" readonly></textarea>
+        </details>
+      </div>
+      <div class="startup-info">
+        <section class="startup-stream" aria-labelledby="stream-heading">
+          <div class="stream-top">
+            <h2 class="stream-label" id="stream-heading">Live startup stream</h2>
+            <button type="button" class="follow-log" id="follow-log" hidden></button>
+          </div>
+          <p class="stream-wait" id="stream-wait"></p>
+          <ul class="logs" id="activity-list" tabindex="0" aria-labelledby="stream-heading">
+          </ul>
+        </section>
+        <section class="start-actions">
+          <a class="button primary" id="login-button" href="#" aria-disabled="true"><span class="login-rim" aria-hidden="true"></span><span id="login-label">App is preparing…</span></a>
           <div class="building-shell" id="building-shell" hidden>
-            <div class="coding-menu" id="coding-menu">
-              <div class="building-controls">
-                <button class="button secondary building-button" id="building-button" type="button">🏗️ Start building with Cezar</button>
-                <button class="button secondary coding-summary" id="coding-summary" type="button" aria-expanded="false" aria-controls="coding-menu-panel" disabled hidden>▾</button>
-              </div>
-              <div class="coding-menu-panel" id="coding-menu-panel" hidden></div>
+            <div class="building-controls">
+              <button class="button secondary building-button" id="building-button" type="button">Launch Cezar</button>
             </div>
             <div class="building-status" id="building-status" role="status" aria-live="polite" hidden></div>
-            <div class="coding-shell" id="coding-shell" hidden>
-              <div class="coding-status" id="coding-status" role="status" aria-live="polite" hidden></div>
-            </div>
           </div>
-          <div class="terminal-hint" id="terminal-hint">🖥 Keep terminal visible</div>
+        </section>
+      </div>
+      <section class="git-repo-shell" id="git-repo-shell" hidden>
+        <div class="git-repo-header">
+          <div class="git-repo-heading" id="git-repo-heading">GitHub repository</div>
+          <div class="git-repo-message" id="git-repo-message"></div>
         </div>
-        <section class="git-repo-shell" id="git-repo-shell" hidden>
-          <div class="git-repo-header">
-            <div class="git-repo-heading" id="git-repo-heading">GitHub repository</div>
-            <div class="git-repo-message" id="git-repo-message"></div>
-          </div>
-          <div class="git-repo-grid" id="git-repo-grid" hidden>
-            <label class="git-repo-field" id="git-repo-owner-field" hidden>
-              <span class="git-repo-label" id="git-repo-owner-label">Owner</span>
-              <select class="git-repo-select" id="git-repo-owner"></select>
-            </label>
-            <label class="git-repo-field">
-              <span class="git-repo-label" id="git-repo-name-label">Repository</span>
-              <input class="git-repo-input" id="git-repo-name" type="text" autocomplete="off" />
-            </label>
-            <label class="git-repo-field">
-              <span class="git-repo-label" id="git-repo-visibility-label">Visibility</span>
-              <select class="git-repo-select" id="git-repo-visibility">
-                <option value="private">Private</option>
-                <option value="public">Public</option>
-              </select>
-            </label>
-          </div>
-          <div class="git-repo-actions">
-            <button class="button secondary" id="git-repo-action" type="button" hidden></button>
-            <a class="button secondary" id="git-repo-link" href="#" hidden target="_blank" rel="noreferrer">Open GitHub repository</a>
-          </div>
-          <div class="git-repo-secondary" id="git-repo-secondary" hidden></div>
-        </section>
-        <section class="incident-box" id="incident-box" hidden>
-          <div class="incident-header">
-            <span class="incident-badge" id="incident-badge"></span>
-            <span class="incident-title" id="incident-title"></span>
-          </div>
-          <div class="incident-detail" id="incident-detail"></div>
-          <dl class="incident-meta" id="incident-meta"></dl>
-          <div class="incident-hint" id="incident-hint"></div>
-          <div class="incident-actions" id="incident-actions"></div>
-          <div class="incident-hint" id="incident-action-status" role="status" aria-live="polite"></div>
-        </section>
-        <section class="failure-box" id="failure-box" hidden>
-          <div class="failure-heading" id="failure-heading">Recent failure output</div>
-          <div class="failure-command" id="failure-command"></div>
-          <pre class="failure-lines" id="failure-lines"></pre>
-        </section>
-      </aside>
+        <div class="git-repo-grid" id="git-repo-grid" hidden>
+          <label class="git-repo-field" id="git-repo-owner-field" hidden>
+            <span class="git-repo-label" id="git-repo-owner-label">Owner</span>
+            <select class="git-repo-select" id="git-repo-owner"></select>
+          </label>
+          <label class="git-repo-field">
+            <span class="git-repo-label" id="git-repo-name-label">Repository</span>
+            <input class="git-repo-input" id="git-repo-name" type="text" autocomplete="off" />
+          </label>
+          <label class="git-repo-field">
+            <span class="git-repo-label" id="git-repo-visibility-label">Visibility</span>
+            <select class="git-repo-select" id="git-repo-visibility">
+              <option value="private">Private</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+        </div>
+        <div class="git-repo-actions">
+          <button class="button secondary" id="git-repo-action" type="button" hidden></button>
+          <a class="button secondary" id="git-repo-link" href="#" hidden target="_blank" rel="noreferrer">Open GitHub repository</a>
+        </div>
+        <div class="git-repo-secondary" id="git-repo-secondary" hidden></div>
+      </section>
     </main>
     <script>
       const splashBootstrap = __SPLASH_BOOTSTRAP__
+      const guidance = document.getElementById('status-guidance')
+      const recoveryTools = document.getElementById('recovery-tools')
+      const statusRetry = document.getElementById('status-retry')
+      const diagnosticCopy = document.getElementById('diagnostic-copy')
+      const diagnosticFeedback = document.getElementById('diagnostic-feedback')
+      const diagnosticPreview = document.getElementById('diagnostic-preview')
+      const diagnosticReport = document.getElementById('diagnostic-report')
       const modeLine = document.getElementById('mode-line')
       const phaseText = document.getElementById('phase-text')
       const detailText = document.getElementById('detail-text')
       const progressLabel = document.getElementById('progress-label')
       const progressValue = document.getElementById('progress-value')
-      const progressFill = document.getElementById('progress-fill')
-      const heroSummary = document.getElementById('hero-summary')
+      const progressTrack = document.getElementById('progress-track')
       const streamHeading = document.getElementById('stream-heading')
-      const targetLabel = document.getElementById('target-label')
       const themeToggle = document.getElementById('theme-toggle')
       const localeSelect = document.getElementById('locale-select')
       const localeSelectedLabel = document.getElementById('locale-selected-label')
-      const readyUrl = document.getElementById('ready-url')
+      const localeControl = document.getElementById('locale-control')
+      const localeTrigger = document.getElementById('locale-trigger')
+      const localeMenu = document.getElementById('locale-menu')
+      const restartButton = document.getElementById('restart-button')
+      const failureRestart = document.getElementById('failure-restart')
       const loginButton = document.getElementById('login-button')
+      const loginLabel = document.getElementById('login-label')
       const buildingShell = document.getElementById('building-shell')
       const buildingButton = document.getElementById('building-button')
       const buildingStatus = document.getElementById('building-status')
-      const codingShell = document.getElementById('coding-shell')
-      const codingMenu = document.getElementById('coding-menu')
-      const codingSummary = document.getElementById('coding-summary')
-      const codingMenuPanel = document.getElementById('coding-menu-panel')
-      const codingStatus = document.getElementById('coding-status')
       const gitRepoShell = document.getElementById('git-repo-shell')
       const gitRepoHeading = document.getElementById('git-repo-heading')
       const gitRepoMessage = document.getElementById('git-repo-message')
@@ -1028,16 +1197,15 @@
       const gitRepoAction = document.getElementById('git-repo-action')
       const gitRepoLink = document.getElementById('git-repo-link')
       const gitRepoSecondary = document.getElementById('git-repo-secondary')
-      const terminalHint = document.getElementById('terminal-hint')
       const activityList = document.getElementById('activity-list')
       const statusCard = document.getElementById('status-card')
+      const errorExcerpt = document.getElementById('error-excerpt')
       const failureBox = document.getElementById('failure-box')
       const failureHeading = document.getElementById('failure-heading')
       const failureCommand = document.getElementById('failure-command')
       const failureLines = document.getElementById('failure-lines')
       const incidentBox = document.getElementById('incident-box')
       const incidentBadge = document.getElementById('incident-badge')
-      const incidentTitle = document.getElementById('incident-title')
       const incidentDetail = document.getElementById('incident-detail')
       const incidentMeta = document.getElementById('incident-meta')
       const incidentHint = document.getElementById('incident-hint')
@@ -1052,39 +1220,52 @@
         ? splashBootstrap.defaultLocale
         : supportedLocales[0]
       const localeLabels = splashBootstrap.localeLabels || {}
-      const activitySeenAt = new Map()
-      let codingActionInFlight = false
+      const followLog = document.getElementById('follow-log')
+      const streamWait = document.getElementById('stream-wait')
+      let latestActivities = []
+      let followingLog = true
+      let disconnected = false
+      let missedPolls = 0
+      let pollPending = false
+      let actionFeedback = ''
+      let copyFeedback = ''
       let buildingActionInFlight = false
       let gitRepoActionInFlight = false
-      let codingMenuLayoutRaf = 0
-      let codingMenuMarkup = ''
       let activityListLayoutRaf = 0
       const translations = {
         en: {
-          badge: 'Open Mercato Dev',
+          reportPreview: "Preview the agent report",
+          reloadGuide: "Reload the app tab.",
+          observedAt: "Time first shown in this browser",
+          failureGuide: "Fix the error, then rerun the command in your terminal.",
+          recoveryGuide: "Wait for recovery to finish.",
+          connectionTitle: "Runner connection lost",
+          connectionGuide: "Reconnecting… If the process stopped, rerun the command in your terminal.",
+          retryLabel: "Check status now",
+          copyReport: "Copy the error report for your coding agent",
+          copyDone: "Report copied. Paste it into your coding agent.",
+          copyManual: "Select and copy the report below.",
+          waitingEvent: "Waiting for the first startup event…",
+          latestEvent: "Jump to latest",
+          restartFailed: "Check your terminal for the restart result.",
           heroTitle: 'Installation and first compilation is in progress…',
-          heroSummary: 'The workspace is being prepared in the terminal. This page switches to a ready state as soon as the dev server becomes available.',
-          streamHeading: '✨ Live startup stream',
-          targetLabel: 'Current target:',
-          targetPending: 'pending',
-          loginPreparing: '🚀 App is preparing…',
-          loginReady: '🚪 App is ready, open login',
-          loginFailed: '🛠 Fix setup in terminal',
-          terminalHint: '🖥 Keep terminal visible',
-          terminalFixHint: '🖥 Inspect terminal and rerun after fixing the issue',
-          failureHeading: 'Recent failure output',
+          streamHeading: 'Live startup stream',
+          loginPreparing: 'App is preparing…',
+          loginReady: 'Sign in to the app',
+          loginFailed: 'Fix setup in terminal',
+          failureHeading: 'Log',
           failureCommand: 'Command',
-          themeLight: '☀️ Light',
-          themeDark: '🌙 Dark',
+          themeLight: 'Light',
+          themeDark: 'Dark',
+          languageMenuLabel: 'Change language',
+          restartButtonLabel: 'Restart app',
           waitingStatus: 'Waiting for dev runner status…',
           progressOverview: 'Startup progress',
-          modeDev: 'Standard dev flow',
-          modeGreenfield: 'Greenfield dev flow',
-          modeSetup: 'Project setup flow',
-          modeEphemeral: 'Ephemeral dev flow',
-          codingButtonLabel: 'Other coding agents',
-          codingNoTools: 'No supported coding tools were detected on this machine.',
-          buildingButtonLabel: '🏗️ Start building with Cezar',
+          modeDev: 'local',
+          modeGreenfield: 'greenfield',
+          modeSetup: 'setup',
+          modeEphemeral: 'ephemeral',
+          buildingButtonLabel: 'Launch Cezar',
           buildingTitle: 'Open Cezar for this project in a new terminal ({command})',
           buildingResult_starting: 'Starting Cezar in a new terminal…',
           buildingResult_started: 'Opened a new terminal running {command}. Cezar opens its cockpit in your browser when it is ready.',
@@ -1110,6 +1291,7 @@
           incidentHealth_degraded: 'Degraded',
           incidentHealth_recovering: 'Recovering',
           incidentHealth_unavailable: 'Unavailable',
+          incidentDetails: 'Details',
           incidentCode: 'Error code',
           incidentSource: 'Source',
           incidentOccurrences: 'Occurrences',
@@ -1128,32 +1310,44 @@
           incidentActionAccepted: 'Recovery action started. Watch the startup stream for progress.',
           incidentActionBusy: 'A recovery action is already running.',
           incidentActionFailed: 'The recovery action could not be started.',
+          portGuide: 'Port {port} is used by another process. Stop it (`lsof -i :{port}`), then rerun the command in your terminal.',
+          copyCommand: 'Copy command',
+          commandCopied: 'Copied',
+          short_copy: 'Copy', short_report: 'Report', short_retry: 'Retry', short_restart: 'Restart', short_migrate: 'Migrate', short_generate: 'Generate', short_confirm: 'Confirm',
         },
         pl: {
-          badge: 'Open Mercato Dev',
+          reportPreview: "Raport dla agenta",
+          reloadGuide: "Odśwież kartę aplikacji.",
+          observedAt: "Godzina pierwszego wyświetlenia w tej przeglądarce",
+          failureGuide: "Po usunięciu błędu ponów polecenie w terminalu.",
+          recoveryGuide: "Poczekaj na zakończenie naprawy.",
+          connectionTitle: "Utracono połączenie z procesem uruchamiania",
+          connectionGuide: "Ponawianie połączenia… Jeśli proces się zakończył, ponów polecenie w terminalu.",
+          retryLabel: "Sprawdź stan teraz",
+          copyReport: "Kopiuj raport błędu dla agenta AI",
+          copyDone: "Skopiowano raport. Wklej go agentowi AI.",
+          copyManual: "Zaznacz i skopiuj poniższy raport.",
+          waitingEvent: "Oczekiwanie na pierwszy wpis w dzienniku…",
+          latestEvent: "Przejdź do najnowszego",
+          restartFailed: "Sprawdź w terminalu wynik ponownego uruchomienia.",
           heroTitle: 'Instalacja i pierwsza kompilacja są w toku…',
-          heroSummary: 'Workspace przygotowuje się w terminalu. Ta strona przełączy się w stan gotowości, gdy tylko serwer developerski będzie dostępny.',
-          streamHeading: '✨ Strumień startu na żywo',
-          targetLabel: 'Aktualny adres:',
-          targetPending: 'oczekiwanie',
-          loginPreparing: '🚀 Aplikacja się przygotowuje…',
-          loginReady: '🚪 Aplikacja gotowa, otwórz logowanie',
-          loginFailed: '🛠 Napraw w terminalu',
-          terminalHint: '🖥 Zachowaj terminal',
-          terminalFixHint: '🖥 Sprawdź terminal i uruchom ponownie po poprawce',
-          failureHeading: 'Ostatni błąd',
+          streamHeading: 'Dziennik uruchamiania',
+          loginPreparing: 'Aplikacja się przygotowuje…',
+          loginReady: 'Zaloguj się do aplikacji',
+          loginFailed: 'Napraw w terminalu',
+          failureHeading: 'Log',
           failureCommand: 'Polecenie',
-          themeLight: '☀️ Jasny',
-          themeDark: '🌙 Ciemny',
+          themeLight: 'Jasny',
+          themeDark: 'Ciemny',
+          languageMenuLabel: 'Zmień język',
+          restartButtonLabel: 'Uruchom aplikację ponownie',
           waitingStatus: 'Oczekiwanie na status runnera…',
           progressOverview: 'Postęp uruchamiania',
-          modeDev: 'Standardowy tryb dev',
-          modeGreenfield: 'Tryb greenfield',
-          modeSetup: 'Tryb konfiguracji projektu',
-          modeEphemeral: 'Tymczasowy tryb dev',
-          codingButtonLabel: 'Inni agenci programistyczni',
-          codingNoTools: 'Na tej maszynie nie wykryto obsługiwanych narzędzi do kodowania.',
-          buildingButtonLabel: '🏗️ Zacznij budować z Cezarem',
+          modeDev: 'lokalnie',
+          modeGreenfield: 'greenfield',
+          modeSetup: 'konfiguracja',
+          modeEphemeral: 'tymczasowo',
+          buildingButtonLabel: 'Uruchom Cezara',
           buildingTitle: 'Otwórz Cezara dla tego projektu w nowym terminalu ({command})',
           buildingResult_starting: 'Uruchamianie Cezara w nowym terminalu…',
           buildingResult_started: 'Otwarto nowy terminal z {command}. Cezar otworzy kokpit w przeglądarce, gdy będzie gotowy.',
@@ -1179,6 +1373,7 @@
           incidentHealth_degraded: 'Ograniczona sprawność',
           incidentHealth_recovering: 'Odzyskiwanie',
           incidentHealth_unavailable: 'Niedostępne',
+          incidentDetails: 'Szczegóły',
           incidentCode: 'Kod błędu',
           incidentSource: 'Źródło',
           incidentOccurrences: 'Wystąpienia',
@@ -1197,32 +1392,44 @@
           incidentActionAccepted: 'Akcja naprawcza uruchomiona. Obserwuj strumień startu.',
           incidentActionBusy: 'Akcja naprawcza jest już w toku.',
           incidentActionFailed: 'Nie udało się uruchomić akcji naprawczej.',
+          portGuide: 'Port {port} zajmuje inny proces. Zatrzymaj go (`lsof -i :{port}`) i ponów polecenie w terminalu.',
+          copyCommand: 'Kopiuj polecenie',
+          commandCopied: 'Skopiowano',
+          short_copy: 'Kopiuj', short_report: 'Raport', short_retry: 'Ponów', short_restart: 'Restart', short_migrate: 'Migruj', short_generate: 'Generuj', short_confirm: 'Potwierdź',
         },
         es: {
-          badge: 'Open Mercato Dev',
+          reportPreview: "Ver el informe para el agente",
+          reloadGuide: "Recarga la pestaña de la aplicación.",
+          observedAt: "Hora en la que apareció en este navegador",
+          failureGuide: "Corrige el error y vuelve a ejecutar el comando en la terminal.",
+          recoveryGuide: "Espera a que termine la recuperación.",
+          connectionTitle: "Se perdió la conexión con el proceso de inicio",
+          connectionGuide: "Reconectando… Si el proceso terminó, vuelve a ejecutar el comando en la terminal.",
+          retryLabel: "Comprobar estado ahora",
+          copyReport: "Copiar el informe del error para tu agente de código",
+          copyDone: "Informe copiado. Pégalo en tu agente de código.",
+          copyManual: "Selecciona y copia el informe de abajo.",
+          waitingEvent: "Esperando el primer evento de inicio…",
+          latestEvent: "Ir al más reciente",
+          restartFailed: "Comprueba en la terminal el resultado del reinicio.",
           heroTitle: 'La instalación y la primera compilación están en curso…',
-          heroSummary: 'El workspace se está preparando en la terminal. Esta página cambiará al estado listo en cuanto el servidor de desarrollo esté disponible.',
-          streamHeading: '✨ Flujo de arranque en vivo',
-          targetLabel: 'Destino actual:',
-          targetPending: 'pendiente',
-          loginPreparing: '🚀 La aplicación se está preparando…',
-          loginReady: '🚪 La aplicación está lista, abrir login',
-          loginFailed: '🛠 Corregir en la terminal',
-          terminalHint: '🖥 Mantener la terminal visible',
-          terminalFixHint: '🖥 Revisa la terminal y vuelve a ejecutar después de corregir el problema',
-          failureHeading: 'Salida reciente del error',
+          streamHeading: 'Flujo de arranque en vivo',
+          loginPreparing: 'La aplicación se está preparando…',
+          loginReady: 'Iniciar sesión en la aplicación',
+          loginFailed: 'Corregir en la terminal',
+          failureHeading: 'Registro',
           failureCommand: 'Comando',
-          themeLight: '☀️ Claro',
-          themeDark: '🌙 Oscuro',
+          themeLight: 'Claro',
+          themeDark: 'Oscuro',
+          languageMenuLabel: 'Cambiar idioma',
+          restartButtonLabel: 'Reiniciar la aplicación',
           waitingStatus: 'Esperando el estado del runner de desarrollo…',
           progressOverview: 'Progreso del arranque',
-          modeDev: 'Flujo dev estándar',
-          modeGreenfield: 'Flujo dev greenfield',
-          modeSetup: 'Flujo de configuración del proyecto',
-          modeEphemeral: 'Flujo dev efímero',
-          codingButtonLabel: 'Otros agentes de programación',
-          codingNoTools: 'No se detectaron herramientas de programacion compatibles en esta maquina.',
-          buildingButtonLabel: '🏗️ Empezar a construir con Cezar',
+          modeDev: 'local',
+          modeGreenfield: 'greenfield',
+          modeSetup: 'configuración',
+          modeEphemeral: 'temporal',
+          buildingButtonLabel: 'Abrir Cezar',
           buildingTitle: 'Abrir Cezar para este proyecto en una nueva terminal ({command})',
           buildingResult_starting: 'Iniciando Cezar en una nueva terminal…',
           buildingResult_started: 'Se abrió una nueva terminal con {command}. Cezar abrirá su panel en el navegador cuando esté listo.',
@@ -1248,6 +1455,7 @@
           incidentHealth_degraded: 'Degradado',
           incidentHealth_recovering: 'Recuperando',
           incidentHealth_unavailable: 'No disponible',
+          incidentDetails: 'Detalles',
           incidentCode: 'Código de error',
           incidentSource: 'Origen',
           incidentOccurrences: 'Ocurrencias',
@@ -1266,32 +1474,44 @@
           incidentActionAccepted: 'Acción de recuperación iniciada. Observa el flujo de arranque.',
           incidentActionBusy: 'Ya hay una acción de recuperación en curso.',
           incidentActionFailed: 'No se pudo iniciar la acción de recuperación.',
+          portGuide: 'Otro proceso usa el puerto {port}. Detenlo (`lsof -i :{port}`) y vuelve a ejecutar el comando en la terminal.',
+          copyCommand: 'Copiar comando',
+          commandCopied: 'Copiado',
+          short_copy: 'Copiar', short_report: 'Informe', short_retry: 'Reintentar', short_restart: 'Reiniciar', short_migrate: 'Migrar', short_generate: 'Generar', short_confirm: 'Confirmar',
         },
         de: {
-          badge: 'Open Mercato Dev',
+          reportPreview: "Bericht für den Agenten ansehen",
+          reloadGuide: "Lade den App-Tab neu.",
+          observedAt: "Zeit der ersten Anzeige in diesem Browser",
+          failureGuide: "Behebe den Fehler und starte den Befehl erneut im Terminal.",
+          recoveryGuide: "Warte, bis die Wiederherstellung abgeschlossen ist.",
+          connectionTitle: "Verbindung zum Startprozess verloren",
+          connectionGuide: "Verbindung wird wiederhergestellt… Falls der Prozess beendet wurde, starte den Befehl im Terminal erneut.",
+          retryLabel: "Status jetzt prüfen",
+          copyReport: "Fehlerbericht für deinen Coding-Agenten kopieren",
+          copyDone: "Bericht kopiert. Füge ihn in deinen Coding-Agenten ein.",
+          copyManual: "Markiere und kopiere den folgenden Bericht.",
+          waitingEvent: "Warten auf den ersten Protokolleintrag…",
+          latestEvent: "Zum neuesten Eintrag",
+          restartFailed: "Prüfe das Ergebnis des Neustarts im Terminal.",
           heroTitle: 'Installation und erste Kompilierung laufen…',
-          heroSummary: 'Der Workspace wird im Terminal vorbereitet. Diese Seite wechselt in den Bereitschaftszustand, sobald der Dev-Server verfügbar ist.',
-          streamHeading: '✨ Live-Startstream',
-          targetLabel: 'Aktuelles Ziel:',
-          targetPending: 'ausstehend',
-          loginPreparing: '🚀 Die App wird vorbereitet…',
-          loginReady: '🚪 App ist bereit, Login öffnen',
-          loginFailed: '🛠 Im Terminal beheben',
-          terminalHint: '🖥 Terminal sichtbar lassen',
-          terminalFixHint: '🖥 Terminal prüfen und nach der Korrektur erneut starten',
-          failureHeading: 'Letzte Fehlerausgabe',
+          streamHeading: 'Live-Startstream',
+          loginPreparing: 'Die App wird vorbereitet…',
+          loginReady: 'In der App anmelden',
+          loginFailed: 'Im Terminal beheben',
+          failureHeading: 'Log',
           failureCommand: 'Befehl',
-          themeLight: '☀️ Hell',
-          themeDark: '🌙 Dunkel',
+          themeLight: 'Hell',
+          themeDark: 'Dunkel',
+          languageMenuLabel: 'Sprache ändern',
+          restartButtonLabel: 'App neu starten',
           waitingStatus: 'Warte auf den Status des Dev-Runners…',
           progressOverview: 'Startfortschritt',
-          modeDev: 'Standard-Dev-Ablauf',
-          modeGreenfield: 'Greenfield-Dev-Ablauf',
-          modeSetup: 'Projekt-Setup-Ablauf',
-          modeEphemeral: 'Ephemerer Dev-Ablauf',
-          codingButtonLabel: 'Andere Coding-Agenten',
-          codingNoTools: 'Auf diesem Rechner wurden keine unterstuetzten Coding-Tools erkannt.',
-          buildingButtonLabel: '🏗️ Mit Cezar bauen',
+          modeDev: 'lokal',
+          modeGreenfield: 'Greenfield',
+          modeSetup: 'Setup',
+          modeEphemeral: 'temporär',
+          buildingButtonLabel: 'Cezar starten',
           buildingTitle: 'Cezar für dieses Projekt in einem neuen Terminal öffnen ({command})',
           buildingResult_starting: 'Cezar wird in einem neuen Terminal gestartet…',
           buildingResult_started: 'Ein neues Terminal mit {command} wurde geöffnet. Cezar öffnet sein Cockpit im Browser, sobald es bereit ist.',
@@ -1317,6 +1537,7 @@
           incidentHealth_degraded: 'Eingeschränkt',
           incidentHealth_recovering: 'Erholt sich',
           incidentHealth_unavailable: 'Nicht verfügbar',
+          incidentDetails: 'Details',
           incidentCode: 'Fehlercode',
           incidentSource: 'Quelle',
           incidentOccurrences: 'Vorkommen',
@@ -1335,20 +1556,34 @@
           incidentActionAccepted: 'Wiederherstellungsaktion gestartet. Verfolge den Startstream.',
           incidentActionBusy: 'Es läuft bereits eine Wiederherstellungsaktion.',
           incidentActionFailed: 'Die Wiederherstellungsaktion konnte nicht gestartet werden.',
+          portGuide: 'Port {port} wird von einem anderen Prozess belegt. Beende ihn (`lsof -i :{port}`) und führe den Befehl im Terminal erneut aus.',
+          copyCommand: 'Befehl kopieren',
+          commandCopied: 'Kopiert',
+          short_copy: 'Kopieren', short_report: 'Bericht', short_retry: 'Erneut', short_restart: 'Neustart', short_migrate: 'Migrieren', short_generate: 'Generieren', short_confirm: 'Bestätigen',
         },
       }
       const exactTranslations = {
+        en: {
+          'The development database did not accept a connection': 'Check that your local database is running and that the address in DATABASE_URL is correct.',
+        },
         pl: {
+          'Database is unreachable': 'Brak połączenia z bazą danych',
+          'The development database did not accept a connection': 'Uruchom lokalną bazę danych lub popraw adres w DATABASE_URL, a potem ponów uruchomienie aplikacji.',
+          'Building workspace packages': 'Budowanie pakietów projektu',
+          'App is ready': 'Aplikacja jest gotowa',
+          'Next.js dev server is ready': 'Serwer deweloperski Next.js jest gotowy',
+          'App runtime is ready': 'Runtime aplikacji jest gotowy',
+          'App runtime is starting': 'Runtime aplikacji się uruchamia',
           'Installation and first compilation is in progress...': 'Instalacja i pierwsza kompilacja są w toku…',
           'Greenfield installation and first compilation is in progress...': 'Greenfield: instalacja i pierwsza kompilacja są w toku…',
           'Project setup is in progress...': 'Konfiguracja projektu jest w toku…',
-          'Preparing app runtime': 'Przygotowywanie runtime aplikacji',
+          'Preparing app runtime': 'Uruchamianie aplikacji',
           'Preparing project setup': 'Przygotowywanie konfiguracji projektu',
           'Project files are ready': 'Pliki projektu są gotowe',
           'Installing dependencies': 'Instalowanie zależności',
           'Applying database migrations': 'Stosowanie migracji bazy danych',
           'Initializing Open Mercato': 'Inicjalizowanie Open Mercato',
-          'Starting app runtime': 'Uruchamianie runtime aplikacji',
+          'Starting app runtime': 'Uruchamianie aplikacji',
           'Waiting for current status…': 'Oczekiwanie na bieżący status…',
           'Preparing dev environment…': 'Przygotowywanie środowiska developerskiego…',
           'Waiting for app package manifest…': 'Oczekiwanie na manifest pakietów aplikacji…',
@@ -1357,6 +1592,13 @@
           'scheduler · polling engine': 'scheduler · silnik odpytywania',
         },
         es: {
+          'Database is unreachable': 'No hay conexión con la base de datos',
+          'The development database did not accept a connection': 'Comprueba que la base de datos local esté activa y que la dirección de DATABASE_URL sea correcta.',
+          'Building workspace packages': 'Compilando los paquetes del proyecto',
+          'App is ready': 'La aplicación está lista',
+          'Next.js dev server is ready': 'El servidor de desarrollo de Next.js está listo',
+          'App runtime is ready': 'El runtime de la aplicación está listo',
+          'App runtime is starting': 'El runtime de la aplicación se está iniciando',
           'Installation and first compilation is in progress...': 'La instalación y la primera compilación están en curso…',
           'Greenfield installation and first compilation is in progress...': 'Greenfield: la instalación y la primera compilación están en curso…',
           'Project setup is in progress...': 'La configuración del proyecto está en curso…',
@@ -1375,6 +1617,13 @@
           'scheduler · polling engine': 'scheduler · motor de sondeo',
         },
         de: {
+          'Database is unreachable': 'Datenbank nicht erreichbar',
+          'The development database did not accept a connection': 'Prüfe, ob die lokale Datenbank läuft und die Adresse in DATABASE_URL stimmt.',
+          'Building workspace packages': 'Projektpakete werden gebaut',
+          'App is ready': 'Die App ist bereit',
+          'Next.js dev server is ready': 'Der Next.js-Entwicklungsserver ist bereit',
+          'App runtime is ready': 'Die App-Laufzeit ist bereit',
+          'App runtime is starting': 'Die App-Laufzeit startet',
           'Installation and first compilation is in progress...': 'Installation und erste Kompilierung laufen…',
           'Greenfield installation and first compilation is in progress...': 'Greenfield: Installation und erste Kompilierung laufen…',
           'Project setup is in progress...': 'Projekt-Setup läuft…',
@@ -1404,6 +1653,87 @@
         renderStaticText()
       })
 
+      function setLocaleMenuOpen(open) {
+        localeMenu.hidden = !open
+        localeTrigger.setAttribute('aria-expanded', open ? 'true' : 'false')
+        if (open) localeMenu.querySelector('[aria-checked="true"]')?.focus()
+      }
+
+      localeTrigger.addEventListener('click', () => {
+        setLocaleMenuOpen(localeMenu.hidden)
+      })
+      localeMenu.addEventListener('click', (event) => {
+        const item = event.target.closest('[data-locale]')
+        if (!item) return
+        localeSelect.value = item.getAttribute('data-locale')
+        localeSelect.dispatchEvent(new Event('change'))
+        setLocaleMenuOpen(false)
+        localeTrigger.focus()
+      })
+      localeControl.addEventListener('keydown', (event) => {
+        if (localeMenu.hidden && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+          event.preventDefault()
+          setLocaleMenuOpen(true)
+          return
+        }
+        if (event.key === 'Escape' && !localeMenu.hidden) {
+          event.preventDefault()
+          setLocaleMenuOpen(false)
+          localeTrigger.focus()
+        }
+        if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !localeMenu.hidden) {
+          event.preventDefault()
+          const items = Array.from(localeMenu.querySelectorAll('[data-locale]'))
+          const index = items.indexOf(document.activeElement)
+          const step = event.key === 'ArrowDown' ? 1 : -1
+          items[(index + step + items.length) % items.length]?.focus()
+        }
+      })
+      document.addEventListener('click', (event) => {
+        if (!localeControl.contains(event.target)) setLocaleMenuOpen(false)
+      })
+
+      localeControl.addEventListener('focusout', (event) => {
+        if (!localeControl.contains(event.relatedTarget)) setLocaleMenuOpen(false)
+      })
+
+      async function restartRuntime() {
+        if (runtimeActionInFlight || disconnected || lastState?.runtime?.recovery?.busy || !splashBootstrap.runtimeToken) return
+        runtimeActionInFlight = true
+        restartButton.disabled = true
+        failureRestart.disabled = true
+        try {
+          const response = await fetch('/runtime/actions/restart', {
+            method: 'POST',
+            headers: { 'x-om-dev-runtime-token': splashBootstrap.runtimeToken },
+          })
+          actionFeedback = response.ok ? 'incidentActionAccepted' : 'restartFailed'
+        } catch {
+          actionFeedback = 'restartFailed'
+        } finally {
+          renderStatusGuidance(lastState)
+          runtimeActionInFlight = false
+          restartButton.disabled = false
+          failureRestart.disabled = false
+          void refresh()
+        }
+      }
+      restartButton.addEventListener('click', () => { void restartRuntime() })
+      failureRestart.addEventListener('click', () => { void restartRuntime() })
+
+      function renderRestartButton(state) {
+        const canRestart = Boolean(splashBootstrap.runtimeToken)
+        const busy = runtimeActionInFlight || state?.runtime?.recovery?.busy === true
+        restartButton.hidden = !(state?.ready && canRestart && !resolveActiveIncident(state))
+        restartButton.disabled = busy
+        failureRestart.hidden = !(state?.failed && state?.ready !== true && !resolveActiveIncident(state) && canRestart)
+        failureRestart.disabled = busy
+        const label = t('restartButtonLabel')
+        restartButton.title = label
+        restartButton.setAttribute('aria-label', label)
+        setIconLabel(failureRestart, 'restart', t('short_restart'), label)
+      }
+
       localeSelect.addEventListener('change', () => {
         const nextLocale = localeSelect.value
         if (!supportedLocales.includes(nextLocale)) return
@@ -1412,47 +1742,7 @@
         renderStaticText()
       })
 
-      function setCodingMenuOpen(open) {
-        const expanded = open && !buildingShell.hidden && !codingSummary.hidden && !codingSummary.disabled
-        codingMenuPanel.hidden = !expanded
-        codingSummary.setAttribute('aria-expanded', expanded ? 'true' : 'false')
-        if (expanded) scheduleCodingMenuLayout()
-      }
-
-      document.addEventListener('click', (event) => {
-        if (!codingMenu.contains(event.target)) setCodingMenuOpen(false)
-      })
-      codingMenu.addEventListener('pointerenter', (event) => {
-        if (event.pointerType === 'mouse') setCodingMenuOpen(true)
-      })
-      codingMenu.addEventListener('pointerleave', () => {
-        if (!codingMenu.contains(document.activeElement)) setCodingMenuOpen(false)
-      })
-      codingMenu.addEventListener('focusout', (event) => {
-        if (!codingMenu.contains(event.relatedTarget)) setCodingMenuOpen(false)
-      })
-      codingMenu.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          setCodingMenuOpen(false)
-          codingSummary.focus()
-        } else if (event.key === 'ArrowDown' && (event.target === buildingButton || event.target === codingSummary)) {
-          event.preventDefault()
-          setCodingMenuOpen(true)
-          if (!codingMenuPanel.hidden) codingMenuPanel.querySelector('button:not([disabled])')?.focus()
-        }
-      })
-      codingSummary.addEventListener('click', () => {
-        setCodingMenuOpen(codingMenuPanel.hidden)
-      })
-      codingMenuPanel.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-coding-tool-id]')
-        if (!button || button.disabled) return
-        const toolId = button.getAttribute('data-coding-tool-id')
-        if (toolId) startCoding(toolId)
-      })
       window.addEventListener('resize', () => {
-        scheduleCodingMenuLayout()
         scheduleActivityListLayout()
       })
       if (document.fonts?.ready) {
@@ -1482,6 +1772,18 @@
           option.textContent = getLocaleLabel(locale)
           return option
         }))
+        localeMenu.replaceChildren(...supportedLocales.map((locale) => {
+          const item = document.createElement('button')
+          item.type = 'button'
+          item.className = 'locale-item'
+          item.setAttribute('role', 'menuitemradio')
+          item.setAttribute('data-locale', locale)
+          item.setAttribute('lang', locale)
+          item.tabIndex = -1
+          item.innerHTML = '<span></span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
+          item.querySelector('span').textContent = getLocaleLabel(locale)
+          return item
+        }))
       }
 
       function splitEmoji(value) {
@@ -1493,12 +1795,8 @@
       function translateMessage(value) {
         const raw = String(value ?? '')
         if (!raw) return raw
-        const { emoji, body } = splitEmoji(raw)
-        const exact = exactTranslations[currentLocale]?.[body] || exactTranslations[currentLocale]?.[raw]
-        if (exact) {
-          return emoji ? emoji + exact : exact
-        }
-        return raw
+        const body = splitEmoji(raw).body.replace(/^[\u00D7\u2A2F\u2716-\u2718]\s*/u, '')
+        return exactTranslations[currentLocale]?.[body] || exactTranslations[currentLocale]?.[raw] || body
       }
 
       function normalizeStatusComparisonValue(value) {
@@ -1554,15 +1852,27 @@
 
       function renderStaticText() {
         document.documentElement.lang = currentLocale
-        heroSummary.textContent = t('heroSummary')
+        followLog.textContent = t('latestEvent')
+        streamWait.textContent = t('waitingEvent')
+        setIconLabel(diagnosticCopy, copyFeedback === 'copyDone' ? 'check' : 'copy', t('short_report'), t('copyReport'))
+        document.getElementById('incident-details-label').textContent = t('incidentDetails')
+        document.getElementById('diagnostic-heading').textContent = t('reportPreview')
+        diagnosticReport.setAttribute('aria-label', t('reportPreview'))
+        setIconLabel(statusRetry, 'retry', t('short_retry'), t('retryLabel'))
+        renderStatusGuidance(lastState)
         streamHeading.textContent = t('streamHeading')
-        targetLabel.textContent = t('targetLabel')
-        terminalHint.textContent = t('terminalHint')
         localeSelect.value = currentLocale
         localeSelectedLabel.textContent = getLocaleLabel(currentLocale)
-        themeToggle.textContent = currentTheme === 'dark' ? t('themeDark') : t('themeLight')
+        localeTrigger.title = t('languageMenuLabel')
+        localeTrigger.setAttribute('aria-label', t('languageMenuLabel') + ': ' + getLocaleLabel(currentLocale))
+        for (const item of localeMenu.querySelectorAll('[data-locale]')) {
+          item.setAttribute('aria-checked', item.getAttribute('data-locale') === currentLocale ? 'true' : 'false')
+        }
+        renderRestartButton(lastState)
+        const themeLabel = currentTheme === 'dark' ? t('themeDark') : t('themeLight')
+        themeToggle.title = themeLabel
+        themeToggle.setAttribute('aria-label', themeLabel)
         renderBuildingFlow(lastState)
-        renderCodingFlow(lastState)
         renderGitRepoFlow(lastState)
         scheduleActivityListLayout()
       }
@@ -1587,30 +1897,68 @@
         })
       }
 
+      function readingSelection() {
+        const selection = window.getSelection()
+        return selection && !selection.isCollapsed && activityList.contains(selection.anchorNode)
+      }
+
       function updateActivityListLayout() {
-        activityList.dataset.overflowing = 'true'
+        if (!followingLog || readingSelection()) return
         const overflowing = activityList.scrollHeight > activityList.clientHeight + 1
-        activityList.dataset.overflowing = overflowing ? 'true' : 'false'
         if (overflowing) {
           activityList.scrollTop = activityList.scrollHeight
         }
       }
 
       function renderActivities(items) {
-        if (!Array.isArray(items) || items.length === 0) return
-        const ordered = items.slice()
-        activityList.innerHTML = ordered.map((item) => {
-          const key = String(item ?? '')
-          if (!activitySeenAt.has(key)) {
-            activitySeenAt.set(key, Date.now())
+        latestActivities = Array.isArray(items) ? items.filter((item) => typeof item === 'string') : []
+        const signature = JSON.stringify([currentLocale, latestActivities])
+        if (activityList.dataset.signature === signature) return
+        if (!followingLog || readingSelection()) {
+          followLog.hidden = false
+          return
+        }
+        activityList.dataset.signature = signature
+        streamWait.hidden = latestActivities.length > 0
+        const rows = Array.from(activityList.children)
+        let keep = Math.min(rows.length, latestActivities.length)
+        while (keep && !rows.slice(-keep).every((row, index) => row.dataset.message === latestActivities[index])) keep--
+        for (const row of rows.slice(0, rows.length - keep)) row.remove()
+        for (const [index, message] of latestActivities.entries()) {
+          let row = activityList.children[index]
+          if (!row) {
+            row = document.createElement('li')
+            row.innerHTML = '<div class="activity-entry"><time class="activity-time"></time><span class="activity-message"></span></div>'
+            row.querySelector('time').dateTime = new Date().toISOString()
+            row.dataset.message = message
+            activityList.append(row)
           }
-          const timestamp = formatActivityTimestamp(activitySeenAt.get(key))
-          const safeMessage = escapeHtml(translateMessage(item))
-          const safeTimestamp = escapeHtml(timestamp)
-          return '<li><div class="activity-entry"><span class="activity-time">' + safeTimestamp + '</span><span class="activity-message">' + safeMessage + '</span></div></li>'
-        }).join('')
-        scheduleActivityListLayout()
+          if (row.lang !== currentLocale) {
+            row.lang = currentLocale
+            const time = row.querySelector('time')
+            time.textContent = formatActivityTimestamp(time.dateTime)
+            time.title = t('observedAt')
+            row.querySelector('.activity-message').textContent = translateMessage(message)
+          }
+        }
+        followLog.hidden = true
+        updateActivityListLayout()
       }
+
+      activityList.addEventListener('scroll', () => {
+        if (!activityList.clientHeight) return
+        followingLog = activityList.scrollHeight - activityList.clientHeight - activityList.scrollTop < 4
+        if (followingLog && !readingSelection()) renderActivities(latestActivities)
+        followLog.hidden = followingLog && !readingSelection()
+      })
+      followLog.addEventListener('click', () => {
+        window.getSelection()?.removeAllRanges()
+        followingLog = true
+        renderActivities(latestActivities)
+        followLog.hidden = true
+        activityList.focus({ preventScroll: true })
+        updateActivityListLayout()
+      })
 
       function resolveActiveIncident(state) {
         const runtime = state && typeof state.runtime === 'object' ? state.runtime : null
@@ -1641,22 +1989,33 @@
       // what to do" before the log tail.
       function renderIncident(state) {
         const incident = resolveActiveIncident(state)
+        const incidentKey = incident ? JSON.stringify([state.runtime.generation, incident.id, incident.code]) : ''
+        if (incidentKey !== incidentBox.dataset.issue) {
+          if (incidentBox.dataset.issue) {
+            copyFeedback = ''
+            diagnosticPreview.open = false
+          }
+          incidentBox.dataset.issue = incidentKey
+          pendingConfirmAction = null
+          incidentActionStatus.dataset.sticky = ''
+        }
         incidentBox.hidden = !incident
+        incidentActions.hidden = !incident
+        incidentActionStatus.hidden = !incident
         incidentMeta.replaceChildren()
 
         if (!incident) {
           incidentBadge.textContent = ''
-          incidentTitle.textContent = ''
           incidentDetail.textContent = ''
-          incidentHint.textContent = ''
+          setRichText(incidentHint, '')
           return
         }
 
         const health = state?.runtime?.health
         incidentBox.dataset.severity = incident.severity === 'warning' ? 'warning' : 'error'
         incidentBadge.textContent = t('incidentHealth_' + String(health)) || String(health ?? '')
-        incidentTitle.textContent = incident.title ?? ''
-        incidentDetail.textContent = incident.detail ?? ''
+        const detail = incident.detail || ''
+        incidentDetail.textContent = normalizeStatusComparisonValue(detail) === normalizeStatusComparisonValue(incident.title) ? '' : translateMessage(detail)
 
         appendIncidentMetaRow(t('incidentCode'), incident.code)
         appendIncidentMetaRow(t('incidentSource'), incident.source)
@@ -1664,8 +2023,10 @@
         appendIncidentMetaRow(t('incidentLastSeen'), formatIncidentTimestamp(incident.lastSeenAt))
         if (incident.path) appendIncidentMetaRow(t('incidentPath'), incident.path)
 
-        const recoveryHint = incident.recovery ? t('incidentRecovery_' + incident.recovery) : ''
-        incidentHint.textContent = recoveryHint || ''
+        const hasMatchingAction = resolveIncidentActions(state, incident).includes(incident.recovery)
+        setRichText(incidentHint, incident.recovery && pendingConfirmAction !== incident.recovery && (incident.recovery === 'migrate' || !hasMatchingAction)
+          ? t('incidentRecovery_' + incident.recovery)
+          : '')
 
         renderIncidentActions(state, incident)
       }
@@ -1687,23 +2048,28 @@
 
       function renderIncidentActions(state, incident) {
         const busy = state?.runtime?.recovery?.busy === true
+        const signature = JSON.stringify([currentLocale, incident.id, state.runtime.generation, incident.recovery, busy, runtimeActionInFlight, pendingConfirmAction])
+        if (incidentActions.dataset.signature === signature) return
+        incidentActions.dataset.signature = signature
         incidentActions.replaceChildren()
 
         if (busy) {
           incidentActionStatus.textContent = t('incidentActionBusy')
           return
         }
-        if (!runtimeActionInFlight) incidentActionStatus.textContent = incidentActionStatus.dataset.sticky ?? ''
+        if (pendingConfirmAction === 'migrate') incidentActionStatus.textContent = t('incidentActionMigrateWarning')
+        else if (!runtimeActionInFlight) incidentActionStatus.textContent = incidentActionStatus.dataset.sticky ?? ''
 
+        incidentActions.dataset.severity = incident.severity === 'warning' ? 'warning' : 'error'
         for (const action of resolveIncidentActions(state, incident)) {
+          if (pendingConfirmAction && action !== pendingConfirmAction) continue
           const button = document.createElement('button')
           button.type = 'button'
           button.className = 'incident-action'
           button.disabled = runtimeActionInFlight
           if (action === 'migrate') button.dataset.tone = 'danger'
-          button.textContent = pendingConfirmAction === action
-            ? t('incidentActionConfirm_' + action)
-            : t('incidentAction_' + action)
+          if (pendingConfirmAction === action) setIconLabel(button, 'check', t('short_confirm'), t('incidentActionConfirm_' + action))
+          else setIconLabel(button, action, t('short_' + action), t('incidentAction_' + action))
           button.addEventListener('click', () => { void handleIncidentAction(action) })
           incidentActions.append(button)
         }
@@ -1712,7 +2078,7 @@
           const cancel = document.createElement('button')
           cancel.type = 'button'
           cancel.className = 'incident-action'
-          cancel.textContent = t('incidentActionCancel')
+          setIconLabel(cancel, 'close', t('incidentActionCancel'), t('incidentActionCancel'))
           cancel.addEventListener('click', () => {
             pendingConfirmAction = null
             renderIncidentActions(state, incident)
@@ -1722,7 +2088,7 @@
       }
 
       async function handleIncidentAction(action) {
-        if (runtimeActionInFlight) return
+        if (runtimeActionInFlight || disconnected || lastState?.runtime?.recovery?.busy || !splashBootstrap.runtimeToken) return
         if (action === 'migrate' && pendingConfirmAction !== 'migrate') {
           pendingConfirmAction = 'migrate'
           incidentActionStatus.textContent = t('incidentActionMigrateWarning')
@@ -1746,8 +2112,8 @@
             incidentActionStatus.textContent = incidentActionStatus.dataset.sticky
             return
           }
-          incidentActionStatus.dataset.sticky = ''
-          incidentActionStatus.textContent = t('incidentActionAccepted')
+          incidentActionStatus.dataset.sticky = t('incidentActionAccepted')
+          incidentActionStatus.textContent = incidentActionStatus.dataset.sticky
         } catch {
           incidentActionStatus.dataset.sticky = t('incidentActionFailed')
           incidentActionStatus.textContent = incidentActionStatus.dataset.sticky
@@ -1757,6 +2123,23 @@
         }
       }
 
+      const failureCommandCopy = document.getElementById('failure-command-copy')
+      failureCommandCopy.addEventListener('click', async () => {
+        const command = failureCommandCopy.dataset.command
+        if (!command) return
+        try {
+          await navigator.clipboard.writeText(command)
+          failureCommandCopy.dataset.copied = 'true'
+          setIconLabel(failureCommandCopy, 'check', t('commandCopied'), t('copyCommand'))
+          setTimeout(() => {
+            delete failureCommandCopy.dataset.copied
+            setIconLabel(failureCommandCopy, 'copy', t('short_copy'), t('copyCommand'))
+          }, 2000)
+        } catch {
+          window.getSelection()?.selectAllChildren(failureCommand.querySelector('code') ?? failureCommand)
+        }
+      })
+
       function renderFailure(state) {
         const incident = resolveActiveIncident(state)
         const lines = Array.isArray(state?.failureLines) ? state.failureLines : []
@@ -1764,31 +2147,40 @@
         // tail must follow the incident rather than the legacy flag alone.
         const failed = (state?.failed === true && state?.ready !== true)
           || (incident !== null && lines.length > 0)
-        failureBox.hidden = !failed
+        const excerpt = failed ? (diagnosticExcerpts(lines)[0] || '').replaceAll(' · ', ', ') : ''
+        const nearby = (detailText.textContent + ' ' + incidentDetail.textContent).toLowerCase()
+        setText(errorExcerpt, excerpt && !nearby.includes(excerpt.toLowerCase()) ? excerpt : '')
+        failureBox.hidden = !failed || !(lines.length || state?.failureCommand)
 
         if (!failed) {
-          failureCommand.textContent = ''
+          setRichText(failureCommand, '')
           failureLines.textContent = ''
           return
         }
 
         failureHeading.textContent = t('failureHeading')
+        if (!incident) {
+          const code = (diagnosticExcerpts(lines)[0] || '').split(' · ')[0]
+          incidentMeta.replaceChildren()
+          appendIncidentMetaRow(t('incidentCode'), code)
+        }
         const command = typeof state.failureCommand === 'string' && state.failureCommand.trim().length > 0
           ? state.failureCommand.trim()
           : ''
-        failureCommand.textContent = command ? t('failureCommand') + ': ' + command : ''
+        setRichText(failureCommand, command ? t('failureCommand') + ': `' + command + '`' : '')
+        failureCommandCopy.dataset.command = command
+        if (!failureCommandCopy.dataset.copied) setIconLabel(failureCommandCopy, 'copy', t('short_copy'), t('copyCommand'))
         failureLines.textContent = lines.join('\n')
       }
 
       buildingButton.addEventListener('click', () => {
-        setCodingMenuOpen(false)
         startBuilding()
       })
 
       async function startBuilding() {
         const codingBootstrap = splashBootstrap.codingFlow
         if (!codingBootstrap || codingBootstrap.enabled !== true) return
-        if (buildingActionInFlight || codingActionInFlight || lastState?.codingFlow?.busy === true) return
+        if (buildingActionInFlight || lastState?.codingFlow?.busy === true) return
 
         buildingActionInFlight = true
         lastState = {
@@ -1802,7 +2194,6 @@
           },
         }
         renderBuildingFlow(lastState)
-        renderCodingFlow(lastState)
 
         try {
           const response = await fetch('/actions/start-building', {
@@ -1843,7 +2234,6 @@
         } finally {
           buildingActionInFlight = false
           renderBuildingFlow(lastState)
-          renderCodingFlow(lastState)
         }
       }
 
@@ -1872,7 +2262,7 @@
         const manualCommand = typeof building.manualCommand === 'string' && building.manualCommand
           ? building.manualCommand
           : 'npx cezar-run'
-        const busy = buildingActionInFlight || codingActionInFlight || codingFlow?.busy === true
+        const busy = buildingActionInFlight || codingFlow?.busy === true
         const available = building.available === true
 
         buildingButton.textContent = t('buildingButtonLabel')
@@ -1897,95 +2287,6 @@
         buildingStatus.dataset.kind = ''
       }
 
-      async function startCoding(toolId) {
-        const codingBootstrap = splashBootstrap.codingFlow
-        if (!codingBootstrap || codingBootstrap.enabled !== true) return
-        if (codingActionInFlight || buildingActionInFlight || lastState?.codingFlow?.busy === true) return
-
-        codingActionInFlight = true
-        setCodingMenuOpen(false)
-        renderBuildingFlow(lastState)
-        renderCodingFlow(lastState)
-
-        try {
-          const response = await fetch('/actions/start-coding', {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-om-dev-splash-token': codingBootstrap.actionToken || '',
-            },
-            body: JSON.stringify({ toolId }),
-          })
-          const payload = await response.json().catch(() => ({}))
-
-          if (payload && payload.codingFlow) {
-            lastState = {
-              ...(lastState || {}),
-              codingFlow: payload.codingFlow,
-            }
-          }
-
-          if (!response.ok) {
-            throw new Error(payload?.error || 'Unable to start the selected coding tool.')
-          }
-
-          setCodingMenuOpen(false)
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Unable to start the selected coding tool.'
-          lastState = {
-            ...(lastState || {}),
-            codingFlow: {
-              ...(lastState?.codingFlow || {}),
-              enabled: true,
-              lastResult: {
-                kind: 'error',
-                message,
-              },
-            },
-          }
-        } finally {
-          codingActionInFlight = false
-          renderBuildingFlow(lastState)
-          renderCodingFlow(lastState)
-        }
-      }
-
-      function updateCodingMenuLayout() {
-        if (codingSummary.hidden) {
-          delete codingMenu.dataset.align
-          delete codingMenu.dataset.layout
-          return
-        }
-
-        const viewportPadding = 24
-        const summaryRect = codingSummary.getBoundingClientRect()
-        const availableViewportWidth = Math.max(0, window.innerWidth - (viewportPadding * 2))
-        const preferredPanelWidth = Math.min(380, availableViewportWidth)
-        const panelWidth = Math.max(Math.min(preferredPanelWidth, 380), Math.min(320, availableViewportWidth))
-        const rightOverflow = summaryRect.left + panelWidth > window.innerWidth - viewportPadding
-        const leftOverflow = summaryRect.right - panelWidth < viewportPadding
-        const shouldStack = window.innerWidth <= 640 || (rightOverflow && leftOverflow)
-
-        if (shouldStack) {
-          codingMenu.dataset.layout = 'stacked'
-          delete codingMenu.dataset.align
-          return
-        }
-
-        delete codingMenu.dataset.layout
-        codingMenu.dataset.align = rightOverflow ? 'end' : 'start'
-      }
-
-      function scheduleCodingMenuLayout() {
-        if (codingMenuLayoutRaf) {
-          window.cancelAnimationFrame(codingMenuLayoutRaf)
-        }
-        codingMenuLayoutRaf = window.requestAnimationFrame(() => {
-          codingMenuLayoutRaf = 0
-          updateCodingMenuLayout()
-        })
-      }
-
       function isRealGitHubRepoUrl(value) {
         const raw = typeof value === 'string' ? value.trim() : ''
         if (!raw) return false
@@ -1997,70 +2298,6 @@
         } catch {
           return false
         }
-      }
-
-      function renderCodingFlow(state) {
-        const codingFlow = state?.codingFlow
-        const ready = state?.ready === true
-        const enabled = codingFlow?.enabled === true && splashBootstrap?.codingFlow?.enabled === true
-
-        codingShell.hidden = !enabled || !ready
-        codingSummary.hidden = codingShell.hidden
-        if (codingShell.hidden) {
-          setCodingMenuOpen(false)
-          codingMenuMarkup = ''
-          codingMenuPanel.innerHTML = ''
-          codingStatus.hidden = true
-          delete codingMenu.dataset.align
-          delete codingMenu.dataset.layout
-          return
-        }
-
-        const tools = Array.isArray(codingFlow?.tools) ? codingFlow.tools : []
-        const busy = codingActionInFlight || buildingActionInFlight || codingFlow?.busy === true
-        const menuDisabled = busy || tools.length === 0
-
-        codingSummary.setAttribute('aria-label', t('codingButtonLabel'))
-        codingSummary.title = t('codingButtonLabel')
-        codingSummary.disabled = menuDisabled
-
-        if (menuDisabled) {
-          setCodingMenuOpen(false)
-        }
-
-        const markup = tools.map((tool) => {
-          const safeId = escapeHtml(tool.id)
-          const safeLabel = escapeHtml(tool.label)
-          const safeDescription = escapeHtml(tool.description || '')
-          return `<button class="coding-item" type="button" data-coding-tool-id="${safeId}" ${busy ? 'disabled' : ''}><span class="coding-item-title">${safeLabel}</span><span class="coding-item-description">${safeDescription}</span></button>`
-        }).join('')
-
-        if (markup !== codingMenuMarkup) {
-          codingMenuPanel.innerHTML = markup
-          codingMenuMarkup = markup
-        }
-
-        const lastResult = codingFlow?.lastResult
-        if (lastResult?.message) {
-          codingStatus.hidden = false
-          codingStatus.dataset.kind = lastResult.kind || 'info'
-          codingStatus.textContent = translateMessage(lastResult.message)
-          scheduleCodingMenuLayout()
-          return
-        }
-
-        if (tools.length === 0) {
-          codingStatus.hidden = false
-          codingStatus.dataset.kind = 'info'
-          codingStatus.textContent = t('codingNoTools')
-          scheduleCodingMenuLayout()
-          return
-        }
-
-        codingStatus.hidden = true
-        codingStatus.textContent = ''
-        codingStatus.dataset.kind = ''
-        scheduleCodingMenuLayout()
       }
 
       gitRepoName.addEventListener('input', () => {
@@ -2240,65 +2477,291 @@
         return t('modeDev')
       }
 
-      async function refresh() {
+      function setText(element, value) {
+        if (element.textContent !== value) element.textContent = value
+      }
+
+      const buttonIcons = {
+        restart: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+        copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+        check: '<path d="M20 6 9 17l-5-5"/>',
+        close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+        migrate: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+        generate: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+      }
+      buttonIcons.retry = buttonIcons.generate
+
+      function setIconLabel(button, icon, label, title) {
+        const signature = JSON.stringify([icon, label, title])
+        if (button.dataset.iconLabel === signature) return
+        button.dataset.iconLabel = signature
+        button.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (buttonIcons[icon] || '') + '</svg><span></span>'
+        button.querySelector('span').textContent = label
+        button.title = title || ''
+      }
+
+      function setRichText(element, value) {
+        const text = String(value ?? '')
+        if (element.dataset.raw === text) return
+        element.dataset.raw = text
+        element.replaceChildren(...text.split('`').map((part, index) => {
+          if (index % 2 === 0) return document.createTextNode(part)
+          const code = document.createElement('code')
+          code.textContent = part
+          return code
+        }))
+      }
+
+      const asciiMark = document.getElementById('ascii-mark')
+      const asciiRows = document.getElementById('ascii-rows')
+      const motionPreference = matchMedia('(prefers-reduced-motion: reduce)')
+      const markSource = document.getElementById('mark-source').content.querySelector('path[fill-rule="evenodd"]')
+      const glyphRows = []
+      let asciiTimer
+      let asciiFrame = 0
+
+      if (markSource) {
+        const markShape = asciiMark.querySelector('.ascii-solid')
+        markShape.setAttribute('d', markSource.getAttribute('d'))
+        asciiMark.removeAttribute('hidden')
+        const bounds = markShape.getBBox()
+        asciiMark.setAttribute('viewBox', [bounds.x - 2, bounds.y - 2, bounds.width + 4, bounds.height + 4].join(' '))
+        const columns = 40
+        const rows = 28
+        const cellWidth = bounds.width / columns
+        const cellHeight = bounds.height / rows
+        for (let row = 0; row < rows; row++) {
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+          line.setAttribute('x', bounds.x)
+          line.setAttribute('y', bounds.y + (row + .85) * cellHeight)
+          line.setAttribute('textLength', bounds.width)
+          line.setAttribute('lengthAdjust', 'spacingAndGlyphs')
+          const cells = Array.from({ length: columns }, (_, column) => {
+            const point = new DOMPoint(bounds.x + (column + .5) * cellWidth, bounds.y + (row + .5) * cellHeight)
+            if (!markShape.isPointInFill(point)) return null
+            const seed = (column * 17 + row * 31 + column * row) % 97
+            return { threshold: ((rows - row - 1 + seed / 97 * 3) / (rows + 2)) * 100,
+              glyph: column < columns / 2 ? '#' : '+', seed }
+          })
+          asciiRows.append(line)
+          glyphRows.push({ line, cells })
+        }
+      }
+
+      function drawAsciiMark(percent) {
+        for (const { line, cells } of glyphRows) {
+          const text = cells.map(cell => {
+            if (!cell) return '\u00a0'
+            if (cell.threshold <= percent) return cell.glyph
+            if (cell.threshold > percent + 20) return '.'
+            return '.:/+*'[(asciiFrame + cell.seed) % 5]
+          }).join('')
+          setText(line, text)
+        }
+      }
+
+      function syncAsciiMark() {
+        clearInterval(asciiTimer)
+        const hide = !glyphRows.length || disconnected || Boolean(lastState?.failed || resolveActiveIncident(lastState))
+        asciiMark.toggleAttribute('hidden', hide)
+        if (hide || lastState?.ready || document.hidden) return
+        const percent = Number(progressTrack.getAttribute('aria-valuenow'))
+        drawAsciiMark(percent)
+        if (!motionPreference.matches) {
+          asciiTimer = setInterval(() => { asciiFrame++; drawAsciiMark(percent) }, 180)
+        }
+      }
+
+      motionPreference.addEventListener('change', syncAsciiMark)
+      document.addEventListener('visibilitychange', syncAsciiMark)
+
+      function resolveBusyPort(state, incident) {
+        const lines = Array.isArray(state?.failureLines) ? state.failureLines : []
+        const sources = [...lines, incident?.detail, incident?.title, state?.phase, state?.detail]
+        for (const value of sources) {
+          const match = /EADDRINUSE[^\n]*?:(\d{2,5})\b/.exec(String(value ?? '')) || /\bport (\d{2,5}) is already in use/i.exec(String(value ?? ''))
+          if (match) return match[1]
+        }
+        return incident?.code === 'port_in_use' && /\b(\d{2,5})\b/.exec(String(incident.title ?? ''))?.[1] || null
+      }
+
+      function renderStatusGuidance(state) {
+        syncAsciiMark()
+        const incident = resolveActiveIncident(state)
+        const recovering = state?.runtime?.health === 'recovering' || state?.runtime?.recovery?.busy
+        let hint = ''
+        if (disconnected) hint = 'connectionGuide'
+        else if (recovering) hint = 'recoveryGuide'
+        else if (incident?.code === 'chunk_load_failed' || incident?.code === 'browser_error') hint = 'reloadGuide'
+        else if (!incident && state?.failed) hint = 'failureGuide'
+        const busyPort = disconnected ? null : resolveBusyPort(state, incident)
+        if (busyPort) hint = 'portGuide'
+        setRichText(guidance, hint ? t(hint, { port: busyPort ?? '' }) : '')
+        if (statusCard.classList.contains('disconnected') !== disconnected) {
+          copyFeedback = ''
+          diagnosticPreview.open = false
+          diagnosticReport.value = ''
+        }
+        statusCard.classList.toggle('disconnected', disconnected)
+        statusCard.classList.toggle('recovering', Boolean(recovering) && !disconnected)
+        setText(phaseText, disconnected ? t('connectionTitle') : translateMessage(incident?.title || state?.phase || 'Preparing app runtime'))
+        statusRetry.hidden = !disconnected
+        if (disconnected) failureRestart.hidden = true
+        recoveryTools.hidden = !(disconnected || incident || state?.failed || actionFeedback)
+        diagnosticCopy.hidden = !(disconnected || incident || state?.failed)
+        diagnosticPreview.hidden = diagnosticCopy.hidden
+        if (diagnosticCopy.hidden) {
+          copyFeedback = ''
+          diagnosticPreview.open = false
+        }
+        setText(diagnosticFeedback, copyFeedback ? t(copyFeedback) : actionFeedback ? t(actionFeedback) : '')
+      }
+
+      function diagnosticExcerpts(lines) {
+        // Legacy runners can supply free-form logs. Extract known diagnostic fragments in line order.
+        const signals = /\b(?:EACCES|EADDRINUSE|ECONNREFUSED|ECONNRESET|EMFILE|ENFILE|ENOENT|ENOSPC|ENOTFOUND|ETIMEDOUT|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|SyntaxError|TypeError|ReferenceError|ChunkLoadError|TurbopackInternalError|TS\d{3,5}|YN\d{4})\b|\bSQLSTATE\s*[:=]?\s*[0-9A-Z]{5}\b|\b(?:exit(?:ed)?(?: with)? code|HTTP(?: status)?)\s*[:=]?\s*\d{1,3}\b|\b(?:Cannot find module|Module not found|Can't resolve|out of memory|password authentication failed|relation does not exist|permission denied|command not found)\b/gi
+        const excerpts = []
+        for (const value of lines.slice(-200)) {
+          if (typeof value !== 'string') continue
+          const line = value.slice(0, 1500)
+          const fragments = line.match(signals) || []
+          const dependency = /(?:Cannot find module|Can't resolve)\s+['"](@open-mercato\/[a-z][a-z0-9-]{0,48}|react(?:-dom)?|next|typescript|turbo|zod)['"]/i.exec(line)
+          if (dependency) fragments.push(dependency[1])
+          if (fragments.length) excerpts.push(fragments.slice(0, 8).join(' · '))
+        }
+        return excerpts.slice(-12)
+      }
+
+      function diagnosticSummary(state) {
+        const incident = resolveActiveIncident(state)
+        const known = (value, allowed) => allowed.includes(value) ? value : undefined
+        const issueCodes = ['db_column_missing', 'db_relation_missing', 'db_type_missing', 'db_pending_migrations',
+          'db_unreachable', 'db_auth_failed', 'generated_registry_missing', 'module_not_found', 'chunk_load_failed',
+          'bundler_crashed', 'dev_server_conflict', 'port_in_use', 'type_error', 'syntax_error', 'stream_write_cancelled',
+          'process_failed', 'runtime_error', 'warmup_failed', 'probe_failed', 'browser_error', 'probe_unhealthy', 'recovery_action_failed']
+        const lines = Array.isArray(state?.failureLines) ? state.failureLines : []
+        const evidence = diagnosticExcerpts(lines.length ? lines : [incident?.detail, state?.detail])
+        const stage = String(state?.failureStage || state?.phase || '')
+        const stages = [['dependencies', /dependenc/i], ['database', /database|postgres|migrat/i],
+          ['generation', /generat/i], ['build', /build|compil/i], ['runtime', /runtime|server/i]]
+        return JSON.stringify({
+          component: 'Open Mercato dev splash',
+          capturedAt: new Date().toISOString(),
+          connection: disconnected ? 'unreachable' : 'connected',
+          lastKnownState: !state ? 'unknown' : state.failed ? 'failed' : state.ready ? 'ready' : 'starting',
+          mode: known(state?.mode, ['dev', 'greenfield', 'setup', 'ephemeral']),
+          stage: stages.find(([, pattern]) => pattern.test(stage))?.[0],
+          progressPercent: Number.isFinite(state?.progressPercent) ? Math.round(Math.min(100, Math.max(0, state.progressPercent))) : undefined,
+          health: known(state?.runtime?.health, ['starting', 'ready', 'degraded', 'recovering', 'unavailable']),
+          issue: incident ? {
+            code: known(incident.code, issueCodes) || 'unclassified',
+            source: known(incident.source, ['process', 'log', 'warmup', 'probe', 'browser']),
+            occurrences: Number.isSafeInteger(incident.occurrences) ? incident.occurrences : undefined,
+            recovery: known(incident.recovery, ['generate', 'migrate', 'restart']),
+          } : undefined,
+          failureOutput: evidence,
+        }, null, 2)
+      }
+
+      diagnosticPreview.addEventListener('toggle', () => {
+        if (diagnosticPreview.open && !diagnosticReport.value) diagnosticReport.value = diagnosticSummary(lastState)
+        if (!diagnosticPreview.open) {
+          diagnosticReport.value = ''
+          delete diagnosticPreview.dataset.manual
+        }
+      })
+
+      diagnosticCopy.addEventListener('click', async () => {
+        const report = diagnosticPreview.open && diagnosticReport.value ? diagnosticReport.value : diagnosticSummary(lastState)
         try {
-          const response = await fetch('/status', { cache: 'no-store' })
+          await navigator.clipboard.writeText(report)
+          copyFeedback = 'copyDone'
+          setIconLabel(diagnosticCopy, 'check', t('short_report'), t('copyReport'))
+          setTimeout(() => {
+            if (copyFeedback === 'copyDone') copyFeedback = ''
+            setIconLabel(diagnosticCopy, 'copy', t('short_report'), t('copyReport'))
+            renderStatusGuidance(lastState)
+          }, 4000)
+        } catch {
+          copyFeedback = 'copyManual'
+          diagnosticPreview.dataset.manual = 'true'
+          diagnosticReport.value = report
+          diagnosticPreview.open = true
+          diagnosticReport.focus()
+          diagnosticReport.select()
+        }
+        renderStatusGuidance(lastState)
+      })
+      statusRetry.addEventListener('click', () => { void refresh() })
+
+      async function refresh() {
+        if (pollPending) return
+        pollPending = true
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), 5000)
+        try {
+          const response = await fetch('/status', { cache: 'no-store', signal: controller.signal })
+          if (!response.ok) throw new Error()
           const state = await response.json()
+          if (!state || typeof state.ready !== 'boolean') throw new Error()
+          missedPolls = 0
+          disconnected = false
           modeLine.textContent = getModeLabel(state.mode)
-          const rawPhase = state.phase || 'Preparing app runtime'
-          const rawDetail = state.detail || 'Preparing app runtime'
+          const rawDetail = state.detail || ''
           const rawProgressLabel = state.progressLabel || 'Preparing startup pipeline'
-          phaseText.textContent = translateMessage(rawPhase)
-          detailText.textContent = translateMessage(rawDetail)
+          detailText.textContent = resolveActiveIncident(state) || rawDetail === state.phase ? '' : translateMessage(rawDetail)
           const percent = Number.isFinite(state.progressPercent) ? Math.max(0, Math.min(100, state.progressPercent)) : 0
-          progressLabel.textContent = shouldCollapseProgressLabel(rawDetail, rawProgressLabel)
-            ? t('progressOverview')
-            : translateMessage(rawProgressLabel)
-          progressValue.textContent = Number.isFinite(state.progressCurrent) && Number.isFinite(state.progressTotal) && state.progressTotal > 0
-            ? state.progressCurrent + '/' + state.progressTotal + ' · ' + percent + '%'
-            : percent + '%'
-          progressFill.style.width = percent + '%'
-          readyUrl.textContent = state.readyUrl || t('targetPending')
+          progressLabel.textContent = translateMessage(rawProgressLabel)
+          progressLabel.hidden = !state.progressLabel || shouldCollapseProgressLabel(state.phase, rawProgressLabel)
+          progressValue.textContent = percent + '%'
+          progressTrack.setAttribute('aria-valuenow', String(percent))
           renderActivities(state.activities)
+          const recovering = state.runtime?.health === 'recovering' || state.runtime?.recovery?.busy === true
+          const stalled = !recovering && state.ready !== true && (state.failed === true || resolveActiveIncident(state)?.severity === 'error')
+          activityList.dataset.state = stalled ? 'failed' : ''
+          renderRestartButton(state)
           renderIncident(state)
           renderFailure(state)
+          if (lastState?.runtime?.generation !== state.runtime?.generation || (!state.ready && !state.failed)) actionFeedback = ''
           lastState = state
+          renderStatusGuidance(state)
           renderBuildingFlow(state)
-          renderCodingFlow(state)
           renderGitRepoFlow(state)
+
 
           if (state.ready && state.loginUrl) {
             statusCard.classList.add('ready')
             statusCard.classList.remove('failed')
-            loginButton.textContent = t('loginReady')
+            loginLabel.textContent = t('loginReady')
             loginButton.classList.remove('danger')
             loginButton.classList.add('primary')
             loginButton.href = state.loginUrl
             loginButton.setAttribute('aria-disabled', 'false')
-            terminalHint.textContent = t('terminalHint')
           } else if (state.failed) {
             statusCard.classList.remove('ready')
             statusCard.classList.add('failed')
-            loginButton.textContent = t('loginFailed')
+            loginLabel.textContent = t('loginFailed')
             loginButton.classList.remove('primary')
             loginButton.classList.add('danger')
             loginButton.href = '#'
             loginButton.setAttribute('aria-disabled', 'true')
-            terminalHint.textContent = t('terminalFixHint')
           } else {
             statusCard.classList.remove('ready')
             statusCard.classList.remove('failed')
-            loginButton.textContent = t('loginPreparing')
+            loginLabel.textContent = t('loginPreparing')
             loginButton.classList.remove('danger')
             loginButton.classList.add('primary')
             loginButton.href = '#'
             loginButton.setAttribute('aria-disabled', 'true')
-            terminalHint.textContent = t('terminalHint')
           }
         } catch {
-          if (!lastState?.failed) {
-            modeLine.textContent = t('waitingStatus')
+          if (++missedPolls >= 2) {
+            disconnected = true
+            renderStatusGuidance(lastState)
           }
+        } finally {
+          clearTimeout(timeout)
+          pollPending = false
         }
       }
 

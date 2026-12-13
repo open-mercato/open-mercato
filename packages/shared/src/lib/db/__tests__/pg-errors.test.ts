@@ -1,4 +1,5 @@
 import {
+  classifyReplicaReadFailure,
   getForeignKeyViolationConstraint,
   getUniqueViolationConstraint,
   isForeignKeyViolation,
@@ -23,6 +24,7 @@ describe('isTransientDbError', () => {
     expect(isTransientDbError(new Error('sorry, too many clients already'))).toBe(true)
     expect(isTransientDbError(new Error('Knex: Timeout acquiring a connection. The pool is probably full.'))).toBe(true)
     expect(isTransientDbError(new Error('Unable to acquire a connection'))).toBe(true)
+    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(true)
     expect(isTransientDbError(new Error('Connection terminated unexpectedly'))).toBe(true)
     expect(isTransientDbError(new Error('the database system is starting up'))).toBe(true)
   })
@@ -109,7 +111,6 @@ describe('isTransientLockDbError', () => {
     for (const code of ['55P03', '57014', '25P03']) {
       expect(isTransientDbError({ code })).toBe(false)
     }
-    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(false)
     expect(isTransientDbError(new Error('Client has encountered a connection error and is not queryable'))).toBe(false)
     expect(isTransientDbError({ message: 'wrapped', cause: { code: '53300' } })).toBe(false)
   })
@@ -254,5 +255,33 @@ describe('readPgSqlState', () => {
     expect(readPgSqlState(new Error('something unrelated broke'))).toBeNull()
     expect(readPgSqlState(null)).toBeNull()
     expect(readPgSqlState(undefined)).toBeNull()
+  })
+})
+
+describe('classifyReplicaReadFailure', () => {
+  test.each([
+    [{ code: 'ECONNREFUSED' }, 'connection'],
+    [{ code: 'ECONNRESET' }, 'connection'],
+    [{ code: 'ETIMEDOUT' }, 'connection'],
+    [{ code: '57P01' }, 'connection'],
+    [{ code: '57P03' }, 'connection'],
+    [{ code: '08006' }, 'connection'],
+    [{ message: 'timeout exceeded when trying to connect' }, 'connection'],
+    [{ code: '40001', message: 'canceling statement due to conflict with recovery' }, 'recovery-conflict'],
+    [{ code: '40P01', message: 'canceling statement due to conflict with recovery' }, 'recovery-conflict'],
+    [{ code: '53300', message: 'sorry, too many clients already' }, 'connection'],
+    [{ message: 'sorry, too many clients already' }, 'connection'],
+    [{ code: '25006', message: 'cannot execute UPDATE in a read-only transaction' }, 'read-only'],
+    [{ code: '40001', message: 'could not serialize access due to concurrent update' }, null],
+    [{ code: '42601', message: 'syntax error' }, null],
+    [{ code: '42501', message: 'permission denied' }, null],
+    [{ code: '23505', message: 'duplicate key' }, null],
+  ])('%j -> %s', (shape, expected) => {
+    expect(classifyReplicaReadFailure(Object.assign(new Error(shape.message ?? 'x'), shape))).toBe(expected)
+  })
+
+  test('reads wrapped driver errors', () => {
+    const cause = Object.assign(new Error('terminating connection'), { code: '57P01' })
+    expect(classifyReplicaReadFailure(Object.assign(new Error('DriverException'), { previous: cause }))).toBe('connection')
   })
 })
