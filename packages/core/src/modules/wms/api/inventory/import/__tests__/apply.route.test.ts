@@ -17,13 +17,17 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     const services: Record<string, unknown> = {
       em: {
         findOne: jest.fn(async () => null),
-        getConnection: () => ({ execute: jest.fn(async () => []) }),
         execute: jest.fn(async () => []),
+        resetTransactionContext: jest.fn(),
       },
       commandBus: { execute: executeAdjustment },
     }
     return { resolve: (name: string) => services[name] }
   },
+}))
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: (em: unknown, _key: string, work: (em: unknown) => Promise<unknown>) => work(em),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({

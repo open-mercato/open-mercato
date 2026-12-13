@@ -4,16 +4,15 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import {
   createProductFixture,
   createVariantFixture,
-  deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
-  deleteGeneralEntityIfExists,
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCrudFixture,
+  deleteInventoryImportFixtures,
   ensureRoleFeatures,
   fetchBalance,
   toNumber,
@@ -51,7 +50,7 @@ type ImportApplyResponse = {
     skipped?: number
     failed?: number
   }
-  rows?: Array<{ rowNumber?: number; status?: string; movementId?: string }>
+  rows?: Array<{ rowNumber?: number; status?: string; movementId?: string; error?: string }>
 }
 
 test.describe('TC-WMS-025: Inventory CSV import API', () => {
@@ -115,13 +114,14 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
     let productId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
+    let variantId: string | null = null
 
     try {
       productId = await createProductFixture(request, adminToken, {
         title: `TC-WMS-025 Import ${suffix}`,
         sku: `TCW25-P-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-025 Variant ${suffix}`,
         sku: `TCW25-V-${suffix}`,
@@ -152,14 +152,10 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
         data: {
           organizationId: scope.organizationId,
           tenantId: scope.tenantId,
-          rows: [
-            {
-              warehouseCode: `TCW25W${suffix}`,
-              locationCode: `BIN-${suffix}`,
-              sku: `TCW25-V-${suffix}`,
-              quantity: '25',
-            },
-          ],
+          csv: [
+            'warehouse_code,location_code,sku,quantity,remarks; receiving; counted; checked; ready',
+            `TCW25W${suffix},BIN-${suffix},TCW25-V-${suffix},25,"opening count, verified"`,
+          ].join('\n'),
         },
       })
       expect(validateResponse.ok(), `validate failed: ${validateResponse.status()}`).toBeTruthy()
@@ -194,6 +190,24 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
 
       const balance = await fetchBalance(request, adminToken, warehouseId!, variantId)
       expect(toNumber(balance?.quantity_on_hand)).toBe(25)
+
+      const duplicateResponse = await apiRequest(request, 'POST', '/api/wms/inventory/import/apply', {
+        token: adminToken,
+        data: {
+          ...scope,
+          importBatchId: randomUUID(),
+          rows: [
+            { ...resolved, rowNumber: 1, quantity: 3, delta: 3 },
+            { ...resolved, rowNumber: 1, quantity: 7, delta: 7 },
+          ],
+        },
+      })
+      expect(duplicateResponse.status()).toBe(400)
+      expect(await readJsonSafe(duplicateResponse)).toMatchObject({
+        details: [{ code: 'custom', path: ['rows', 1, 'rowNumber'] }],
+      })
+      const balanceAfterDuplicate = await fetchBalance(request, adminToken, warehouseId!, variantId)
+      expect(toNumber(balanceAfterDuplicate?.quantity_on_hand)).toBe(25)
 
       const retryApplyResponse = await apiRequest(request, 'POST', '/api/wms/inventory/import/apply', {
         token: adminToken,
@@ -342,10 +356,11 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       const tamperedBody = await readJsonSafe<{ error?: string }>(tamperedResponse)
       expect(tamperedBody?.error).toBe('import_delta_tampering')
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await deleteInventoryImportFixtures(request, adminToken, { productId, warehouseId, locationId, variantId })
+      } finally {
+        await restoreAdminAcl()
+      }
     }
   })
 
@@ -373,13 +388,14 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
     let productId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
+    let variantId: string | null = null
 
     try {
       productId = await createProductFixture(request, adminToken, {
         title: `TC-WMS-025 Conc ${suffix}`,
         sku: `TCW25-CP-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-025 Conc Variant ${suffix}`,
         sku: `TCW25-CV-${suffix}`,
@@ -433,12 +449,11 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       const firstResult = (await readJsonSafe<ImportApplyResponse>(first)) ?? {}
       const secondResult = (await readJsonSafe<ImportApplyResponse>(second)) ?? {}
 
-      const appliedMovementIds = new Set(
-        [firstResult.rows?.[0], secondResult.rows?.[0]]
-          .filter((row) => row?.status === 'applied')
-          .map((row) => row?.movementId),
-      )
-      expect(appliedMovementIds.size, 'exactly one of the two racing requests may apply').toBe(1)
+      const rowResults = [firstResult.rows?.[0], secondResult.rows?.[0]]
+      expect(rowResults).toEqual(expect.arrayContaining([
+        expect.objectContaining({ status: 'applied', movementId: expect.any(String) }),
+        expect.objectContaining({ status: 'failed', error: 'import_row_replay_mismatch' }),
+      ]))
 
       const balance = await fetchBalance(request, adminToken, warehouseId!, variantId)
       const appliedQuantity = toNumber(balance?.quantity_on_hand)
@@ -462,10 +477,11 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       )
       expect(movementCount.rows[0]?.count).toBe(1)
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await deleteInventoryImportFixtures(request, adminToken, { productId, warehouseId, locationId, variantId })
+      } finally {
+        await restoreAdminAcl()
+      }
     }
   })
 
@@ -493,13 +509,14 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
     let productId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
+    let variantId: string | null = null
 
     try {
       productId = await createProductFixture(request, adminToken, {
         title: `TC-WMS-025 Frac ${suffix}`,
         sku: `TCW25-FP-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-025 Frac Variant ${suffix}`,
         sku: `TCW25-FV-${suffix}`,
@@ -534,10 +551,8 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
             warehouseId,
             locationId,
             catalogVariantId: variantId,
-            // wms_inventory_movements.quantity is numeric(16,4); Postgres rounds this to
-            // 5.1235 on insert, so the retry comparison must round the same way.
-            quantity: 5.123456,
-            delta: 5.123456,
+            quantity: 1.00145,
+            delta: 1.00145,
           },
         ],
       }
@@ -565,12 +580,13 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       })
 
       const balance = await fetchBalance(request, adminToken, warehouseId!, variantId)
-      expect(toNumber(balance?.quantity_on_hand)).toBeCloseTo(5.1235, 4)
+      expect(toNumber(balance?.quantity_on_hand)).toBeCloseTo(1.0015, 4)
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await deleteInventoryImportFixtures(request, adminToken, { productId, warehouseId, locationId, variantId })
+      } finally {
+        await restoreAdminAcl()
+      }
     }
   })
 

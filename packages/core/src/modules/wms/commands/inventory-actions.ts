@@ -33,8 +33,8 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
-  getTransactionLifetime,
   onTransactionLifetimeComplete,
+  ownsTransactionLifetime,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
@@ -773,17 +773,15 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
   id: 'wms.inventory.adjust',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
-  /**
-   * Reuses `ctx.transactionalEm` when set (e.g. the CSV import row lock) instead of
-   * forking a second pooled connection: a holder of a blocking advisory lock that also
-   * needs a connection of its own for this call can starve the pool under contention.
-   */
   async execute(rawInput, ctx) {
     const input = inventoryAdjustSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
-    const em = ctx.transactionalEm ?? resolveEm(ctx)
-    const result = await runInTransaction(em, async (trx) => {
+    const ambientEm = ctx.transactionalEm && ownsTransactionLifetime(ctx.transactionalEm, ctx.transactionLifetime)
+      ? ctx.transactionalEm
+      : null
+    const adjust = async (trx: EntityManager) => {
+      await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
@@ -882,13 +880,14 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         balanceAction: balanceWasNew ? ('created' as const) : ('updated' as const),
         idempotentReplay: false,
       }
-    })
+    }
+    const result = ambientEm ? await adjust(ambientEm) : await runInTransaction(resolveEm(ctx), adjust)
     if (!result.idempotentReplay) {
-      const publishAdjustSideEffects = async () => {
-        await emitInventorySideEffects(ctx, {
-          movements: [{ entity: result.movementEntity, action: 'created' }],
-          balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
-        })
+      await emitInventorySideEffects(ctx, {
+        movements: [{ entity: result.movementEntity, action: 'created' }],
+        balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
+      })
+      const publishAdjustEvents = () => {
         void emitWmsEvent('wms.inventory.adjusted', {
           id: result.movementId,
           movementId: result.movementId,
@@ -905,17 +904,12 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           result.catalogVariantId,
         ).catch(() => undefined)
       }
-      // A caller-supplied transactionalEm (e.g. the CSV import row lock) may still be
-      // inside its own outer transaction here: the section above only released a
-      // SAVEPOINT, not the real commit that transaction owner controls. Defer publishing
-      // until that outer transaction actually commits, and drop it entirely on rollback,
-      // instead of invalidating caches and emitting events for a row nobody can read yet.
-      if (getTransactionLifetime(em)) {
-        onTransactionLifetimeComplete(em, async (outcome) => {
-          if (outcome === 'committed') await publishAdjustSideEffects()
+      if (ambientEm) {
+        onTransactionLifetimeComplete(ambientEm, (outcome) => {
+          if (outcome === 'committed') publishAdjustEvents()
         })
       } else {
-        await publishAdjustSideEffects()
+        publishAdjustEvents()
       }
     }
     return { movementId: result.movementId }

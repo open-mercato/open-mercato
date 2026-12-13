@@ -1,18 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createProductFixture,
   createVariantFixture,
-  deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import {
-  deleteGeneralEntityIfExists,
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createCrudFixture, ensureRoleFeatures } from './helpers/wmsFixtures'
+import { createCrudFixture, deleteInventoryImportFixtures, ensureRoleFeatures, fetchBalance, toNumber } from './helpers/wmsFixtures'
 import {
   inventoryOperationsSection,
   waitForInventoryMutationScope,
@@ -33,7 +31,7 @@ type ImportValidationResponse = {
 }
 
 test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-separated files', () => {
-  test('validates a semicolon CSV over the API and maps all its columns in the import dialog', async ({
+  test('validates a quoted semicolon CSV over the API and applies it in the Polish import dialog', async ({
     page,
     request,
   }) => {
@@ -45,7 +43,7 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
     const suffix = randomUUID().slice(0, 8)
     const warehouseCode = `TCSEPW${suffix}`
     const locationCode = `BIN-${suffix}`
-    const variantSku = `TCSEP-V-${suffix}`
+    const variantSku = `TCSEP-V-${suffix}; "KIT, A"`
 
     const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', [
       ...WMS_IMPORT_FEATURES,
@@ -54,13 +52,14 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
     let productId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
+    let variantId: string | null = null
 
     try {
       productId = await createProductFixture(request, adminToken, {
         title: `TC-WMS-IMPORT-SEP ${suffix}`,
         sku: `TCSEP-P-${suffix}`,
       })
-      await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-IMPORT-SEP Variant ${suffix}`,
         sku: variantSku,
@@ -86,7 +85,7 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
 
       const csv = [
         'warehouse_code;location_code;sku;quantity;lot_number;serial_number',
-        `${warehouseCode};${locationCode};${variantSku};7;;`,
+        `${warehouseCode};${locationCode};"${variantSku.replaceAll('"', '""')}";7;;`,
       ].join('\r\n')
 
       const response = await apiRequest(request, 'POST', '/api/wms/inventory/import/validate', {
@@ -103,14 +102,14 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
       expect(validation.ok).toBe(true)
       expect(validation.rows?.[0]?.resolved?.delta).toBe(7)
 
-      await login(page, 'admin')
+      await setAuthSessionCookies(page, adminToken, { locale: 'pl' })
       await page.goto('/backend/wms/inventory')
       await waitForInventoryMutationScope(page)
 
-      await inventoryOperationsSection(page).getByRole('button', { name: 'Import CSV' }).click()
-      const importDialog = page.getByRole('dialog').filter({ hasText: /Import CSV/i }).first()
+      await inventoryOperationsSection(page).getByRole('button', { name: 'Import z CSV' }).click()
+      const importDialog = page.getByRole('dialog', { name: 'Import z CSV' })
       await expect(importDialog).toBeVisible()
-      await expect(importDialog.getByText('CSV · comma or semicolon (auto-detected)')).toBeVisible()
+      await expect(importDialog.getByText('CSV · przecinek lub średnik (wykrywany automatycznie)')).toBeVisible()
 
       await importDialog.locator('input[type="file"]').setInputFiles({
         name: `wms-import-sep-${suffix}.csv`,
@@ -119,20 +118,27 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
       })
       await expect(importDialog.getByText(`wms-import-sep-${suffix}.csv`)).toBeVisible()
 
-      await importDialog.getByRole('button', { name: 'Next' }).click()
-      await expect(importDialog.getByText('Step 2 of 3 · Map CSV columns to fields')).toBeVisible()
-      await expect(importDialog.getByText('6 of 6 columns mapped · 1 rows detected')).toBeVisible()
+      await importDialog.getByRole('button', { name: 'Dalej' }).click()
+      await expect(importDialog.getByText('Krok 2 z 3 · Mapowanie kolumn CSV na pola')).toBeVisible()
+      await expect(importDialog.getByText('Zmapowane kolumny: 6 z 6 · wykryte wiersze: 1')).toBeVisible()
 
-      await importDialog.getByRole('button', { name: 'Next' }).click()
-      await expect(page.getByText('CSV validated — review rows before applying.').first()).toBeVisible({
-        timeout: 15_000,
-      })
-      await expect(importDialog.getByText('Step 3 of 3 · Review and import')).toBeVisible()
+      await importDialog.getByRole('button', { name: 'Dalej' }).click()
+      await expect(importDialog.getByText('Krok 3 z 3 · Podgląd i import')).toBeVisible()
+      if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+        await test.info().attach('semicolon-import-preview', {
+          body: await importDialog.screenshot(), contentType: 'image/png',
+        })
+      }
+      await importDialog.getByRole('button', { name: 'Importuj wiersze (1)' }).click()
+      await expect(page.getByText('Import zakończony (zastosowane: 1, pominięte: 0).').first()).toBeVisible()
+      const balance = await fetchBalance(request, adminToken, warehouseId, variantId)
+      expect(toNumber(balance?.quantity_on_hand)).toBe(7)
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await deleteInventoryImportFixtures(request, adminToken, { productId, warehouseId, locationId, variantId })
+      } finally {
+        await restoreAdminAcl()
+      }
     }
   })
 })

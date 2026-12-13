@@ -56,6 +56,12 @@ describe('inventoryImportCsv', () => {
     expect(parsed.rows).toEqual([['W', 'S,1']])
   })
 
+  it('detects semicolons after a multiline quoted header and preserves escaped quotes in values', () => {
+    const text = '"supplier\nremarks";sku;quantity\r\nfrom warehouse;"ACME ""A;B"", kit";1,5\r\n'
+
+    expect(parseInventoryImportCsv(text)).toEqual([{ sku: 'ACME "A;B", kit', quantity: '1,5' }])
+  })
+
   it('maps headers to import row fields with aliases', () => {
     const rows = mapCsvRowsToImportRawRows(
       ['warehouse', 'location', 'variant_sku', 'on_hand', 'lot'],

@@ -553,6 +553,10 @@ Other modules MUST NOT create or depend on tenant roles named `operator` or `sup
 
 The apply endpoint recalculates the reconcile-mode delta against the live balance (not the client-submitted value) to guard against staleness between validate and apply.
 
+The import dialog, JSON CSV validation, and file upload accept comma and semicolon separators. The parser chooses the delimiter that maps the most recognized inventory headers and defaults to commas on a tie. Quoted cells retain separators and escaped quotes.
+
+Apply requests with a repeated row number receive HTTP 400 before any adjustments. The route checks both the incoming payload and mutation-guard rewrites. An additive retry reuses committed movements when the batch row, target bucket, and movement quantity match. It reports `import_row_replay_mismatch` when the target or amount changed. Rows that did not commit can still apply on retry, and a new batch can import the same file again. Older movements are matched through their scoped batch and row metadata. Reconcile requests continue to validate the delta against live stock.
+
 **Alternative considered:** API-only bulk bootstrap — rejected for Month 1 because operations teams expect spreadsheet-based cutover for initial stock loads.
 
 ### Story 2: Core data model and write engine
@@ -590,6 +594,8 @@ The apply endpoint recalculates the reconcile-mode delta against the live balanc
 | WMS-P1-INT-10 | API/Auth | Deny inventory mutation without WMS feature grant | request is rejected and no side effects are persisted |
 | WMS-P1-INT-11 | API | Primary warehouse create/update enforces at-most-one invariant | sibling primaries demoted org-wide; undo restores demoted siblings; enricher falls back to primary when unreserved |
 | WMS-P1-INT-12 | API | Reject inactive warehouse as primary | create/update return `422` with `isPrimary` field error; deactivating primary auto-clears `isPrimary` |
+| TC-WMS-025 | API | Validate and apply comma CSV, reject duplicate row numbers, and retry a batch | duplicate rows leave stock intact, concurrent edited retries post one movement, and identical retries return the existing movement |
+| TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
 
 ### Unit Coverage
 
@@ -688,6 +694,9 @@ None.
 
 ## Changelog
 
+### 2026-12-13
+- Inventory CSV imports reject repeated row numbers before writing stock, replay additive batch rows safely after retries, and accept semicolon-delimited files with quoted values. Coverage includes legacy movements, concurrent applies, partial progress, the import API, and the Polish import dialog.
+
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):
   - `wms.locations.create`, `wms.locations.update`, `wms.locations.delete`, and their undos now run inside transactions taking `PESSIMISTIC_WRITE` locks in deterministic warehouse-first (ascending warehouse ID) then location-row (ascending location ID) order, serializing with inventory writes (`requireWarehouse`) and returning `409 location_moved` on concurrent warehouse relocation.
@@ -698,9 +707,6 @@ None.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
-
-### 2026-11-26
-- The CSV inventory import apply posted every row with a random `referenceId`, so the movement idempotency key never matched a resend: re-sending the same apply request (a retry after a timeout, or after a `409 import_apply_partial_failure`) added the already applied rows again and doubled their on-hand quantity in additive mode. Each row now posts with a `referenceId` derived from `importBatchId` and `rowNumber`, so `wms.inventory.adjust` treats the resend as a replay and returns the original movement. A new validate without a caller-supplied `importBatchId` returns a new batch id, so importing the same file again still adds stock. Coverage: `inventoryImportService.test.ts`, `TC-WMS-025`.
 
 ### 2026-11-22
 - A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.

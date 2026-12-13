@@ -191,13 +191,14 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
     expect(balance.quantityOnHand).toBe('10')
   })
 
-  // A caller that already holds a transaction (e.g. the CSV import row lock) passes it as
-  // ctx.transactionalEm so this command reuses it instead of forking its own connection —
-  // a holder of a blocking lock that also needs a connection of its own can starve the pool.
-  it('reuses ctx.transactionalEm instead of forking its own connection when the caller supplies one', async () => {
+  it('checks the final input and writes on the owned transaction supplied by the caller', async () => {
     const containerEm = createEm()
     const lockEm = createEm()
-    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm }
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const beforeTransactionalWrite = jest.fn()
+    const ctx = {
+      ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime, beforeTransactionalWrite,
+    }
     const { balance } = baseFixtures('10')
     mockWarehouseLocationBalance(balance, () => null)
 
@@ -219,27 +220,23 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
     )
 
     expect(result).toEqual({ movementId: 'generated-id' })
-    // The write itself must run on the caller's transaction, not a second one opened
-    // off the container's own em (the low-stock check below is an unrelated, deliberately
-    // separate fire-and-forget read, so it is left out of this assertion).
+    expect(beforeTransactionalWrite).toHaveBeenCalledWith(lockEm, expect.objectContaining({ delta: 3 }))
     expect(containerEm.transactional).not.toHaveBeenCalled()
-    expect(lockEm.transactional).toHaveBeenCalled()
+    expect(lockEm.transactional).not.toHaveBeenCalled()
+    expect(lockEm.flush).toHaveBeenCalled()
+    await completeTransactionLifetime(lockEm as never, lifetime, 'committed')
   })
 
-  // ctx.transactionalEm's write above only ran inside a SAVEPOINT: the caller that owns the
-  // real transaction (e.g. the CSV import row lock) has not committed yet when execute()
-  // returns. Publishing the movement event / cache invalidation at that point would let an
-  // observer see a row it cannot read yet, or one that is later rolled back entirely.
-  it('defers adjust side effects until the ambient transaction lifetime actually commits', async () => {
+  it('queues CRUD changes on the command scope and defers the adjustment event until commit', async () => {
     const containerEm = createEm()
     const lockEm = createEm()
-    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm }
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime }
     const { balance } = baseFixtures('10')
     mockWarehouseLocationBalance(balance, () => null)
     ;(emitWmsEvent as jest.Mock).mockClear()
     ;(emitCrudSideEffects as jest.Mock).mockClear()
 
-    const lifetime = beginTransactionLifetime(lockEm as never)
     const handler = commandRegistry.get('wms.inventory.adjust')
     const result = await handler!.execute(
       {
@@ -259,27 +256,24 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
 
     expect(result).toEqual({ movementId: 'generated-id' })
     expect(emitWmsEvent).not.toHaveBeenCalled()
-    expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    expect(emitCrudSideEffects).toHaveBeenCalledTimes(2)
 
     await completeTransactionLifetime(lockEm as never, lifetime, 'committed')
 
-    expect(emitCrudSideEffects).toHaveBeenCalled()
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.adjusted',
       expect.objectContaining({ movementId: 'generated-id' }),
     )
   })
 
-  it('drops adjust side effects when the ambient transaction lifetime rolls back', async () => {
+  it('drops the adjustment event when the ambient transaction rolls back', async () => {
     const containerEm = createEm()
     const lockEm = createEm()
-    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm }
+    const lifetime = beginTransactionLifetime(lockEm as never)
+    const ctx = { ...createCtx(containerEm), transactionalEm: lockEm, transactionLifetime: lifetime }
     const { balance } = baseFixtures('10')
     mockWarehouseLocationBalance(balance, () => null)
     ;(emitWmsEvent as jest.Mock).mockClear()
-    ;(emitCrudSideEffects as jest.Mock).mockClear()
-
-    const lifetime = beginTransactionLifetime(lockEm as never)
     const handler = commandRegistry.get('wms.inventory.adjust')
     await handler!.execute(
       {
@@ -299,7 +293,6 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
 
     await completeTransactionLifetime(lockEm as never, lifetime, 'rolled_back')
 
-    expect(emitCrudSideEffects).not.toHaveBeenCalled()
     expect(emitWmsEvent).not.toHaveBeenCalled()
   })
 

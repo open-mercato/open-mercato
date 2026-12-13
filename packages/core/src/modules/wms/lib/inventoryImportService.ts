@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -7,7 +8,10 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import {
   beginTransactionLifetime,
   completeTransactionLifetime,
+  type TransactionLifetime,
+  type TransactionOutcome,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { E } from '#generated/entities.ids.generated'
 import {
   InventoryBalance,
@@ -17,6 +21,7 @@ import {
   WarehouseLocation,
 } from '../data/entities'
 import type {
+  InventoryAdjustInput,
   InventoryImportApplyInput,
   InventoryImportApplyRowInput,
   InventoryImportMode,
@@ -567,15 +572,10 @@ function resolveRelationId(value: { id?: string } | string | null | undefined): 
   return typeof value?.id === 'string' ? value.id : null
 }
 
-const MOVEMENT_QUANTITY_SCALE = 4
-
-// wms_inventory_movements.quantity is numeric(16,4); Postgres rounds to that scale on
-// insert, so a raw delta with more fractional digits must be rounded the same way before
-// comparing against a persisted movement, or an identical retry reports a false mismatch.
-function roundToMovementScale(value: number): number {
-  const factor = 10 ** MOVEMENT_QUANTITY_SCALE
-  return Math.round(value * factor) / factor
-}
+const movementQuantityFormat = new Intl.NumberFormat('en-US', {
+  useGrouping: false,
+  maximumFractionDigits: 4,
+})
 
 /**
  * A replayed row must have posted the same target bucket and amount as the current row;
@@ -584,15 +584,15 @@ function roundToMovementScale(value: number): number {
  */
 function movementMatchesRow(
   movement: InventoryMovement,
-  row: { warehouseId: string; locationId: string; catalogVariantId: string; lotId?: string | null; serialNumber?: string | null; delta: number },
+  row: InventoryImportApplyRowInput,
 ): boolean {
   return (
-    resolveRelationId(movement.warehouse) === row.warehouseId &&
-    resolveRelationId(movement.locationTo) === row.locationId &&
-    movement.catalogVariantId === row.catalogVariantId &&
-    resolveRelationId(movement.lot) === (row.lotId ?? null) &&
+    resolveRelationId(movement.warehouse) === row.warehouseId.toLowerCase() &&
+    resolveRelationId(movement.locationTo) === row.locationId.toLowerCase() &&
+    movement.catalogVariantId === row.catalogVariantId.toLowerCase() &&
+    resolveRelationId(movement.lot) === (row.lotId?.toLowerCase() ?? null) &&
     (movement.serialNumber ?? null) === (row.serialNumber ?? null) &&
-    Math.abs(toNumber(movement.quantity) - roundToMovementScale(row.delta)) < 0.00001
+    toNumber(movement.quantity) === Number(movementQuantityFormat.format(row.delta))
   )
 }
 
@@ -607,17 +607,18 @@ async function loadLegacyImportRowMovementIds(
   scope: ImportScope,
   importBatchId: string,
 ): Promise<Map<number, string>> {
-  const rows = await em.getConnection().execute<Array<{ id: string; row_number: string | null }>>(
+  const rows = await em.execute<Array<{ id: string; row_number: string | null }>>(
     `select id, metadata->>'importRowNumber' as row_number
      from wms_inventory_movements
      where organization_id = ?
        and tenant_id = ?
        and deleted_at is null
+       and type = 'adjust'
        and reference_type = 'manual'
        and metadata->>'source' = 'csv_import'
-       and metadata->>'importBatchId' = ?
-     order by created_at asc`,
-    [scope.organizationId, scope.tenantId, importBatchId],
+       and lower(metadata->>'importBatchId') = ?
+     order by created_at asc, id asc`,
+    [scope.organizationId, scope.tenantId, importBatchId.toLowerCase()],
   )
   const byRow = new Map<number, string>()
   for (const row of rows) {
@@ -628,14 +629,9 @@ async function loadLegacyImportRowMovementIds(
   return byRow
 }
 
-const IMPORT_ROW_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
-
-// Serializes the check-then-adjust section below per tenant/organization/batch/row, so two
-// overlapping apply requests for the same CSV row cannot both miss the existing-movement
-// lookup and post two movements for it.
 function buildImportRowLockKey(scope: ImportScope, importBatchId: string, rowNumber: number): string {
   return [
-    'wms:csv-import-row',
+    'wms_csv_import_row',
     scope.tenantId.toLowerCase(),
     scope.organizationId.toLowerCase(),
     importBatchId.toLowerCase(),
@@ -643,60 +639,29 @@ function buildImportRowLockKey(scope: ImportScope, importBatchId: string, rowNum
   ].join(':')
 }
 
-// Opens (or joins) the row's transaction and gives it an owned transaction lifetime, so
-// wms.inventory.adjust can tell this is an ambient, not-yet-really-committed transaction
-// (see the matching check in inventory-actions.ts) and defer publishing its side effects
-// until the commit below has actually happened — a SAVEPOINT release inside the adjust
-// command's own nested transaction is not that commit.
-//
-// Deliberately uses raw `begin()`/`commit()`/`rollback()` instead of `em.transactional()`:
-// MikroORM's `transactional()` resolves the outer promise through its own internal
-// callback-completion machinery, which does not reliably carry the AsyncLocalStorage
-// context `beginTransactionLifetime` sets from inside that callback across to the code
-// awaiting `transactional()` itself — the lookup in `completeTransactionLifetime` below
-// would intermittently throw "Transaction lifetime mismatch" once the real commit
-// round-trip to Postgres was in the mix. Calling `commit()`/`rollback()` directly, in the
-// same continuation that opened the lifetime, keeps the whole sequence on one
-// unbroken async chain (mirrors `withAtomicFlush`'s non-transactional-callback pattern).
-async function runInTransaction<TResult>(
+/** Restore the lifetime context after commit and clear the settled ORM handle before effects run. */
+async function withImportRowLock<TResult>(
   em: EntityManager,
-  operation: (trx: EntityManager) => Promise<TResult>,
+  key: string,
+  operation: (trx: EntityManager, lifetime: TransactionLifetime) => Promise<TResult>,
 ): Promise<TResult> {
-  const transactionalEm = em as EntityManager & {
-    begin?: () => Promise<void>
-    commit?: () => Promise<void>
-    rollback?: () => Promise<void>
-    isInTransaction?: () => boolean
-  }
-  if (
-    typeof transactionalEm.begin !== 'function' ||
-    typeof transactionalEm.commit !== 'function' ||
-    typeof transactionalEm.rollback !== 'function'
-  ) {
-    return operation(em)
-  }
-  // Already inside an ambient transaction (e.g. composed inside another transactional
-  // unit): join it rather than opening a nested one — the outer owner controls
-  // commit/rollback and completes its own transaction lifetime.
-  if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
-    return operation(em)
-  }
-  await transactionalEm.begin()
-  const lifetime = beginTransactionLifetime(em)
+  const completion: { settle?: (outcome: TransactionOutcome) => Promise<void> } = {}
+  let result: TResult
   try {
-    const result = await operation(em)
-    await transactionalEm.commit()
-    await completeTransactionLifetime(em, lifetime, 'committed')
-    return result
+    result = await withAdvisoryXactLock(em, key, async (trx) => {
+      const lifetime = beginTransactionLifetime(trx)
+      completion.settle = AsyncLocalStorage.bind((outcome: TransactionOutcome) => {
+        trx.resetTransactionContext()
+        return completeTransactionLifetime(trx, lifetime, outcome)
+      })
+      return operation(trx, lifetime)
+    })
   } catch (error) {
-    try {
-      await transactionalEm.rollback()
-    } catch {
-      // rollback failure should not mask the original error
-    }
-    await completeTransactionLifetime(em, lifetime, 'rolled_back').catch(() => undefined)
+    await completion.settle?.('rolled_back')
     throw error
   }
+  await completion.settle?.('committed')
+  return result
 }
 
 export async function applyInventoryImport(
@@ -718,12 +683,7 @@ export async function applyInventoryImport(
   let skipped = 0
   let failed = 0
 
-  let legacyMovementIdsByRow: Map<number, string> | Error
-  try {
-    legacyMovementIdsByRow = await loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
-  } catch (error) {
-    legacyMovementIdsByRow = error instanceof Error ? error : new Error('apply_failed')
-  }
+  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
 
   for (const row of applyRows) {
     if (Math.abs(row.delta) < 0.000001) {
@@ -733,22 +693,16 @@ export async function applyInventoryImport(
     }
 
     try {
-      if (legacyMovementIdsByRow instanceof Error) throw legacyMovementIdsByRow
+      legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
       const referenceId = buildImportRowReferenceId(input.importBatchId, row.rowNumber)
-      const legacyMovementId = legacyMovementIdsByRow.get(row.rowNumber)
+      const legacyMovementId = (await legacyMovementIdsByRow).get(row.rowNumber)
+      const lockKey = buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)
 
-      const outcome = await runInTransaction(em, async (trx) => {
-        // Holds the row's lock for the whole check-then-adjust section below, including
-        // the wms.inventory.adjust call, so a concurrent retry blocks until this one commits.
-        // Must go through em.execute (not em.getConnection().execute), which binds to trx's
-        // active transaction — otherwise pg_advisory_xact_lock runs on its own auto-committed
-        // statement and releases the lock immediately instead of holding it for the section.
-        await trx.execute(IMPORT_ROW_LOCK_SQL, [buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)])
-
+      const outcome = await withImportRowLock(em, lockKey, async (trx, transactionLifetime) => {
         const indexedMovement = await findOneWithDecryption(
           trx,
           InventoryMovement,
-          { organizationId: scope.organizationId, referenceType: 'manual', referenceId, deletedAt: null },
+          { ...scope, type: 'adjust', referenceType: 'manual', referenceId, deletedAt: null },
           undefined,
           scope,
         )
@@ -758,7 +712,7 @@ export async function applyInventoryImport(
             ? await findOneWithDecryption(
                 trx,
                 InventoryMovement,
-                { id: legacyMovementId, organizationId: scope.organizationId, deletedAt: null },
+                { ...scope, id: legacyMovementId, deletedAt: null },
                 undefined,
                 scope,
               )
@@ -768,10 +722,10 @@ export async function applyInventoryImport(
           if (!movementMatchesRow(existingMovement, row)) {
             throw new CrudHttpError(409, { error: 'import_row_replay_mismatch', rowNumber: row.rowNumber })
           }
-          return { movementId: existingMovement.id }
+          return existingMovement.id
         }
 
-        const execution = await commandBus.execute('wms.inventory.adjust', {
+        return commandBus.execute<InventoryAdjustInput, { movementId: string }>('wms.inventory.adjust', {
           input: {
             organizationId: input.organizationId,
             tenantId: input.tenantId,
@@ -792,15 +746,13 @@ export async function applyInventoryImport(
               ...(mode === 'reconcile' ? { targetQuantity: row.quantity } : {}),
             },
           },
-          // Let the adjust command reuse this row's lock transaction instead of opening a
-          // second pooled connection — see the matching note in inventory-actions.ts.
-          ctx: { ...ctx, transactionalEm: trx },
+          ctx: { ...ctx, transactionalEm: trx, transactionLifetime },
         })
-        return { movementId: (execution.result as { movementId?: string }).movementId }
       })
 
       applied += 1
-      resultRows.push({ rowNumber: row.rowNumber, status: 'applied', movementId: outcome.movementId })
+      const movementId = typeof outcome === 'string' ? outcome : outcome.result.movementId
+      resultRows.push({ rowNumber: row.rowNumber, status: 'applied', movementId })
     } catch (error) {
       failed += 1
       const message =

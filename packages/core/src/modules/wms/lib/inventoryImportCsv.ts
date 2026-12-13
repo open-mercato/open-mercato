@@ -54,81 +54,7 @@ function trimCell(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function lineHasHeaderContent(line: string): boolean {
-  let inQuotes = false
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]
-    if (char === '"') {
-      inQuotes = !inQuotes
-      continue
-    }
-    if (char === ',' || char === ';') continue
-    if (char.trim().length > 0) return true
-  }
-  return false
-}
-
-function extractHeaderLine(text: string): string | null {
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-    if (line.trimStart().startsWith('#')) continue
-    if (!lineHasHeaderContent(line)) continue
-    return line
-  }
-  return null
-}
-
-function splitDelimitedLine(line: string, delimiter: ',' | ';'): string[] {
-  const cells: string[] = []
-  let current = ''
-  let inQuotes = false
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]
-    const next = line[index + 1]
-    if (inQuotes) {
-      if (char === '"' && next === '"') {
-        current += '"'
-        index += 1
-      } else if (char === '"') {
-        inQuotes = false
-      } else {
-        current += char
-      }
-      continue
-    }
-    if (char === '"') {
-      inQuotes = true
-      continue
-    }
-    if (char === delimiter) {
-      cells.push(current)
-      current = ''
-      continue
-    }
-    current += char
-  }
-  cells.push(current)
-  return cells
-}
-
-function countRecognizedHeaders(headers: string[]): number {
-  return headers.reduce(
-    (count, header) => (HEADER_ALIASES[normalizeHeader(header)] ? count + 1 : count),
-    0,
-  )
-}
-
-function detectHeaderDelimiter(text: string): ',' | ';' {
-  const headerLine = extractHeaderLine(text)
-  if (!headerLine) return ','
-  const commaMapped = countRecognizedHeaders(splitDelimitedLine(headerLine, ','))
-  const semicolonMapped = countRecognizedHeaders(splitDelimitedLine(headerLine, ';'))
-  return semicolonMapped > commaMapped ? ';' : ','
-}
-
-export function parseCsvText(text: string): { headers: string[]; rows: string[][] } {
-  const delimiter = detectHeaderDelimiter(text)
-  const rows: string[][] = []
+function* readCsvRows(text: string, delimiter: ',' | ';'): Generator<string[], void> {
   let currentRow: string[] = []
   let currentCell = ''
   let inQuotes = false
@@ -175,7 +101,7 @@ export function parseCsvText(text: string): { headers: string[]; rows: string[][
       currentRow.push(currentCell)
       currentCell = ''
       if (currentRow.some((cell) => cell.trim().length > 0)) {
-        rows.push(currentRow)
+        yield currentRow
       }
       currentRow = []
       continue
@@ -187,15 +113,22 @@ export function parseCsvText(text: string): { headers: string[]; rows: string[][
 
   currentRow.push(currentCell)
   if (currentRow.some((cell) => cell.trim().length > 0)) {
-    rows.push(currentRow)
+    yield currentRow
   }
+}
 
-  if (rows.length === 0) {
-    return { headers: [], rows: [] }
-  }
+function countRecognizedHeaders(headers: string[]): number {
+  return headers.filter((header) => Object.hasOwn(HEADER_ALIASES, normalizeHeader(header))).length
+}
 
-  const [headerRow, ...dataRows] = rows
-  return { headers: headerRow.map((header) => header.trim()), rows: dataRows }
+export function parseCsvText(text: string): { headers: string[]; rows: string[][] } {
+  const commaRows = readCsvRows(text, ',')
+  const semicolonRows = readCsvRows(text, ';')
+  const commaHeaders = commaRows.next().value ?? []
+  const semicolonHeaders = semicolonRows.next().value ?? []
+  const useSemicolon = countRecognizedHeaders(semicolonHeaders) > countRecognizedHeaders(commaHeaders)
+  const headers = useSemicolon ? semicolonHeaders : commaHeaders
+  return { headers: headers.map((header) => header.trim()), rows: Array.from(useSemicolon ? semicolonRows : commaRows) }
 }
 
 export function mapCsvRowsToImportRawRows(

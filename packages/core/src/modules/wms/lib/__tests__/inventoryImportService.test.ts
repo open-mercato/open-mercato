@@ -19,6 +19,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: (em: unknown, _key: string, work: (em: unknown) => Promise<unknown>) => work(em),
+}))
+
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const WAREHOUSE_ID = '55555555-5555-4555-8555-555555555555'
@@ -30,17 +34,13 @@ const queryEngine = {
   query: jest.fn(),
 }
 
-function createEm(legacyMovementRows: Array<{ id: string }> = [], lookupError?: Error) {
+function createEm(legacyMovementRows: Array<{ id: string; row_number: string }> = [], lookupError?: Error) {
   return {
-    getConnection: () => ({
-      execute: jest.fn(async () => {
-        if (lookupError) throw lookupError
-        return legacyMovementRows
-      }),
+    resetTransactionContext: jest.fn(),
+    execute: jest.fn(async (_sql: string, _parameters: string[]) => {
+      if (lookupError) throw lookupError
+      return legacyMovementRows
     }),
-    // Real EntityManager.execute binds to the active transaction (unlike
-    // getConnection().execute); the per-row advisory lock call goes through this.
-    execute: jest.fn(async () => []),
   }
 }
 
@@ -494,12 +494,7 @@ describe('applyInventoryImport', () => {
     expect(result.summary.applied).toBe(1)
   })
 
-  // The row lock (pg_advisory_xact_lock) holds its own pooled connection for the whole
-  // check-then-adjust section; if the adjust command opened a second connection of its
-  // own, a contended row could need two pooled connections per holder and starve the
-  // pool. Passing the lock's transaction through as transactionalEm lets the adjust
-  // command reuse it instead.
-  it('passes the row lock transaction to wms.inventory.adjust as transactionalEm instead of letting it open its own connection', async () => {
+  it('passes the row lock transaction and its lifetime to wms.inventory.adjust', async () => {
     mockWarehouseLocationVariant(0)
     const em = createEm()
     const executeMock = jest.fn(async () => ({ result: { movementId: 'movement-1' } }))
@@ -536,7 +531,9 @@ describe('applyInventoryImport', () => {
 
     expect(executeMock).toHaveBeenCalledWith(
       'wms.inventory.adjust',
-      expect.objectContaining({ ctx: expect.objectContaining({ transactionalEm: em }) }),
+      expect.objectContaining({
+        ctx: expect.objectContaining({ transactionalEm: em, transactionLifetime: expect.any(Object) }),
+      }),
     )
   })
 
@@ -744,8 +741,8 @@ describe('applyInventoryImport', () => {
 
     it('treats a row applied before this fix (random referenceId) as already applied instead of posting it again', async () => {
       const LEGACY_MOVEMENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-      findOneWithDecryption.mockImplementation(async (_em, entity) => {
-        if (entity === InventoryMovement) {
+      findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+        if (entity === InventoryMovement && where.id === LEGACY_MOVEMENT_ID) {
           return {
             id: LEGACY_MOVEMENT_ID,
             warehouse: { id: WAREHOUSE_ID },
@@ -758,11 +755,12 @@ describe('applyInventoryImport', () => {
         }
         return null
       })
+      const em = createEm([{ id: LEGACY_MOVEMENT_ID, row_number: '1' }])
       const executeMock = jest.fn(async () => ({ result: { movementId: 'movement-1' } }))
       const ctx = {
         container: {
           resolve: (name: string) => {
-            if (name === 'em') return createEm([{ id: LEGACY_MOVEMENT_ID }])
+            if (name === 'em') return em
             if (name === 'commandBus') return { execute: executeMock }
             throw new Error(`Unexpected resolve: ${name}`)
           },
@@ -776,7 +774,7 @@ describe('applyInventoryImport', () => {
       const result = await applyInventoryImport(ctx, {
         tenantId: TENANT,
         organizationId: ORG,
-        importBatchId: '88888888-8888-4888-8888-888888888888',
+        importBatchId: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
         performedBy: USER_ID,
         rows: [
           {
@@ -787,11 +785,25 @@ describe('applyInventoryImport', () => {
             quantity: 5,
             delta: 5,
           },
+          {
+            rowNumber: 2,
+            warehouseId: WAREHOUSE_ID,
+            locationId: LOCATION_ID,
+            catalogVariantId: VARIANT_ID,
+            quantity: 3,
+            delta: 3,
+          },
         ],
       })
 
-      expect(executeMock).not.toHaveBeenCalled()
-      expect(result.summary.applied).toBe(1)
+      expect(em.execute).toHaveBeenCalledTimes(1)
+      expect(em.execute).toHaveBeenCalledWith(expect.stringContaining("lower(metadata->>'importBatchId')"), [
+        ORG,
+        TENANT,
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      ])
+      expect(executeMock).toHaveBeenCalledTimes(1)
+      expect(result.summary.applied).toBe(2)
       expect(result.rows[0]).toMatchObject({
         rowNumber: 1,
         status: 'applied',
@@ -801,8 +813,8 @@ describe('applyInventoryImport', () => {
 
     it('reports a row conflict instead of replaying when the retried row no longer matches the recorded movement', async () => {
       const LEGACY_MOVEMENT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-      findOneWithDecryption.mockImplementation(async (_em, entity) => {
-        if (entity === InventoryMovement) {
+      findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+        if (entity === InventoryMovement && where.id === LEGACY_MOVEMENT_ID) {
           return {
             id: LEGACY_MOVEMENT_ID,
             warehouse: { id: WAREHOUSE_ID },
@@ -820,7 +832,7 @@ describe('applyInventoryImport', () => {
       const ctx = {
         container: {
           resolve: (name: string) => {
-            if (name === 'em') return createEm([{ id: LEGACY_MOVEMENT_ID }])
+            if (name === 'em') return createEm([{ id: LEGACY_MOVEMENT_ID, row_number: '1' }])
             if (name === 'commandBus') return { execute: executeMock }
             throw new Error(`Unexpected resolve: ${name}`)
           },
