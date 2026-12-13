@@ -4,6 +4,10 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createCompanyFixture, deleteEntityByBody } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['dashboards', 'perspectives', 'auth', 'directory', 'catalog', 'customers'],
+}
+
 test('watched orders share an assigned CRM task only within one customer', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const stamp = randomUUID()

@@ -12,10 +12,28 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({ runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(), retryLastMutation: jest.fn() }),
 }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({ ErrorMessage: ({ label }: { label: string }) => <p>{label}</p> }))
+const mockModuleEnabled = jest.fn<boolean | null, [string]>(() => true)
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: (moduleId: string) => mockModuleEnabled(moduleId) }))
 jest.mock('@open-mercato/core/modules/customers/components/detail/DealOwnerSelect', () => ({
   DealOwnerSelect: ({ onChange }: { onChange: (id: string) => void }) => <button type="button" onClick={() => onChange('user-1')}>Choose owner</button>,
 }))
 import { OrderWatchTasks } from '../OrderWatchTasks'
+
+beforeEach(() => {
+  mockApi.mockReset()
+  mockCreate.mockReset()
+  mockModuleEnabled.mockReset()
+  mockModuleEnabled.mockReturnValue(true)
+})
+
+it('shows the plain order list and requests no follow-ups when the customers module is off', () => {
+  mockModuleEnabled.mockReturnValue(false)
+  render(<OrderWatchTasks orders={[{ id: 'one', orderNumber: 'SO-1', customerId: 'A' }]} fallback={<p>SO-1 plain</p>} />)
+  expect(screen.getByText('SO-1 plain')).toBeTruthy()
+  expect(mockModuleEnabled).toHaveBeenCalledWith('customers')
+  expect(mockApi).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+})
 
 it('preserves existing ownership, keeps unrelated customers apart and requires confirmation', async () => {
   const orders = [

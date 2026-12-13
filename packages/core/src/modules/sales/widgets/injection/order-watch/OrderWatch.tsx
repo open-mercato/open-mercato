@@ -182,7 +182,7 @@ function OrderWatchPanel({ mode, goal, refreshToken, onExit }: Props) {
     ? <p className="rounded-xl bg-muted/50 px-4 py-6 text-center text-sm text-muted-foreground">{t('dashboards.watch.empty')}</p>
     : active.key === 'exited'
       ? <OrderRows key={active.key} records={active.records} />
-      : <OrderWatchTasks key={active.key} orders={active.records} />
+      : <OrderWatchTasks key={active.key} orders={active.records} fallback={<OrderRows records={active.records} />} />
 
   const body = (
     <>

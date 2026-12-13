@@ -7,6 +7,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -32,9 +33,11 @@ function formatDueDate(item: Assignment, locale: string): string {
   return new Date(item.dueDate).toLocaleDateString(locale)
 }
 
-export function OrderWatchTasks({ orders }: { orders: Order[] }) {
+export function OrderWatchTasks({ orders, fallback = null }: { orders: Order[]; fallback?: React.ReactNode }) {
   const organizationId = useCurrentOrganization()?.id ?? ''
+  const customersEnabled = useModuleEnabled('customers') === true
   if (!orders.length) return null
+  if (!customersEnabled) return <>{fallback}</>
   return <OrderAssignments key={organizationId} orders={orders} />
 }
 
