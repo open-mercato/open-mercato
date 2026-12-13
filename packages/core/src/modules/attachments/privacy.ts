@@ -5,9 +5,13 @@ export const privacy: PrivacyModuleDeclaration = {
     {
       id: 'attachments.files',
       subjectKinds: [],
-      tables: ['attachments', 'attachment_document_extractions', 'attachment_document_sections'],
+      tables: ['attachments', 'attachment_document_extractions', 'attachment_document_sections', 'attachment_privacy_cleanups'],
       handler: 'attachmentsPrivacyHandler',
       eraseMode: 'delete',
+      erasePhase: 'post_erase',
+      eraseOrder: 20,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'post_erase'],
     },
   ],
   exemptTables: {

@@ -1,7 +1,7 @@
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import { asScopedService, defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { registerEmailTransport } from '@open-mercato/shared/lib/email/transport'
 import {
@@ -20,6 +20,10 @@ import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
 import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
 import { buildChannelInboxPredicate } from './lib/channel-inbox-predicate'
+import {
+  createCommunicationChannelsPrivacyHandler,
+  type IntegrationCredentialsDeleter,
+} from './lib/privacy'
 
 function registerLegacy(container: AppContainer) {
   // Test-only: register the network-free stub channel adapter when
@@ -74,6 +78,12 @@ function registerServices(container: AppContainer) {
     // inbound messages on unassigned conversations of channels the actor may work.
     // Same optional-module, fail-closed contract: absent module = no widening.
     communicationChannelsBuildChannelInboxPredicate: asValue(buildChannelInboxPredicate),
+    communicationChannelsPrivacyHandler: asScopedService((scope) =>
+      createCommunicationChannelsPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        scope.resolve<IntegrationCredentialsDeleter>('integrationCredentialsService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
 }
 

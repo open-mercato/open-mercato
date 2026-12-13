@@ -25,6 +25,9 @@ Runs execute asynchronously on the `data-exit-run` queue, so a worker process mu
 | Feature | Allows |
 |---|---|
 | `data_exit.subject_export` | Access **Settings → Data & compliance → GDPR subject export**, list identifier kinds, run subject resolve & dry-run estimates, queue `kind: "subject"` runs, and see the **GDPR subject identifier** widget in entity custom-field definitions. Depends on `data_exit.view`. |
+| `data_exit.subject_anonymize` | Preview and submit GDPR Art. 17 subject anonymization runs (`kind: "subject_anonymize"`). |
+| `data_exit.subject_delete` | Preview and submit GDPR Art. 17 permanent hard-deletion runs (`kind: "subject_delete"`). |
+| `data_exit.subject_erasure_approve` | Approve or reject another administrator's pending GDPR subject erasure request when two-person approval (`requireTwoPersonErasureApproval`) is enabled. |
 | `data_exit.download` | Download archive parts once sealed. |
 
 :::caution Plaintext PII grant
@@ -97,16 +100,52 @@ If a single module's `exportSubject` handler throws, that class is marked `faile
 - **DSR action log:** every lookup, dry run, and queued export writes an action-log entry (`data_exit.subject.resolve`, `data_exit.subject.estimate`, `data_exit.subject.export`) recording only the actor, scope, identifier kinds, and counts. Downloads are logged as `data_exit.part.download`.
 - **Secrets excluded:** password hashes, lookup hashes (`emailHash`), session tokens, MFA secrets, API key hashes, and integration credentials are never exported.
 
+## CLI parity (`subject-export` and `subject-erase`)
+
+Both subject export and subject erasure share the same Enterprise service (`dataExitSubjectService`), scoped operator RBAC (`--actor <userId>`), and a dry-run preview with a 15-minute HMAC-signed `planHash`:
+
+```sh
+# 1. Resolve and preview subject export
+mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] [--actor <userUuid>] --preview --identifier email:anna@example.com
+
+# 2. Submit reviewed subjects using the preview's planHash
+mercato data_exit subject-export --tenant <tenantUuid> [--organization <orgUuid>] --actor <userUuid> --subject customers:person:<uuid> --apply --plan-hash <planHash>
+
+# 3. Check scoped run status
+mercato data_exit subject-export --tenant <tenantUuid> [--actor <userUuid>] --status <runUuid>
+
+# 4. Preview & apply GDPR Art. 17 anonymization or permanent hard deletion
+mercato data_exit subject-erase --tenant <tenantUuid> [--actor <userUuid>] --mode anonymize --subject customers:person:<uuid>
+mercato data_exit subject-erase --tenant <tenantUuid> [--actor <userUuid>] --mode anonymize --subject customers:person:<uuid> --apply --plan-hash <planHash> --confirm "ANONYMIZE 1 SUBJECT" --out certificate.json
+```
+
+The existing `subject-export --subject <kind:id>` invocation still starts the export directly. Use `--preview` and then `--apply` with an operator UUID to review the plan before execution.
+
+Scope export and estimate currently support `--profile standard`. A request for `gdpr_return` fails before computing or exporting data.
+
+## GDPR subject anonymization & permanent deletion (Art. 17)
+
+The same `/backend/config/data-exit/subject` workspace provides **Anonymize (Art. 17)** and **Permanent Delete (Art. 17)** tabs when the operator holds `data_exit.subject_anonymize` or `data_exit.subject_delete`:
+
+1. **Three-stage dry-run preview:** runs owner-implemented `dependant` -> `root` -> `post_erase` drivers in dry-run mode, showing row/file counts, blockers, `notCovered` modules, registered `post_erase` cleanup drivers (`audit_logs`, `entities`, `attachments`, `query_index`, `search`), and a 15-minute HMAC-signed `planHash`.
+2. **Typed confirmation & optional four-eyes approval:** requires exact confirmation phrase input (`ANONYMIZE N SUBJECT` / `PERMANENTLY DELETE N SUBJECT`). When `requireTwoPersonErasureApproval` is enabled, submission enters `pending_approval` (72-hour window) and must be approved by a second administrator with `data_exit.subject_erasure_approve` (self-approval is rejected with `403`).
+3. **Minimized Erasure Certificate:** completed erasure runs expose `/api/data_exit/runs/{id}/certificate` with `X-Certificate-SHA256`, per-class counts, retained-record summaries, and zero raw subject PII. Store the certificate outside the primary database backup and replay erasures before reopening any backup taken before `finishedAt`.
+
 ## API endpoints
 
-All subject endpoints require authentication and `data_exit.subject_export`:
+Subject export endpoints require `data_exit.subject_export`; erasure endpoints require `data_exit.subject_anonymize`, `data_exit.subject_delete`, and/or `data_exit.subject_erasure_approve`:
 
 | Method & path | Purpose |
 |---|---|
 | `GET /api/data_exit/subjects/identifier-kinds` | List identifier kinds declared by at least one enabled module. |
-| `POST /api/data_exit/subjects/resolve` | Resolve candidate subjects for `identifiers: [{ kind, value }]` (1–10 items). Returns `422 unknown_identifier_kind` if no enabled module declares the kind. |
+| `POST /api/data_exit/subjects/resolve` | Resolve candidate subjects for `identifiers: [{ kind, value }]` (1–10 items) with optional `intent` (`export`, `anonymize`, `hard_delete`). |
 | `POST /api/data_exit/subjects/estimate` | Dry-run per-module record/file counts for confirmed `subjects: [{ kind, id }]` (1–20 items). |
 | `POST /api/data_exit/runs` (`kind: "subject"`) | Queue a plain-mode subject export run (`202 { runId, status, progressJobId }`). |
+| `POST /api/data_exit/subjects/erasure/preview` | Three-stage dry-run erasure impact preview returning HMAC-signed `planHash`, blockers, and `notCovered`. |
+| `POST /api/data_exit/subjects/erasure` | Submit single-target anonymization or permanent deletion with `planHash` + `confirmationText`. |
+| `POST /api/data_exit/subjects/erasure/batch/preview` & `/batch` | Preview and submit reviewed batch erasure lists (`1–100` subjects). |
+| `POST /api/data_exit/runs/{id}/approval-preview`, `/approve`, `/reject`, `/retry` | Four-eyes approval workflow and durable checkpointed retry for `incomplete` runs. |
+| `GET /api/data_exit/runs/{id}/certificate` | Download immutable PII-minimized Erasure Certificate JSON with `X-Certificate-SHA256`. |
 
 ## Add your module to GDPR subject export
 
@@ -135,7 +174,7 @@ export default privacy
 
 2. **Register a `PrivacyHandler` in `di.ts`:**
 
-Implement `findSubjects`, `countSubject` (recommended for fast SQL dry runs), and `exportSubject` on the DI service named in `handler`. Always scope queries by `req.scope.tenantId` and `req.scope.organizationId` (when provided), decrypt fields via `findWithDecryption`, and exclude secrets/hashes.
+Implement `findSubjects`, `countSubject` (recommended for fast SQL dry runs), `exportSubject`, and — for erasure participation — `eraseSubject` (plus `lockSubject` for root identity modules, or `postErase` with `erasePhase: 'post_erase'` for derived/cleanup stores). Always scope queries by `req.scope.tenantId` and `req.scope.organizationId` (when provided), decrypt fields via `findWithDecryption`, and exclude secrets/hashes.
 
 3. **Regenerate registries and run coverage checks:**
 
