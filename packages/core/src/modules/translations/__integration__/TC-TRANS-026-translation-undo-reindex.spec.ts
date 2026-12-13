@@ -127,4 +127,65 @@ test.describe('TC-TRANS-026: translation undo reindexes the record', () => {
       await deleteCatalogProductIfExists(request, adminToken, productId)
     }
   })
+
+  test('retries the same translation undo when the projection write fails', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenContext(adminToken)
+    const stamp = randomUUID()
+    const fault = `translation_retry_${stamp.replaceAll('-', '')}`
+    let productId: string | null = null
+    try {
+      productId = await createProductFixture(request, adminToken, { title: `QA TC-TRANS-026 retry ${stamp}`, sku: `QA-TRANS-026-retry-${stamp}` })
+      const fixtureId = productId
+      expect(fixtureId).toMatch(/^[a-f0-9-]{36}$/)
+      const title = `Before retry ${stamp}`
+      const operation = await saveTranslations(request, adminToken, fixtureId, { en: { title } })
+      await expectIndexedTitle(adminToken, fixtureId, title, 'before the failed projection')
+
+      await withClient(async (client) => {
+        await client.query(`
+          create sequence ${fault};
+          create function ${fault}() returns trigger language plpgsql as $$
+          begin
+            if nextval('${fault}') = 1 then
+              raise exception 'test projection write failure';
+            end if;
+            return new;
+          end;
+          $$;
+          create trigger ${fault} before insert on entity_indexes for each row
+            when (new.entity_id = '${fixtureId}')
+            execute function ${fault}();
+        `)
+        try {
+          await undoOk(request, adminToken, operation.undoToken, 'translation create with a transient projection failure')
+          await expectIndexedTitle(adminToken, fixtureId, null, 'after the worker retries the failed projection')
+
+          const attempts = await client.query<{ last_value: string }>(`select last_value from ${fault}`)
+          expect(Number(attempts.rows[0].last_value)).toBeGreaterThanOrEqual(2)
+          const errors = await client.query(
+            `select 1 from indexer_error_logs
+             where handler = 'event:query_index.upsert_one' and entity_type = $1 and record_id = $2
+               and tenant_id = $3 and organization_id = $4`,
+            [ENTITY_TYPE, fixtureId, tenantId, organizationId],
+          )
+          expect(errors.rows).toHaveLength(1)
+        } finally {
+          await client.query(`
+            drop trigger ${fault} on entity_indexes;
+            drop function ${fault}();
+            drop sequence ${fault};
+          `)
+          await client.query(
+            `delete from indexer_error_logs where entity_type = $1 and record_id = $2
+               and tenant_id = $3 and organization_id = $4`,
+            [ENTITY_TYPE, fixtureId, tenantId, organizationId],
+          )
+        }
+      })
+    } finally {
+      await deleteTranslationIfExists(request, adminToken, ENTITY_TYPE, productId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
+    }
+  })
 })

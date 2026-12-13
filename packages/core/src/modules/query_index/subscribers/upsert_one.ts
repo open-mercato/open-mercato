@@ -1,16 +1,44 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { SubscriberContext } from '@open-mercato/events'
+import { sql, type Transaction } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
-import { upsertIndexRow, reindexSearchTokensForRecord, type UpsertIndexResult } from '../lib/indexer'
+import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
+import { upsertIndexRow, reindexSearchTokensForRecord } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
 import {
   loadQueryIndexRowScope,
   resolveQueryIndexRecordScope,
   resolveQueryIndexSourceMetadata,
+  type QueryIndexScope,
+  type QueryIndexSourceMetadata,
 } from '../lib/subscriber-scope'
 
 export const metadata = { event: 'query_index.upsert_one', persistent: false }
 
-export default async function handle(payload: any, ctx: { resolve: <T=any>(name: string) => T }) {
+async function lockLiveTranslationOwner(
+  trx: Transaction<Record<string, Record<string, unknown>>>,
+  source: QueryIndexSourceMetadata,
+  recordId: string,
+  scope: QueryIndexScope,
+): Promise<boolean> {
+  const { tenantColumn, organizationColumn, deletedAtColumn } = source
+  if ((!tenantColumn && !organizationColumn)
+    || (!tenantColumn && scope.tenantId !== null)
+    || (!organizationColumn && scope.organizationId !== null)) return false
+
+  let owner = trx.selectFrom(source.table).select('id').where('id', '=', recordId)
+  if (tenantColumn) {
+    owner = owner.where(sql<boolean>`${sql.ref(tenantColumn)} is not distinct from ${scope.tenantId}`)
+  }
+  if (organizationColumn) {
+    owner = owner.where(sql<boolean>`${sql.ref(organizationColumn)} is not distinct from ${scope.organizationId}`)
+  }
+  if (deletedAtColumn) owner = owner.where(deletedAtColumn, 'is', null)
+  return !!(await owner.forShare().executeTakeFirst())
+}
+
+export default async function handle(payload: any, ctx: SubscriberContext) {
   // Run index maintenance on a FORKED EntityManager (fresh identity map + UnitOfWork)
   // so it can never disturb the originating CRUD write's `em`. The data engine awaits
   // this emit for read-your-writes consistency, which means the subscriber runs
@@ -18,7 +46,7 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
   // `getKysely()` queries reset the caller's UoW change-tracking and silently drop the
   // caller's pending write (e.g. the deal's `setCustomFields` insert). The fork reads
   // the same committed DB rows via the shared connection but keeps its own UoW.
-  const baseEm = ctx.resolve<any>('em')
+  const baseEm = ctx.resolve<EntityManager>('em')
   const em = typeof baseEm?.fork === 'function' ? baseEm.fork() : baseEm
   const entityType = String(payload?.entityType || '')
   const recordId = String(payload?.recordId || '')
@@ -28,29 +56,39 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
   const suppressCoverage = payload?.suppressCoverage === true
   const coverageDelayMs = typeof payload?.coverageDelayMs === 'number' ? payload.coverageDelayMs : undefined
   const alwaysConsistent = isReadProjectionAlwaysConsistent()
+  const translationRefresh = payload?.translationRefresh === true
   try {
-    const hasPayloadOrganizationId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'organizationId')
-    const hasPayloadTenantId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'tenantId')
+    if (translationRefresh && !isOrmBackedSystemEntityId(em, entityType)) return
     const source = resolveQueryIndexSourceMetadata(em, entityType)
-    const sourceScope = await loadQueryIndexRowScope(em, source, recordId)
-    const resolvedScope = resolveQueryIndexRecordScope({
-      payloadOrganizationId: payload?.organizationId,
-      payloadTenantId: payload?.tenantId,
-      hasPayloadOrganizationId,
-      hasPayloadTenantId,
-      sourceScope,
-    })
-    organizationId = resolvedScope.organizationId
-    tenantId = resolvedScope.tenantId
+    if (translationRefresh) {
+      const scope = ctx.eventScope
+      if (!scope || scope.tenantId === undefined || scope.organizationId === undefined || scope.allowAllTenants) {
+        throw new Error('[internal] Translation projection requires trusted tenant and organization scope')
+      }
+      organizationId = scope.organizationId
+      tenantId = scope.tenantId
+    } else {
+      const resolvedScope = resolveQueryIndexRecordScope({
+        payloadOrganizationId: payload?.organizationId,
+        payloadTenantId: payload?.tenantId,
+        hasPayloadOrganizationId: Object.prototype.hasOwnProperty.call(payload ?? {}, 'organizationId'),
+        hasPayloadTenantId: Object.prototype.hasOwnProperty.call(payload ?? {}, 'tenantId'),
+        sourceScope: await loadQueryIndexRowScope(em, source, recordId),
+      })
+      organizationId = resolvedScope.organizationId
+      tenantId = resolvedScope.tenantId
+    }
 
     const searchTokenDoc = typeof payload?.searchTokenDoc === 'object' && payload.searchTokenDoc && !Array.isArray(payload.searchTokenDoc)
       ? (payload.searchTokenDoc as Record<string, unknown>)
       : null
-    if (alwaysConsistent) {
-      const db = (em as any).getKysely()
-      let result: UpsertIndexResult | null = null
-      await db.transaction().execute(async (trx: any) => {
-        result = await upsertIndexRow(em, {
+    if (alwaysConsistent || translationRefresh) {
+      const db = em.getKysely<Record<string, Record<string, unknown>>>()
+      const projected = await db.transaction().execute(async (trx) => {
+        if (translationRefresh && !await lockLiveTranslationOwner(trx, source, recordId, { tenantId, organizationId })) {
+          return false
+        }
+        const result = await upsertIndexRow(em, {
           entityType,
           recordId,
           organizationId,
@@ -99,7 +137,9 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
             await applyCoverageAdjustments(em, adjustments, { trx })
           }
         }
+        return true
       })
+      if (!projected) return
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }

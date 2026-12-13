@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test, type APIRequestContext } from '@playwright/test'
+import { createQueue } from '@open-mercato/queue'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -12,6 +17,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { drainQueueFromAppRoot } from '@open-mercato/core/helpers/integration/queue-runner'
 import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import {
   createProductFixture,
@@ -48,7 +55,7 @@ async function translationIsStored(token: string, entityType: string, entityId: 
   })
 }
 
-async function indexedResourceName(token: string, resourceId: string): Promise<string | null> {
+async function indexedResourceName(token: string, resourceId: string): Promise<string | null | undefined> {
   const { tenantId, organizationId } = getTokenContext(token)
   return withClient(async (client) => {
     const { rows } = await client.query<{ name: string | null }>(
@@ -56,7 +63,7 @@ async function indexedResourceName(token: string, resourceId: string): Promise<s
        where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id = $4 and deleted_at is null`,
       [RESOURCE_ENTITY_TYPE, resourceId, tenantId, organizationId],
     )
-    return rows[0]?.name ?? null
+    return rows[0]?.name
   })
 }
 
@@ -76,6 +83,32 @@ async function isResourceListed(request: APIRequestContext, token: string, resou
   expect(response.status()).toBe(200)
   const body = (await response.json()) as { items?: Array<{ id?: string }> }
   return (body.items ?? []).some((item) => item.id === resourceId)
+}
+
+async function deliverTranslationAfter<T>(
+  token: string,
+  entityType: string,
+  entityId: string,
+  beforeDelivery: () => Promise<T>,
+): Promise<T> {
+  const { tenantId, organizationId } = getTokenContext(token)
+  const scope = { tenantId, organizationId }
+  const queueBaseDir = await mkdtemp(join(tmpdir(), 'om-translation-events-'))
+  const queue = createQueue('events', 'local', { baseDir: queueBaseDir })
+  try {
+    await queue.enqueue({
+      event: 'translations.translation.updated',
+      payload: { entityType, entityId, ...scope },
+      options: scope,
+    })
+    const result = await beforeDelivery()
+    await drainQueueFromAppRoot('events', { appRoot: resolveAppRoot(), queueBaseDir, jobLimit: 1 })
+    expect(await queue.getJobCounts()).toMatchObject({ waiting: 0, completed: 1, failed: 0 })
+    return result
+  } finally {
+    await queue.close()
+    await rm(queueBaseDir, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -109,15 +142,31 @@ test.describe('TC-TRANS-025: Entity translations survive a soft delete so undo r
       expect(putResponse.ok(), `translation upsert failed: ${putResponse.status()}`).toBeTruthy()
       await expect.poll(() => indexedResourceName(token, resource)).toBe(translatedName)
 
-      const deleteResponse = await apiRequest(request, 'DELETE', `${RESOURCES_API}?id=${encodeURIComponent(resource)}`, { token })
-      expect(deleteResponse.status(), 'resource delete 200').toBe(200)
+      const updatedName = `Aktualisiert ${stamp}`
+      const updateResponse = await apiRequest(request, 'PUT', `/api/translations/${RESOURCE_ENTITY_TYPE}/${resource}`, {
+        token,
+        data: { de: { name: updatedName, description: 'Beschreibung' } },
+      })
+      expect(updateResponse.status()).toBe(200)
+      const translationUpdate = expectOperation(updateResponse, 'resource translation update')
+      await expect.poll(() => indexedResourceName(token, resource)).toBe(updatedName)
+
+      const deleteResponse = await deliverTranslationAfter(token, RESOURCE_ENTITY_TYPE, resource, async () => {
+        const response = await apiRequest(request, 'DELETE', `${RESOURCES_API}?id=${encodeURIComponent(resource)}`, { token })
+        expect(response.status(), 'resource delete 200').toBe(200)
+        return response
+      })
       const { undoToken } = expectOperation(deleteResponse, 'resource delete')
       expect(await isResourceListed(request, token, resource), 'resource hidden after delete').toBe(false)
 
       const afterDelete = await readTranslations(request, token, RESOURCE_ENTITY_TYPE, resource)
       expect(afterDelete.status, 'translations of a soft-deleted resource are not readable').toBe(404)
       expect(await translationIsStored(token, RESOURCE_ENTITY_TYPE, resource)).toBe(true)
-      await expect.poll(() => indexedResourceName(token, resource)).toBeNull()
+      await expect.poll(() => indexedResourceName(token, resource)).toBeUndefined()
+
+      await undoOk(request, token, translationUpdate.undoToken, 'resource translation update')
+      await drainIntegrationQueue('events')
+      expect(await indexedResourceName(token, resource), 'the translation undo must leave the deleted resource out of the index').toBeUndefined()
 
       await undoOk(request, token, undoToken, 'resource delete')
       expect(await isResourceListed(request, token, resource), 'resource listed again after undo').toBe(true)
@@ -155,13 +204,17 @@ test.describe('TC-TRANS-025: Entity translations survive a soft delete so undo r
       })
       expect(putResponse.ok(), `translation upsert failed: ${putResponse.status()}`).toBeTruthy()
 
-      const deleteResponse = await apiRequest(
-        request,
-        'DELETE',
-        `/api/catalog/products?id=${encodeURIComponent(productId)}`,
-        { token },
-      )
-      expect(deleteResponse.status(), 'product delete 200').toBe(200)
+      const product = productId
+      const adminToken = token
+      await deliverTranslationAfter(adminToken, PRODUCT_ENTITY_TYPE, product, async () => {
+        const response = await apiRequest(
+          request,
+          'DELETE',
+          `/api/catalog/products?id=${encodeURIComponent(product)}`,
+          { token: adminToken },
+        )
+        expect(response.status(), 'product delete 200').toBe(200)
+      })
       expect(await translationIsStored(token, PRODUCT_ENTITY_TYPE, productId)).toBe(false)
 
       const { tenantId, organizationId } = getTokenContext(token)

@@ -500,6 +500,7 @@ describe('translations undo emits reindex events', () => {
     organizationId: KEY.organizationId,
     tenantId: KEY.tenantId,
   }
+  const eventOptions = { persistent: true, tenantId: KEY.tenantId, organizationId: KEY.organizationId }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -518,7 +519,7 @@ describe('translations undo emits reindex events', () => {
     await undo(save, ctx, updateLog)
 
     expect(emit).toHaveBeenCalledTimes(1)
-    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, { persistent: true })
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, eventOptions)
   })
 
   it('emits a deleted event when undoing a create removes the translations', async () => {
@@ -532,7 +533,7 @@ describe('translations undo emits reindex events', () => {
     await undo(save, ctx, createLog)
 
     expect(emit).toHaveBeenCalledTimes(1)
-    expect(emit).toHaveBeenCalledWith('translations.translation.deleted', eventPayload, { persistent: true })
+    expect(emit).toHaveBeenCalledWith('translations.translation.deleted', eventPayload, eventOptions)
   })
 
   it('emits an updated event when undoing a delete restores the translations', async () => {
@@ -547,7 +548,7 @@ describe('translations undo emits reindex events', () => {
     await undo(remove, ctx, deleteLog)
 
     expect(emit).toHaveBeenCalledTimes(1)
-    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, { persistent: true })
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, eventOptions)
   })
 
   it('does not emit when a delete undo finds the same translations already restored', async () => {

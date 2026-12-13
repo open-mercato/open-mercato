@@ -1,4 +1,6 @@
+import type { EventBus, SubscriberContext } from '@open-mercato/events'
 import { z } from 'zod'
+import { requireTranslationEventScope } from './event-scope'
 
 type TranslationReindexPayload = {
   entityType?: string
@@ -11,7 +13,7 @@ const recordIdSchema = z.guid()
 
 export async function reindexTranslatedRecord(
   payload: TranslationReindexPayload,
-  ctx: { resolve: <T = unknown>(name: string) => T },
+  ctx: SubscriberContext,
 ): Promise<void> {
   const entityType = String(payload?.entityType || '')
   const entityId = String(payload?.entityId || '')
@@ -20,11 +22,12 @@ export async function reindexTranslatedRecord(
   // Field labels are keyed by entity type and field key, without a single indexable record ID.
   if (entityType === 'entities:custom_field_def' && !recordIdSchema.safeParse(entityId).success) return
 
-  const bus = ctx.resolve<{ emitEvent: (event: string, payload: unknown) => Promise<void> }>('eventBus')
+  const scope = requireTranslationEventScope(payload, ctx.eventScope)
+  const bus = ctx.resolve<EventBus>('eventBus')
   await bus.emitEvent('query_index.upsert_one', {
     entityType,
     recordId: entityId,
-    tenantId: payload.tenantId ?? null,
-    organizationId: payload.organizationId ?? null,
-  })
+    ...scope,
+    translationRefresh: true,
+  }, { ...scope, rethrowHandlerErrors: true })
 }

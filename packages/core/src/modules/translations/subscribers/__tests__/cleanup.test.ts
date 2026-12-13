@@ -257,12 +257,38 @@ describe('translations cleanup subscriber', () => {
     const failed = createHarness(failure)
     const recovered = createHarness()
     const scope = payloadFor(RESOURCE_ENTITY_TYPE, 'res-1')
+    const eventScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
 
-    await expect(retryCleanup(scope, failed.ctx)).rejects.toThrow(failure)
-    await retryCleanup(scope, recovered.ctx)
+    await expect(retryCleanup(scope, { ...failed.ctx, eventScope })).rejects.toThrow(failure)
+    await retryCleanup(scope, { ...recovered.ctx, eventScope })
 
     expect(retryMetadata.persistent).toBe(true)
+    expect(recovered.queries).toHaveLength(1)
     expect(recovered.queries).toEqual(failed.queries)
     expect(emit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['without an organization', { tenantId: 'tenant-1' }],
+    ['for another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }],
+    ['for another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }],
+  ])('refuses cleanup when the trusted scope is %s', async (_label, eventScope) => {
+    const resolve = jest.fn()
+    const scope = payloadFor(RESOURCE_ENTITY_TYPE, 'res-1')
+
+    await expect(retryCleanup(scope, { resolve, eventScope })).rejects.toThrow('matching trusted tenant and organization scope')
+
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('accepts a trusted explicitly null organization for tenant-wide rows', async () => {
+    const { ctx, queries } = createHarness()
+    const scope = { ...payloadFor(RESOURCE_ENTITY_TYPE, 'res-1'), organizationId: null }
+
+    await retryCleanup(scope, { ...ctx, eventScope: { tenantId: scope.tenantId, organizationId: null } })
+
+    expect(queries).toHaveLength(1)
+    expect(queries[0].parameters).toEqual([RESOURCE_ENTITY_TYPE, 'res-1', 'tenant-1', null, 'res-1', 'tenant-1', null])
   })
 })

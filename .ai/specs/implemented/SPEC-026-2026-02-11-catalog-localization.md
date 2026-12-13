@@ -495,6 +495,12 @@ translation delete restores the row. Each committed undo that changes a row
 emits the existing translation event for reindexing. A conflict, rollback or
 idempotent restore does not emit a reindex event.
 
+The worker refreshes the projection only for a live ORM owner in the trusted
+event scope. It locks that owner through the query-index and token writes, so
+an event delivered after the owner was removed cannot make it searchable.
+Owner restoration triggers the regular indexing path. Projection errors
+propagate to the event worker for retry after the translation write has committed.
+
 The owner lifecycle controls visibility. A soft delete removes the searchable
 projection and retains the scoped translation row. Undo restores owner visibility
 and rebuilds its projection with those translations. Hard delete purges the row
@@ -540,7 +546,7 @@ The `decorateItemsWithCustomFields()` function in `packages/shared/src/lib/crud/
 
 - `translations.translation.updated` is emitted when a translation is saved or undo restores its values.
 - `translations.translation.deleted` is emitted when a translation is deleted or undo removes a newly created translation.
-- `query_index.delete_one` triggers scoped cleanup of translations whose owner is physically gone. If cleanup fails, the module schedules `translations.translation.cleanup_requested` for the event worker to retry against the current owner state.
+- `query_index.delete_one` triggers scoped cleanup of translations whose owner is physically gone. If cleanup fails, the module schedules `translations.translation.cleanup_requested` for the event worker to retry against the current owner state. The retry requires matching trusted tenant and organization scope before it can delete a row.
 
 ### Audit Trail
 
@@ -698,8 +704,8 @@ Client and operator guidance is in the [translation retention upgrade note](../.
 
 ### Regression coverage
 
-- `TC-TRANS-025-owner-undo.spec.ts` covers the resource delete and audit undo APIs, retained rows, translation visibility, the query index, hard-delete purge, orphaned rows and field definitions across org and tenant boundaries.
-- `TC-TRANS-026-translation-undo-reindex.spec.ts` exercises translation PUT and DELETE followed by audit undo and verifies the indexed value.
+- `TC-TRANS-025-owner-undo.spec.ts` covers the resource delete and audit undo APIs, including queued translation undo during soft delete and indexing after restoration. It also covers hard-delete purge, orphaned rows and field definitions across org and tenant boundaries.
+- `TC-TRANS-026-translation-undo-reindex.spec.ts` exercises translation PUT and DELETE followed by audit undo and verifies the indexed value. It also injects a transient projection write error and verifies that the worker retries and publishes the committed translation change.
 - Translation command and subscriber tests cover the scoped delete and retry queries, enqueue failure reporting, rollback, idempotent restoration and concurrent mutation conflicts.
 
 ---
@@ -708,6 +714,7 @@ Client and operator guidance is in the [translation retention upgrade note](../.
 
 ### 2026-12-13
 - Retain and restore translations with soft-deleted owners, retry orphan cleanup and refresh the translated search projection after undo.
+- Check live owner state during translation projection writes, retry failed projections and bind orphan cleanup retries to trusted event scope.
 
 ### 2026-02-13 (v3)
 - Complete rewrite per pkarw direction (issue #527, Feb 12 comment)

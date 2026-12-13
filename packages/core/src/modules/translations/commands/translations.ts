@@ -133,7 +133,11 @@ async function emitTranslationChange(
     entityId: snapshot.entityId,
     organizationId: snapshot.organizationId,
     tenantId: snapshot.tenantId,
-  }, { persistent: true }).catch((err: unknown) => {
+  }, {
+    persistent: true,
+    tenantId: snapshot.tenantId,
+    organizationId: snapshot.organizationId,
+  }).catch((err: unknown) => {
     const attributes = {
       eventId,
       entityType: snapshot.entityType,
