@@ -63,5 +63,5 @@ Eliminate the unconditional `O(T)` startup cost of `yarn mercato auth sync-role-
 
 ### Phase 3: Container boot scripts, docs, and test coverage
 
-- [ ] 3.1 Update init-or-migrate scripts, smoke/script tests, and CLI documentation
-- [ ] 3.2 Add unit and integration tests for fingerprint skip, no-op cache skip, and concurrency isolation
+- [x] 3.1 Update init-or-migrate scripts, smoke/script tests, and CLI documentation — c3756f40c45
+- [x] 3.2 Add unit and integration tests for fingerprint skip, no-op cache skip, and concurrency isolation — 6bc2862f061
