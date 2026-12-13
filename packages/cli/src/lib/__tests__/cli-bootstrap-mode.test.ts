@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { build } from 'esbuild'
-import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode } from '../cli-bootstrap-mode'
+import { requiresDatabaseRuntimeForMigration, resolveApmProcessRole, resolveCliBootstrapMode } from '../cli-bootstrap-mode'
 
 describe('resolveCliBootstrapMode', () => {
   it('uses the lightweight manifest only for the exact server dev command', () => {
@@ -32,6 +32,25 @@ describe('resolveCliBootstrapMode', () => {
 
   it('routes migration through environment loading before deciding whether to bootstrap', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate'])).toBe('database-migrate')
+  })
+})
+
+describe('resolveApmProcessRole', () => {
+  it('names the long-running queue worker and scheduler processes', () => {
+    expect(resolveApmProcessRole(['node', 'mercato', 'queue', 'worker', '--all'])).toBe('worker')
+    expect(resolveApmProcessRole(['node', 'mercato', 'queue', 'worker', 'events'])).toBe('worker')
+    expect(resolveApmProcessRole(['node', 'mercato', 'scheduler', 'start'])).toBe('scheduler')
+  })
+
+  it('leaves short-lived commands without an APM role', () => {
+    expect(resolveApmProcessRole(['node', 'mercato', 'db', 'migrate'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'auth', 'sync-role-acls'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'queue', 'status'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'scheduler', 'run'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'server', 'start'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'server', 'dev'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato', 'queue', 'worker', '--help'])).toBeNull()
+    expect(resolveApmProcessRole(['node', 'mercato'])).toBeNull()
   })
 })
 
@@ -66,6 +85,11 @@ describe('CLI binary bootstrap', () => {
         export const registerTelemetryMetricObserver = () => () => {}
         export const readTelemetryMetricObserverErrorCount = () => 0
       `,
+      '@open-mercato/shared/lib/observability/apmStubFlag': `
+        export const isApmEnabled = () => process.env.TEST_APM === "1"
+        export const isApmStubEnabled = () => false
+      `,
+      '@open-mercato/telemetry/perf/apm-runtime': 'export const registerApm = (role) => { console.log("registered apm " + role) }',
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
         export const bootstrapFromAppRoot = async () => {
@@ -138,6 +162,21 @@ describe('CLI binary bootstrap', () => {
     expect(off.stderr).toBe('')
     expect(off.status).toBe(0)
     expect(off.stdout.trim().split('\n')).toEqual(['loaded env', 'dispatched'])
+  })
+
+  it.each([
+    [['db', 'migrate'], null],
+    [['auth', 'sync-role-acls'], null],
+    [['queue', 'worker', '--all'], 'worker'],
+    [['scheduler', 'start'], 'scheduler'],
+  ])('registers APM only for long-running processes: %j', (command, role) => {
+    const result = spawnSync(process.execPath, [binary, ...command], {
+      env: { ...process.env, TEST_APP_RLS: 'on', TEST_APM: '1' }, encoding: 'utf8', timeout: 5000,
+    })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    const registrations = result.stdout.trim().split('\n').filter((line) => line.startsWith('registered apm'))
+    expect(registrations).toEqual(role ? [`registered apm ${role}`] : [])
   })
 
   function start(env: Record<string, string> = {}) {

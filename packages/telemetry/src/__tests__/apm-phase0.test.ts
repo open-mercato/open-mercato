@@ -190,7 +190,7 @@ describe('APM collector', () => {
     expect(findRow(result.buckets, (row) => row.metricName === 'apm_dropped_events')?.sum).toBe(4)
     expect(result.samples).toHaveLength(1)
     expect(result.samples[0]).toMatchObject({ kind: 'request', targetKey: 'GET /api/items', status: 503, queryCount: 1 })
-    expect(result.samples[0].traceId).toMatch(/^[0-9a-f]{32}$/)
+    expect(result.samples[0].traceId).toBeNull()
     expect(result.bytes).toBeGreaterThan(0)
     const next = collector.rotate(240_000, true, ZERO_COMPLETENESS, 0)
     expect(next.buckets.every((row) => row.signalType === 'apm' && row.partial && row.bucketTs === 180_000)).toBe(true)
@@ -237,6 +237,12 @@ describe('APM collector', () => {
     const collector = createApmCollector(config({ slowQueryMs: 0 }), { traceIdProvider: () => traceId })
     collector.poolObserver.queryFinished(null, 'select 1', 0, 1, false)
     expect(collector.rotate(Date.now(), false, ZERO_COMPLETENESS, 0).samples[0].traceId).toBe(traceId)
+  })
+
+  it('leaves the trace id empty instead of inventing one when no trace is active', () => {
+    const collector = createApmCollector(config({ slowQueryMs: 0 }), { traceIdProvider: () => null })
+    collector.poolObserver.queryFinished(null, 'select 1', 0, 1, false)
+    expect(collector.rotate(Date.now(), false, ZERO_COMPLETENESS, 0).samples[0].traceId).toBeNull()
   })
 
   it('derives a stable series id from the full tuple and sorted label keys', () => {

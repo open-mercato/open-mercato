@@ -285,7 +285,7 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
       ...sample,
       sampleId: randomUUID(),
       occurredAt: epochNow(),
-      traceId: traceIdProvider() ?? randomUUID().replace(/-/g, ''),
+      traceId: traceIdProvider() ?? null,
     })
   }
 
