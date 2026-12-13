@@ -634,43 +634,82 @@ function hashProvisionedPassword(password: string): Promise<string> {
   return getPasswordHasher().hash(password)
 }
 
+export type MergedDefaultRoleFeatures = {
+  superadmin: string[]
+  admin: string[]
+  employee: string[]
+  custom: Map<string, string[]>
+}
+
+const BUILT_IN_ROLE_NAMES = new Set(['superadmin', 'admin', 'employee'])
+
+export function mergeDefaultRoleFeatures(modules: readonly Module[]): MergedDefaultRoleFeatures {
+  const superadmin = new Set<string>()
+  const admin = new Set<string>()
+  const employee = new Set<string>()
+  const customSets = new Map<string, Set<string>>()
+
+  for (const mod of modules) {
+    const roleFeatures = mod.setup?.defaultRoleFeatures
+    if (!roleFeatures) continue
+    if (Array.isArray(roleFeatures.superadmin)) {
+      for (const feature of roleFeatures.superadmin) superadmin.add(feature)
+    }
+    if (Array.isArray(roleFeatures.admin)) {
+      for (const feature of roleFeatures.admin) admin.add(feature)
+    }
+    if (Array.isArray(roleFeatures.employee)) {
+      for (const feature of roleFeatures.employee) employee.add(feature)
+    }
+
+    // Collect features for custom roles (any key not in builtInRoles)
+    for (const [roleName, features] of Object.entries(roleFeatures)) {
+      if (BUILT_IN_ROLE_NAMES.has(roleName)) continue
+      if (!Array.isArray(features)) continue
+      let bucket = customSets.get(roleName)
+      if (!bucket) {
+        bucket = new Set<string>()
+        customSets.set(roleName, bucket)
+      }
+      for (const feature of features) bucket.add(feature)
+    }
+  }
+
+  const custom = new Map<string, string[]>()
+  for (const [roleName, bucket] of customSets) {
+    custom.set(roleName, Array.from(bucket))
+  }
+
+  return {
+    superadmin: Array.from(superadmin),
+    admin: Array.from(admin),
+    employee: Array.from(employee),
+    custom,
+  }
+}
+
 export async function ensureDefaultRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
-  options: { includeSuperadminRole?: boolean } = {},
-) {
+  options: {
+    includeSuperadminRole?: boolean
+    precomputedFeatures?: MergedDefaultRoleFeatures
+    includeCustomRoles?: boolean
+  } = {},
+): Promise<boolean> {
   const includeSuperadminRole = options.includeSuperadminRole ?? true
+  const includeCustomRoles = options.includeCustomRoles ?? true
   const roleTenantId = normalizeTenantId(tenantId) ?? null
   const superadminRole = includeSuperadminRole ? await findRoleByName(em, 'superadmin', roleTenantId) : null
   const adminRole = await findRoleByName(em, 'admin', roleTenantId)
   const employeeRole = await findRoleByName(em, 'employee', roleTenantId)
 
-  // Merge features from all enabled modules' setup configs
-  const builtInRoles = ['superadmin', 'admin', 'employee'] as const
-  const superadminFeatures: string[] = []
-  const adminFeatures: string[] = []
-  const employeeFeatures: string[] = []
-  const customRoleFeatures = new Map<string, string[]>()
+  const mergedFeatures = options.precomputedFeatures ?? mergeDefaultRoleFeatures(modules)
+  const { superadmin: superadminFeatures, admin: adminFeatures, employee: employeeFeatures, custom: customRoleFeatures } = mergedFeatures
 
-  for (const mod of modules) {
-    const roleFeatures = mod.setup?.defaultRoleFeatures
-    if (!roleFeatures) continue
-    if (roleFeatures.superadmin) superadminFeatures.push(...roleFeatures.superadmin)
-    if (roleFeatures.admin) adminFeatures.push(...roleFeatures.admin)
-    if (roleFeatures.employee) employeeFeatures.push(...roleFeatures.employee)
-
-    // Collect features for custom roles (any key not in builtInRoles)
-    for (const [roleName, features] of Object.entries(roleFeatures)) {
-      if ((builtInRoles as readonly string[]).includes(roleName)) continue
-      if (!Array.isArray(features)) continue
-      const existing = customRoleFeatures.get(roleName) ?? []
-      existing.push(...features)
-      customRoleFeatures.set(roleName, existing)
-    }
-  }
-
-  logger.info('Seeded default role features', {
+  logger.debug('Seeded default role features', {
+    tenantId,
     superadmin: superadminFeatures,
     admin: adminFeatures,
     employee: employeeFeatures,
@@ -679,26 +718,39 @@ export async function ensureDefaultRoleAcls(
       : {}),
   })
 
+  let modified = false
   if (includeSuperadminRole && superadminRole) {
-    await ensureRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })
+    if (await ensureRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })) {
+      modified = true
+    }
   }
   if (adminRole) {
-    await ensureRoleAclFor(em, adminRole, tenantId, adminFeatures)
+    if (await ensureRoleAclFor(em, adminRole, tenantId, adminFeatures)) {
+      modified = true
+    }
   }
   if (employeeRole) {
-    await ensureRoleAclFor(em, employeeRole, tenantId, employeeFeatures)
+    if (await ensureRoleAclFor(em, employeeRole, tenantId, employeeFeatures)) {
+      modified = true
+    }
   }
 
   // Seed ACLs for custom roles defined by app modules.
   // NOTE: Custom roles may not exist yet if they are created in seedDefaults
   // (which runs after this function). In that case, use ensureCustomRoleAcls()
   // after seedDefaults to pick them up.
-  for (const [roleName, features] of customRoleFeatures) {
-    const role = await findRoleByName(em, roleName, roleTenantId)
-    if (role) {
-      await ensureRoleAclFor(em, role, tenantId, features)
+  if (includeCustomRoles) {
+    for (const [roleName, features] of customRoleFeatures) {
+      const role = await findRoleByName(em, roleName, roleTenantId)
+      if (role) {
+        if (await ensureRoleAclFor(em, role, tenantId, features)) {
+          modified = true
+        }
+      }
     }
   }
+
+  return modified
 }
 
 /**
@@ -710,37 +762,28 @@ export async function ensureCustomRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules?: Module[],
-): Promise<void> {
-  const resolvedModules = modules ?? tryGetModules()
+  options: { precomputedFeatures?: MergedDefaultRoleFeatures } = {},
+): Promise<boolean> {
   const roleTenantId = normalizeTenantId(tenantId) ?? null
-  const builtInRoles = ['superadmin', 'admin', 'employee']
-  const customRoleFeatures = new Map<string, string[]>()
+  const customRoleFeatures = options.precomputedFeatures?.custom ?? mergeDefaultRoleFeatures(modules ?? tryGetModules()).custom
 
-  for (const mod of resolvedModules) {
-    const roleFeatures = mod.setup?.defaultRoleFeatures
-    if (!roleFeatures) continue
-    for (const [roleName, features] of Object.entries(roleFeatures)) {
-      if (builtInRoles.includes(roleName)) continue
-      if (!Array.isArray(features)) continue
-      const existing = customRoleFeatures.get(roleName) ?? []
-      existing.push(...features)
-      customRoleFeatures.set(roleName, existing)
-    }
-  }
-
-  if (customRoleFeatures.size === 0) return
+  if (customRoleFeatures.size === 0) return false
 
   let seeded = 0
+  let modified = false
   for (const [roleName, features] of customRoleFeatures) {
     const role = await findRoleByName(em, roleName, roleTenantId)
     if (role) {
-      await ensureRoleAclFor(em, role, tenantId, features)
+      if (await ensureRoleAclFor(em, role, tenantId, features)) {
+        modified = true
+      }
       seeded++
     }
   }
   if (seeded > 0) {
-    logger.info('Seeded custom role ACLs', { seeded })
+    logger.debug('Seeded custom role ACLs', { tenantId, seeded, modified })
   }
+  return modified
 }
 
 export async function ensureRoleAclFor(
@@ -749,13 +792,14 @@ export async function ensureRoleAclFor(
   tenantId: string,
   features: string[],
   options: { isSuperAdmin?: boolean } = {},
-) {
+): Promise<boolean> {
   // Deduplicated on the create path too, not only on merge. `ensureDefaultRoleAcls` concatenates
   // every enabled module's declared features, and two modules legitimately declare the same
   // grant (the example module asks for `payment_gateways.view`, and so does that module itself),
   // so a first init used to store the string twice while the second run silently collapsed it.
   // Same list, two shapes, depending only on how many times setup had run.
   const uniqueFeatures = Array.from(new Set(features))
+  let modified = false
   await withAtomicFlush(em, [async () => {
     await lockRoleAclWriterAuthorizationState(em, [String(role.id)])
     const existing = await findOneWithDecryption(em, RoleAcl, { role, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
@@ -768,21 +812,25 @@ export async function ensureRoleAclFor(
         createdAt: new Date(),
       })
       await em.persist(acl).flush()
+      modified = true
       return
     }
     const currentFeatures = Array.isArray(existing.featuresJson) ? existing.featuresJson : []
     const merged = Array.from(new Set([...currentFeatures, ...uniqueFeatures]))
-    const changed =
+    const featuresChanged =
       merged.length !== currentFeatures.length ||
       merged.some((value, index) => value !== currentFeatures[index])
-    if (changed) existing.featuresJson = merged
-    if (options.isSuperAdmin && !existing.isSuperAdmin) {
+    if (featuresChanged) existing.featuresJson = merged
+    const superAdminChanged = Boolean(options.isSuperAdmin && !existing.isSuperAdmin)
+    if (superAdminChanged) {
       existing.isSuperAdmin = true
     }
-    if (changed || options.isSuperAdmin) {
+    if (featuresChanged || superAdminChanged) {
       await em.persist(existing).flush()
+      modified = true
     }
   }], { transaction: true, label: 'auth.ensure-role-acl' })
+  return modified
 }
 
 /**
