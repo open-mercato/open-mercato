@@ -18,10 +18,10 @@ const germanAuth = JSON.parse(readFileSync(new URL('../i18n/de.json', import.met
 
 test.use({ locale: 'de-DE' })
 
-async function openLogin(page: Page, baseURL: string | undefined, credentials: { email: string; password: string }) {
+async function openLogin(page: Page, baseURL: string | undefined, credentials: { email: string; password: string }, loginPath = '/login') {
   if (!baseURL) throw new Error('[internal] Integration runner must supply baseURL')
   await page.context().addCookies([{ name: 'locale', value: 'de', url: baseURL }])
-  await page.goto('/login', { waitUntil: 'domcontentloaded' })
+  await page.goto(loginPath, { waitUntil: 'domcontentloaded' })
   await expect(page.getByRole('button', { name: 'Anmelden', exact: true })).toBeEnabled()
   await page.getByLabel('E-Mail', { exact: true }).fill(credentials.email)
   await page.getByLabel('Passwort', { exact: true }).fill(credentials.password)
@@ -91,19 +91,19 @@ test.describe('TC-AUTH-12416: staff login availability feedback', () => {
 
     try {
       roleId = await createRoleFixture(request, token, { name: `qa-login-${randomUUID()}` })
-      await setRoleAclFeatures(request, token, { roleId, features: ['dashboards.view'] })
+      await setRoleAclFeatures(request, token, { roleId, features: ['auth.users.list'] })
       userId = await createUserFixture(request, token, { ...credentials, organizationId, roles: [roleId] })
       let attempts = 0
       await page.route('**/api/auth/login', (route) => {
         attempts += 1
         return attempts === 1 ? route.fulfill({ status: 503, body: '' }) : route.continue()
       })
-      await openLogin(page, baseURL, credentials)
+      await openLogin(page, baseURL, credentials, '/login?redirect=%2Fbackend%2Fusers')
       await page.getByRole('button', { name: 'Anmelden', exact: true }).click()
       await expectUnavailable(page)
       await page.getByRole('button', { name: 'Anmelden', exact: true }).click()
 
-      await expect(page).toHaveURL(/\/backend(?:\/|\?|$)/)
+      await expect(page).toHaveURL(/\/backend\/users(?:\?|$)/)
       await expect(page.getByTestId('login-service-unavailable')).toHaveCount(0)
       expect(attempts).toBe(2)
     } finally {
