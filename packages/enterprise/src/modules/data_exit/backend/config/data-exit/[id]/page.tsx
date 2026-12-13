@@ -15,12 +15,14 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { DataExitLoadError } from '../../../../components/LoadError'
 import { DataExitStatusBadge } from '../../../../components/DataExitStatusBadge'
+import { ErasureCertificateView } from '../../../../components/ErasureCertificateView'
 import {
   ACTIVE_STATUSES,
   formatBytes,
   formatDateTime,
   formatNumber,
   isCancellable,
+  isErasureRun,
   partDownloadHref,
   runProgressPercent,
 } from '../../../../components/format'
@@ -110,6 +112,15 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
     [load, runId],
   )
 
+  useAppEvent(
+    'data_exit.subject_erasure.*',
+    (event) => {
+      const payload = event.payload as { runId?: string } | undefined
+      if (!payload?.runId || payload.runId === runId) void load()
+    },
+    [load, runId],
+  )
+
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-run-detail', load)
 
   if (error === 'notFound') {
@@ -140,6 +151,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
   if (!detail) return <Page><PageBody><LoadingMessage label={t('data_exit.detail.loading', 'Loading data exit…')} /></PageBody></Page>
 
   const { run, items, parts } = detail
+  const erasure = isErasureRun(run)
   const percent = runProgressPercent(run)
   const eta = etaSeconds(run, Date.now())
   const organizationName = run.organizationId
@@ -157,9 +169,13 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                 {t('data_exit.detail.back', 'Back to data exits')}
               </Link>
               <h1 className="text-2xl font-semibold">
-                {run.kind === 'subject'
-                  ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
-                  : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
+                {run.kind === 'subject_delete'
+                  ? t('data_exit.detail.erasureDeleteHeading', 'GDPR subject permanent deletion: {scope}', { scope: organizationName })
+                  : run.kind === 'subject_anonymize'
+                    ? t('data_exit.detail.erasureAnonymizeHeading', 'GDPR subject anonymization: {scope}', { scope: organizationName })
+                    : run.kind === 'subject'
+                      ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
+                      : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
               </h1>
               <div className="flex items-center gap-2">
                 <DataExitStatusBadge status={run.status} abandoned={run.abandoned} cancelRequested={run.cancelRequested} />
@@ -186,12 +202,22 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </div>
 
-          {run.mode === 'plain' ? (
+          {!erasure && run.mode === 'plain' ? (
             <Alert status="warning">
               <AlertDescription>
                 {t('data_exit.detail.plainNotice', 'These archives contain decrypted personal data. Store downloads securely.')}
               </AlertDescription>
             </Alert>
+          ) : null}
+
+          {erasure ? (
+            <ErasureCertificateView
+              run={run}
+              erasureReport={detail.erasureReport}
+              interimSummary={detail.interimErasureSummary}
+              options={options}
+              onRefresh={load}
+            />
           ) : null}
 
           <section className="rounded-lg border border-border p-4">
@@ -300,6 +326,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </section>
 
+          {!erasure ? (
           <section id="parts" className="flex flex-col gap-2">
             <h2 className="text-lg font-semibold">{t('data_exit.detail.partsTitle', 'Archive parts')}</h2>
             <div className="overflow-x-auto rounded-md border border-border">
@@ -350,6 +377,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               </Table>
             </div>
           </section>
+          ) : null}
         </div>
         {ConfirmDialogElement}
       </PageBody>

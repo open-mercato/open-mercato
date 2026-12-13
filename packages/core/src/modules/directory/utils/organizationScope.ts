@@ -19,6 +19,11 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  parseEffectiveOrganizationHeader,
+  type EffectiveOrganizationResolution,
+  type ResolveEffectiveOrganizationInput,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
 import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 
 const organizationIdSchema = z.guid()
@@ -155,6 +160,8 @@ type BoundFeatureScope = {
   userId: string
   scope: OrganizationScope
   organizationId: string | null
+  adjusted?: boolean
+  outsideScope?: boolean
 }
 
 const featureScopeRequestMemo = new WeakMap<object, BoundFeatureScope>()
@@ -580,6 +587,121 @@ export type FeatureCheckContext = {
   organizationId: string | null
   scope: OrganizationScope
   allowedOrganizationIds: string[] | null
+  adjusted?: boolean
+  outsideScope?: boolean
+}
+
+type EffectiveOrganizationResolverFn = (input: ResolveEffectiveOrganizationInput) => Promise<EffectiveOrganizationResolution | null>
+
+type FeatureCheckRequest = Request | {
+  cookies?: { get: (name: string) => { value: string } | undefined }
+  headers?: { get(name: string): string | null }
+  method?: string
+}
+
+function resolveEffectiveOrganizationResolver(container: AwilixContainer): EffectiveOrganizationResolverFn | null {
+  let rbac: unknown = null
+  try {
+    rbac = container.resolve('rbacService')
+  } catch {
+    return null
+  }
+  if (!rbac || typeof rbac !== 'object') return null
+  const candidate = (rbac as { resolveEffectiveOrganization?: unknown }).resolveEffectiveOrganization
+  if (typeof candidate !== 'function') return null
+  return (input) => candidate.call(rbac, input) as Promise<EffectiveOrganizationResolution | null>
+}
+
+function readRequestMethod(request: FeatureCheckRequest | undefined): string {
+  const method = request && typeof (request as { method?: unknown }).method === 'string'
+    ? (request as { method: string }).method
+    : null
+  return method ? method.toUpperCase() : 'GET'
+}
+
+function intersectAllowedOrganizationIds(baseIds: string[] | null | undefined, resolvedIds: readonly string[]): string[] {
+  if (!Array.isArray(baseIds)) return [...resolvedIds]
+  const permitted = new Set(baseIds)
+  return resolvedIds.filter((id) => permitted.has(id))
+}
+
+function applyEffectiveOrganizationResolution(
+  baseScope: OrganizationScope,
+  resolution: EffectiveOrganizationResolution,
+): OrganizationScope {
+  const resolvedIds = Array.isArray(resolution.allowedOrganizationIds)
+    ? intersectAllowedOrganizationIds(baseScope.allowedIds, resolution.allowedOrganizationIds)
+    : null
+  if (resolution.organizationId === null && resolvedIds) {
+    return {
+      ...baseScope,
+      selectedId: null,
+      filterIds: [...resolvedIds],
+      allowedIds: [...resolvedIds],
+    }
+  }
+  const allowedIds = resolvedIds ?? baseScope.allowedIds ?? null
+  return { ...baseScope, allowedIds: allowedIds ? [...allowedIds] : null }
+}
+
+async function resolveDelegatedFeatureCheckContext({
+  container,
+  auth,
+  request,
+  selectedId,
+  tenantId,
+  requiredFeatures,
+  legacyFeatureSets,
+  method,
+  resolveEffectiveOrganization,
+}: {
+  container: AwilixContainer
+  auth: NonNullable<AuthContext>
+  request?: FeatureCheckRequest
+  selectedId?: string | null
+  tenantId?: string | null
+  requiredFeatures?: readonly string[]
+  legacyFeatureSets?: readonly (readonly string[])[]
+  method?: string
+  resolveEffectiveOrganization: EffectiveOrganizationResolverFn
+}): Promise<FeatureCheckContext | null> {
+  const baseScope = await resolveOrganizationScopeForRequest({ container, auth, request, selectedId, tenantId })
+  const cookieOrganizationId = normalizeOrganizationId(
+    selectedId !== undefined ? selectedId : (request ? getSelectedOrganizationFromRequest(request) : null),
+  )
+  const resolution = await resolveEffectiveOrganization({
+    auth,
+    tenantId: baseScope.tenantId ?? normalizeOrganizationId(auth.tenantId),
+    cookieOrganizationId,
+    headerOrganizationId: parseEffectiveOrganizationHeader(request?.headers),
+    requiredFeatures: [...(requiredFeatures ?? [])],
+    ...(legacyFeatureSets?.length ? { legacyFeatureSets: legacyFeatureSets.map((featureSet) => [...featureSet]) } : {}),
+    method: method ? method.toUpperCase() : readRequestMethod(request),
+  })
+  if (!resolution) return null
+  const organizationId = resolution.organizationId ?? null
+  const scopeForOrganization = organizationId === baseScope.selectedId
+    ? baseScope
+    : await resolveOrganizationScopeForRequest({ container, auth, request, selectedId: organizationId, tenantId })
+  const scope = applyEffectiveOrganizationResolution(scopeForOrganization, resolution)
+  const adjusted = resolution.adjusted === true
+  const outsideScope = resolution.outsideScope === true
+  if (request) {
+    bindFeatureScopeToRequest(request, {
+      userId: auth.sub,
+      scope,
+      organizationId,
+      ...(adjusted ? { adjusted } : {}),
+      ...(outsideScope ? { outsideScope } : {}),
+    })
+  }
+  return {
+    organizationId,
+    scope,
+    allowedOrganizationIds: scope.allowedIds ?? null,
+    ...(adjusted ? { adjusted } : {}),
+    ...(outsideScope ? { outsideScope } : {}),
+  }
 }
 
 export async function resolveFeatureScopedOrganizationIds({
@@ -627,23 +749,48 @@ export async function resolveFeatureCheckContext({
   selectedId,
   tenantId,
   requiredFeatures,
+  method,
   legacyFeatureSets,
 }: {
   container: AwilixContainer
   auth: AuthContext | null | undefined
-  request?: Request | {
-    cookies?: { get: (name: string) => { value: string } | undefined }
-    headers?: { get(name: string): string | null }
-  }
+  request?: FeatureCheckRequest
   selectedId?: string | null
   tenantId?: string | null
   requiredFeatures?: readonly string[]
+  method?: string
   /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
   legacyFeatureSets?: readonly (readonly string[])[]
 }): Promise<FeatureCheckContext> {
   const boundFeatureScope = auth?.sub && selectedId === undefined
     ? getFeatureScopeForRequest(request, auth.sub, tenantId)
     : null
+  if (boundFeatureScope && (boundFeatureScope.adjusted || boundFeatureScope.outsideScope)) {
+    return {
+      organizationId: boundFeatureScope.organizationId,
+      scope: boundFeatureScope.scope,
+      allowedOrganizationIds: boundFeatureScope.scope.allowedIds ?? null,
+      ...(boundFeatureScope.adjusted ? { adjusted: true } : {}),
+      ...(boundFeatureScope.outsideScope ? { outsideScope: true } : {}),
+    }
+  }
+  if (!boundFeatureScope && auth?.sub) {
+    const resolveEffectiveOrganization = resolveEffectiveOrganizationResolver(container)
+    if (resolveEffectiveOrganization) {
+      const delegated = await resolveDelegatedFeatureCheckContext({
+        container,
+        auth,
+        request,
+        selectedId,
+        tenantId,
+        requiredFeatures,
+        legacyFeatureSets,
+        method,
+        resolveEffectiveOrganization,
+      })
+      if (delegated) return delegated
+    }
+  }
   let scope = boundFeatureScope
     ? boundFeatureScope.scope
     : await resolveOrganizationScopeForRequest({ container, auth, request, selectedId, tenantId })

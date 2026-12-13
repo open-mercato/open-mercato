@@ -1,5 +1,6 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Profiler } from '../profiler'
+import type { AccessSubject, RowAccessTerm } from '../access/types'
 import type { CiphertextSearchWarning } from './ciphertext-search-warning'
 import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-definition-index'
 
@@ -172,6 +173,18 @@ export type QueryOptions = {
    * reader and ignores it.
    */
   forceCustomEntityStorage?: boolean
+  /**
+   * Who is reading. Required by both engines for every entity that a registered
+   * `accessScopeQueryHook` governs; ignored when no hook is registered.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Extra row-access terms for the root entity, ANDed with the `accessScopeQueryHook`
+   * decision through the same term compiler (see `narrowRowAccessDecision`). They only
+   * narrow: a `deny` decision stays `deny`, and without a hook (or for an ungoverned
+   * entity) they apply on their own. An empty array changes nothing. Both engines honor it.
+   */
+  accessTerms?: RowAccessTerm[]
   // Optional UMES query extensions context. When provided, the engine will
   // emit sync lifecycle events and apply query-level enrichers.
   extensions?: QueryExtensionsConfig

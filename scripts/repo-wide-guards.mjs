@@ -208,6 +208,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'live packages/core/src/modules/customers sources — module-facts anti-drift fixture (#4534)',
       },
       {
+        path: 'src/lib/generators/__tests__/module-facts.privacy.test.ts',
+        scans: 'live customers and example module sources — module-facts privacy extraction',
+      },
+      {
         path: 'src/lib/generators/__tests__/module-facts.auth-source.test.ts',
         scans: 'live packages/core/src/modules sources — module-facts auth extraction (#4534)',
       },
@@ -351,6 +355,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
         scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+      },
+      {
+        path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
+        scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
       },
     ],
   },
