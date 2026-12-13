@@ -10,7 +10,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { Cart } from '../data/entities'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -122,6 +122,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     // `requireActive` caller — `cart.lock` only ever fires `active -> locked` (§9).
     if (cart.status !== 'active') throw notFound('[internal] cart not found')
     // Resolved before the locked transaction, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
     // §9/§6a.2/§6a.5/D-R4-22: forces a whole-cart re-price AND (via `prepareCartReprice`'s
@@ -148,9 +149,10 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       [
         async () => {
           now = new Date()
-          await em.refresh(cart)
+          if (!await em.refresh(cart)) throw notFound('[internal] cart not found')
           assertCartNotLocked(cart)
           if (cart.status !== 'active') throw notFound('[internal] cart not found')
+          assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input: repriceInput, now, currencyDecimalPlaces })
           locked.plan = plan
