@@ -424,8 +424,9 @@ export type CrudFormProps<
    * server-side guard is opted in for the resource and the timestamp is
    * stale, the API responds with a structured 409 conflict body.
    *
-   * Strictly additive: when the prop is absent / null / empty, the form
-   * behaves exactly as before (no header injected).
+   * When the prop is absent, the version is derived from
+   * `initialValues.updatedAt` (or `updated_at`). Pass `null` to send no
+   * header, or set `disableOptimisticLock`.
    */
   optimisticLockUpdatedAt?: string | null
   /**
