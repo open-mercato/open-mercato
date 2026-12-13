@@ -152,3 +152,11 @@ The lib-level option (`SetupInitialTenantOptions.orgSlug`) is available to direc
 ### Slug uniqueness scope
 
 The `organizations_live_slug_uniq` index enforces case-insensitive uniqueness across undeleted organizations. Provisioning translates a concurrent database collision to the same `OrgSlugExistsError` used by the pre-check.
+
+## Consent Evidence Ledger & Art. 17 Erasure
+
+- **Entities**: `UserConsent` (`user_consents`, current-state projection with additive `document_id`, `document_kind`, `document_version`, `document_content_hash`), `ConsentEvent` (`consent_events`, append-only ledger keyed by salted pseudonym `subject_ref` — never raw `user_id`), and `ConsentSubject` (`consent_subjects`, per-`(user_id, tenant_id)` base64 32-byte `subject_salt` encrypted under `auth:consent_subject`).
+- **Service**: `consentLogService` (`lib/consentLogService.ts`, DI-registered) owns all consent writes (`record` — transactional dual-write + DB-enforced `idempotency_key` deduplication + `auth.consent.granted`/`withdrawn` events) and Art. 17 erasure (`eraseConsentSubject`). Never insert bare `UserConsent` rows outside `consentLogService`.
+- **Integrity hashes** (`lib/consentIntegrity.ts`): `computeConsentIntegrityHash` (v1) is frozen + `@deprecated` (`earliest-removal=0.13.0`); new projections use `v2:` (`computeConsentStateIntegrityHash`), ledger events use `cev1:` (`computeConsentEventIntegrityHash` sealing `subject_ref`, never `user_id` or `ip_address`). `verifyConsentIntegrityHash` dispatches by stored prefix and fails closed on unknown prefixes.
+- **Delete vs. Art. 17 erasure**: Ordinary undoable `auth.users.delete` MUST NOT touch `user_consents`, `consent_events`, or `consent_subjects`, and MUST NOT snapshot consent data into `action_logs.command_payload`. Irreversible Art. 17 erasure runs through `consentLogService.eraseConsentSubject` or `mercato auth erase-consent-subject --user-id <uuid> --tenant-id <uuid> [--yes]`: it clears `ip_address`, stamps `anonymized_at` (leaving `cev1:` seals intact), and hard-deletes `user_consents` and `consent_subjects`.
+- **Read routes**: `GET /api/auth/users/consents` (current projections + additive document snapshot fields) and `GET /api/auth/users/consents/events` (paginated history, strict tenant + organization scoping, returns an empty page after Art. 17 erasure).
