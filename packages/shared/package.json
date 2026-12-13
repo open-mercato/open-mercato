@@ -215,6 +215,7 @@
     "@types/sanitize-html": "^2.16.1",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
+    "clsx": "^2.1.1",
     "dotenv": "^17.4.2",
     "gpt-tokenizer": "^3.4.0",
     "html-to-text": "^10.0.0",
@@ -223,6 +224,7 @@
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
     "sanitize-html": "2.18.1",
+    "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
   },
