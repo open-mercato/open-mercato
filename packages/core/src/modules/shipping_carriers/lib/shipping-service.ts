@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { PrivacyRecordRef, PrivacyScope } from '@open-mercato/shared/modules/privacy'
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
 import { CarrierShipment, type CarrierShipmentIdempotencyKey } from '../data/entities'
 import { emitShippingEvent } from '../events'
@@ -385,6 +386,56 @@ export function createShippingCarrierService(deps: {
         postCode: input.postCode,
         credentials,
       })
+    },
+
+    async clearForOrders(
+      scope: PrivacyScope,
+      orderIds: readonly string[],
+      options?: { dryRun?: boolean; em?: EntityManager },
+    ): Promise<PrivacyRecordRef[]> {
+      if (!scope.tenantId || orderIds.length === 0) return []
+      const normalizedIds = Array.from(new Set(orderIds.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+      if (normalizedIds.length === 0) return []
+
+      const targetEm = options?.em ?? em
+      const where: Record<string, unknown> = {
+        tenantId: scope.tenantId,
+        orderId: { $in: normalizedIds },
+      }
+      if (scope.organizationId) {
+        where.organizationId = scope.organizationId
+      }
+
+      const shipments = await findWithDecryption(
+        targetEm,
+        CarrierShipment,
+        where,
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
+      if (shipments.length === 0) return []
+
+      const touched: PrivacyRecordRef[] = shipments.map((shipment) => ({
+        entityType: 'shipping_carriers:carrier_shipment',
+        recordId: shipment.id,
+        organizationId: shipment.organizationId ?? null,
+      }))
+
+      if (!options?.dryRun) {
+        for (const shipment of shipments) {
+          shipment.labelData = null
+          shipment.labelUrl = null
+          if (Array.isArray(shipment.trackingEvents)) {
+            shipment.trackingEvents = shipment.trackingEvents.map((event) => ({
+              status: event.status,
+              occurredAt: event.occurredAt,
+            }))
+          }
+        }
+        await targetEm.flush()
+      }
+
+      return touched
     },
   }
 }
