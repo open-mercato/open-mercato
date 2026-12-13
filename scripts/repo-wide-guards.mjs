@@ -208,6 +208,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'live packages/core/src/modules/customers sources — module-facts anti-drift fixture (#4534)',
       },
       {
+        path: 'src/lib/generators/__tests__/module-facts.privacy.test.ts',
+        scans: 'live customers and example module sources — module-facts privacy extraction',
+      },
+      {
         path: 'src/lib/generators/__tests__/module-facts.auth-source.test.ts',
         scans: 'live packages/core/src/modules sources — module-facts auth extraction (#4534)',
       },
