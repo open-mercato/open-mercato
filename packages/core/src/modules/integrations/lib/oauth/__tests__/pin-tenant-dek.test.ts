@@ -94,7 +94,14 @@ describe('pinTenantDek', () => {
     }
   })
 
-  it('keeps sealing with the pinned Vault key after Vault starts failing behind a fallback key (A9)', async () => {
+  function writeSource(answer: { key?: string | null; throws?: unknown }) {
+    return jest.fn(async (tenantId: string): Promise<TenantDek | null> => {
+      if (answer.throws !== undefined) throw answer.throws
+      return answer.key ? dekFor(tenantId, answer.key) : null
+    })
+  }
+
+  it('keeps sealing with the memoized write key after Vault starts failing behind a fallback key (A9)', async () => {
     const vaultKey = generateDek()
     process.env.VAULT_ADDR = 'http://vault.test'
     process.env.VAULT_TOKEN = 'vault-token'
@@ -106,9 +113,9 @@ describe('pinTenantDek', () => {
       }))
       .mockRejectedValue(new Error('[internal] vault unreachable'))
     const kms = createKmsService()
-    const pin = pinTenantDek(kms)
+    const pin = pinTenantDek(kms, async (tenantId) => kms.getTenantDek(tenantId))
 
-    await expect(pin.resolve(TENANT_ID)).resolves.toEqual({ status: 'pinned' })
+    expect((await pin.requireWriteDek(TENANT_ID))?.key).toBe(vaultKey)
     kms.invalidateDek?.(TENANT_ID)
     const unpinnedKey = (await kms.getTenantDek(TENANT_ID))?.key
     expect(unpinnedKey).toBeDefined()
@@ -117,64 +124,66 @@ describe('pinTenantDek', () => {
 
     const { em, persisted } = createMockEntityManager()
     const invalidateMap = jest.fn(async () => undefined)
-    await createCredentialsService(em as never, { invalidateMap }, { kms: pin })
+    await createCredentialsService(em as never, { invalidateMap, requireWriteDek: (tenantId) => pin.requireWriteDek(tenantId) }, { kms: pin })
       .save('test_oauth_grant__oauth_grant', { accessToken: 'secret-value' }, { tenantId: TENANT_ID, organizationId: 'org-1' })
 
     const envelope = persisted[0]?.credentials[ENVELOPE_KEY]
     expect(typeof envelope).toBe('string')
     expect(decryptWithAesGcm(String(envelope), vaultKey)).toBe(JSON.stringify({ accessToken: 'secret-value' }))
     expect((await pin.getTenantDek(TENANT_ID))?.key).toBe(vaultKey)
-    expect((await pin.createTenantDek(TENANT_ID))?.key).toBe(vaultKey)
     expect(fetchMock.mock.calls.length).toBe(fetchCallsAfterOutage)
   })
 
-  it('creates the DEK once when none exists and answers every later request from the memo', async () => {
+  it('resolves the write key once, lazily, and answers every later request from the memo', async () => {
     const created = generateDek()
-    const kms = createStubKms({ existing: null, created })
-    const pin = pinTenantDek(kms)
+    const source = writeSource({ key: created })
+    const pin = pinTenantDek(createStubKms({ existing: null }), source)
 
-    const outcomes = await Promise.all([pin.resolve(TENANT_ID), pin.resolve(TENANT_ID)])
+    expect(source).not.toHaveBeenCalled()
+    const keys = await Promise.all([pin.requireWriteDek(TENANT_ID), pin.requireWriteDek(TENANT_ID)])
 
-    expect(outcomes).toEqual([{ status: 'pinned' }, { status: 'pinned' }])
-    expect((await pin.getTenantDek(TENANT_ID))?.key).toBe(created)
-    expect((await pin.createTenantDek(TENANT_ID))?.key).toBe(created)
-    expect(kms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1, invalidateDek: 0 })
+    expect(keys.map((dek) => dek?.key)).toEqual([created, created])
+    expect((await pin.requireWriteDek(TENANT_ID))?.key).toBe(created)
+    expect(source).toHaveBeenCalledTimes(1)
   })
 
-  it('answers null with no further KMS call after a resolution without a key', async () => {
-    const kms = createStubKms({ existing: null, created: null })
-    const pin = pinTenantDek(kms)
+  it('rethrows a failed write resolution with no further call to its source', async () => {
+    const failure = new Error('[internal] no key')
+    const source = writeSource({ throws: failure })
+    const pin = pinTenantDek(createStubKms({ existing: null }), source)
 
-    await expect(pin.resolve(TENANT_ID)).resolves.toEqual({ status: 'unavailable', error: null })
-    await expect(pin.getTenantDek(TENANT_ID)).resolves.toBeNull()
-    await expect(pin.createTenantDek(TENANT_ID)).resolves.toBeNull()
-    await expect(pin.resolve(TENANT_ID)).resolves.toEqual({ status: 'unavailable', error: null })
-    expect(kms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1, invalidateDek: 0 })
+    await expect(pin.requireWriteDek(TENANT_ID)).rejects.toBe(failure)
+    await expect(pin.requireWriteDek(TENANT_ID)).rejects.toBe(failure)
+    expect(source).toHaveBeenCalledTimes(1)
   })
 
-  it('reports a throwing KMS as unavailable with its error and stops calling it', async () => {
-    const failure = new Error('[internal] kms down')
-    const kms = createStubKms({ throws: failure })
-    const pin = pinTenantDek(kms)
+  it('reads never resolve a write key and never create one on the wrapped KMS', async () => {
+    const existing = generateDek()
+    const kms = createStubKms({ existing, created: generateDek() })
+    const source = writeSource({ key: generateDek() })
+    const pin = pinTenantDek(kms, source)
 
-    await expect(pin.resolve(TENANT_ID)).resolves.toEqual({ status: 'unavailable', error: failure })
-    await expect(pin.getTenantDek(TENANT_ID)).resolves.toBeNull()
-    expect(kms.calls.getTenantDek).toBe(1)
+    expect((await pin.getTenantDek(TENANT_ID))?.key).toBe(existing)
+    expect((await pin.createTenantDek(TENANT_ID))?.key).toBe(existing)
+    expect(source).not.toHaveBeenCalled()
+    expect(kms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0, invalidateDek: 0 })
   })
 
   it('resolves nothing while tenant data encryption is disabled', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'no'
     const kms = createStubKms({ existing: generateDek() })
-    const pin = pinTenantDek(kms)
+    const source = writeSource({ key: generateDek() })
+    const pin = pinTenantDek(kms, source)
 
-    await expect(pin.resolve(TENANT_ID)).resolves.toEqual({ status: 'disabled' })
+    await expect(pin.requireWriteDek(TENANT_ID)).resolves.toBeNull()
     await expect(pin.getTenantDek(TENANT_ID)).resolves.toBeNull()
+    expect(source).not.toHaveBeenCalled()
     expect(kms.calls.getTenantDek).toBe(0)
   })
 
   it('delegates isHealthy and invalidateDek to the wrapped KMS', () => {
     const kms = createStubKms({ existing: generateDek() })
-    const pin = pinTenantDek(kms)
+    const pin = pinTenantDek(kms, writeSource({ key: null }))
 
     expect(pin.isHealthy()).toBe(true)
     pin.invalidateDek?.(TENANT_ID)
@@ -182,27 +191,30 @@ describe('pinTenantDek', () => {
   })
 
   it('stays single-key behind the pin when the wrapped KMS has no read members', () => {
-    const pin = pinTenantDek(createStubKms({ existing: generateDek() }))
+    const pin = pinTenantDek(createStubKms({ existing: generateDek() }), writeSource({ key: null }))
 
     expect('getTenantReadDeks' in pin).toBe(false)
     expect('getCachedTenantDek' in pin).toBe(false)
   })
 
-  it('lists the memoized key first, then the wrapped read keys deduplicated, once per tenant', async () => {
+  it('lists the wrapped read keys once per tenant, puts the write key first once the save path resolved it and forwards getCachedTenantDek', async () => {
     const vault = generateDek()
     const derived = generateDek()
-    const getTenantReadDeks = jest.fn(async (tenantId: string) => [dekFor(tenantId, vault), dekFor(tenantId, derived)])
-    const getCachedTenantDek = jest.fn((tenantId: string) => dekFor(tenantId, vault))
-    const kms: KmsService = { ...createStubKms({ existing: vault }), getTenantReadDeks, getCachedTenantDek }
-    const pin = pinTenantDek(kms)
+    const getTenantReadDeks = jest.fn(async (tenantId: string) => [dekFor(tenantId, derived)])
+    const getCachedTenantDek = jest.fn((_tenantId: string): TenantDek | null => null)
+    const kms: KmsService = { ...createStubKms({ existing: derived }), getTenantReadDeks, getCachedTenantDek }
+    const pin = pinTenantDek(kms, writeSource({ key: vault }))
 
-    const first = await pin.getTenantReadDeks?.(TENANT_ID)
-    const second = await pin.getTenantReadDeks?.(TENANT_ID)
+    const beforeSave = await pin.getTenantReadDeks?.(TENANT_ID)
+    expect(beforeSave?.map((entry) => entry.key)).toEqual([derived])
+    expect(pin.getCachedTenantDek?.(TENANT_ID)).toBeNull()
 
-    expect(first?.map((entry) => entry.key)).toEqual([vault, derived])
-    expect(second).toBe(first)
+    await pin.requireWriteDek(TENANT_ID)
+    const afterSave = await pin.getTenantReadDeks?.(TENANT_ID)
+
+    expect(afterSave?.map((entry) => entry.key)).toEqual([vault, derived])
     expect(getTenantReadDeks).toHaveBeenCalledTimes(1)
-    expect(pin.getCachedTenantDek?.(TENANT_ID)?.key).toBe(vault)
+    expect(pin.getCachedTenantDek?.(TENANT_ID)).toBeNull()
     expect(getCachedTenantDek).toHaveBeenCalledWith(TENANT_ID)
   })
 
@@ -217,8 +229,7 @@ describe('pinTenantDek', () => {
 
     it('keeps envelope_undecryptable for a grant sealed under another key on an env-key-only install', async () => {
       storedGrantSealedWith(generateDek())
-      const pin = pinTenantDek(createStubKms({ existing: generateDek() }))
-      await pin.resolve(TENANT_ID)
+      const pin = pinTenantDek(createStubKms({ existing: generateDek() }), async () => null)
 
       await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
         .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'grant-row' })
@@ -233,8 +244,7 @@ describe('pinTenantDek', () => {
         getTenantReadDeks: async (tenantId: string) => [dekFor(tenantId, derived)],
         getCachedTenantDek: () => null,
       }
-      const pin = pinTenantDek(kms)
-      await pin.resolve(TENANT_ID)
+      const pin = pinTenantDek(kms, async () => { throw new Error('[internal] a read must not resolve a write key') })
 
       await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
         .resolves.toEqual({ kind: 'no_dek', rowId: 'grant-row', reason: 'no-dek' })
@@ -249,8 +259,7 @@ describe('pinTenantDek', () => {
         getTenantReadDeks: async (tenantId: string) => [dekFor(tenantId, vault), dekFor(tenantId, derived)],
         getCachedTenantDek: (tenantId: string) => dekFor(tenantId, vault),
       }
-      const pin = pinTenantDek(kms)
-      await pin.resolve(TENANT_ID)
+      const pin = pinTenantDek(kms, async () => { throw new Error('[internal] a read must not resolve a write key') })
 
       await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
         .resolves.toEqual({ kind: 'ok', rowId: 'grant-row', value: { accessToken: 'at' } })

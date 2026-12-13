@@ -4,10 +4,6 @@
  * Per-tenant web-search policy: which adapters run, in what order, and under
  * what deadlines. Env supplies the deployment default; saving here writes a
  * tenant override, so a fresh tenant inherits until someone deliberately diverges.
- *
- * optimistic-lock-exempt — the target is a single ModuleConfigService value, not
- * a versioned entity: there is no `updatedAt` to send, and the surface is a
- * single-admin settings screen rather than a collaborative-edit record.
  */
 
 import * as React from 'react'
@@ -38,16 +34,21 @@ import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
+import { buildSettingsPatch, reconcileSavedAdapterSecrets, sameValue } from './settingsPatch'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
+/** Version sent while the tenant has no stored row, so a competing first save conflicts. */
+const NOT_YET_SAVED_VERSION = new Date(0).toISOString()
 
 type AdapterEntry = {
   id: string
@@ -91,6 +92,8 @@ type SettingsResponse = {
   secretsEncrypted?: boolean
   /** What a save does with a credential when no key can be found or created. */
   secretsWithoutKey?: 'plaintext' | 'refused'
+  /** Version of the tenant's own row; null while it has none. */
+  updatedAt?: string | null
 }
 
 type AdapterOptions = Record<string, Record<string, unknown>>
@@ -98,17 +101,12 @@ type AdapterOptions = Record<string, Record<string, unknown>>
 /**
  * A unit of dirty-tracking. `'all'` is the single Save the page now presents;
  * the narrower ids remain because dirtiness is still reported per card (an
- * adapter row shows whether IT differs), even though every commit writes the
- * whole document.
+ * adapter row shows whether IT differs).
  */
 type SectionId = 'all' | 'adapters' | 'tuning' | `adapter:${string}`
 
 /** Top-level keys of the stored document, as the PUT accepts them. */
 type Baseline = Record<string, unknown>
-
-function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
-}
 
 /**
  * The list card owns the roster — which adapters run, and in what order. Each
@@ -330,6 +328,7 @@ export default function WebSearchSettingsPage() {
   const [guardrails, setGuardrails] = React.useState<Guardrails | null>(null)
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
   const [secretsRefusedWithoutKey, setSecretsRefusedWithoutKey] = React.useState(false)
+  const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
 
   const writableGuardrails = React.useMemo(
     () => (guardrails ? toWritableGuardrails(guardrails) : null),
@@ -361,6 +360,7 @@ export default function WebSearchSettingsPage() {
       setInstalled(adapters)
       setAdapterOptions(Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])))
       setSource(next.source)
+      setUpdatedAt(next.updatedAt ?? null)
       setGuardrails(next.guardrails)
       setSecretsEncrypted(next.secretsEncrypted !== false)
       setSecretsRefusedWithoutKey(next.secretsWithoutKey === 'refused')
@@ -439,10 +439,15 @@ export default function WebSearchSettingsPage() {
       await runMutation({
         context: { contextId: 'agent_orchestrator.web_search.settings' },
         operation: async () => {
-          const call = await apiCall(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(updatedAt ?? NOT_YET_SAVED_VERSION),
+            () => apiCall<{ error?: unknown; updatedAt?: string | null }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) }),
+          )
           if (!call.ok) {
-            const errorPayload = call.result as { error?: unknown } | undefined
-            const serverMessage = typeof errorPayload?.error === 'string' ? errorPayload.error.trim() : ''
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: () => void load() })) {
+              return
+            }
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
               serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
               'error',
@@ -450,9 +455,25 @@ export default function WebSearchSettingsPage() {
             return
           }
           setSource('tenant')
+          setUpdatedAt(call.result?.updatedAt ?? null)
+          const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
+          const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+          const savedOptions = Object.fromEntries(refreshed
+            .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
+            .map((adapter) => [adapter.id, adapter.options]))
+          if (refreshed.length) {
+            setInstalled(refreshed)
+            setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+          }
           // Moves only for what was actually written, so every other card keeps
           // showing its own unsaved changes.
-          setBaseline((current) => ({ ...current, ...nextBaseline }))
+          setBaseline((current) => ({
+            ...current,
+            ...nextBaseline,
+            ...(Object.keys(savedOptions).length ? {
+              adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
+            } : {}),
+          }))
           flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
         },
       }).catch((error: unknown) => {
@@ -465,7 +486,7 @@ export default function WebSearchSettingsPage() {
         setSavingSection(null)
       })
     },
-    [runMutation, t],
+    [runMutation, t, updatedAt, load],
   )
 
   /** The fields a section owns, in the shape the PUT accepts. */
@@ -544,15 +565,6 @@ export default function WebSearchSettingsPage() {
     [sectionPatch, baseline, adapterOptions, policy],
   )
 
-  /**
-   * Everything the screen owns, in the shape the PUT accepts.
-   *
-   * With one Save there is no longer a reason to send a narrowed patch: the
-   * operator commits when the screen as a whole is how they want it, so the
-   * roster, each adapter's tuning and credentials, and the tuning block all go
-   * together. That also removes the per-section baseline bookkeeping that a
-   * partial write needed.
-   */
   const wholePatch = React.useCallback((): Record<string, unknown> => {
     if (!policy) return {}
     return {
@@ -587,9 +599,10 @@ export default function WebSearchSettingsPage() {
   }, [policy, isDirty])
 
   const saveAll = React.useCallback(() => {
-    const patch = wholePatch()
-    void saveSection('all', patch)
-  }, [wholePatch, saveSection])
+    const values = wholePatch()
+    const patch = buildSettingsPatch(values, baseline)
+    void saveSection('all', patch, values)
+  }, [wholePatch, baseline, saveSection])
 
 
   const update = (patch: Partial<Policy>) => {

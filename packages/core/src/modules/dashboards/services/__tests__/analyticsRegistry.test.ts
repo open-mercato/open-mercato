@@ -130,6 +130,24 @@ describe('DefaultAnalyticsRegistry security hardening (#10332)', () => {
     expect(registry.getRequiredFeatures(entity.entityId)).toEqual([])
   })
 
+  it('only reads valid, non-empty legacy sets on the entity itself', () => {
+    const config = buildBaseModuleConfig()
+    const [entity] = config.entities
+    Object.setPrototypeOf(entity, { legacyRequiredFeatures: [['catalog.view']] })
+    const registry = createAnalyticsRegistry([config])
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([])
+
+    Reflect.set(entity, 'legacyRequiredFeatures', [
+      ['customers.view'], [], ['catalog.view', 42], 'catalog.view', [''],
+    ])
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([['customers.view']])
+    expect(registry.getRequiredFeatures(entity.entityId)).toEqual(['sales.orders.view'])
+    expect(registry.getLegacyRequiredFeatures?.('unknown:entity')).toEqual([])
+
+    Reflect.deleteProperty(entity, 'requiredFeatures')
+    expect(registry.getLegacyRequiredFeatures?.(entity.entityId)).toEqual([])
+  })
+
   it('rejects invalid tableName, schema, dbColumn, and labelResolver identifiers', () => {
     const badTable = buildBaseModuleConfig()
     badTable.entities[0].entityConfig.tableName = 'sales_orders; DROP TABLE users'

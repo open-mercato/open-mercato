@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import {
   getIntegration,
@@ -10,6 +11,7 @@ import {
 } from '@open-mercato/shared/modules/integrations/types'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitIntegrationsEvent } from '../../../events'
@@ -22,9 +24,11 @@ import {
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
+import { credentialsUnavailableResponse } from '../../../lib/credentials-unavailable-response'
 import {
   MASKED_SECRET_VALUE,
   maskSecretCredentials,
+  SECRET_CREDENTIAL_FIELD_TYPES,
   mergeMaskedSecretCredentials,
   MaskedSecretDestinationChangedError,
 } from '../../../lib/credentials-masking'
@@ -33,7 +37,7 @@ import {
   runIntegrationMutationGuardAfterSuccess,
   runIntegrationMutationGuards,
 } from '../../guards'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const idParamsSchema = z.object({ id: z.string().min(1) })
@@ -101,6 +105,17 @@ function hasEnteredValue(value: unknown): boolean {
   return value !== undefined && value !== null && value !== ''
 }
 
+function hasEnteredFieldValue(field: IntegrationCredentialField, value: unknown): boolean {
+  switch (field.type) {
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'select':
+      return typeof value === 'string' && field.options.some((option) => option.value === value)
+    default:
+      return typeof value === 'string' && value.trim() !== ''
+  }
+}
+
 function isCredentialFieldShown(
   field: IntegrationCredentialField,
   credentials: Record<string, unknown>,
@@ -110,8 +125,12 @@ function isCredentialFieldShown(
 
 /**
  * A full replacement carries the whole credential set again: no masked or "unchanged" secret, at
- * least one entered value, and a value for every required field the form shows. An empty or
- * partial payload is not one, so it cannot stand in for the secrets the unreadable blob still holds.
+ * least one entered value, and a value for every required field the form shows. A value counts as
+ * entered only when it fits the field type: a boolean for boolean fields, a non-blank string for
+ * every other field. Keys the schema does
+ * not declare never count. A schema with no required field but with a visible secret field also needs
+ * at least one such secret. An empty or partial payload is not a full replacement, so it cannot stand
+ * in for the secrets the unreadable blob still holds.
  */
 function isFullCredentialsReplacement(
   schema: IntegrationCredentialsSchema | undefined,
@@ -119,14 +138,21 @@ function isFullCredentialsReplacement(
   unchangedSecretFields: readonly string[] | undefined,
 ): boolean {
   if (unchangedSecretFields && unchangedSecretFields.length > 0) return false
-  const values = Object.values(credentials)
-  if (values.some((value) => value === MASKED_SECRET_VALUE)) return false
-  if (!values.some(hasEnteredValue)) return false
-  return (schema?.fields ?? []).every((field) => (
-    !field.required
-    || !isCredentialFieldShown(field, credentials)
-    || hasEnteredValue(credentials[field.key])
-  ))
+  if (Object.values(credentials).some((value) => value === MASKED_SECRET_VALUE)) return false
+  const fields = schema?.fields ?? []
+  if (fields.length === 0) return Object.values(credentials).some(hasEnteredValue)
+  const isEntered = (field: IntegrationCredentialField) => hasEnteredFieldValue(field, credentials[field.key])
+  if (!fields.some(isEntered)) return false
+  const shownFields = fields.filter((field) => isCredentialFieldShown(field, credentials))
+  const requiredFieldSelectors = new Set(
+    fields.flatMap((field) => field.required && field.visibleWhen ? [field.visibleWhen.field] : []),
+  )
+  if (shownFields.some((field) => requiredFieldSelectors.has(field.key) && !isEntered(field))) return false
+  if (!fields.some((field) => field.required)) {
+    const shownSecrets = shownFields.filter((field) => SECRET_CREDENTIAL_FIELD_TYPES.has(field.type))
+    return shownSecrets.length === 0 || shownSecrets.some(isEntered)
+  }
+  return shownFields.every((field) => !field.required || isEntered(field))
 }
 
 export const metadata = {
@@ -142,6 +168,7 @@ const credentialsResponseSchema = z.object({
   credentials: z.record(z.string(), z.unknown()),
   secretFieldsConfigured: z.record(z.string(), z.boolean()),
   storedCredentialsUnreadable: z.boolean(),
+  storedCredentialsUnreadableReason: z.enum(['undecryptable', 'sealed-while-disabled']).optional(),
   updatedAt: z.string().nullable(),
 })
 
@@ -155,7 +182,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get integration credentials',
       description:
-        'Returns the credential schema and the stored values with every secret masked. storedCredentialsUnreadable is true when credentials are stored but no available encryption key opens them: the form then loads empty and only a full replacement can be saved.',
+        'Returns the credential schema and the stored values with every secret masked. storedCredentialsUnreadable is true when credentials are stored but no available encryption key opens them: the form then loads empty. storedCredentialsUnreadableReason then says why: undecryptable (only a full replacement can be saved) or sealed-while-disabled (encryption was turned off; saving stores the values unencrypted).',
       responses: [{ status: 200, description: 'Credential schema and masked values', schema: credentialsResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid integration id, or the organization scope cannot be resolved', schema: errorResponseSchema },
@@ -177,7 +204,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description:
-            'Either the record changed since it was loaded (optimistic lock), or code CREDENTIALS_UNDECRYPTABLE: no available encryption key opens the stored credentials and the payload is not a full replacement (a masked or unchanged secret, no entered value, or a missing required field). The stored credentials are left unchanged; send every credential again.',
+            'Either the record changed since it was loaded (optimistic lock), or code CREDENTIALS_UNDECRYPTABLE: no available encryption key opens the stored credentials and the payload is not a full replacement (a masked or unchanged secret, no entered value for a declared field, a missing required field, a value of the wrong type for its field, or, when no field is required, no visible secret). The stored credentials are left unchanged; send every credential again.',
           schema: errorResponseSchema,
         },
         { status: 422, description: 'Invalid credentials payload', schema: errorResponseSchema },
@@ -209,11 +236,6 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -226,30 +248,40 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
+  }
+
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
   const scope = { organizationId: organizationId, tenantId: auth.tenantId }
 
   let values: Record<string, unknown> | null
   let updatedAt: Date | null
-  let storedCredentialsUnreadable = false
+  let storedCredentialsUnreadableReason: 'undecryptable' | 'sealed-while-disabled' | undefined
   try {
     values = await credentialsService.resolve(integration.id, scope)
     updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
   } catch (error) {
     if (isCredentialsUndecryptableError(error)) {
       reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+      storedCredentialsUnreadableReason = 'undecryptable'
     } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
-    } else if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
+      storedCredentialsUnreadableReason = 'sealed-while-disabled'
+    } else if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsUnavailableResponse()
     } else {
       throw error
+    }
+    values = null
+    try {
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } catch (updatedAtError) {
+      if (isCredentialsEncryptionUnavailableError(updatedAtError) || isEncryptionUnavailableError(updatedAtError)) {
+        return credentialsUnavailableResponse()
+      }
+      throw updatedAtError
     }
   }
 
@@ -261,7 +293,8 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     schema,
     credentials,
     secretFieldsConfigured,
-    storedCredentialsUnreadable,
+    storedCredentialsUnreadable: storedCredentialsUnreadableReason !== undefined,
+    storedCredentialsUnreadableReason,
     updatedAt: updatedAt?.toISOString() ?? null,
   })
 }
@@ -271,11 +304,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -287,13 +315,18 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
   }
 
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
+  }
+
   const payload = await req.json().catch(() => null)
   const parsedBody = saveCredentialsSchema.safeParse(payload)
   if (!parsedBody.success) {
     return NextResponse.json({ error: 'Invalid credentials payload', details: parsedBody.error.flatten() }, { status: 422 })
   }
 
-  const container = await createRequestContainer()
   const guardResult = await runIntegrationMutationGuards(
     container,
     {
@@ -336,11 +369,11 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       request: req,
     })
   } catch (error) {
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsUnavailableResponse()
+    }
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
-    }
-    if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
     }
     throw error
   }
@@ -397,8 +430,8 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         details: { fieldErrors: Object.fromEntries(error.fields.map((field) => [field, message])) },
       }, { status: 422 })
     }
-    if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsUnavailableResponse()
     }
     throw error
   }

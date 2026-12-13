@@ -6,11 +6,35 @@ x-kms-driver-environment: &kms-driver-environment
   OM_KMS_DRIVER_STARTUP_TIMEOUT_MS:
   OM_KMS_DRIVER_PROBE_TIMEOUT_MS:
   OM_KMS_DRIVER_PROBE_CACHE_MS:
+  OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS:
   VAULT_ADDR:
   VAULT_TOKEN:
+  VAULT_TOKEN_FILE:
   VAULT_KV_PATH:
   VAULT_REQUEST_TIMEOUT_MS:
+  VAULT_DEK_CACHE_TTL_MS:
   VAULT_RECOVERY_COOLDOWN_MS:
+  # Opt-in OpenBao driver (@open-mercato/kms-driver-openbao): install package, register in src/providers/kms.ts,
+  # run `yarn generate`, and forward the same settings to web, workers, scheduler, and CLI.
+  # Guide: apps/docs/docs/user-guide/encryption.mdx (never use dev-mode OpenBao in production).
+  # OM_KMS_DRIVER: open-mercato/openbao
+  # OPENBAO_ADDR: https://openbao.internal:8200
+  # OPENBAO_TOKEN_FILE: /var/run/secrets/openbao/token
+  # OPENBAO_DEPLOYMENT_NAMESPACE: <deployment-namespace>
+  # OPENBAO_TRANSIT_MOUNT: transit
+  # OPENBAO_TRANSIT_KEY_NAME: <transit-aes256-gcm-key-name>
+  # OPENBAO_KV_MOUNT: secret
+  # OPENBAO_KV_PREFIX: open-mercato/deks
+
+# Keep AUDIT_LOGS_* identical across app and mcp: AccessLogService runs
+# retention rotation opportunistically on writes in every process, so mismatched
+# settings cause one container to delete rows another intended to retain.
+x-audit-logs-environment: &audit-logs-environment
+  AUDIT_LOGS_CORE_RETENTION_DAYS: ${AUDIT_LOGS_CORE_RETENTION_DAYS:-}
+  AUDIT_LOGS_NON_CORE_RETENTION_HOURS: ${AUDIT_LOGS_NON_CORE_RETENTION_HOURS:-}
+  AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA: ${AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA:-}
+  AUDIT_LOGS_ROTATE_INTERVAL_MS: ${AUDIT_LOGS_ROTATE_INTERVAL_MS:-}
+  AUDIT_LOGS_MAX_PENDING: ${AUDIT_LOGS_MAX_PENDING:-}
 
 services:
   opencode:
@@ -122,8 +146,18 @@ services:
       - pkg_cache_provider_redis_legacy_dist:/app/packages/cache-provider-redis-legacy/dist
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
+      - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
+      - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
+      - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
+      - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
+      - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
+      - pkg_availability_dist:/app/packages/availability/dist
+      - pkg_cart_dist:/app/packages/cart/dist
+      - pkg_customer_groups_dist:/app/packages/customer-groups/dist
+      - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
       - pkg_queue_dist:/app/packages/queue/dist
@@ -160,7 +194,7 @@ services:
       NEXT_PUBLIC_APP_URL: http://app:3000
       NEXT_PUBLIC_API_BASE_URL: ""
       # Session-token (tier 2) decryption requires the app's encryption config.
-      <<: *kms-driver-environment
+      <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
@@ -274,8 +308,18 @@ services:
       - pkg_cache_provider_redis_legacy_dist:/app/packages/cache-provider-redis-legacy/dist
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
+      - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
+      - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
+      - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
+      - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
+      - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
+      - pkg_availability_dist:/app/packages/availability/dist
+      - pkg_cart_dist:/app/packages/cart/dist
+      - pkg_customer_groups_dist:/app/packages/customer-groups/dist
+      - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
       - pkg_queue_dist:/app/packages/queue/dist
@@ -328,7 +372,7 @@ services:
       # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-gcp-pubsub
       # Setup, provider-specific route settings, and QA:
       # https://docs.openmercato.com/framework/events/queue-workers#enterprise-queue-drivers
-      <<: *kms-driver-environment
+      <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
@@ -626,10 +670,30 @@ volumes:
     name: mercato-pkg-cache-provider-sqlite-dist-${DEPLOY_ENV:-local}
   pkg_kms_driver_vault_dist:
     name: mercato-pkg-kms-driver-vault-dist-${DEPLOY_ENV:-local}
+  pkg_search_token_provider_postgres_dist:
+    name: mercato-pkg-search-token-provider-postgres-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_bullmq_dist:
+    name: mercato-pkg-scheduler-provider-bullmq-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_local_dist:
+    name: mercato-pkg-scheduler-provider-local-dist-${DEPLOY_ENV:-local}
+  pkg_scheduler_provider_postgres_dist:
+    name: mercato-pkg-scheduler-provider-postgres-dist-${DEPLOY_ENV:-local}
   pkg_content_dist:
     name: mercato-pkg-content-dist-${DEPLOY_ENV:-local}
   pkg_checkout_dist:
     name: mercato-pkg-checkout-dist-${DEPLOY_ENV:-local}
+  pkg_assisted_selling_dist:
+    name: mercato-pkg-assisted-selling-dist-${DEPLOY_ENV:-local}
+  pkg_availability_dist:
+    name: mercato-pkg-availability-dist-${DEPLOY_ENV:-local}
+  pkg_cart_dist:
+    name: mercato-pkg-cart-dist-${DEPLOY_ENV:-local}
+  pkg_customer_groups_dist:
+    name: mercato-pkg-customer-groups-dist-${DEPLOY_ENV:-local}
+  pkg_ecommerce_dist:
+    name: mercato-pkg-ecommerce-dist-${DEPLOY_ENV:-local}
+  pkg_promotions_dist:
+    name: mercato-pkg-promotions-dist-${DEPLOY_ENV:-local}
   pkg_events_dist:
     name: mercato-pkg-events-dist-${DEPLOY_ENV:-local}
   pkg_onboarding_dist:

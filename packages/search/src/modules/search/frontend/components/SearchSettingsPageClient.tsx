@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -12,7 +12,6 @@ import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backe
 import { GlobalSearchSection } from './sections/GlobalSearchSection'
 import { FulltextSearchSection } from './sections/FulltextSearchSection'
 import { VectorSearchSection } from './sections/VectorSearchSection'
-import { GLOBAL_SEARCH_NOT_YET_SAVED_VERSION } from '../../lib/global-search-config'
 
 // Types
 type StrategyStatus = {
@@ -377,7 +376,7 @@ export function SearchSettingsPageClient() {
 
     try {
       const call = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(globalSearchUpdatedAt ?? GLOBAL_SEARCH_NOT_YET_SAVED_VERSION),
+        buildUpsertOptimisticLockHeader(globalSearchUpdatedAt),
         () => apiCall<{ error?: string; updatedAt?: string | null }>('/api/search/settings/global-search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

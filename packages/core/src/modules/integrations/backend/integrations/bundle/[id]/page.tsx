@@ -26,8 +26,14 @@ import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato
 import {
   buildCredentialEditValues,
   buildCredentialSavePayload,
+  resolveS3AuthMode,
   type SecretFieldsConfigured,
 } from '../../credential-secret-fields'
+import {
+  CredentialsReadStateBanner,
+  resolveCredentialsReadState,
+  type CredentialsReadState,
+} from '../../../../components/CredentialsReadStateBanner'
 
 type CredentialField = IntegrationCredentialField
 
@@ -83,6 +89,7 @@ export default function BundleConfigPage({ params }: BundleConfigPageProps) {
   const [secretFieldsConfigured, setSecretFieldsConfigured] = React.useState<SecretFieldsConfigured>({})
   const [credentialsUpdatedAt, setCredentialsUpdatedAt] = React.useState<string | null>(null)
   const [isSavingCreds, setIsSavingCreds] = React.useState(false)
+  const [credentialsReadState, setCredentialsReadState] = React.useState<CredentialsReadState | null>(null)
   const [togglingIds, setTogglingIds] = React.useState<Set<string>>(new Set())
 
   const mutationContextId = React.useMemo(
@@ -122,11 +129,14 @@ export default function BundleConfigPage({ params }: BundleConfigPageProps) {
       credentials: Record<string, unknown>
       secretFieldsConfigured?: SecretFieldsConfigured
       updatedAt?: string | null
+      storedCredentialsUnreadable?: boolean
+      storedCredentialsUnreadableReason?: 'undecryptable' | 'sealed-while-disabled'
     }>(
       `/api/integrations/${encodeURIComponent(bundleId)}/credentials`,
       undefined,
       { fallback: null },
     )
+    if (credCall.ok || credCall.status === 503) setCredentialsReadState(resolveCredentialsReadState(credCall))
     if (credCall.ok && credCall.result) {
       setCredentialsUpdatedAt(credCall.result.updatedAt ?? null)
       setSecretFieldsConfigured(credCall.result.secretFieldsConfigured ?? {})
@@ -134,11 +144,7 @@ export default function BundleConfigPage({ params }: BundleConfigPageProps) {
     if (credCall.ok && credCall.result?.credentials) {
       const next = { ...credCall.result.credentials }
       if (bundleId === 'storage_s3') {
-        const authMode = next.authMode
-        if (authMode !== 'access_keys' && authMode !== 'ambient') {
-          const hasKeys = Boolean(next.accessKeyId || next.secretAccessKey)
-          next.authMode = hasKeys ? 'access_keys' : 'ambient'
-        }
+        next.authMode = resolveS3AuthMode(next, Boolean(credCall.result.storedCredentialsUnreadable))
       }
       setCredValues(buildCredentialEditValues(
         next,
@@ -289,62 +295,67 @@ export default function BundleConfigPage({ params }: BundleConfigPageProps) {
               <CardTitle>{t('integrations.bundle.sharedCredentials')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {credFields.filter(isFieldVisible).map((field) => (
-                <div key={field.key} className="space-y-1.5">
-                  <label htmlFor={`bundle-credential-${field.key}`} className="text-sm font-medium">
-                    {field.labelKey ? t(field.labelKey, field.label) : field.label}
-                    {field.required && <span className="ml-0.5 text-destructive">*</span>}
-                  </label>
-                  {field.type === 'select' && field.options ? (
-                    <Select
-                      value={(credValues[field.key] as string) || undefined}
-                      onValueChange={(value) => setCredValues((prev) => ({ ...prev, [field.key]: value ?? '' }))}
-                    >
-                      <SelectTrigger id={`bundle-credential-${field.key}`}>
-                        <SelectValue placeholder="—" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {field.options.map((opt) => (
-                          <SelectItem key={opt.value} value={opt.value}>
-                            {opt.labelKey ? t(opt.labelKey, opt.label) : opt.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : field.type === 'boolean' ? (
-                    <Switch
-                      id={`bundle-credential-${field.key}`}
-                      checked={Boolean(credValues[field.key])}
-                      onCheckedChange={(checked) => setCredValues((prev) => ({ ...prev, [field.key]: checked }))}
-                    />
-                  ) : field.type === 'secret' ? (
-                    <PasswordInput
-                      id={`bundle-credential-${field.key}`}
-                      placeholder={field.placeholderKey ? t(field.placeholderKey, field.placeholder ?? '') : field.placeholder}
-                      value={(credValues[field.key] as string) ?? ''}
-                      onChange={(event) => setCredValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
-                      autoComplete="new-password"
-                    />
-                  ) : (
-                    <Input
-                      id={`bundle-credential-${field.key}`}
-                      type="text"
-                      placeholder={field.placeholderKey ? t(field.placeholderKey, field.placeholder ?? '') : field.placeholder}
-                      value={(credValues[field.key] as string) ?? ''}
-                      onChange={(e) => setCredValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                    />
-                  )}
-                  {field.type === 'secret' && secretFieldsConfigured[field.key] ? (
-                    <p className="text-xs text-muted-foreground">
-                      {t('integrations.detail.credentials.secretConfigured')}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
-              <Button type="button" onClick={() => void handleSaveCredentials()} disabled={isSavingCreds}>
-                {isSavingCreds ? <Spinner className="mr-2 h-4 w-4" /> : null}
-                {t('integrations.detail.credentials.save')}
-              </Button>
+              <CredentialsReadStateBanner state={credentialsReadState} />
+              {credentialsReadState === 'unavailable' ? null : (
+                <>
+                  {credFields.filter(isFieldVisible).map((field) => (
+                    <div key={field.key} className="space-y-1.5">
+                      <label htmlFor={`bundle-credential-${field.key}`} className="text-sm font-medium">
+                        {field.labelKey ? t(field.labelKey, field.label) : field.label}
+                        {field.required && <span className="ml-0.5 text-destructive">*</span>}
+                      </label>
+                      {field.type === 'select' && field.options ? (
+                        <Select
+                          value={(credValues[field.key] as string) || undefined}
+                          onValueChange={(value) => setCredValues((prev) => ({ ...prev, [field.key]: value ?? '' }))}
+                        >
+                          <SelectTrigger id={`bundle-credential-${field.key}`}>
+                            <SelectValue placeholder="—" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {field.options.map((opt) => (
+                              <SelectItem key={opt.value} value={opt.value}>
+                                {opt.labelKey ? t(opt.labelKey, opt.label) : opt.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : field.type === 'boolean' ? (
+                        <Switch
+                          id={`bundle-credential-${field.key}`}
+                          checked={Boolean(credValues[field.key])}
+                          onCheckedChange={(checked) => setCredValues((prev) => ({ ...prev, [field.key]: checked }))}
+                        />
+                      ) : field.type === 'secret' ? (
+                        <PasswordInput
+                          id={`bundle-credential-${field.key}`}
+                          placeholder={field.placeholderKey ? t(field.placeholderKey, field.placeholder ?? '') : field.placeholder}
+                          value={(credValues[field.key] as string) ?? ''}
+                          onChange={(event) => setCredValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
+                          autoComplete="new-password"
+                        />
+                      ) : (
+                        <Input
+                          id={`bundle-credential-${field.key}`}
+                          type="text"
+                          placeholder={field.placeholderKey ? t(field.placeholderKey, field.placeholder ?? '') : field.placeholder}
+                          value={(credValues[field.key] as string) ?? ''}
+                          onChange={(e) => setCredValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                        />
+                      )}
+                      {field.type === 'secret' && secretFieldsConfigured[field.key] ? (
+                        <p className="text-xs text-muted-foreground">
+                          {t('integrations.detail.credentials.secretConfigured')}
+                        </p>
+                      ) : null}
+                    </div>
+                  ))}
+                  <Button type="button" onClick={() => void handleSaveCredentials()} disabled={isSavingCreds}>
+                    {isSavingCreds ? <Spinner className="mr-2 h-4 w-4" /> : null}
+                    {t('integrations.detail.credentials.save')}
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
         )}

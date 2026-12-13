@@ -5,13 +5,14 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '@open-mercato/core/modules/attachments/lib/security'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
+import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
 
 export const metadata = {
@@ -22,13 +23,6 @@ export const metadata = {
 type RouteContext = { params?: Promise<{ token?: string }> | { token?: string } }
 
 class UploadBodyTooLargeError extends Error {}
-
-const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
-
-function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
-  return error instanceof Error
-    && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
-}
 
 async function readBoundedBody(req: Request, maxBytes: number): Promise<Buffer> {
   if (!req.body) return Buffer.alloc(0)
@@ -115,19 +109,12 @@ export async function PUT(req: Request, ctx: RouteContext) {
     })
   } catch (error) {
     await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
-    if (!isCredentialsEncryptionUnavailable(error)) throw error
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'storage_s3',
-      code: 'storage_s3.signed_upload_credentials_unavailable',
-      attributes: { tenantId: reservation.tenantId, reason: error.reason },
+    const response = credentialsErrorResponse(error, t, reservation.tenantId, {
+      telemetryCode: 'storage_s3.signed_upload_credentials_unavailable',
+      unavailableCode: ENCRYPTION_UNAVAILABLE_CODE,
     })
-    if (error.reason === 'no-dek') {
-      return NextResponse.json(
-        { error: t('storage_s3.errors.persistFailed', 'Failed to persist attachment.') },
-        { status: 503 },
-      )
-    }
-    credentials = null
+    response.headers.delete('Retry-After')
+    return response
   }
   if (!credentials) {
     await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
@@ -170,9 +157,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.any() }],
       errors: [
         { status: 400, description: 'Invalid upload', schema: z.object({ error: z.string() }) },
+        { status: 409, description: 'Stored storage credentials cannot be opened (code CREDENTIALS_UNDECRYPTABLE or CREDENTIALS_SEALED_WHILE_DISABLED); the reservation is released', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 410, description: 'Token invalid or expired', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload exceeds reserved size', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Storage credentials temporarily unavailable; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Storage credentials temporarily unavailable; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },

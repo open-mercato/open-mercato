@@ -81,6 +81,7 @@ export const queueStatusEntrySchema = z.object({
   /** Present only when the strategy implements getInFlightJobsSummary. */
   inFlight: z.array(inFlightJobSummarySchema).optional(),
   agedWaiting: z.array(inFlightJobSummarySchema).optional(),
+  agedDelayed: z.array(inFlightJobSummarySchema).optional(),
   inFlightUnavailable: z.boolean(),
   /**
    * Stable error code (`queue_unavailable` | `queue_read_failed`) set when this queue's

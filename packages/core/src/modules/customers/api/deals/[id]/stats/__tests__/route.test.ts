@@ -195,6 +195,24 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       expect(mockCache.get.mock.calls[1][0]).not.toBe(mockCache.get.mock.calls[0][0])
     })
 
+    it('withholds the pipeline name after a scoped grant is revoked on a warm cache', async () => {
+      const entries = new Map<string, unknown>()
+      mockCache.get.mockImplementation(async (key: string) => entries.get(key))
+      mockCache.set.mockImplementation(async (key: string, value: unknown) => entries.set(key, value))
+      mockFindOneWithDecryption.mockImplementation(async (_em, entity) => entity.name === 'CustomerDeal'
+        ? { ...closedDeal, pipelineId: 'pipeline-1' }
+        : { name: 'Enterprise sales' })
+      mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', orgId: 'org-2', tenantId: 'tenant-1' })
+
+      expect(await (await readStats()).json()).toMatchObject({ pipelineName: 'Enterprise sales' })
+      mockUserHasAllFeatures.mockResolvedValue(false)
+      mockFindOneWithDecryption.mockClear()
+      expect(await (await readStats()).json()).toMatchObject({ pipelineName: null, dealsClosedThisPeriod: 1 })
+      expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith('user-1', ['customers.pipelines.view'], { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+      expect(entries.size).toBe(2)
+    })
+
     it('checks current organization access and closure before looking up a warm entry', async () => {
       expect((await readStats()).status).toBe(200)
       mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({ ...organizationScope, filterIds: [] })

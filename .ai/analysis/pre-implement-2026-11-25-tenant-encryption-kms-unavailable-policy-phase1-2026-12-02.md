@@ -10,7 +10,7 @@ Four passages in Phase 1 would make an implementer build the wrong thing:
 3. The search-token guard has no per-row signal it can switch to.
 4. The integration-credentials split mistakes a Vault outage for "undecryptable". The form then loads empty, and a full save overwrites good Vault-sealed credentials with the derived key. The PUT also has no rule that tells a full save from a masked merge.
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`, as on `main` @ `e613086d84` (after #11519). Phase 1 only. Audited 2026-12-02.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`, as on `main` @ `e613086d84` (after #11519). Phase 1 only. Audited 2026-12-02.
 - **Code baseline:** `main` @ `e613086d84`.
 - **Rules applied:** `BACKWARD_COMPATIBILITY.md`; the spec template; the lessons on request-path cost, keeping fallible document preparation outside encryption guards, and checking pending compatibility disclosures as a union.
 
