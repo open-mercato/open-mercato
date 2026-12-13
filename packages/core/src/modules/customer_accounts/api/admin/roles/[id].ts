@@ -236,6 +236,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     schema: z.object({ ok: z.literal(true), role: roleDetailSchema }),
   }],
   errors: [
+    { status: 400, description: 'Invalid role ID or rejected selected organization; select an available organization and retry', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'Role not found', schema: errorSchema },
