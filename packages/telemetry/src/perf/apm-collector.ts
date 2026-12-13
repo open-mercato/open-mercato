@@ -33,7 +33,7 @@ export const SAMPLE_ROW_BASE_BYTES = 256
 export type BucketRow = {
   bucketTs: number
   seriesId: string
-  signalType: 'http' | 'sql' | 'metric' | 'apm'
+  signalType: 'http' | 'sql' | 'metric' | 'apm' | 'tenant'
   metricName: string
   targetKey: string
   variant: string
@@ -104,6 +104,13 @@ type RouteAggregate = {
   serverErrors: number
 }
 
+type TenantAggregate = {
+  wallMs: Distribution
+  dbUnionMs: Distribution
+  serverErrors: number
+  conflicts: number
+}
+
 type MetricSeries = {
   kind: TelemetryMetricPoint['kind']
   count: number
@@ -121,6 +128,8 @@ type Window = {
   routes: KeyedEntries<RouteAggregate>
   fingerprints: KeyedEntries<QueryAggregate>
   metrics: KeyedEntries<MetricFamily>
+  tenants: KeyedEntries<TenantAggregate>
+  requestsWithoutTenant: number
   samples: SampleRow[]
   samplesDropped: number
   queriesObserved: number
@@ -133,6 +142,8 @@ function createWindow(startedAt: number): Window {
     routes: createKeyed(),
     fingerprints: createKeyed(),
     metrics: createKeyed(),
+    tenants: createKeyed(),
+    requestsWithoutTenant: 0,
     samples: [],
     samplesDropped: 0,
     queriesObserved: 0,
@@ -148,6 +159,10 @@ function createRouteAggregate(): RouteAggregate {
     queries: createDistribution(),
     serverErrors: 0,
   }
+}
+
+function createTenantAggregate(): TenantAggregate {
+  return { wallMs: createDistribution(), dbUnionMs: createDistribution(), serverErrors: 0, conflicts: 0 }
 }
 
 function createQueryAggregate(): QueryAggregate {
@@ -204,6 +219,9 @@ export type ApmCollectorStats = {
   fingerprintCacheHits: number
   fingerprintCacheMisses: number
   windowsClosed: number
+  tenants: number
+  tenantOverflowHits: number
+  requestsWithoutTenant: number
 }
 
 export type ApmCollector = {
@@ -240,6 +258,8 @@ function estimateWindowBytes(window: Window): number {
     + window.routes.entries.size * (MAP_ENTRY_BYTES + 4 * DISTRIBUTION_BYTES)
     + metricKeyBytes
     + metricSeries * (MAP_ENTRY_BYTES + METRIC_SERIES_BYTES)
+    + window.tenants.keyBytes
+    + window.tenants.entries.size * (MAP_ENTRY_BYTES + 2 * DISTRIBUTION_BYTES)
     + window.samples.length * SAMPLE_BYTES
 }
 
@@ -312,7 +332,7 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
     },
   }
 
-  const finalizeRequest = (timeline: RequestTimeline, method: string, route: string, status: number) => {
+  const finalizeRequest = (timeline: RequestTimeline, method: string, route: string, status: number, tenantId: string | null | undefined) => {
     if (timeline.closed) return
     const endedAt = now()
     timeline.closed = true
@@ -328,6 +348,17 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
     recordDistribution(aggregate.queries, summary.count)
     if (status >= 500) aggregate.serverErrors += 1
     current.requestsFinalized += 1
+    if (config.tenantHealth) {
+      if (tenantId) {
+        const tenant = resolveKeyed(current.tenants, tenantId, config.maxTenants, Number.POSITIVE_INFINITY, createTenantAggregate)
+        recordDistribution(tenant.wallMs, wallMs)
+        recordDistribution(tenant.dbUnionMs, summary.unionMs)
+        if (status >= 500) tenant.serverErrors += 1
+        else if (status === 409) tenant.conflicts += 1
+      } else {
+        current.requestsWithoutTenant += 1
+      }
+    }
     if (wallMs >= config.slowRequestMs || status >= 500) {
       pushSample({ kind: 'request', targetKey: routeKey, durationMs: wallMs, status, dbUnionMs: summary.unionMs, queryCount: summary.count })
     }
@@ -338,7 +369,7 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
       const timeline: RequestTimeline = { startedAt: now(), closed: false, bounds: [] }
       const stored = getRequestScopeSlot<RequestTimeline>(REQUEST_TIMELINE_SLOT, () => timeline)
       if (stored !== timeline) return null
-      return { finish: (method, route, status) => finalizeRequest(timeline, method, route, status) }
+      return { finish: (method, route, status, tenantId) => finalizeRequest(timeline, method, route, status, tenantId) }
     },
   }
 
@@ -418,6 +449,12 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
         push('metric', name, labelKey, series.kind, { count: series.count, sum: series.sum, min: series.min, max: series.max })
       }
     }
+    for (const [tenantId, aggregate] of closed.tenants.entries) {
+      pushDistribution('tenant', 'tenant.http.duration', tenantId, 'wall_ms', aggregate.wallMs)
+      pushDistribution('tenant', 'tenant.http.db_time', tenantId, 'union_ms', aggregate.dbUnionMs)
+      if (aggregate.serverErrors > 0) push('tenant', 'tenant.http.errors', tenantId, '5xx', { count: aggregate.serverErrors, sum: aggregate.serverErrors })
+      if (aggregate.conflicts > 0) push('tenant', 'tenant.http.conflicts', tenantId, '409', { count: aggregate.conflicts, sum: aggregate.conflicts })
+    }
     const overflowHits = closed.routes.overflowHits + closed.fingerprints.overflowHits + closed.metrics.overflowHits
       + Array.from(closed.metrics.entries.values()).reduce((total, family) => total + family.series.overflowHits, 0)
     const gauges: Array<[string, number]> = [
@@ -433,6 +470,13 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
       ['apm_queries_observed', closed.queriesObserved],
       ['apm_requests_finalized', closed.requestsFinalized],
     ]
+    if (config.tenantHealth) {
+      gauges.push(
+        ['apm_tenants_tracked', closed.tenants.keyCount],
+        ['apm_tenant_overflow_hits', closed.tenants.overflowHits],
+        ['apm_requests_without_tenant', closed.requestsWithoutTenant],
+      )
+    }
     for (const [name, value] of gauges) push('apm', name, '', 'gauge', { count: 1, sum: value })
     const samples = closed.samples
     bytes += samples.reduce((total, sample) => total + SAMPLE_ROW_BASE_BYTES + sample.targetKey.length * 2, 0)
@@ -450,6 +494,9 @@ export function createApmCollector(config: ApmConfig, options: ApmCollectorOptio
     fingerprintCacheHits: cacheCounters.hits,
     fingerprintCacheMisses: cacheCounters.misses,
     windowsClosed,
+    tenants: window.tenants.keyCount,
+    tenantOverflowHits: window.tenants.overflowHits,
+    requestsWithoutTenant: window.requestsWithoutTenant,
   })
 
   return { poolObserver, requestObserver, metricObserver, rotate, stats }

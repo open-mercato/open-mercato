@@ -227,6 +227,7 @@ export async function checkAuthorization(
   auth: AuthContext,
   req: NextRequest,
   provideContainer?: () => ReturnType<typeof createRequestContainer>,
+  onEffectiveTenant?: (tenantId: string | null) => void,
 ): Promise<NextResponse | null> {
   const { t } = await resolveTranslations()
   const requiresAuthentication = methodMetadata?.requireAuth !== false
@@ -292,6 +293,7 @@ export async function checkAuthorization(
     const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
       && featureContext.allowedOrganizationIds.length === 0
     const featureScope = { tenantId: featureContext.scope.tenantId ?? auth.tenantId ?? null, organizationId }
+    onEffectiveTenant?.(featureScope.tenantId)
     const ok = !hasEmptyOrganizationScope && await checkFeatureSetsWithLegacy(
       requiredFeatures,
       methodMetadata?.legacyRequireFeatures,
@@ -564,7 +566,7 @@ async function handleRequest(
   })
 }
 
-type ObservedRouteLabel = { value: string }
+type ObservedRouteLabel = { value: string; tenantId: string | null }
 
 function dispatchRequest(
   method: HttpMethod,
@@ -582,14 +584,14 @@ async function dispatchObservedRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
-  const routeLabel: ObservedRouteLabel = { value: UNMATCHED_ROUTE_LABEL }
+  const routeLabel: ObservedRouteLabel = { value: UNMATCHED_ROUTE_LABEL, tenantId: null }
   let status = 500
   try {
     const response = await dispatchRouteRequest(method, req, paramsPromise, routeLabel)
     status = response.status
     return response
   } finally {
-    finishObservedRequest(observedRequest, method, routeLabel.value, status)
+    finishObservedRequest(observedRequest, method, routeLabel.value, status, routeLabel.tenantId)
   }
 }
 
@@ -630,7 +632,7 @@ async function dispatchRouteRequest(
     if (routeLabel) routeLabel.value = ADMISSION_REJECTED_ROUTE_LABEL
     return admission.response
   }
-  const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false }
+  const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false, tenantId: null }
   try {
     return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
   } catch (error) {
@@ -639,7 +641,10 @@ async function dispatchRouteRequest(
     }
     throw error
   } finally {
-    if (routeLabel) routeLabel.value = routeContext.routePath ?? UNMATCHED_ROUTE_LABEL
+    if (routeLabel) {
+      routeLabel.value = routeContext.routePath ?? UNMATCHED_ROUTE_LABEL
+      routeLabel.tenantId = routeContext.tenantId
+    }
     admission.release()
   }
 }
@@ -647,6 +652,7 @@ async function dispatchRouteRequest(
 type AdmittedRouteTelemetryContext = {
   routePath: string | null
   reported5xx: boolean
+  tenantId: string | null
 }
 
 function reportDispatcher5xx(
@@ -728,6 +734,7 @@ async function routeAdmittedRequest(
     ? { auth: null, status: 'missing' as const }
     : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
+  routeContext.tenantId = auth?.tenantId ?? null
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
     attachTrustedAuthContext(req, { auth, status: authResolution.status })
@@ -749,7 +756,9 @@ async function routeAdmittedRequest(
       requireFeatures: methodMetadata?.requireFeatures ?? [],
       effectiveOrganizationId: null,
     })
-    const authError = await checkAuthorization(methodMetadata, auth, req, ensureContainer)
+    const authError = await checkAuthorization(methodMetadata, auth, req, ensureContainer, (tenantId) => {
+      routeContext.tenantId = tenantId
+    })
     if (authError) {
       // Auth could not be verified because of a transient/unexpected failure (DB
       // unavailable, pool exhausted, timeout). Do NOT clear the session cookies or

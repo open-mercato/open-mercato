@@ -2,7 +2,7 @@ import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scop
 import { hasPoolQueryObserver } from '@open-mercato/shared/lib/observability/poolQueryObserver'
 import { finishObservedRequest, hasRequestObserver, startObservedRequest } from '@open-mercato/shared/lib/observability/requestObserver'
 import { recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
-import { APM_DEFAULTS, resolveApmConfig, type ApmConfig } from '../perf/apm-config'
+import { APM_DEFAULTS, resolveApmConfig, resolveTenantHealthFlag, type ApmConfig } from '../perf/apm-config'
 import {
   APM_OVERFLOW_KEY,
   buildLabelKey,
@@ -324,6 +324,127 @@ describe('registerApm', () => {
     const registration = registerApm('test', { env: { OM_APM_DATABASE_URL: 'postgres://u@db:5432/app', DATABASE_URL: 'postgres://other@db/app', OM_APM_STATS_LOG_MS: '600000' } })
     await registration.rotateAndFlush(false)
     expect(registration.flusher.counters().droppedRows).toBeGreaterThan(0)
+  })
+})
+
+describe('collector tenant health', () => {
+  const TENANT_A = '11111111-1111-4111-8111-111111111111'
+  const TENANT_B = '22222222-2222-4222-8222-222222222222'
+  const TENANT_C = '33333333-3333-4333-8333-333333333333'
+
+  async function observe(
+    collector: ReturnType<typeof createApmCollector>,
+    status: number,
+    tenantId: string | null | undefined,
+  ): Promise<void> {
+    await runInOwnedRequestScope(async () => {
+      const handle = collector.requestObserver.startRequest()
+      handle?.finish('GET', '/api/items', status, tenantId)
+    })
+  }
+
+  const gauge = (rows: BucketRow[], name: string) => findRow(rows, (row) => row.signalType === 'apm' && row.metricName === name)?.sum
+  const tenantRows = (rows: BucketRow[]) => rows.filter((row) => row.signalType === 'tenant')
+
+  it('reads the switch: default on, off disables, unknown stays on and is flagged', () => {
+    expect(resolveApmConfig({}).tenantHealth).toBe(true)
+    expect(resolveApmConfig({}).maxTenants).toBe(1_000)
+    expect(resolveApmConfig({ OM_APM_TENANT_HEALTH: 'off' }).tenantHealth).toBe(false)
+    expect(resolveApmConfig({ OM_APM_TENANT_HEALTH: 'false' }).tenantHealth).toBe(false)
+    expect(resolveApmConfig({ OM_APM_TENANT_HEALTH: 'on' }).tenantHealth).toBe(true)
+    expect(resolveApmConfig({ OM_APM_MAX_TENANTS: '400' }).maxTenants).toBe(400)
+    expect(resolveTenantHealthFlag('maybe')).toEqual({ enabled: true, invalid: true })
+    expect(resolveTenantHealthFlag(undefined)).toEqual({ enabled: true, invalid: false })
+    expect(resolveTenantHealthFlag('0')).toEqual({ enabled: false, invalid: false })
+  })
+
+  it('records one series per tenant with errors and conflicts only when present', async () => {
+    const collector = createApmCollector(config(), { epochNow: () => 120_500 })
+    await observe(collector, 200, TENANT_A)
+    await observe(collector, 503, TENANT_A)
+    await observe(collector, 409, TENANT_A)
+    await observe(collector, 200, TENANT_B)
+    expect(collector.stats()).toMatchObject({ tenants: 2, tenantOverflowHits: 0, requestsWithoutTenant: 0 })
+    const result = collector.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    const rows = tenantRows(result.buckets)
+    expect(findRow(rows, (row) => row.metricName === 'tenant.http.duration' && row.targetKey === TENANT_A))
+      .toMatchObject({ variant: 'wall_ms', count: 3, bucketTs: 120_000 })
+    expect(findRow(rows, (row) => row.metricName === 'tenant.http.db_time' && row.targetKey === TENANT_A))
+      .toMatchObject({ variant: 'union_ms', count: 3 })
+    expect(findRow(rows, (row) => row.metricName === 'tenant.http.errors' && row.targetKey === TENANT_A)).toMatchObject({ variant: '5xx', count: 1 })
+    expect(findRow(rows, (row) => row.metricName === 'tenant.http.conflicts' && row.targetKey === TENANT_A)).toMatchObject({ variant: '409', count: 1 })
+    expect(rows.filter((row) => row.targetKey === TENANT_B).map((row) => row.metricName).sort())
+      .toEqual(['tenant.http.db_time', 'tenant.http.duration'])
+    expect(rows).toHaveLength(6)
+    expect(gauge(result.buckets, 'apm_tenants_tracked')).toBe(2)
+    expect(gauge(result.buckets, 'apm_tenant_overflow_hits')).toBe(0)
+    const tenantBytes = rows.reduce((total, row) => total + 320 + (row.metricName.length + row.targetKey.length + row.variant.length) * 2, 0)
+    const withoutTenants = createApmCollector(config({ tenantHealth: false }), { epochNow: () => 120_500 })
+    for (const [status, tenant] of [[200, TENANT_A], [503, TENANT_A], [409, TENANT_A], [200, TENANT_B]] as const) await observe(withoutTenants, status, tenant)
+    const baseline = withoutTenants.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    const tenantGaugeBytes = 3 * 320 + ['apm_tenants_tracked', 'apm_tenant_overflow_hits', 'apm_requests_without_tenant']
+      .reduce((total, name) => total + (name.length + 'gauge'.length) * 2, 0)
+    expect(result.bytes - baseline.bytes).toBe(tenantBytes + tenantGaugeBytes)
+  })
+
+  it('folds tenants above the cap into __other__ and counts the overflow', async () => {
+    const collector = createApmCollector(config({ maxTenants: 2 }), { epochNow: () => 120_500 })
+    for (const tenant of [TENANT_A, TENANT_B, TENANT_C, TENANT_C]) await observe(collector, 200, tenant)
+    expect(collector.stats()).toMatchObject({ tenants: 2, tenantOverflowHits: 2 })
+    const result = collector.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    expect(findRow(result.buckets, (row) => row.metricName === 'tenant.http.duration' && row.targetKey === APM_OVERFLOW_KEY)?.count).toBe(2)
+    expect(tenantRows(result.buckets).some((row) => row.targetKey === TENANT_C)).toBe(false)
+    expect(gauge(result.buckets, 'apm_tenant_overflow_hits')).toBe(2)
+    expect(gauge(result.buckets, 'apm_tenants_tracked')).toBe(2)
+  })
+
+  it('keeps requests without a tenant out of the series and counts them', async () => {
+    const collector = createApmCollector(config(), { epochNow: () => 120_500 })
+    await observe(collector, 401, null)
+    await observe(collector, 200, undefined)
+    await observe(collector, 200, TENANT_A)
+    const result = collector.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    expect(tenantRows(result.buckets).map((row) => row.targetKey)).toEqual([TENANT_A, TENANT_A])
+    expect(gauge(result.buckets, 'apm_requests_without_tenant')).toBe(2)
+    expect(findRow(result.buckets, (row) => row.metricName === 'http.server.duration')?.count).toBe(3)
+  })
+
+  it('resets the tenant aggregate when the window rotates', async () => {
+    const collector = createApmCollector(config(), { epochNow: () => 120_500 })
+    await observe(collector, 200, TENANT_A)
+    const estimateBefore = collector.stats().windowBytes
+    collector.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    expect(collector.stats()).toMatchObject({ tenants: 0, tenantOverflowHits: 0, requestsWithoutTenant: 0 })
+    expect(collector.stats().windowBytes).toBeLessThan(estimateBefore)
+    const next = collector.rotate(240_100, false, ZERO_COMPLETENESS, 0)
+    expect(tenantRows(next.buckets)).toHaveLength(0)
+    expect(gauge(next.buckets, 'apm_tenants_tracked')).toBe(0)
+  })
+
+  it('emits no tenant rows or gauges when switched off', async () => {
+    const collector = createApmCollector(config({ tenantHealth: false }), { epochNow: () => 120_500 })
+    await observe(collector, 200, TENANT_A)
+    await observe(collector, 200, null)
+    const result = collector.rotate(180_100, false, ZERO_COMPLETENESS, 0)
+    expect(tenantRows(result.buckets)).toHaveLength(0)
+    expect(result.buckets.some((row) => row.metricName.startsWith('apm_tenant') || row.metricName === 'apm_requests_without_tenant')).toBe(false)
+    expect(collector.stats().requestsWithoutTenant).toBe(0)
+  })
+
+  it('passes the tenant through the shared request seam', async () => {
+    const written: ApmBatch[] = []
+    const registration = registerApm('test', { env: { OM_APM_STATS_LOG_MS: '600000' }, sink: { write: async (value) => { written.push(value) }, close: async () => {} } })
+    await runInOwnedRequestScope(async () => {
+      finishObservedRequest(startObservedRequest(), 'GET', '/api/ping', 200, TENANT_A)
+    })
+    await runInOwnedRequestScope(async () => {
+      finishObservedRequest(startObservedRequest(), 'GET', '/api/ping', 200)
+    })
+    await registration.rotateAndFlush(false)
+    await registration.dispose()
+    const rows = written.flatMap((value) => value.buckets)
+    expect(findRow(rows, (row) => row.signalType === 'tenant' && row.metricName === 'tenant.http.duration')).toMatchObject({ targetKey: TENANT_A, count: 1 })
+    expect(gauge(rows, 'apm_requests_without_tenant')).toBe(1)
   })
 })
 

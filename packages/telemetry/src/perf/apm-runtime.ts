@@ -19,7 +19,7 @@ import {
   readTelemetryMetricObserverErrorCount,
   registerTelemetryMetricObserver,
 } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resolveApmConfig, type ApmConfig } from './apm-config'
+import { resolveApmConfig, resolveTenantHealthFlag, type ApmConfig } from './apm-config'
 import { createApmCollector, traceIdFromCarrier, type ApmCollector } from './apm-collector'
 import { createApmFlusher, createCircuitBreaker, withTimeout, type ApmFlusher, type ApmSink } from './apm-flusher'
 import { createPgApmSink } from './apm-pg-sink'
@@ -68,6 +68,9 @@ export function registerApm(
   const env = overrides.env ?? process.env
   const config = resolveApmConfig(env)
   const instanceId = `${hostname()}:${process.pid}:${host}`
+  if (resolveTenantHealthFlag(env.OM_APM_TENANT_HEALTH).invalid) {
+    logger.warn('OM_APM_TENANT_HEALTH has an unrecognized value; Tenant Health stays enabled', { value: env.OM_APM_TENANT_HEALTH })
+  }
 
   let sink: ApmSink | null = overrides.sink ?? null
   if (overrides.sink === undefined && config.databaseUrl) {
@@ -175,6 +178,8 @@ export function registerApm(
     sink: sink ? 'postgres' : 'none',
     bucketMs: config.bucketMs,
     maxBufferBytes: config.maxBufferBytes,
+    tenantHealth: config.tenantHealth,
+    maxTenants: config.maxTenants,
   })
   return registration
 }
