@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import {
+  canApplyCustomRange,
   GLOBAL_RANGE_COMPARE_OPTIONS,
   GLOBAL_RANGE_PRESETS,
   resolveGlobalDateRange,
@@ -95,9 +96,12 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
     setTo(dateToIso(range.to ?? range.from))
   }, [])
 
+  const canApply = preset !== 'custom' || canApplyCustomRange(from, to)
+
   const handleApply = React.useCallback(() => {
+    if (!canApply) return
     applyRange(preset, from, to, compare)
-  }, [applyRange, compare, from, preset, to])
+  }, [applyRange, canApply, compare, from, preset, to])
 
   const handleCancel = React.useCallback(() => {
     resetDraft()
@@ -188,14 +192,18 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
           </div>
         </div>
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-popover px-3 py-2">
-          <span className="truncate text-xs text-muted-foreground">
-            {formatIso(from)} – {formatIso(to)}
-          </span>
+          {canApply ? (
+            <span className="truncate text-xs text-muted-foreground">
+              {formatIso(from)} – {formatIso(to)}
+            </span>
+          ) : (
+            <p role="status" className="truncate text-xs text-muted-foreground">{t('dashboard.v2.dateRange.invalidCustomRange')}</p>
+          )}
           <div className="flex shrink-0 items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={handleCancel}>
               {t('dashboard.v2.dateRange.cancel')}
             </Button>
-            <Button type="button" size="sm" onClick={handleApply}>
+            <Button type="button" size="sm" disabled={!canApply} onClick={handleApply}>
               {t('dashboard.v2.dateRange.apply')}
             </Button>
           </div>

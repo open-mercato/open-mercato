@@ -31,7 +31,15 @@ const EVAL_SET_FORMAT = 'open-mercato.agent-eval-set'
 const EVAL_SET_FILE_INVALID = 'eval_set_file_invalid'
 const DOWNGRADED_HEADER = 'x-om-eval-set-downgraded'
 const DEFAULT_EVAL_SET_MAX_BYTES = 5242880
-const BUILTIN_RUBRIC_KEYS = ['appropriate_abstention', 'groundedness', 'rationale_quality']
+const BUILTIN_RUBRIC_KEYS = [
+  'appropriate_abstention',
+  'citation_accuracy',
+  'conciseness_and_clarity',
+  'groundedness',
+  'policy_compliance',
+  'rationale_quality',
+  'safe_refusal',
+]
 const FILE_RUBRIC_AGENT_ID = 'support.resolution_advisor'
 const FILE_RUBRIC_KEY = 'single_action'
 

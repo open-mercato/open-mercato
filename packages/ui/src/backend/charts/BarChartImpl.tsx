@@ -163,6 +163,7 @@ export default function BarChartImpl({
           <Bar
             key={category}
             dataKey={category}
+            name={categoryLabels?.[category] ?? category}
             fill={getBarColor(idx)}
             isAnimationActive={animate}
             maxBarSize={28}

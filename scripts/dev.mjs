@@ -2456,8 +2456,9 @@ async function provisionMcpApiKey() {
       console.warn('   ↳ if Docker created .mercato/mcp-shared as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
     } else if (looksLikeMissingKeyOwner(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — the key owner (superadmin) could not be resolved.')
-      console.warn('   ↳ set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env to the email you sign into /backend with, then restart.')
-      console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
+      const envFile = isMonorepo ? 'apps/mercato/.env' : '.env'
+      console.warn(`   ↳ set OM_INIT_SUPERADMIN_EMAIL in ${envFile} to the email you sign into /backend with, then restart.`)
+      if (isMonorepo) console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
     } else if (looksLikeUninitializedDatabase(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — is the database initialized and reachable? Run `yarn infra:up`, then `yarn db:migrate && yarn initialize`.')
     } else {

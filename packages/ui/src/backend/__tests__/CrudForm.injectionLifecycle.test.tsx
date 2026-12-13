@@ -1,11 +1,12 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { InjectionFieldWidget, InjectionWidgetModule, ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudForm, type CrudFormProps } from '../CrudForm'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
@@ -147,6 +148,51 @@ it('keeps overlapping submit and delete requests isolated, including a retried c
     gate.resolve()
     globalThis.fetch = originalFetch
   }
+})
+
+it.each([
+  { transition: 'unchanged draft', guardCalls: 1 },
+  { transition: 'different organization', guardCalls: 0 },
+  { transition: 'later input', guardCalls: 0 },
+])('preserves the draft and checks a pending save for the $transition', async ({ transition, guardCalls }) => {
+  const ready = Promise.withResolvers<void>()
+  const onBeforeSave = jest.fn(async () => false)
+  const onSubmit = jest.fn()
+  const widget = fieldWidget('test.slow-guard', { onBeforeSave })
+  const entry: ModuleInjectionWidgetEntry = {
+    moduleId: 'test',
+    key: widget.metadata.id,
+    widgetId: widget.metadata.id,
+    source: 'package',
+    loader: async () => {
+      await ready.promise
+      return widget
+    },
+  }
+  registerCoreInjectionWidgets([entry])
+  registerCoreInjectionTables([{ moduleId: 'test', table: { [`${SPOT}:fields`]: widget.metadata.id } }], [entry])
+  const { container } = renderForm({ resourceKind: 'test.person', resourceId: 'record-1', onSubmit })
+  const form = container.querySelector('form')!
+  try {
+    const name = screen.getByDisplayValue('Original')
+    expect(name.closest('[inert]')).toBeNull()
+    expect(form).toHaveAttribute('aria-busy', 'true')
+    fireEvent.change(name, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.submit(form) })
+    await act(async () => { fireEvent.submit(form) })
+    expect(onBeforeSave).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    if (transition === 'later input') fireEvent.change(name, { target: { value: 'Later edit' } })
+    if (transition === 'different organization') {
+      act(() => emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'next-org' }))
+    }
+  } finally {
+    ready.resolve()
+  }
+  await waitFor(() => expect(form).not.toHaveAttribute('aria-busy'))
+  expect(screen.getByDisplayValue(transition === 'later input' ? 'Later edit' : 'Draft')).toBeInTheDocument()
+  await waitFor(() => expect(onBeforeSave).toHaveBeenCalledTimes(guardCalls))
+  expect(onSubmit).not.toHaveBeenCalled()
 })
 
 it('runs rendered and headless handlers once in priority order across canonical, legacy and wildcard registrations', async () => {

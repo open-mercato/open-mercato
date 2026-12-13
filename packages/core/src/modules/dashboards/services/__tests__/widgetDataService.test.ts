@@ -18,6 +18,7 @@ import type { BaseCurrencyResolver, BaseCurrencyResolution } from '../../lib/opt
 import { analyticsConfig as salesAnalyticsConfig } from '../../../sales/analytics'
 import { analyticsConfig as customersAnalyticsConfig } from '../../../customers/analytics'
 import { buildAggregationQuery } from '../../lib/aggregations'
+import { noteRoutedRead, registerReadReplicaRouter, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 
 jest.mock('../../lib/aggregations', () => ({
   ...jest.requireActual('../../lib/aggregations'),
@@ -869,5 +870,54 @@ describe('WidgetDataService declared filters', () => {
 
     expect(ascending.data.map((item) => item.groupKey)).toEqual(['draft', 'open', 'paid'])
     expect(descending.data.map((item) => item.groupKey)).toEqual(['paid', 'open', 'draft'])
+  })
+})
+
+describe('WidgetDataService read-replica routing', () => {
+  const request: WidgetDataRequest = {
+    entityType: 'sales:orders',
+    metric: { field: 'total', aggregate: 'sum' },
+    dateRange: { field: 'created_at', preset: 'this_month' },
+  }
+
+  function createCachedService(onExecute: () => void) {
+    const getConnection = jest.fn(() => ({
+      execute: jest.fn(async (): Promise<ExecuteResult> => {
+        onExecute()
+        return [{ value: 7 }]
+      }),
+    }))
+    const cache = {
+      get: jest.fn(async () => null),
+      set: jest.fn(async () => undefined),
+    }
+    const service = new WidgetDataService({
+      em: { getConnection } as unknown as EntityManager,
+      scope: { tenantId: 'tenant-1' },
+      registry: createRegistry(),
+      cache: cache as never,
+    })
+    return { service, cache, getConnection }
+  }
+
+  afterEach(() => {
+    registerReadReplicaRouter(undefined)
+  })
+
+  test('asks for a read connection, which is the primary unless replicas are routed', async () => {
+    const { service, getConnection, cache } = createCachedService(() => undefined)
+    await service.fetchWidgetData(request)
+    expect(getConnection).toHaveBeenCalledWith('read')
+    expect(cache.set).toHaveBeenCalled()
+  })
+
+  test('does not cache a result a replica served', async () => {
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+    const { service, cache } = createCachedService(() => noteRoutedRead())
+    await withReadReplica(async () => {
+      const response = await service.fetchWidgetData(request)
+      expect(response.value).toBe(7)
+    }, { source: 'api' })
+    expect(cache.set).not.toHaveBeenCalled()
   })
 })

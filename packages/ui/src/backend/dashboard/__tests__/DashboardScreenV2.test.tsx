@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
@@ -50,6 +51,11 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockOrganizationScopeVersion,
 }))
 
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents'),
+  getCurrentOrganizationScopeVersion: () => mockOrganizationScopeVersion,
+}))
+
 const dict = {
   'api.errors.serviceUnavailable': 'Service temporarily unavailable',
   'dashboard.v2.loadFailed': 'Failed to load dashboard',
@@ -92,6 +98,15 @@ const dict = {
   'dashboard.v2.views.unsetDefault': 'Stop opening by default',
   'dashboard.v2.views.label': 'Views',
   'dashboard.v2.views.add': 'New view',
+}
+
+function dashboardInLocale(locale: 'en' | 'pl') {
+  return <I18nProvider locale={locale} dict={dict}><DashboardScreenV2 /></I18nProvider>
+}
+
+async function pickView(current: string, next: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `Views: ${current}` }))
+  fireEvent.click(await screen.findByRole('option', { name: next }))
 }
 
 const range = {
@@ -203,6 +218,115 @@ describe('DashboardScreenV2', () => {
     fireEvent.click(within(card!).getByRole('button', { name: 'Refresh widget' }))
     expect(await screen.findByText('Recovered widget')).toBeInTheDocument()
     expect(loadDashboardWidgetModule).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['before', 'during'])('keeps the selected view when a reload starts %s the save', async (timing) => {
+    Element.prototype.scrollIntoView = jest.fn()
+    const secondRange = { ...range, from: '2026-07-01', to: '2026-07-31' }
+    const firstView = { id: 'first', name: 'Executive', ...layoutResponse.layout }
+    const secondView = { id: 'second', name: 'Sales', items: [], preferences: { dateRange: secondRange } }
+    const initial = { ...layoutResponse, layout: { ...layoutResponse.layout, presets: [firstView, secondView], activePresetId: firstView.id } }
+    let finishReload!: () => void
+    let finishSave!: () => void
+    const reload = new Promise((resolve) => {
+      finishReload = () => resolve({ ok: true, result: { ...initial, layout: { ...initial.layout, presets: [firstView] } } })
+    })
+    const save = new Promise((resolve) => { finishSave = () => resolve({ ok: true }) })
+    ;(apiCall as jest.Mock).mockResolvedValueOnce({ ok: true, result: initial })
+      .mockImplementation((_path, options) => options?.method === 'PUT' ? save : reload)
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: layoutResponse.widgets[0], Widget: () => null })
+    const { rerender } = renderWithProviders(dashboardInLocale('en'), { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    const startReload = () => rerender(dashboardInLocale('pl'))
+    if (timing === 'before') startReload()
+    await pickView('Executive', 'Sales')
+    expect(await screen.findByRole('button', { name: 'Views: Sales' })).toBeInTheDocument()
+    if (timing === 'during') startReload()
+    await act(async () => { finishSave() })
+    await act(async () => { finishReload() })
+    expect(screen.getByRole('button', { name: 'Views: Sales' })).toBeInTheDocument()
+    expect(screen.queryByText('Widget Foo')).not.toBeInTheDocument()
+    expect(screen.getByTitle(/2026-07-01/)).toBeInTheDocument()
+  })
+
+  it('discards queued old-scope saves and a late old-scope read when organizations change', async () => {
+    Element.prototype.scrollIntoView = jest.fn()
+    const oldView = { id: 'old', name: 'Old organization', ...layoutResponse.layout }
+    const emptyView = { id: 'empty', name: 'Empty view', items: [] }
+    const newView = { id: 'new', name: 'New organization', items: [] }
+    const initial = { ...layoutResponse, layout: { ...layoutResponse.layout, presets: [oldView, emptyView], activePresetId: oldView.id } }
+    let finishReload!: () => void
+    let finishSave!: () => void
+    const oldRead = new Promise((resolve) => { finishReload = () => resolve({ ok: true, result: initial }) })
+    const oldSave = new Promise((resolve) => { finishSave = () => resolve({ ok: true }) })
+    const next = { ...layoutResponse, layout: { items: [], presets: [newView], activePresetId: newView.id },
+      context: { ...layoutResponse.context, organizationId: 'org-2' } }
+    const writes: number[] = []
+    ;(apiCall as jest.Mock).mockResolvedValueOnce({ ok: true, result: initial })
+      .mockImplementation((_path, options) => {
+        if (options?.method !== 'PUT') return mockOrganizationScopeVersion === 0 ? oldRead : Promise.resolve({ ok: true, result: next })
+        writes.push(mockOrganizationScopeVersion)
+        return oldSave
+      })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: layoutResponse.widgets[0], Widget: () => null })
+    const { rerender } = renderWithProviders(dashboardInLocale('en'), { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    rerender(dashboardInLocale('pl'))
+    await pickView('Old organization', 'Empty view')
+    await waitFor(() => expect(writes).toEqual([0]))
+    await pickView('Empty view', 'Old organization')
+    mockOrganizationScopeVersion += 1
+    rerender(dashboardInLocale('pl'))
+    expect(await screen.findByRole('button', { name: 'Views: New organization' })).toBeInTheDocument()
+    await act(async () => { finishSave(); finishReload() })
+    expect(writes).toEqual([0])
+    expect(screen.getByRole('button', { name: 'Views: New organization' })).toBeInTheDocument()
+    expect(screen.queryByText('Old organization')).not.toBeInTheDocument()
+  })
+
+  it('continues saving after a failed queued write and accepts a later reload', async () => {
+    Element.prototype.scrollIntoView = jest.fn()
+    const first = { id: 'first', name: 'Executive', ...layoutResponse.layout }
+    const second = { id: 'second', name: 'Sales', items: [] }
+    const initial = { ...layoutResponse, layout: { ...layoutResponse.layout, presets: [first, second], activePresetId: first.id } }
+    let finishFailedSave!: () => void
+    const failed = new Promise((resolve) => { finishFailedSave = () => resolve({ ok: false, status: 503 }) })
+    let writes = 0
+    ;(apiCall as jest.Mock).mockResolvedValueOnce({ ok: true, result: initial })
+      .mockImplementation((_path, options) => {
+        if (options?.method === 'PUT') return ++writes === 1 ? failed : Promise.resolve({ ok: true })
+        return Promise.resolve({ ok: true, result: { ...initial, layout: { items: [], presets: [second], activePresetId: second.id } } })
+      })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: layoutResponse.widgets[0], Widget: () => null })
+    const { rerender } = renderWithProviders(dashboardInLocale('en'), { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    await pickView('Executive', 'Sales')
+    await pickView('Sales', 'Executive')
+    expect(writes).toBe(1)
+    await act(async () => { finishFailedSave() })
+    expect(writes).toBe(2)
+    expect(screen.queryByText('Save failed')).not.toBeInTheDocument()
+    rerender(dashboardInLocale('pl'))
+    expect(await screen.findByRole('button', { name: 'Views: Sales' })).toBeInTheDocument()
+  })
+
+  it('localizes the description of a repeatable widget in the picker', async () => {
+    const widget = {
+      ...layoutResponse.widgets[0], id: 'sales.orderTrend',
+      title: 'Order trend', description: 'Orders per day', supportsMultipleInstances: true,
+    }
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, result: {
+      ...layoutResponse, widgets: [widget], allowedWidgetIds: [widget.id],
+      layout: { ...layoutResponse.layout, items: [{ ...layoutResponse.layout.items[0], widgetId: widget.id }] },
+    } })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: widget, Widget: () => null })
+    const description = 'Zamówienia dziennie'
+    renderWithProviders(<DashboardScreenV2 />, { dict: { ...dict, 'sales.widgets.orderTrend.description': description } })
+    expect(await screen.findByText('Order trend')).toBeInTheDocument()
+    expect(screen.queryByText(description)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add widget' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add widget' })
+    expect(within(drawer).getByTitle(description)).toBeInTheDocument()
   })
 
   it('explicitly clears the last saved View in the PUT payload', async () => {
@@ -406,7 +530,7 @@ describe('DashboardScreenV2', () => {
     })
     const layoutReads = () => (apiCall as jest.Mock).mock.calls.filter(([url, init]) => url === '/api/dashboards/layout' && !init?.method).length
 
-    const { rerender } = renderWithProviders(<DashboardScreenV2 />, { dict })
+    const { rerender } = renderWithProviders(dashboardInLocale('en'), { dict })
     expect(await screen.findByTestId('widget-body')).toBeInTheDocument()
     expect(mounts).toBe(1)
     const tokenBeforeReload = seenRefreshTokens[seenRefreshTokens.length - 1]
@@ -415,8 +539,7 @@ describe('DashboardScreenV2', () => {
     expect(screen.getByText('Draft')).toBeInTheDocument()
 
     const readsBeforeReload = layoutReads()
-    mockOrganizationScopeVersion = 1
-    rerender(<DashboardScreenV2 />)
+    rerender(dashboardInLocale('pl'))
 
     await waitFor(() => expect(layoutReads()).toBe(readsBeforeReload + 1))
     await waitFor(() => expect(seenRefreshTokens[seenRefreshTokens.length - 1]).toBeGreaterThan(tokenBeforeReload))
@@ -524,7 +647,7 @@ describe('DashboardScreenV2', () => {
     })
     const layoutReads = () => (apiCall as jest.Mock).mock.calls.filter(([url, init]) => url === '/api/dashboards/layout' && !init?.method).length
 
-    const { rerender } = renderWithProviders(<DashboardScreenV2 />, { dict })
+    const { rerender } = renderWithProviders(dashboardInLocale('en'), { dict })
     await screen.findByText('Ready widget')
     fireEvent.click(screen.getByRole('button', { name: 'Add widget' }))
     const drawer = await screen.findByRole('dialog', { name: 'Add widget' })
@@ -537,8 +660,7 @@ describe('DashboardScreenV2', () => {
     ;(apiCall as jest.Mock).mockReturnValueOnce(new Promise((resolve) => {
       finishReload = () => resolve({ ok: true, status: 200, result: layoutResponse })
     }))
-    mockOrganizationScopeVersion += 1
-    rerender(<DashboardScreenV2 />)
+    rerender(dashboardInLocale('pl'))
 
     await waitFor(() => expect(layoutReads()).toBe(readsBeforeReload + 1))
     expect(draft).toBeInTheDocument()

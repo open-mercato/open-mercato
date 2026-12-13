@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { configureDatabaseTransport, isDatabaseRuntimeEnabled, resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
@@ -12,10 +13,14 @@ import type { EmitOptions, EventPayload } from './types'
 const BRIDGE_CHANNEL = 'om_event_bridge'
 const MAX_MESSAGE_BYTES = 7_000
 const RECONNECT_DELAY_MS = 1_000
+const PUBLISHER_POOL_MAX = 2
+const BRIDGE_CONNECTION_TIMEOUT_MS = 5_000
+const PUBLISHER_POOL_IDLE_TIMEOUT_MS = 30_000
 const TRUNCATED_ENTITY_REF_KEYS = ['id', 'entityId', 'entityType'] as const
 const TRUNCATED_AUDIENCE_SCALAR_KEYS = ['tenantId', 'organizationId', 'recipientUserId', 'recipientRoleId'] as const
 const TRUNCATED_AUDIENCE_LIST_KEYS = ['organizationIds', 'recipientUserIds', 'recipientRoleIds'] as const
 const CROSS_PROCESS_EVENT_INSTANCE_ID_KEY = '__openMercatoCrossProcessEventInstanceId__'
+const CROSS_PROCESS_BRIDGE_STATE_KEY = Symbol.for('@open-mercato/events.bridgeState')
 
 const logger = createLogger('events')
 
@@ -51,13 +56,42 @@ type PgNotificationMessage = {
   payload?: string
 }
 
-let publisherPool: InstanceType<typeof Pool> | null | undefined
-let publisherLifecycle: DatabasePoolLifecycle | undefined
-let listenerLifecycle: DatabasePoolLifecycle | undefined
-let listenerClient: InstanceType<typeof Client> | null = null
-let listenerConnectPromise: Promise<void> | null = null
-let listenerReconnectTimer: ReturnType<typeof setTimeout> | null = null
-const listeners = new Set<CrossProcessEventListener>()
+type BridgeState = {
+  publisherPool: InstanceType<typeof Pool> | null | undefined
+  publisherLifecycle: DatabasePoolLifecycle | undefined
+  publisherInstrumentationDispose: (() => void) | undefined
+  listenerLifecycle: DatabasePoolLifecycle | undefined
+  listenerClient: InstanceType<typeof Client> | null
+  listenerConnectPromise: Promise<void> | null
+  listenerReconnectTimer: ReturnType<typeof setTimeout> | null
+  listeners: Set<CrossProcessEventListener>
+}
+
+function getBridgeState(): BridgeState {
+  const globalStore = globalThis as unknown as Record<symbol, Partial<BridgeState> | undefined>
+  const existing = globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY]
+  if (existing && typeof existing === 'object') {
+    if (!(existing.listeners instanceof Set)) {
+      existing.listeners = new Set()
+    }
+    if (existing.listenerClient === undefined) existing.listenerClient = null
+    if (existing.listenerConnectPromise === undefined) existing.listenerConnectPromise = null
+    if (existing.listenerReconnectTimer === undefined) existing.listenerReconnectTimer = null
+    return existing as BridgeState
+  }
+  const created: BridgeState = {
+    publisherPool: undefined,
+    publisherLifecycle: undefined,
+    publisherInstrumentationDispose: undefined,
+    listenerLifecycle: undefined,
+    listenerClient: null,
+    listenerConnectPromise: null,
+    listenerReconnectTimer: null,
+    listeners: new Set(),
+  }
+  globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY] = created
+  return created
+}
 
 function getDatabaseUrl(): string | null {
   const value = process.env.DATABASE_URL?.trim()
@@ -79,24 +113,51 @@ function getPgBridgeConnectionString(): string | null {
   }
 }
 
+type ErrorEventEmitter = {
+  on?: (event: string, listener: (arg: unknown) => void) => unknown
+}
+
+function attachPublisherPoolErrorHandlers(pool: InstanceType<typeof Pool>): void {
+  const emitter = pool as unknown as ErrorEventEmitter
+  if (typeof emitter.on !== 'function') return
+  emitter.on('error', (err: unknown) => {
+    logger.warn('Idle cross-process event publisher pool client error', { err })
+  })
+  emitter.on('connect', (client: unknown) => {
+    const clientEmitter = client as ErrorEventEmitter | undefined
+    if (typeof clientEmitter?.on === 'function') {
+      clientEmitter.on('error', (err: unknown) => {
+        logger.warn('Cross-process event publisher client error', { err })
+      })
+    }
+  })
+}
+
 function getPublisherPool(): InstanceType<typeof Pool> | null {
-  if (publisherPool !== undefined) return publisherPool
+  const state = getBridgeState()
+  if (state.publisherPool !== undefined) return state.publisherPool
   const connectionString = getPgBridgeConnectionString()
   if (!connectionString) {
-    publisherPool = null
+    state.publisherPool = null
     return null
   }
   const ssl = getSslConfig()
   const pool = new Pool({
     connectionString,
-    max: 2,
+    max: PUBLISHER_POOL_MAX,
+    connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
+    idleTimeoutMillis: PUBLISHER_POOL_IDLE_TIMEOUT_MS,
     ...(ssl ? { ssl } : {}),
   })
+  attachPublisherPoolErrorHandlers(pool)
+  const disposeInstrumentation = instrumentDatabasePool(pool, 'events.publisher')
   try {
-    publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
-    publisherPool = pool
+    state.publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
+    state.publisherInstrumentationDispose = disposeInstrumentation
+    state.publisherPool = pool
     return pool
   } catch (error) {
+    disposeInstrumentation()
     void pool.end().catch(() => undefined)
     throw error
   }
@@ -126,7 +187,7 @@ function readTraceCarrier(raw: unknown): TelemetryTraceCarrier | undefined {
 
 async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
   const deliver = async (): Promise<void> => {
-    for (const listener of listeners) {
+    for (const listener of getBridgeState().listeners) {
       try {
         await Promise.resolve(listener(envelope))
       } catch (error) {
@@ -146,17 +207,19 @@ async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
 }
 
 function clearReconnectTimer(): void {
-  if (!listenerReconnectTimer) return
-  clearTimeout(listenerReconnectTimer)
-  listenerReconnectTimer = null
+  const state = getBridgeState()
+  if (!state.listenerReconnectTimer) return
+  clearTimeout(state.listenerReconnectTimer)
+  state.listenerReconnectTimer = null
 }
 
 async function closeListenerClient(): Promise<void> {
-  if (!listenerClient) return
-  const client = listenerClient
-  const lifecycle = listenerLifecycle
-  listenerClient = null
-  listenerLifecycle = undefined
+  const state = getBridgeState()
+  if (!state.listenerClient) return
+  const client = state.listenerClient
+  const lifecycle = state.listenerLifecycle
+  state.listenerClient = null
+  state.listenerLifecycle = undefined
   try {
     client.removeAllListeners('notification')
     client.removeAllListeners('error')
@@ -170,22 +233,25 @@ async function closeListenerClient(): Promise<void> {
 }
 
 function scheduleReconnect(): void {
-  if (listenerReconnectTimer || listeners.size === 0) return
-  listenerReconnectTimer = setTimeout(() => {
-    listenerReconnectTimer = null
+  const state = getBridgeState()
+  if (state.listenerReconnectTimer || state.listeners.size === 0) return
+  state.listenerReconnectTimer = setTimeout(() => {
+    getBridgeState().listenerReconnectTimer = null
     void ensureCrossProcessListener()
   }, RECONNECT_DELAY_MS)
 }
 
 async function ensureCrossProcessListener(): Promise<void> {
-  if (listenerClient || listenerConnectPromise || listeners.size === 0) return
+  const state = getBridgeState()
+  if (state.listenerClient || state.listenerConnectPromise || state.listeners.size === 0) return
   const connectionString = getPgBridgeConnectionString()
   if (!connectionString) return
 
-  listenerConnectPromise = (async () => {
+  state.listenerConnectPromise = (async () => {
     const ssl = getSslConfig()
     const client = new Client({
       connectionString,
+      connectionTimeoutMillis: BRIDGE_CONNECTION_TIMEOUT_MS,
       ...(ssl ? { ssl } : {}),
     })
 
@@ -201,7 +267,7 @@ async function ensureCrossProcessListener(): Promise<void> {
     })
 
     const handleDisconnect = () => {
-      if (listenerClient === client) void closeListenerClient().finally(scheduleReconnect)
+      if (getBridgeState().listenerClient === client) void closeListenerClient().finally(scheduleReconnect)
       else scheduleReconnect()
     }
 
@@ -213,8 +279,9 @@ async function ensureCrossProcessListener(): Promise<void> {
       await client.connect()
       await lifecycle.ready()
       await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
-      listenerClient = client
-      listenerLifecycle = lifecycle
+      const currentState = getBridgeState()
+      currentState.listenerClient = client
+      currentState.listenerLifecycle = lifecycle
     } catch (error) {
       await client.end().catch(() => undefined)
       lifecycle.dispose()
@@ -226,10 +293,10 @@ async function ensureCrossProcessListener(): Promise<void> {
       scheduleReconnect()
     })
     .finally(() => {
-      listenerConnectPromise = null
+      getBridgeState().listenerConnectPromise = null
     })
 
-  await listenerConnectPromise
+  await state.listenerConnectPromise
 }
 
 export async function publishCrossProcessEvent(
@@ -278,7 +345,7 @@ export async function publishCrossProcessEvent(
     return
   }
 
-  await publisherLifecycle?.ready()
+  await getBridgeState().publisherLifecycle?.ready()
   await pool.query('SELECT pg_notify($1, $2)', [BRIDGE_CHANNEL, serialized])
 }
 
@@ -326,12 +393,14 @@ function buildTruncatedPayload(payload: EventPayload): EventPayload {
 }
 
 export function registerCrossProcessEventListener(listener: CrossProcessEventListener): () => void {
-  listeners.add(listener)
+  const state = getBridgeState()
+  state.listeners.add(listener)
   void ensureCrossProcessListener()
 
   return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0) {
+    const currentState = getBridgeState()
+    currentState.listeners.delete(listener)
+    if (currentState.listeners.size === 0) {
       clearReconnectTimer()
       void closeListenerClient()
     }

@@ -11,6 +11,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { MetricDelta } from '@open-mercato/ui/backend/charts'
 import { formatDayRange } from '../brief/PeriodSummary'
+import { UnlabelledAmountNotice } from '@open-mercato/ui/backend/dashboard/UnlabelledAmountNotice'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   DateRangeSelect,
@@ -260,6 +261,9 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
           )
         })}
       </div>
+      {data.metrics.some((metric) => (metric.key === 'revenue' || metric.key === 'aov') && !metric.currency) && (
+        <UnlabelledAmountNotice currency={null} />
+      )}
 
       {findings.length > 0 ? (
         <div className="space-y-3">

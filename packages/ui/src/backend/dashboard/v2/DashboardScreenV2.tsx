@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Plus, Sparkles } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -164,8 +165,12 @@ function buildPayload(items: DashboardLayoutItem[], dateRange: DashboardGlobalDa
 }
 
 export function DashboardScreenV2() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedDashboardScreen key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
-  const organizationScopeVersion = useOrganizationScopeVersion()
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'dashboard.v2.layout', blockedMessage: t('dashboard.v2.saveFailed') })
   const [loading, setLoading] = React.useState(true)
   const [degraded, setDegraded] = React.useState(false)
@@ -231,11 +236,15 @@ export function DashboardScreenV2() {
   const draftBaselineRef = React.useRef<DashboardLayoutItem[] | null>(null)
   const [historyVersion, setHistoryVersion] = React.useState(0)
   const saveQueueRef = React.useRef<Promise<unknown>>(Promise.resolve())
+  // Every layout change bumps the revision; a load that started before a change, or while a save
+  // was still running, must not put the older server copy back on screen.
+  const layoutRevisionRef = React.useRef(0)
+  const pendingSavesRef = React.useRef(0)
   const layoutRef = React.useRef(layout)
   const dateRangeRef = React.useRef(dateRange)
   const presetsRef = React.useRef(presets)
   const activePresetIdRef = React.useRef(activePresetId)
-  // load() re-runs on i18n identity and org-scope version changes; once the user picked
+  // load() re-runs on i18n identity changes; once the user picked
   // a range, a background reload must never clobber it with the server-stored one.
   const dateRangeTouchedRef = React.useRef(false)
   const editingRef = React.useRef(false)
@@ -255,15 +264,21 @@ export function DashboardScreenV2() {
 
   const loadOwnSharesRef = React.useRef<() => Promise<void>>(async () => {})
   const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current): Promise<LayoutSaveOutcome> => {
+    layoutRevisionRef.current += 1
     if (!canConfigure) return Promise.resolve('skipped')
     if (!loadedRef.current) {
       logger.warn('Skipped a dashboard layout save requested before the layout finished loading')
       return Promise.resolve('skipped')
     }
     const payload = buildPayload(items, range, presetList, activeId, home, viewFiltersRef.current, personalFiltersRef.current)
+    // A save queued in one organization never runs after the user switched to another one.
+    const isCurrent = () => scopeVersion === getCurrentOrganizationScopeVersion()
+    pendingSavesRef.current += 1
     const run = saveQueueRef.current.then(async (): Promise<LayoutSaveOutcome> => {
       try {
+        if (!isCurrent()) return 'skipped'
         await runMutation({
+          isCurrent,
           operation: async () => {
             // The saved version travels with every write; a tab holding an older copy gets a 409 instead of overwriting.
             const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(layoutVersionRef.current), () => apiCall<{ updatedAt?: string | null }>('/api/dashboards/layout', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }))
@@ -284,11 +299,13 @@ export function DashboardScreenV2() {
         logger.error('Failed to save dashboard layout', { err })
         setError(t('dashboard.v2.saveFailed'))
         return 'failed'
+      } finally {
+        pendingSavesRef.current -= 1
       }
     })
     saveQueueRef.current = run
     return run
-  }, [canConfigure, retryLastMutation, runMutation, t])
+  }, [canConfigure, retryLastMutation, runMutation, scopeVersion, t])
 
   const load = React.useCallback(async () => {
     // Only the first load swaps the grid for the skeleton. A reload of a layout that is already
@@ -296,6 +313,8 @@ export function DashboardScreenV2() {
     // mounted, so an open popover, a drag or a block's own state survives it; the blocks are asked
     // to refresh their data once the reload is in.
     const background = loadedRef.current
+    const revisionAtStart = layoutRevisionRef.current
+    const hadPendingSave = pendingSavesRef.current > 0
     if (!background) setLoading(true)
     setError(null)
     let reloaded = false
@@ -340,15 +359,16 @@ export function DashboardScreenV2() {
       // layout mid-customization — replacing the items recreates the sortable context and
       // cancels an in-flight drag. Outside editing, only swap state when content changed
       // so item identity stays stable.
-      if (!editingRef.current && JSON.stringify(nextItems) !== JSON.stringify(layoutRef.current)) {
+      const staleRead = hadPendingSave || layoutRevisionRef.current !== revisionAtStart
+      if (!editingRef.current && !staleRead && JSON.stringify(nextItems) !== JSON.stringify(layoutRef.current)) {
         layoutRef.current = nextItems
         setLayout(nextItems)
       }
-      if (!dateRangeTouchedRef.current) {
+      if (!dateRangeTouchedRef.current && !staleRead) {
         dateRangeRef.current = nextRange
         setDateRange(nextRange)
       }
-      if (!editingRef.current) {
+      if (!editingRef.current && !staleRead) {
         applyViewFilters(nextViewFilters)
         personalFiltersRef.current = normalized.personalFilters
         setPersonalFilters(normalized.personalFilters)
@@ -378,7 +398,7 @@ export function DashboardScreenV2() {
     }
   }, [applyViewFilters, t])
 
-  React.useEffect(() => { void load() }, [load, organizationScopeVersion])
+  React.useEffect(() => { void load() }, [load])
   reloadAfterConflictRef.current = load
   const metaById = React.useMemo(() => new Map(catalog.map((meta) => [meta.id, meta])), [catalog])
   const resolveWidgetIllustration = React.useCallback(
@@ -975,7 +995,7 @@ export function DashboardScreenV2() {
     }
   }, [])
 
-  React.useEffect(() => { void loadSharedViews() }, [loadSharedViews, organizationScopeVersion])
+  React.useEffect(() => { void loadSharedViews() }, [loadSharedViews])
 
   // Which of the user's own views are shared and with whom; without the share permission the call is
   // refused and the switcher simply shows no markers.
@@ -989,7 +1009,7 @@ export function DashboardScreenV2() {
     }
   }, [])
 
-  React.useEffect(() => { void loadOwnShares() }, [loadOwnShares, organizationScopeVersion])
+  React.useEffect(() => { void loadOwnShares() }, [loadOwnShares])
   React.useEffect(() => { loadOwnSharesRef.current = loadOwnShares }, [loadOwnShares])
 
   const handleSelectShared = React.useCallback((view: SharedDashboardView) => {

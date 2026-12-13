@@ -70,8 +70,8 @@ export async function GET(req: Request) {
     const owners = ownerIds.length ? await findWithDecryption(em, User, { ...scope, id: { $in: ownerIds }, deletedAt: null }, undefined, scope) : []
     const names = new Map(owners.map(user => [user.id, user.name || user.email]))
     const assignments = tasks.flatMap(task => (task.linkedEntities ?? []).flatMap(link => {
-      const parent = typeof task.entity === 'string' ? task.entity : task.entity.id
-      return link.type === 'sales:order' && visible.get(link.id) === parent ? [{
+      const parent = typeof task.entity === 'string' ? task.entity : task.entity?.id ?? null
+      return parent !== null && link.type === 'sales:order' && visible.get(link.id) === parent ? [{
         orderId: link.id, taskId: task.id, owner: task.ownerUserId ? names.get(task.ownerUserId) ?? null : null,
         ...serializeFollowUpDueDate(task),
       }] : []

@@ -19,6 +19,7 @@ import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/c
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -164,6 +165,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -259,6 +261,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
   }, [])
 
   const fetchCustomerOptions = React.useCallback(async (query?: string): Promise<FilterOption[]> => {
+    if (!customersEnabled) return []
     const params = new URLSearchParams({ page: '1', pageSize: '20' })
     if (query && query.trim().length) params.set('search', query.trim())
     try {
@@ -290,7 +293,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
     } catch {
       return []
     }
-  }, [])
+  }, [customersEnabled])
 
   const loadStatusMap = React.useCallback(async () => {
     try {
@@ -417,7 +420,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
       label: t('sales.documents.list.filters.totalGrossMax', 'Max total (gross)'),
       type: 'text',
     },
-    {
+    ...(customersEnabled ? [{
       id: 'customerId',
       label: t('sales.documents.list.filters.customer', 'Customer'),
       type: 'tags',
@@ -428,7 +431,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
         const match = customerOptions.find((opt) => opt.value === val)
         return match?.label ?? val
       },
-    },
+    } satisfies FilterDef] : []),
     {
       id: 'tagIds',
       label: t('sales.documents.list.filters.tags', 'Tags'),
@@ -438,7 +441,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
       formatValue: (val: string) => tagOptions.find((o) => o.value === val)?.label ?? val,
       formatDescription: (val: string) => tagOptions.find((o) => o.value === val)?.description ?? null,
     },
-  ], [kind, channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
+  ], [kind, channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customersEnabled, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()

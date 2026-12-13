@@ -29,6 +29,7 @@ import {
   killProcessTree,
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
+  createOnceAsync,
   withoutCoverageEnvironment,
   buildCoverageReportEnvironment,
 } from '../integration'
@@ -157,7 +158,10 @@ describe('integration cache and options', () => {
     await restoreEphemeralStateFiles(originalEphemeralEnvState, originalEphemeralLegacyEnvState)
   })
 
-  it('reuses an existing reachable ephemeral environment state', async () => {
+  it.each([undefined, 'false', 'true'])('reuses a reachable environment with CRUD cache setting %s', async (cacheSetting) => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    if (cacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = cacheSetting
     const baseUrl = 'http://127.0.0.1:5001'
     delete process.env[CHECKOUT_TEST_INJECTION_FLAG]
     const fetchSpy = mockHealthyReadinessFetch()
@@ -188,6 +192,7 @@ describe('integration cache and options', () => {
         forceRebuild: false,
       })
 
+      expect(environment?.commandEnvironment.ENABLE_CRUD_API_CACHE).toBe(cacheSetting ?? 'true')
       expect(environment).not.toBeNull()
       expect(environment).toMatchObject({
         baseUrl,
@@ -206,7 +211,54 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
+      const equivalent = await tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })
+      expect(equivalent?.baseUrl).toBe(baseUrl)
+
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? 'true' : 'false'
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).rejects.toThrow('different ENABLE_CRUD_API_CACHE setting')
+      expect(await readEphemeralEnvironmentState()).toEqual(state)
     } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
+      fetchSpy.mockRestore()
+    }
+  }, REUSE_ENV_TEST_TIMEOUT_MS)
+
+  it('rebuilds an expired reachable environment even when its CRUD cache setting differs', async () => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    process.env[CACHE_TTL_ENV_VAR] = '60'
+    const fetchSpy = mockHealthyReadinessFetch()
+
+    try {
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: true,
+        crudApiCache: 'false',
+      })
+      const state = await readEphemeralEnvironmentState()
+      await writeFile(ephemeralEnvFilePath, JSON.stringify({
+        ...state,
+        startedAt: new Date(Date.now() - 120_000).toISOString(),
+      }))
+
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).resolves.toBeNull()
+      expect(fetchSpy).toHaveBeenCalled()
+      expect(await readEphemeralEnvironmentState()).toBeNull()
+    } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
       fetchSpy.mockRestore()
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)
@@ -649,6 +701,54 @@ describe('integration cache and options', () => {
           projectRoot: tempRoot,
         }),
       ).resolves.toBe(false)
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('disables the build cache when every Next.js BUILD_ID candidate disappears after a failed build', async () => {
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'om-int-cache-build-id-'))
+    try {
+      const sourceFile = path.join(tempRoot, 'src', 'index.ts')
+      const mercatoBuildId = path.join(tempRoot, '.mercato', 'next', 'BUILD_ID')
+      const legacyBuildId = path.join(tempRoot, '.next', 'BUILD_ID')
+      const cacheStatePath = path.join(tempRoot, 'cache.json')
+      await mkdir(path.dirname(sourceFile), { recursive: true })
+      await mkdir(path.dirname(mercatoBuildId), { recursive: true })
+      await writeFile(sourceFile, 'const value = 1')
+      await writeFile(mercatoBuildId, 'build-id')
+
+      const sourceFingerprint = await resolveBuildCacheFingerprint(tempRoot, sourceFile)
+      await writeFile(
+        cacheStatePath,
+        `${JSON.stringify({
+          version: 2,
+          builtAt: Date.now(),
+          sourceFingerprint,
+          environmentFingerprint: 'enterprise=off',
+          artifactPaths: [mercatoBuildId],
+          projectRoot: tempRoot,
+        }, null, 2)}\n`,
+        'utf8',
+      )
+      const cacheOptions = {
+        inputPaths: [sourceFile],
+        artifactRequirements: [
+          { label: 'Next.js build output (BUILD_ID)', anyOf: [mercatoBuildId, legacyBuildId] },
+        ],
+        cacheStatePath,
+        environmentFingerprint: 'enterprise=off',
+        projectRoot: tempRoot,
+      }
+
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
+
+      await rm(mercatoBuildId, { force: true })
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(false)
+
+      await mkdir(path.dirname(legacyBuildId), { recursive: true })
+      await writeFile(legacyBuildId, 'build-id')
+      await expect(shouldReuseBuildArtifacts(120, 'integration', cacheOptions)).resolves.toBe(true)
     } finally {
       await rm(tempRoot, { recursive: true, force: true })
     }
@@ -1289,6 +1389,35 @@ describe('withoutCoverageEnvironment', () => {
   })
 })
 
+describe('createOnceAsync', () => {
+  it('makes a concurrent second caller await the in-flight teardown instead of returning early', async () => {
+    let runCount = 0
+    let finishTeardown: () => void = () => {}
+    const stop = createOnceAsync(async () => {
+      runCount += 1
+      await new Promise<void>((resolve) => {
+        finishTeardown = resolve
+      })
+    })
+
+    const signalStop = stop()
+    let catchStopSettled = false
+    const catchStop = stop().then(() => {
+      catchStopSettled = true
+    })
+    await Promise.resolve()
+    expect(catchStopSettled).toBe(false)
+
+    finishTeardown()
+    await Promise.all([signalStop, catchStop])
+    expect(catchStopSettled).toBe(true)
+    expect(runCount).toBe(1)
+
+    await stop()
+    expect(runCount).toBe(1)
+  })
+})
+
 describe('registerEphemeralShutdownHandlers', () => {
   const makeProcessRef = () => {
     const listeners = new Map<string, Array<() => void>>()
@@ -1541,6 +1670,18 @@ describe('isolated initialization password policy', () => {
     expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
     expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
     expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
+
+  it('keeps initialize resource-usage snapshots out of the app directory traced by the concurrent next build', () => {
+    const initialization = buildEphemeralInitializationEnvironment({})
+    const snapshotDirectory = initialization.OM_MODULE_RESOURCE_USAGE_DIR ?? ''
+    expect(snapshotDirectory.split(path.sep).slice(-3)).toEqual(['.ai', 'qa', 'ephemeral-initialize-module-resource-usage'])
+    expect(snapshotDirectory.includes(`${path.sep}apps${path.sep}mercato${path.sep}`)).toBe(false)
+  })
+
+  it('keeps an explicitly configured resource-usage snapshot directory', () => {
+    const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
+    expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
   })
 })
 

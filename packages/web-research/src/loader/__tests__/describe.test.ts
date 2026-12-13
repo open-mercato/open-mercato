@@ -139,3 +139,38 @@ describe('secret round-trip', () => {
     expect(unmaskSecrets({ apiKey: SECRET_PLACEHOLDER }, {}, fields).apiKey).toBeUndefined()
   })
 })
+
+describe('describeOptionsSchema declared defaults', () => {
+  it('reads the default of boolean and enum options, however the schema declares it', () => {
+    const fields = describeOptionsSchema(moduleWith(z.object({
+      outer: z.boolean().optional().meta({ default: true }),
+      inner: z.boolean().meta({ default: false }).optional(),
+      applied: z.boolean().default(true),
+      depth: z.enum(['basic', 'advanced']).optional().meta({ default: 'basic' }),
+    })))
+    expect(fields.map((field) => [field.name, field.default])).toEqual([
+      ['outer', true],
+      ['inner', false],
+      ['applied', true],
+      ['depth', 'basic'],
+    ])
+  })
+
+  it('omits a default that is undeclared, mistyped or on another kind', () => {
+    const fields = describeOptionsSchema(moduleWith(z.object({
+      flag: z.boolean().optional(),
+      mistyped: z.boolean().optional().meta({ default: 'yes' }),
+      depth: z.enum(['basic', 'advanced']).optional().meta({ default: 'deepest' }),
+      timeoutMs: z.number().optional().meta({ default: 1000 }),
+      label: z.string().optional().meta({ default: 'x' }),
+    })))
+    expect(fields.filter((field) => 'default' in field)).toEqual([])
+  })
+
+  it('still describes a schema that zod cannot convert', () => {
+    const foreignSchema = { def: { type: 'object', shape: { flag: { def: { type: 'boolean' } } } } }
+    expect(describeOptionsSchema(moduleWith(foreignSchema as never))).toEqual([
+      { name: 'flag', kind: 'boolean', required: true, secret: false },
+    ])
+  })
+})

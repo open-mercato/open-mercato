@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveActiveOrganizationId, organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -40,10 +41,10 @@ export async function POST(req: Request, routeContext: RouteContext) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const tenantId = auth.tenantId
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) return organizationScopeRequiredResponse()
 
-    const container = await createRequestContainer()
     const categorizationService = container.resolve('catalogCategorizationService') as CatalogCategorizationService
     const status = await categorizationService.getStatus({ tenantId })
     if (!status.effective) {

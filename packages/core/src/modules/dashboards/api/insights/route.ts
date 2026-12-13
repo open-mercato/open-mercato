@@ -1,8 +1,10 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -23,7 +25,6 @@ import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErr
 const logger = createLogger('dashboards').child({ component: 'insights-api' })
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
-const DAY_MS = 86_400_000
 
 const isoDateSchema = z.string().regex(ISO_DATE_PATTERN).refine((value) => isoDateToUtcMs(value) !== null, {
   message: 'Invalid ISO date',
@@ -43,8 +44,8 @@ export const insightsQuerySchema = z
       ctx.addIssue({ code: 'custom', path: ['from'], message: 'Date range start must be before end' })
       return
     }
-    const daysInclusive = Math.floor((to - from) / DAY_MS) + 1
-    if (daysInclusive > 366) {
+    const daysInclusive = dashboardRangeDays(from, to)
+    if (daysInclusive > MAX_DASHBOARD_DATE_RANGE_DAYS) {
       ctx.addIssue({ code: 'custom', path: ['to'], message: 'Date range must not exceed 366 days' })
     }
   })
@@ -99,23 +100,6 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['dashboards.insights.view'] },
 }
 
-function isoDateToUtcMs(value: string): number | null {
-  if (!ISO_DATE_PATTERN.test(value)) return null
-  const [yearPart, monthPart, dayPart] = value.split('-')
-  const year = Number(yearPart)
-  const month = Number(monthPart)
-  const day = Number(dayPart)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return date.getTime()
-}
-
 function buildInsightsScope(tenantId: string, organizationIds: string[] | undefined): InsightsScope {
   return {
     tenantId,
@@ -154,13 +138,15 @@ export async function GET(req: Request) {
 
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
-  const cache = container.resolve<CacheStrategy>('cache')
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const cache = recordAccess.isActive ? undefined : container.resolve<CacheStrategy>('cache')
   const widgetDataService = createWidgetDataService(
     em,
     { tenantId, organizationIds },
     analyticsRegistry,
     cache,
     resolveOptionalBaseCurrencyResolver(container),
+    recordAccess,
   )
   const { locale, translate } = await resolveTranslations()
 
