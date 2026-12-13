@@ -14,6 +14,12 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const REPORT_ID = '44444444-4444-4444-8444-444444444444'
 const OTHER_ID = '55555555-5555-4555-8555-555555555555'
+const mockProjectAccess = jest.fn(async () => ({ canManageAll: false, projectIds: ['project'], staffMemberId: 'member' }))
+
+jest.mock('../../../../../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
+}))
+
 const mockFindOne = jest.fn()
 const mockPersist = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
@@ -218,19 +224,28 @@ describe('report export money permissions', () => {
       expect(response.status).toBe(200)
       const input = serialize.mock.calls[0][0]
       expect(input.totals.totalAmount).toBe(allowed ? 194.62 : 0)
+      expect(input.totals.totalAmountExact).toBe(allowed ? '194.62' : '0')
       expect(input.groups[0].rate).toBe(allowed ? 97.31 : null)
+      expect(input.groups[0].rateExact).toBe(allowed ? '97.31' : null)
       expect(input.groups[0].amount).toBe(allowed ? 194.62 : 0)
+      expect(input.groups[0].amountExact).toBe(allowed ? '194.62' : '0')
       const parent = input.groups[0].lines[0]
       const child = parent.children[0]
       expect(parent.rate).toBe(allowed ? 97.31 : null)
+      expect(parent.rateExact).toBe(allowed ? '97.31' : null)
       expect(parent.amount).toBe(allowed ? 194.62 : 0)
+      expect(parent.amountExact).toBe(allowed ? '194.62' : '0')
       expect(child.rate).toBe(allowed ? 97.31 : null)
+      expect(child.rateExact).toBe(allowed ? '97.31' : null)
       expect(child.amount).toBe(allowed ? 97.31 : 0)
+      expect(child.amountExact).toBe(allowed ? '97.31' : '0')
       expect(parent.minutes).toBe(120)
       expect(child.minutes).toBe(60)
       for (const row of input.rows) {
         expect(row.rate).toBe(allowed ? 97.31 : null)
+        expect(row.rateExact).toBe(allowed ? '97.31' : null)
         expect(row.amount).toBe(allowed ? 97.31 : null)
+        expect(row.amountExact).toBe(allowed ? '97.31' : null)
       }
       expect(input.canSeeMoney).toBe(allowed)
       expect(originalSheet).toEqual(makeSheet())
@@ -258,4 +273,11 @@ describe('report export money permissions', () => {
     expect(buildReportSheet).not.toHaveBeenCalled()
     expect(mockPersist).not.toHaveBeenCalled()
   })
+})
+
+
+it('does not serialize a report outside the viewer’s projects', async () => {
+  mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: 'member' })
+  expect((await exportReport('csv')).status).toBe(404)
+  expect(buildReportSheet).not.toHaveBeenCalled()
 })

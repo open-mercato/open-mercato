@@ -138,7 +138,7 @@ export function EntityFilterPopover({
   const headerTitle = title ?? translateWithFallback(
     t,
     'customers.deals.kanban.filter.title',
-    'Filter · {label}',
+    'Filter: {label}',
     { label },
   )
 
@@ -149,7 +149,7 @@ export function EntityFilterPopover({
           ? translateWithFallback(t, 'customers.deals.kanban.filter.noneSelected', 'None selected')
           : translateWithFallback(
               t,
-              'customers.deals.kanban.filter.countSelected',
+              'customers.deals.kanban.filter.multipleSelected',
               '{count} selected',
               { count: draft.length },
             )}

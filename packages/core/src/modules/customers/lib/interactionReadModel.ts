@@ -154,7 +154,7 @@ export async function hydrateCanonicalInteractions({
   const dealMap = new Map(deals.map((deal) => [deal.id, deal.title]))
 
   const baseItems: InteractionRecord[] = interactions.map((interaction) => {
-    const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+    const entityId = typeof interaction.entity === 'string' ? interaction.entity : interaction.entity?.id ?? null
     return {
       id: interaction.id,
       entityId,
@@ -162,6 +162,7 @@ export async function hydrateCanonicalInteractions({
       interactionType: interaction.interactionType,
       title: interaction.title ?? null,
       body: interaction.body ?? null,
+      bodyFormat: interaction.bodyFormat ?? null,
       status: interaction.status,
       scheduledAt: interaction.scheduledAt ? interaction.scheduledAt.toISOString() : null,
       occurredAt: interaction.occurredAt ? interaction.occurredAt.toISOString() : null,

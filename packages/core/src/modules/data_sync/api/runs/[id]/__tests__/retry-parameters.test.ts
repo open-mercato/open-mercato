@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockGetIntegration = jest.fn()
@@ -13,6 +15,10 @@ const mockSyncRunService = {
 }
 
 const mockProgressService = {}
+
+const mockIntegrationStateService = {
+  isEnabled: jest.fn(async () => true),
+}
 
 const mockCrudMutationGuardService = {
   validateMutation: jest.fn(),
@@ -78,6 +84,7 @@ describe('data_sync retry route — run parameters', () => {
       resolve: (token: string) => {
         if (token === 'dataSyncRunService') return mockSyncRunService
         if (token === 'progressService') return mockProgressService
+        if (token === 'integrationStateService') return mockIntegrationStateService
         if (token === 'crudMutationGuardService') return mockCrudMutationGuardService
         throw new Error(`Unexpected token: ${token}`)
       },
@@ -102,6 +109,24 @@ describe('data_sync retry route — run parameters', () => {
     })
   })
 
+  afterEach(() => registerMutationGuards([]))
+
+  it('runs create-only guards before starting a new sync run', async () => {
+    registerMutationGuards([{
+      moduleId: 'data_sync',
+      guards: [{
+        id: 'data_sync.test-create',
+        targetEntity: 'data_sync.run',
+        operations: ['create'],
+        validate: async () => ({ ok: false, status: 423 }),
+      }],
+    }])
+    const response = await callRetry()
+    expect(response.status).toBe(423)
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+    expect(mockCrudMutationGuardService.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'custom' }))
+  })
+
   it('replays stored parameters that are still valid', async () => {
     mockGetDataSyncAdapter.mockReturnValue({
       providerKey: 'excel',
@@ -118,6 +143,18 @@ describe('data_sync retry route — run parameters', () => {
     expect(response.status).toBe(201)
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
       input: expect.objectContaining({ parameters: { startId: 900123, dryRun: true } }),
+    }))
+  })
+
+  // A retry used to pin core's default, which the run row never recorded — so a
+  // run started at 500 came back at 100. Naming none lets the adapter's declared
+  // default apply, the same as a fresh start.
+  it('forwards no page size of its own', async () => {
+    const response = await callRetry()
+
+    expect(response.status).toBe(201)
+    expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.not.objectContaining({ batchSize: expect.anything() }),
     }))
   })
 

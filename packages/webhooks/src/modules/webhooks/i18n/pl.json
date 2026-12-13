@@ -1,5 +1,7 @@
 {
   "notifications.categories.webhooks": "Webhooki",
+  "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Wyślij administratorom powiadomienie w aplikacji, gdy dostarczenie webhooka nie powiedzie się mimo wykorzystania wszystkich prób.",
+  "webhook_custom.credentials.notifyOnFailedDelivery.label": "Powiadamiaj administratorów o nieudanej dostawie",
   "webhooks.deliveries.actions.retry": "Ponów",
   "webhooks.deliveries.actions.viewDetails": "Zobacz szczegóły",
   "webhooks.deliveries.autoRefreshHint": "Log dostaw odświeża się automatycznie, dopóki ta strona jest otwarta.",
@@ -46,6 +48,7 @@
   "webhooks.detail.testSuccess": "Testowa dostawa powiodła się.",
   "webhooks.detail.title": "Szczegóły webhooka",
   "webhooks.errors.credentialHeadersRequireReentry": "Nagłówek \"{header}\" ma ukrytą wartość. Wpisz ją ponownie lub usuń nagłówek, gdy zmieniasz adres URL webhooka.",
+  "webhooks.errors.deliveryInFlight": "To dostarczenie jest właśnie wysyłane. Spróbuj ponownie po zakończeniu próby.",
   "webhooks.errors.forbidden": "Nie masz uprawnień do wykonania tej akcji.",
   "webhooks.errors.notFound": "Nie znaleziono webhooka.",
   "webhooks.errors.orgRequired": "Wymagany jest kontekst organizacji.",

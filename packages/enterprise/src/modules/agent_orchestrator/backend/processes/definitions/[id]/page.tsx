@@ -25,7 +25,9 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
 import {
@@ -164,6 +166,11 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const [runBusy, setRunBusy] = React.useState(false)
   const [triggerBusy, setTriggerBusy] = React.useState(false)
   const [milestoneBusy, setMilestoneBusy] = React.useState(false)
+  const { features } = useBackendChromePolicy()
+  const manual = task ? manualTrigger(task.triggers) : null
+  const canRunManual = hasFeature(features, 'agent_orchestrator.processes.run')
+    && hasAllFeatures(features, manual?.requireFeatures)
+  const canSubmitRun = Boolean(canRunManual && task?.enabled && manual)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.processDefinitions',
@@ -225,7 +232,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   }, [task])
 
   const submitRun = React.useCallback(async () => {
-    if (runBusy) return
+    if (!canSubmitRun || runBusy) return
     let parsed: Record<string, unknown> | undefined
     const trimmed = runInput.trim()
     if (trimmed) {
@@ -246,7 +253,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     try {
       await runMutation({
         operation: () =>
-          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/run`, {
+          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/executions`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(parsed ? { input: parsed } : {}),
@@ -262,7 +269,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     } finally {
       setRunBusy(false)
     }
-  }, [runBusy, runInput, runMutation, retryLastMutation, taskId, t, loadRuns])
+  }, [canSubmitRun, runBusy, runInput, runMutation, retryLastMutation, taskId, t, loadRuns])
 
   /**
    * Trigger edits mutate the PARENT definition, so the parent's optimistic-lock
@@ -465,10 +472,6 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     ? task.singleAgent?.agentId ?? task.workflowId
     : task.workflowId
   const schedules = scheduleTriggers(task.triggers)
-  // Run-now mirrors the server gate exactly: no declared manual trigger, no
-  // hand-start (the route 403s), so the button must not promise one.
-  const allowsManual = manualTrigger(task.triggers) !== null
-
   // API trigger facts — the primary machine entry point for process definitions.
   // `origin` resolves client-side only, so the snippet shows the real host.
   const apiPath = `/api/agent_orchestrator/processes/${task.id}/executions`
@@ -516,18 +519,20 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 ))}
               </div>
             </div>
-            <div className="flex flex-col items-end gap-1">
-              <Button size="sm" onClick={openRunDialog} disabled={!task.enabled || !allowsManual}>
-                <Play className="mr-2 size-4" />
-                {t('agent_orchestrator.processDefinitions.detail.runNow')}
-              </Button>
-              {!allowsManual ? (
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <Hand className="size-3.5 shrink-0" />
-                  {t('agent_orchestrator.processDefinitions.triggers.manual.required')}
-                </span>
-              ) : null}
-            </div>
+            {canRunManual ? (
+              <div className="flex flex-col items-end gap-1">
+                <Button size="sm" onClick={openRunDialog} disabled={!canSubmitRun}>
+                  <Play className="mr-2 size-4" />
+                  {t('agent_orchestrator.processDefinitions.detail.runNow')}
+                </Button>
+                {!manual ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                    <Hand className="size-3.5 shrink-0" />
+                    {t('agent_orchestrator.processDefinitions.triggers.manual.required')}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           {task.grantedFeatures.length > 0 ? (
             <div className="mt-4">
@@ -667,7 +672,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
           )}
         </section>
 
-        <Dialog open={runOpen} onOpenChange={setRunOpen}>
+        <Dialog open={runOpen && canSubmitRun} onOpenChange={setRunOpen}>
           <DialogContent
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {

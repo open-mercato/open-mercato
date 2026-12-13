@@ -1,3 +1,4 @@
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
@@ -49,7 +50,7 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import notificationTypes from '@open-mercato/core/modules/auth/notifications'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
+import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 import InviteUserEmail from '@open-mercato/core/modules/auth/emails/InviteUserEmail'
 import { INVITE_TOKEN_TTL_MS } from '@open-mercato/core/modules/auth/lib/inviteToken'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
@@ -60,6 +61,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
+  createCurrentGrantChecks,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -77,6 +79,7 @@ import {
   requireTransactionalReplayEntityManager,
 } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 
 const logger = createLogger('auth').child({ component: 'users-commands' })
 const USER_REDO_LOG = Symbol('auth.users.redoLog')
@@ -253,7 +256,11 @@ async function notifyRoleChanges(
     if (assignedRoles.length) {
       const assignedType = notificationTypes.find((type) => type.type === 'auth.role.assigned')
       if (assignedType) {
-        const notificationInput = buildNotificationFromType(assignedType, {
+        const notificationInput = buildNotificationFromType({
+          ...assignedType,
+          bodyKey: 'auth.notifications.role.assigned.bodyWithRoles',
+        }, {
+          bodyVariables: { roles: assignedRoles.join(', ') },
           recipientUserId: String(user.id),
           sourceEntityType: 'auth:user',
           sourceEntityId: String(user.id),
@@ -265,7 +272,11 @@ async function notifyRoleChanges(
     if (revokedRoles.length) {
       const revokedType = notificationTypes.find((type) => type.type === 'auth.role.revoked')
       if (revokedType) {
-        const notificationInput = buildNotificationFromType(revokedType, {
+        const notificationInput = buildNotificationFromType({
+          ...revokedType,
+          bodyKey: 'auth.notifications.role.revoked.bodyWithRoles',
+        }, {
+          bodyVariables: { roles: revokedRoles.join(', ') },
           recipientUserId: String(user.id),
           sourceEntityType: 'auth:user',
           sourceEntityId: String(user.id),
@@ -334,8 +345,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
 
     let passwordHash: string | null = null
     if (parsed.password) {
-      const { hash } = await import('bcryptjs')
-      passwordHash = await hash(parsed.password, 10)
+      passwordHash = await getPasswordHasher().hash(parsed.password)
     }
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -471,6 +481,11 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
           logEntry,
         })
         const current = await findOneWithDecryption(em, User, { id: userId, deletedAt: null }, {}, { tenantId: null, organizationId: null })
+        if (current) {
+          await assertCommandActorCanManageCurrentUser(
+            ctx, em, { id: userId, deletedAt: null }, { requireBoundRbac: true },
+          )
+        }
         const floorTenantId = current?.tenantId ? String(current.tenantId) : (snapshot?.tenantId ?? null)
 
         // Undoing a create hard-deletes the user, so it can strip a tenant's last active
@@ -649,7 +664,7 @@ async function sendInviteToUser(
 
   let emailSent = true
   try {
-    await sendEmail({
+    await sendStaffCredentialEmail(em, String(user.id), {
       to: user.email,
       subject,
       react: InviteUserEmail({ inviteUrl, copy }),
@@ -756,8 +771,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     let hashed: string | null = null
     let emailHash: string | null = null
     if (parsed.password) {
-      const { hash } = await import('bcryptjs')
-      hashed = await hash(parsed.password, 10)
+      hashed = await getPasswordHasher().hash(parsed.password)
     }
     if (parsed.email !== undefined) {
       emailHash = computeEmailHash(parsed.email)
@@ -767,6 +781,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     if (actorTenantScope) updateWhere.tenantId = actorTenantScope
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    const profileProof = (ctx as CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof })[PROFILE_PASSWORD_PROOF]
     let user!: User
 
     await withAtomicFlush(em, [
@@ -799,6 +814,15 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             ...protectedRoleIds,
           ],
         })
+        if (
+          parsed.email !== undefined
+          || parsed.password !== undefined
+          || parsed.isConfirmed !== undefined
+          || Array.isArray(parsed.roles)
+          || destinationChanged
+        ) {
+          await assertCommandActorCanManageCurrentUser(ctx, em, updateWhere as FilterQuery<User>)
+        }
         await enforceProtectedRoleFloor(
           em,
           userTenantId,
@@ -807,6 +831,22 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           ctx,
           protectedRoleIds,
         )
+
+        const current = profileProof || parsed.email !== undefined
+          ? await findOneWithDecryption(
+            em, User, updateWhere as FilterQuery<User>,
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            { tenantId: userTenantId, organizationId: existing.organizationId ?? null },
+          )
+          : null
+        if (profileProof && (profileProof.userId !== parsed.id || !current || current.passwordHash !== profileProof.passwordHash)) {
+          const { translate } = await resolveTranslations()
+          const message = translate('auth.profile.form.errors.currentPasswordInvalid', 'Current password is incorrect.')
+          throw new CrudHttpError(400, {
+            error: message,
+            issues: [{ path: ['currentPassword'], message }],
+          })
+        }
 
         // Email is unique per-tenant, not globally (see Migration20260610120000:
         // users_tenant_email_hash_uniq) — a matching email in another tenant must not block
@@ -828,6 +868,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           if (duplicate) await throwDuplicateEmailError()
         }
 
+        const emailChanged = parsed.email !== undefined && current?.email !== parsed.email
         try {
           const updated = await de.updateOrmEntity({
             entity: User,
@@ -857,8 +898,11 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         }
         if (!user) throw new CrudHttpError(404, { error: 'User not found' })
 
-        if (hashed || parsed.isConfirmed === false) {
+        if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
+        }
+        if (emailChanged) {
+          await em.nativeDelete(PasswordReset, { user: parsed.id, usedAt: null })
         }
 
         if (Array.isArray(parsed.roles)) {
@@ -1014,6 +1058,16 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           logEntry,
         })
         const current = await findOneWithDecryption(em, User, { id: userId, deletedAt: null }, {}, { tenantId: null, organizationId: null })
+        if (current && (
+          'email' in replayInput
+          || 'isConfirmed' in replayInput
+          || 'organizationId' in replayInput
+          || Array.isArray(replayInput.roles)
+        )) {
+          await assertCommandActorCanManageCurrentUser(
+            ctx, em, { id: userId, deletedAt: null }, { requireBoundRbac: true },
+          )
+        }
         const currentTenantId = current?.tenantId ? String(current.tenantId) : null
 
         await enforceProtectedRoleFloor(
@@ -1030,11 +1084,15 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           requireReplayProtectedRoleIds(em, currentTenantId),
         )
 
+        const emailChanged = 'email' in replayInput && current?.email !== before.email
         updated = await de.updateOrmEntity({
           entity: User,
           where: { id: userId, deletedAt: null } as FilterQuery<User>,
           apply: (entity) => {
-            if ('email' in replayInput) entity.email = before.email
+            if ('email' in replayInput) {
+              entity.email = before.email
+              entity.emailHash = computeEmailHash(before.email)
+            }
             if ('organizationId' in replayInput) {
               entity.organizationId = before.organizationId ?? null
               entity.tenantId = before.tenantId ?? null
@@ -1043,6 +1101,10 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             if ('isConfirmed' in replayInput) entity.isConfirmed = before.isConfirmed
           },
         })
+        if (updated && emailChanged) {
+          await em.nativeDelete(Session, { user: userId })
+          await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
+        }
 
         if (updated && Array.isArray(replayInput.roles)) {
           await syncUserRoles(em, updated, before.roles, before.tenantId)
@@ -1145,6 +1207,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           userIds: [id],
           roleIds: protectedRoleIds,
         })
+        await assertCommandActorCanManageCurrentUser(ctx, em, deleteWhere as FilterQuery<User>)
         await enforceProtectedRoleFloor(
           em,
           userTenantId,
@@ -1790,6 +1853,50 @@ function captureUserSnapshots(
       acls,
       ...(custom && Object.keys(custom).length ? { custom } : {}),
     },
+  }
+}
+
+async function assertCommandActorCanManageCurrentUser(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  where: FilterQuery<User>,
+  options?: { requireBoundRbac: boolean },
+): Promise<void> {
+  if (!ctx.auth || ctx.systemActor === true) return
+  const target = await findOneWithDecryption(
+    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
+  )
+  if (!target) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+  }
+  if (ctx.auth.sub === String(target.id)) return
+
+  const tenantId = target.tenantId ? String(target.tenantId) : null
+  const organizationId = target.organizationId ? String(target.organizationId) : null
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  const grantChecks = createCurrentGrantChecks({
+    em,
+    rbacService,
+    actorUserId: ctx.auth.sub,
+    tenantId,
+    organizationId,
+    requireBoundRbac: options?.requireBoundRbac,
+  })
+  const roles = await resolveUserDestinationRoles({
+    em,
+    targetUserId: String(target.id),
+    destinationTenantId: tenantId,
+    roleTokens: undefined,
+  })
+  await grantChecks.assertRoles(roles)
+  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
+    await grantChecks.assertAcl({
+      tenantId: acl.tenantId,
+      features: acl.features,
+      isSuperAdmin: acl.isSuperAdmin,
+      organizations: acl.organizations,
+    })
   }
 }
 

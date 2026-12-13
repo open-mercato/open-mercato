@@ -1,5 +1,7 @@
 {
   "notifications.categories.webhooks": "Webhooks",
+  "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Envía una notificación en la aplicación a los administradores cuando falle la entrega del webhook tras agotar los reintentos.",
+  "webhook_custom.credentials.notifyOnFailedDelivery.label": "Notificar a los administradores los fallos de entrega",
   "webhooks.deliveries.actions.retry": "Retry",
   "webhooks.deliveries.actions.viewDetails": "Ver detalles",
   "webhooks.deliveries.autoRefreshHint": "The delivery log refreshes automatically while this page is open.",
@@ -46,6 +48,7 @@
   "webhooks.detail.testSuccess": "Test delivery succeeded.",
   "webhooks.detail.title": "Webhook Detail",
   "webhooks.errors.credentialHeadersRequireReentry": "El encabezado \"{header}\" tiene un valor oculto. Vuelve a introducirlo o elimínalo al cambiar la URL del webhook.",
+  "webhooks.errors.deliveryInFlight": "Esta entrega se está enviando en este momento. Vuelve a intentarlo cuando termine el intento.",
   "webhooks.errors.forbidden": "You do not have permission to perform this action.",
   "webhooks.errors.notFound": "Webhook not found.",
   "webhooks.errors.orgRequired": "Organization context required.",
