@@ -458,7 +458,7 @@ Unit tests live in the new `commands/__tests__/documents.invoice-write-path.test
 
 ## Out of Scope
 
-Invoice numbers over 191 characters (the limit of every sales document number), credit memos, an invoice UI (#100), payment allocations (#7202), lines in an invoice API response, invoice line custom fields, an explicit amounts mode on invoices like the orders' `totals_mode` (`.ai/specs/2026-09-07-sales-external-amounts-mode.md` names it as separate work), checking that a line's order line belongs to the invoice's order (the invoice's order link is #9482), and clearing `dueDate` on update (the adapter omits it; `null` would store 1970-01-01).
+Invoice numbers over 191 characters (the limit of every sales document number), credit memos, an invoice UI (#100), payment allocations (#7202), lines in an invoice API response, invoice line custom fields, an explicit amounts mode on invoices like the orders' `totals_mode` (`.ai/specs/2026-09-07-sales-external-amounts-mode.md` names it as separate work), checking that a line's order line belongs to the invoice's order (#9482 stores the invoice's order relation), and clearing `dueDate` on update (the adapter omits it; `null` would store 1970-01-01).
 
 ## Risks & Impact Review
 
