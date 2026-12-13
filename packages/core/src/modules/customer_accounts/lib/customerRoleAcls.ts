@@ -24,6 +24,7 @@ import {
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
+export { collectDefaultCustomerRoleFeatures }
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
 import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
