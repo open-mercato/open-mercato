@@ -443,6 +443,66 @@ export function buildOpenApiDocument(modules: any[], options: any) {
     }
   })
 
+  it('keeps bundled schemas when a route statically imports a next/* export the stub does not list', async () => {
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api', 'badge', 'route.ts'),
+      [
+        "import { ImageResponse } from 'next/og'",
+        "import { NextResponse } from 'next/server'",
+        'export async function GET() { return new ImageResponse(null as any) }',
+        'export async function POST() { return NextResponse.json({ ok: true }) }',
+        "export const openApi = { GET: { summary: 'badge image' }, POST: { summary: 'badge json' } }",
+        '',
+      ].join('\n'),
+    )
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api', 'health', 'route.ts'),
+      [
+        'export async function GET() { return new Response("ok") }',
+        "export const openApi = { GET: { summary: 'health', requestBody: { required: true } } }",
+        '',
+      ].join('\n'),
+    )
+    const resolver = createMockResolver([{ id: 'demo', from: '@open-mercato/core' }])
+
+    const result = await generateOpenApi({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const openApiDoc = JSON.parse(
+      fs.readFileSync(path.join(resolver.getOutputDir(), 'openapi.generated.json'), 'utf8'),
+    ) as { paths: Record<string, Record<string, { summary?: string; requestBody?: unknown }>> }
+    expect(openApiDoc.paths['/api/demo/badge']?.get?.summary).toBe('badge image')
+    expect(openApiDoc.paths['/api/demo/badge']?.post?.summary).toBe('badge json')
+    expect(openApiDoc.paths['/api/demo/health']?.get?.requestBody).toEqual({ required: true })
+  })
+
+  it('names the failing route file by its path when bundling fails', async () => {
+    const moduleRoot = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo')
+    touchFile(path.join(moduleRoot, 'schema.ts'), "export const summary = 'demo'\n")
+    touchFile(
+      path.join(moduleRoot, 'api', 'broken', 'route.ts'),
+      [
+        "import { missingExport } from '../../schema'",
+        'export async function GET() { return new Response(String(missingExport)) }',
+        '',
+      ].join('\n'),
+    )
+    const resolver = createMockResolver([{ id: 'demo', from: '@open-mercato/core' }])
+    const consoleSpy = jest.spyOn(console, 'log').mockImplementation()
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation()
+
+    try {
+      await generateOpenApi({ resolver, quiet: false })
+      const messages = consoleSpy.mock.calls.map(([message]) => String(message))
+      expect(messages).toContainEqual(expect.stringContaining(
+        `(${path.join('packages', 'core', 'src', 'modules', 'demo', 'api', 'broken', 'route.ts')})`,
+      ))
+    } finally {
+      consoleSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
+  })
+
   it('does not cache a static fallback after a bundle failure', async () => {
     touchFile(
       path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api', 'route.ts'),
