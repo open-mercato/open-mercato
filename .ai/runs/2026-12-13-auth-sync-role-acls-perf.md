@@ -53,8 +53,8 @@ Eliminate the unconditional `O(T)` startup cost of `yarn mercato auth sync-role-
 
 ### Phase 1: Precomputed role-feature merging, change tracking, and log demotion
 
-- [ ] 1.1 Add precomputed role-feature merging, change tracking, and debug log demotion in setup-app
-- [ ] 1.2 Add precomputed customer features, guarded flush, and ledger log demotion
+- [x] 1.1 Add precomputed role-feature merging, change tracking, and debug log demotion in setup-app — 9a2c5a16448
+- [x] 1.2 Add precomputed customer features, guarded flush, and ledger log demotion — da2ba6ffd7a
 
 ### Phase 2: Fingerprint persistence, bounded concurrency, and conditional cache invalidation
 
