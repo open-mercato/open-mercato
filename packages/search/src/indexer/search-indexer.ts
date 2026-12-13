@@ -161,6 +161,7 @@ export type DeleteRecordParams = {
   entityId: EntityId
   recordId: string
   tenantId: string
+  requireAcknowledgement?: boolean
 }
 
 /**
@@ -711,6 +712,10 @@ export class SearchIndexer {
    * Delete a record from the search index.
    */
   async deleteRecord(params: DeleteRecordParams): Promise<void> {
+    if (params.requireAcknowledgement) {
+      await this.searchService.delete(params.entityId, params.recordId, params.tenantId, { requireAcknowledgement: true })
+      return
+    }
     await this.searchService.delete(params.entityId, params.recordId, params.tenantId)
   }
 

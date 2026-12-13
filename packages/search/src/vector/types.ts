@@ -139,6 +139,7 @@ export interface VectorDriver {
   getStatus?(): Promise<VectorDriverStatus>
   upsert(doc: VectorDriverDocument): Promise<void>
   delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
+  deleteForPrivacy?(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
   query(input: VectorDriverQuery): Promise<VectorDriverQueryResult[]>
   getChecksum(entityId: EntityId, recordId: string, tenantId: string): Promise<string | null>
   purge?(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void>

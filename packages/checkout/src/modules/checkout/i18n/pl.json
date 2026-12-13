@@ -355,6 +355,7 @@
   "checkout.payPage.fields.booleanTrue": "Tak",
   "checkout.payPage.fields.customAmount": "Kwota",
   "checkout.payPage.fields.selectPlaceholder": "Wybierz...",
+  "checkout.payPage.footer.operatedBy": "Operator: {name}",
   "checkout.payPage.footer.subtitle": "Publiczna strona płatności skonfigurowana w checkout.",
   "checkout.payPage.header.autoProvider": "Skonfigurowano w checkout",
   "checkout.payPage.header.pageLabel": "Strona",

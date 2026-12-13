@@ -2,6 +2,7 @@ import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fiel
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink } from '../../../../data/entities'
 import { resolveCheckoutPublicCustomFields } from '../../../../lib/customFields'
 import { serializeTemplateOrLink, signCheckoutAccessToken } from '../../../../lib/utils'
@@ -18,6 +19,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(),
 }))
 
 jest.mock('../../../../lib/customFields', () => ({
@@ -122,6 +127,7 @@ function expectedPublicResponse(link: CheckoutLink) {
     status: link.status,
     checkoutType: 'pay_link',
     publicCustomFields: [{ key: 'campaign', label: 'Campaign', value: 'Community', kind: 'text', multi: false }],
+    legalEntity: null,
     available: true,
     remainingUses: 7,
     requiresPassword: false,
@@ -163,11 +169,43 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     else process.env.AUTH_SECRET = originalAuthSecret
   })
 
+  it('localizes a missing payment link', async () => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    const translate = jest.fn(() => 'Nie znaleziono linku płatności')
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ t: translate } as never)
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(404)
+    expect(translate).toHaveBeenCalledWith('checkout.errors.links.notFound')
+    expect(await response.json()).toEqual({ error: 'Nie znaleziono linku płatności' })
+  })
+
   it('returns only the public allowlist for an unauthenticated payer', async () => {
     const response = await readPayPage()
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(expectedPublicResponse(link))
+  })
+
+  it('includes additive legalEntity name when configured for the link tenant', async () => {
+    const resolveLegalEntity = jest.fn(async () => ({
+      identity: { name: 'Merchant GmbH' },
+      source: 'tenant',
+    }))
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      hasRegistration: (key: string) => key === 'legalEntityService' || key === 'em',
+      resolve: (key: string) => (key === 'legalEntityService' ? { resolve: resolveLegalEntity } : {}),
+    } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ...expectedPublicResponse(link),
+      legalEntity: { name: 'Merchant GmbH' },
+    })
+    expect(resolveLegalEntity).toHaveBeenCalledWith({ scope: { tenantId: link.tenantId } })
   })
 
   it('keeps the password challenge minimal and does not load custom fields', async () => {

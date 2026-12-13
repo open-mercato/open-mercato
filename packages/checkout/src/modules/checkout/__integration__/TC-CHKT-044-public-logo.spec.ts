@@ -158,6 +158,7 @@ test.describe('TC-CHKT-044: public pay link logo', () => {
       await page.context().addCookies([{ name: 'locale', value: 'pl', url: BASE_URL }])
       await page.goto(`/pay/missing-${randomUUID()}`)
       await expect(page.getByText('Nie udało się załadować linku płatności', { exact: true })).toBeVisible()
+      await expect(page.getByText('Nie znaleziono linku płatności', { exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Ponów', exact: true })).toBeVisible()
 
       const draftTitle = `Draft checkout logo ${randomUUID()}`
@@ -204,6 +205,7 @@ test.describe('TC-CHKT-044: public pay link logo', () => {
     const userIds: string[] = []
     let tenantId: string | null = null
     let linkId: string | null = null
+    let publishedLinkId: string | null = null
     let attachmentId: string | null = null
 
     try {
@@ -269,9 +271,21 @@ test.describe('TC-CHKT-044: public pay link logo', () => {
           await expect(page.getByText('Forbidden', { exact: true })).toBeVisible()
           await expect(page.getByRole('heading', { name: draftTitle, exact: true })).toHaveCount(0)
           await expect(page.getByRole('img', { name: draftTitle, exact: true })).toHaveCount(0)
+
+          const title = `Published checkout ${randomUUID()}`
+          const published = await createLinkFixture(request, adminToken, createFixedTemplateInput({ title, status: 'active' }))
+          publishedLinkId = published.id
+          const publicPath = `/pay/${encodeURIComponent(published.slug)}`
+          await page.goto(publicPath)
+          await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+          await page.goto(`${publicPath}?preview=true`)
+          await expect(page.getByText('Forbidden', { exact: true })).toBeVisible()
+          await expect(page.getByRole('heading', { name: title, exact: true })).toHaveCount(0)
+          await expect(page.getByText('Preview mode. Payments are disabled.', { exact: true })).toHaveCount(0)
         }
       }
     } finally {
+      await deleteCheckoutEntityIfExists(request, adminToken, 'links', publishedLinkId)
       await deleteCheckoutEntityIfExists(request, adminToken, 'links', linkId)
       await deleteAttachmentIfExists(request, adminToken, attachmentId)
       for (const userId of userIds.reverse()) await deleteUserIfExists(request, superadminToken, userId)

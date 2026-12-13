@@ -355,6 +355,7 @@
   "checkout.payPage.fields.booleanTrue": "예",
   "checkout.payPage.fields.customAmount": "금액",
   "checkout.payPage.fields.selectPlaceholder": "선택...",
+  "checkout.payPage.footer.operatedBy": "운영자: {name}",
   "checkout.payPage.footer.subtitle": "체크아웃에서 구성된 공개 결제 페이지입니다.",
   "checkout.payPage.header.autoProvider": "체크아웃에서 구성됨",
   "checkout.payPage.header.pageLabel": "페이지",

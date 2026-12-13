@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink } from '../../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../lib/customFields'
+import { resolveTenantLegalEntityName } from '../../../lib/optionalLegalServices'
 import { checkoutPublicViewRateLimitConfig, enforceCheckoutRateLimit } from '../../../lib/rateLimiter'
 import { handleCheckoutRouteError, readCheckoutAccessCookie, requirePreviewContext } from '../../helpers'
 import {
@@ -57,7 +59,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     const em = container.resolve('em')
     const link = await loadLink()
     if (!link || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
-      return NextResponse.json({ error: 'Payment link not found' }, { status: 404 })
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('checkout.errors.links.notFound') }, { status: 404 })
     }
     const available = link.maxCompletions == null
       ? true
@@ -90,12 +93,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       customValues: normalizedCustomValues,
       displayCustomFieldsOnPage: link.displayCustomFieldsOnPage,
     })
+    const legalEntity = await resolveTenantLegalEntityName(container, link.tenantId)
     return NextResponse.json({
       ...serializePublicPayLink(link),
       logoPreviewUrl: link.logoAttachmentId
         ? buildCheckoutPublicLogoUrl(link.slug, { preview: previewRequested })
         : link.logoUrl ?? null,
       publicCustomFields,
+      legalEntity,
       available: previewRequested ? false : available,
       remainingUses: link.maxCompletions == null
         ? null
