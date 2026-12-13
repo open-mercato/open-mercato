@@ -1176,7 +1176,6 @@ Receipt-before-durable-dispatch failures are addressed by the retryable checkpoi
 | 2026-10-27 | Corrected receipt identity to include verified tenant/organization scope with null-safe unscoped deduplication (#7830). Preserve the named constraint and all existing receipts; document deployment and rollback constraints and add scope regression coverage. |
 | 2026-10-28 | Removed unrelated carried changes; implemented the user-approved #7979 durability design: committed scoped fenced claims, external publication outside transactions, stable queue IDs and bounded publication deadlines, nullable claim migration, real PostgreSQL pool/fencing and Redis outage/reconnect regressions. Delivery remains at least once; manual async QA and fresh review remain gates. |
 | 2026-10-29 | Added a committed real-service CI gate for both receipt pool sizes and queue strategies, fail-closed executed-count verification, and JSON artifacts; Redis recovery now runs at both pool sizes when enabled. |
-
 | 2026-12-13 | Added opt-in freshness checks for authenticated module-defined source timestamps (#10921). The standard and legacy paths retain their existing policy. |
 
 ---
