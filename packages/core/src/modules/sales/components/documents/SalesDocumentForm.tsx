@@ -31,6 +31,7 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { createCrudFormError, normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { withErrorFocusTarget } from '@open-mercato/ui/backend/utils/useRevealError'
 import {
   AddressCustomFieldEditor,
   getAddressCustomFieldErrors,
@@ -982,6 +983,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
   const [addressesError, setAddressesError] = React.useState<string | null>(null)
   const [addressFormat, setAddressFormat] = React.useState<AddressFormatStrategy>('line_first')
   const [defaultCurrency, setDefaultCurrency] = React.useState<string>('USD')
+  const linesErrorRef = React.useRef<HTMLParagraphElement>(null)
   const addressRequestRef = React.useRef(0)
   const addressAbortRef = React.useRef<AbortController | null>(null)
   const addressTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1545,6 +1547,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
           tenantId={tenantId ?? null}
           lines={Array.isArray(value) ? value as SalesOrderLineDraft[] : []}
           error={error}
+          errorRef={linesErrorRef}
           onChange={(lines) => setValue(lines)}
         />
       ) : null,
@@ -1693,7 +1696,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         const lines = Array.isArray(base.lines) ? base.lines : []
         if (lines.length === 0) {
           const message = t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')
-          throw createCrudFormError(message, { lines: message })
+          throw withErrorFocusTarget(createCrudFormError(message, { lines: message }), linesErrorRef)
         }
         payload.lines = lines.map((line) => {
           const {

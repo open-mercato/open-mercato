@@ -77,13 +77,13 @@ describe('resolvePerfOtelVariant', () => {
 })
 
 describe('createVariantInstrumentations', () => {
-  it('default keeps pg (with connect spans) and undici', () => {
+  it('default keeps pg (without connect spans, as on main) and undici', () => {
     const instrumentations = createVariantInstrumentations('default')
     try {
       expect(instrumentations).toHaveLength(2)
       expect(instrumentations[0]).toBeInstanceOf(PgInstrumentation)
       expect(instrumentations[0].getConfig()).toMatchObject({ enhancedDatabaseReporting: false })
-      expect(instrumentations[0].getConfig()).not.toHaveProperty('ignoreConnectSpans', true)
+      expect(instrumentations[0].getConfig()).toHaveProperty('ignoreConnectSpans', true)
       expect(instrumentations[1]).toBeInstanceOf(UndiciInstrumentation)
     } finally {
       disableAll(instrumentations)
@@ -152,7 +152,7 @@ describe('OtlpProvider with PERF_OTEL_VARIANT', () => {
     expect(sdkStarts.count).toBe(1)
     const instrumentations = capturedInstrumentations()
     expect(instrumentations.map((entry) => entry.constructor)).toEqual([PgInstrumentation, UndiciInstrumentation])
-    expect(instrumentations[0].getConfig()).not.toHaveProperty('ignoreConnectSpans', true)
+    expect(instrumentations[0].getConfig()).toHaveProperty('ignoreConnectSpans', true)
     expect(capturedSdkConfigs[0].sampler).toBeDefined()
     expect(loggedLines).toEqual([])
   })

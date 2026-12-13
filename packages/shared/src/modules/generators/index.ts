@@ -1,1 +1,6 @@
-export type { GeneratorPlugin, GeneratorPluginBootstrapRegistration } from './types'
+export type {
+  GeneratorPlugin,
+  GeneratorPluginBootstrapRegistration,
+  GeneratorPluginEntry,
+  GeneratorPluginValidationContext,
+} from './types'

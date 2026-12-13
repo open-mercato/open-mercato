@@ -116,6 +116,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
 
+  if (log.strippedAt) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        code: 'audit_logs.history_stripped',
+        error: translate('audit_logs.error.history_stripped', 'Undo history has been removed for this action.'),
+      },
+      { status: 410 },
+    )
+  }
+
   const lookupActorId = canRedoTenant
     ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
     : authSubject.subject
@@ -274,6 +285,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Log not eligible for redo', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Redo blocked by scope checks', schema: errorSchema },
+        { status: 410, description: 'Undo/redo history was stripped', schema: errorSchema },
       ],
     },
   },
