@@ -180,6 +180,15 @@ async function assertCategoryParentKeepsTreeAcyclic(
   throw new CrudHttpError(error.status, { error: translate(error.key, error.fallback), code: error.key })
 }
 
+async function throwSlugHeldByDeletedCategoryError(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'catalog.categories.errors.slugHeldByDeleted',
+    'This slug is still used by a deleted category. Choose a different slug.',
+  )
+  throw new CrudHttpError(400, { error: message, fieldErrors: { slug: message } })
+}
+
 function normalizeSlug(slug?: string | null): string | null {
   if (typeof slug !== 'string') return null
   const trimmed = slug.trim().toLowerCase()
@@ -229,8 +238,8 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
               slug,
               organizationId: parsed.organizationId,
               tenantId: parsed.tenantId,
-              deletedAt: null,
             })
+            if (conflict?.deletedAt) await throwSlugHeldByDeletedCategoryError()
             if (conflict) {
               throw new CrudHttpError(400, { error: 'Category slug already exists for this organization.' })
             }
@@ -430,9 +439,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
               slug,
               organizationId,
               tenantId,
-              deletedAt: null,
               id: { $ne: record.id },
             })
+            if (conflict?.deletedAt) await throwSlugHeldByDeletedCategoryError()
             if (conflict) {
               throw new CrudHttpError(400, { error: 'Category slug already exists.' })
             }

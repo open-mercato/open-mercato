@@ -77,6 +77,27 @@ function applyOptionSchemaSnapshot(
   record.updatedAt = new Date(snapshot.updatedAt)
 }
 
+async function assertOptionSchemaCodeAvailable(
+  em: EntityManager,
+  scope: { code: string; organizationId: string; tenantId: string; excludeId?: string },
+): Promise<void> {
+  const conflict = await em.findOne(CatalogOptionSchemaTemplate, {
+    code: scope.code,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    ...(scope.excludeId ? { id: { $ne: scope.excludeId } } : {}),
+  })
+  if (!conflict) return
+  const { translate } = await resolveTranslations()
+  const message = conflict.deletedAt
+    ? translate(
+        'catalog.optionSchemas.errors.codeHeldByDeleted',
+        'This code is still used by a deleted option schema. Choose a different code.',
+      )
+    : translate('catalog.optionSchemas.errors.codeExists', 'Option schema code already exists.')
+  throw new CrudHttpError(400, { error: message, fieldErrors: { code: message } })
+}
+
 const createOptionSchemaCommand: CommandHandler<
   OptionSchemaTemplateCreateInput,
   { schemaId: string }
@@ -90,6 +111,11 @@ const createOptionSchemaCommand: CommandHandler<
     const code = resolveOptionSchemaCode({
       code: parsed.code,
       name: parsed.name,
+    })
+    await assertOptionSchemaCodeAvailable(em, {
+      code,
+      organizationId: parsed.organizationId,
+      tenantId: parsed.tenantId,
     })
     const now = new Date()
     const record = em.create(CatalogOptionSchemaTemplate, {
@@ -178,15 +204,17 @@ const updateOptionSchemaCommand: CommandHandler<
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
     ensureSameScope(record, organizationId, tenantId)
+    const code =
+      parsed.code !== undefined
+        ? resolveOptionSchemaCode({ code: parsed.code, name: parsed.name ?? record.name })
+        : record.code
+    if (code !== record.code) {
+      await assertOptionSchemaCodeAvailable(em, { code, organizationId, tenantId, excludeId: record.id })
+    }
     record.organizationId = organizationId
     record.tenantId = tenantId
     if (parsed.name !== undefined) record.name = parsed.name
-    if (parsed.code !== undefined) {
-      record.code = resolveOptionSchemaCode({
-        code: parsed.code,
-        name: parsed.name ?? record.name,
-      })
-    }
+    record.code = code
     if (parsed.description !== undefined) record.description = parsed.description ?? null
     if (parsed.schema !== undefined) {
       record.schema = cloneJson(parsed.schema) as CatalogProductOptionSchema
