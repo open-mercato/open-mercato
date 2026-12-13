@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { createQueue } from '@open-mercato/queue'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -18,7 +14,6 @@ import {
 import { deleteGeneralEntityIfExists, expectId, getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { drainQueueFromAppRoot } from '@open-mercato/core/helpers/integration/queue-runner'
 import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import {
   createProductFixture,
@@ -93,21 +88,31 @@ async function deliverTranslationAfter<T>(
 ): Promise<T> {
   const { tenantId, organizationId } = getTokenContext(token)
   const scope = { tenantId, organizationId }
-  const queueBaseDir = await mkdtemp(join(tmpdir(), 'om-translation-events-'))
-  const queue = createQueue('events', 'local', { baseDir: queueBaseDir })
+  const baseDir = process.env.QUEUE_BASE_DIR
+  if (!baseDir) throw new Error('[internal] Translation integration test requires the runner queue directory')
+  const queue = createQueue('events', 'local', { baseDir })
   try {
-    await queue.enqueue({
+    const inspectJob = queue.getRecentJobs?.bind(queue)
+    if (!inspectJob) throw new Error('[internal] Translation integration test requires local queue inspection')
+    const event = {
       event: 'translations.translation.updated',
       payload: { entityType, entityId, ...scope },
       options: scope,
-    })
+    }
+    const coalesce = { key: `translation-owner-test:${entityId}` }
+    const jobId = await queue.enqueue(event, { coalesce, delayMs: 60_000 })
+    const lookup = { id: jobId, limit: 1 }
     const result = await beforeDelivery()
-    await drainQueueFromAppRoot('events', { appRoot: resolveAppRoot(), queueBaseDir, jobLimit: 1 })
-    expect(await queue.getJobCounts()).toMatchObject({ waiting: 0, completed: 1, failed: 0 })
+    expect(await inspectJob(lookup)).toMatchObject([{ id: jobId, state: 'delayed' }])
+    expect(await queue.enqueue(event, { coalesce })).toBe(jobId)
+    await expect.poll(async () => {
+      const [job] = await inspectJob(lookup)
+      expect(job?.attemptsMade ?? 0, 'delayed translation event retries').toBe(0)
+      return job
+    }).toBeUndefined()
     return result
   } finally {
     await queue.close()
-    await rm(queueBaseDir, { recursive: true, force: true })
   }
 }
 
