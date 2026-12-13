@@ -1,0 +1,16 @@
+import type { EntityManager } from '@mikro-orm/core'
+import { createActorRetentionPrivacyHandler } from '@open-mercato/shared/modules/privacy-actor-retention'
+import { ScheduledJob } from '../data/entities.js'
+
+export function createActorPrivacyHandler(em: EntityManager) {
+  return createActorRetentionPrivacyHandler([
+    {
+      table: 'scheduled_jobs',
+      count: (scope, actorId) => em.count(ScheduledJob, {
+        tenantId: scope.tenantId,
+        ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+        $or: [{ createdByUserId: actorId }, { updatedByUserId: actorId }],
+      }),
+    },
+  ])
+}

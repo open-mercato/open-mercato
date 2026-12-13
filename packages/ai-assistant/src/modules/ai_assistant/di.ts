@@ -9,6 +9,7 @@ import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
 import { MCP_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
+import { createAiAssistantPrivacyHandler, type AttachmentDeleter } from './lib/privacy'
 
 export function register(container: AwilixContainer): void {
   registerDefaultCoreAccessLogResourceKinds([MCP_AUDIT_RESOURCE_KIND])
@@ -27,6 +28,12 @@ export function register(container: AwilixContainer): void {
     openCodeClient: asFunction(() => createOpenCodeClient()).scoped(),
     aiAgentRunReader: asScopedService((scope) =>
       createAgentRunReader(() => scope.resolve<EntityManager>('em')),
+    ),
+    aiAssistantPrivacyHandler: asScopedService((scope) =>
+      createAiAssistantPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        scope.resolve<AttachmentDeleter>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
     ),
   })
 }

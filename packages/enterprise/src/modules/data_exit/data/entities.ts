@@ -1,6 +1,22 @@
 import { OptionalProps } from '@mikro-orm/core'
 import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
-import type { DataExitItemStatus, DataExitRunStatus } from '../lib/constants'
+import type {
+  PrivacyEraseBlocker,
+  PrivacyEraseMode,
+  PrivacyErasePending,
+  PrivacyErasePhase,
+  PrivacyEraseReceiptResults,
+  PrivacyEraseTableBreakdown,
+  PrivacyErasureRecordRef,
+  PrivacyHardDeletePolicy,
+  PrivacyRetainedEntry,
+  PrivacySubject,
+} from '@open-mercato/shared/modules/privacy'
+import type {
+  DataExitErasureReasonCode,
+  DataExitItemStatus,
+  DataExitRunStatus,
+} from '../lib/constants'
 
 export type DataExitRunTotals = {
   records: number
@@ -15,7 +31,80 @@ export type DataExitRunCheckpointState = {
   pendingPartUploads?: string[]
 }
 
-export type DataExitRunKind = 'scope' | 'subject'
+export type DataExitRunKind = 'scope' | 'subject' | 'subject_anonymize' | 'subject_delete'
+
+export type DataExitErasureReportClassEntry = {
+  classId: string
+  moduleId: string
+  erasePhase: PrivacyErasePhase
+  status: DataExitItemStatus
+  deleted: number
+  anonymized: number
+  retained: PrivacyRetainedEntry[]
+  tableBreakdown: PrivacyEraseTableBreakdown[]
+  errorCode?: string | null
+}
+
+export type DataExitErasureReport = {
+  schemaVersion: 1
+  runId: string
+  mode: PrivacyEraseMode
+  policy: PrivacyHardDeletePolicy
+  via: 'ui' | 'api' | 'cli'
+  reasonCode: DataExitErasureReasonCode | null
+  ticketRef: string | null
+  tenantId: string
+  organizationId: string | null
+  requestedByUserId: string | null
+  approvedByUserId: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  subjects: PrivacySubject[]
+  identifierKinds: string[]
+  escalatedSubjects: PrivacySubject[]
+  classes: DataExitErasureReportClassEntry[]
+  notCovered: Array<{ moduleId: string; reason: string }>
+  knownLimits: string[]
+  backupRestoreNotice: string
+  totals: {
+    deleted: number
+    anonymized: number
+    retained: number
+    filesDeleted: number
+  }
+  certificateSha256: string
+}
+
+export type DataExitErasureCheckpoint = {
+  version: 1
+  via: 'ui' | 'api' | 'cli'
+  lockedSubjects: PrivacySubject[]
+  escalatedSubjects: PrivacySubject[]
+  touchedRefs: PrivacyErasureRecordRef[]
+  deletedRefs: PrivacyErasureRecordRef[]
+  anonymizedRefs: PrivacyErasureRecordRef[]
+  filesToDelete: string[]
+  receiptWatermark: number
+  cleanupWatermark: number
+  ownerReceipts?: { [Kind in keyof PrivacyEraseReceiptResults]?: Record<string, PrivacyEraseReceiptResults[Kind]> }
+  effectsStarted?: boolean
+  domainEffectsCommitted: boolean
+  blockers?: PrivacyEraseBlocker[]
+  notCovered?: Array<{ moduleId: string; reason: string }>
+}
+
+export type DataExitRunItemErasureCheckpoint = {
+  version: 1
+  erasePhase: PrivacyErasePhase
+  deleted: number
+  anonymized: number
+  retained: PrivacyRetainedEntry[]
+  tableBreakdown: PrivacyEraseTableBreakdown[]
+  pending: PrivacyErasePending | null
+  receiptId?: string
+  completedSubjects?: string[]
+  watermark?: number
+}
 
 export type DataExitSubjectRequestSubject = {
   kind: string
@@ -141,6 +230,45 @@ export class DataExitRun {
   @Property({ name: 'error_code', type: 'text', nullable: true })
   errorCode?: string | null
 
+  @Property({ name: 'erasure_policy', type: 'text', nullable: true })
+  erasurePolicy?: PrivacyHardDeletePolicy | null
+
+  @Property({ name: 'reason_code', type: 'text', nullable: true })
+  reasonCode?: DataExitErasureReasonCode | null
+
+  @Property({ name: 'ticket_ref', type: 'text', nullable: true })
+  ticketRef?: string | null
+
+  @Property({ name: 'subject_keys', type: 'jsonb', nullable: true })
+  subjectKeys?: string[] | null
+
+  @Property({ name: 'plan_hash', type: 'text', nullable: true })
+  planHash?: string | null
+
+  @Property({ name: 'report_expires_at', type: Date, nullable: true })
+  reportExpiresAt?: Date | null
+
+  @Property({ name: 'approval_expires_at', type: Date, nullable: true })
+  approvalExpiresAt?: Date | null
+
+  @Property({ name: 'approved_by_user_id', type: 'uuid', nullable: true })
+  approvedByUserId?: string | null
+
+  @Property({ name: 'approved_at', type: Date, nullable: true })
+  approvedAt?: Date | null
+
+  @Property({ name: 'rejected_by_user_id', type: 'uuid', nullable: true })
+  rejectedByUserId?: string | null
+
+  @Property({ name: 'rejected_at', type: Date, nullable: true })
+  rejectedAt?: Date | null
+
+  @Property({ name: 'erasure_report', type: 'jsonb', nullable: true })
+  erasureReport?: DataExitErasureReport | null
+
+  @Property({ name: 'erasure_checkpoint', type: 'jsonb', nullable: true })
+  erasureCheckpoint?: DataExitErasureCheckpoint | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -197,6 +325,9 @@ export class DataExitRunItem {
 
   @Property({ name: 'error_code', type: 'text', nullable: true })
   errorCode?: string | null
+
+  @Property({ name: 'erasure_checkpoint', type: 'jsonb', nullable: true })
+  erasureCheckpoint?: DataExitRunItemErasureCheckpoint | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
