@@ -227,14 +227,14 @@ export function ErasureCertificateView({
           data-testid="erasure-certificate-section"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2">
-                <ShieldCheck className="size-5 text-status-success-text" aria-hidden="true" />
+                <ShieldCheck className="size-5 shrink-0 text-status-success-text" aria-hidden="true" />
                 <h2 className="text-lg font-semibold text-foreground">
                   {t('data_exit.erasure.certificate.title', 'Minimized Erasure Certificate')}
                 </h2>
               </div>
-              <p className="text-xs font-mono text-muted-foreground" data-testid="erasure-certificate-sha256">
+              <p className="break-all text-xs font-mono text-muted-foreground" data-testid="erasure-certificate-sha256">
                 SHA-256: {erasureReport.certificateSha256}
               </p>
             </div>

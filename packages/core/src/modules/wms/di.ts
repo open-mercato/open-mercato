@@ -1,4 +1,6 @@
-import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
+import { asScopedService, defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { availabilityProviderRegistry } from '@open-mercato/shared/lib/availability'
@@ -17,6 +19,9 @@ import { WmsReservationService } from './lib/wmsReservationService'
 
 function registerWithActivation(container: AppContainer, activate: (callback: () => void) => void) {
   container.register({
+    wmsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     Warehouse: asValue(Warehouse),
     WarehouseZone: asValue(WarehouseZone),
     WarehouseLocation: asValue(WarehouseLocation),
