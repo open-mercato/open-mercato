@@ -1,5 +1,6 @@
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events'
@@ -22,6 +23,13 @@ import {
   SALES_ORDER_REFERENCE_RESOLVER_ID,
   SALES_QUOTE_REFERENCE_RESOLVER_ID,
 } from './lib/referenceResolvers'
+import {
+  createSalesPrivacyHandler,
+  type CustomerPersonLookupServiceLike,
+  type SalesPrivacyAttachmentServiceLike,
+  type SalesPrivacyModuleConfigServiceLike,
+  type ShippingCarrierPrivacyServiceLike,
+} from './lib/privacy'
 import {
   SalesOrder,
   SalesOrderLine,
@@ -189,6 +197,19 @@ export function register(container: AppContainer) {
         container.resolve<EntityManager>('em'),
         container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
       ),
+    ),
+    salesPrivacyHandler: asScopedService((container) =>
+      createSalesPrivacyHandler({
+        em: container.resolve<EntityManager>('em'),
+        customerPersonLookupService:
+          container.resolve<CustomerPersonLookupServiceLike>('customerPersonLookupService', { allowUnregistered: true }) ?? null,
+        shippingCarrierService:
+          tryResolve<ShippingCarrierPrivacyServiceLike>(container, 'shippingCarrierService'),
+        attachmentService:
+          container.resolve<SalesPrivacyAttachmentServiceLike>('attachmentService', { allowUnregistered: true }) ?? null,
+        moduleConfigService:
+          container.resolve<SalesPrivacyModuleConfigServiceLike>('moduleConfigService', { allowUnregistered: true }) ?? null,
+      }),
     ),
     'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
     SalesOrder: asValue(SalesOrder),

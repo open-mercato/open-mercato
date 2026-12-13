@@ -3,6 +3,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { E } from '#generated/entities.ids.generated'
 import {
   loadInventoryBalances,
@@ -19,6 +20,7 @@ import {
   type WarehouseAvailability,
 } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 
 const logger = createLogger('wms')
 
@@ -137,6 +139,7 @@ async function loadOrderViaQueryEngine(
   const result = await queryEngine.query<SalesOrderRow>(E.sales.sales_order, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { id: { $eq: orderId } },
     fields: ['id', 'order_number', 'status', 'tenant_id', 'organization_id'],
     page: { page: 1, pageSize: 1 },
@@ -144,13 +147,6 @@ async function loadOrderViaQueryEngine(
   return result.items[0] ?? null
 }
 
-// Mirrors the sales module's own cancelled-status check; WMS reads the status
-// through QueryEngine rather than importing sales internals.
-function isCancelledOrderStatus(status: unknown): boolean {
-  if (typeof status !== 'string') return false
-  const normalized = status.trim()
-  return normalized === 'canceled' || normalized === 'cancelled'
-}
 
 export async function isSalesOrderCancelled(
   payload: SalesOrderLifecyclePayload,
@@ -173,6 +169,7 @@ async function loadOrderLinesViaQueryEngine(
   const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
     filters: { order_id: { $eq: orderId } },
     fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
     sort: [{ field: 'line_number', dir: 'asc' as never }],
@@ -396,6 +393,7 @@ export async function reevaluateReservationsAfterStockIncrease(
       const result = await queryEngine.query<SalesOrderRow>(E.sales.sales_order, {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
+        accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
         filters: { status: { $eq: 'confirmed' } },
         fields: ['id', 'status', 'fulfillment_status'],
         page: { page, pageSize: REEVAL_ORDER_PAGE_SIZE },
@@ -422,6 +420,7 @@ export async function reevaluateReservationsAfterStockIncrease(
             {
               tenantId: scope.tenantId,
               organizationId: scope.organizationId,
+              accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
               filters: {
                 product_variant_id: { $eq: payload.catalogVariantId },
                 order_id: { $in: reservableOrderIds },
@@ -480,6 +479,8 @@ export async function releaseInventoryForCancelledOrder(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
+  const order = await loadOrderViaQueryEngine(ctx, payload.orderId, scope)
+  if (order && !isCancelledOrderStatus(order.status)) return
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)

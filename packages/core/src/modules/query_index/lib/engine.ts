@@ -106,6 +106,8 @@ import {
   resolveCustomFieldSearchMetaFromDefinitions,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
+import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from '@open-mercato/shared/lib/query/field-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -566,6 +568,8 @@ export class HybridQueryEngine implements QueryEngine {
     private vectorServiceResolver?: () => VectorIndexService | null | undefined,
     private encryptionResolver?: EncryptionResolver,
     private cacheResolver?: () => CacheStrategy | null | undefined,
+    private accessScopeQueryHookResolver?: AccessScopeQueryHookResolver,
+    private accessScopeFieldHookResolver?: AccessScopeFieldHookResolver,
   ) {
     const coverageTtl = Number.parseInt(process.env.QUERY_INDEX_COVERAGE_CACHE_MS ?? '', 10)
     this.coverageStatsTtlMs = Number.isFinite(coverageTtl) && coverageTtl >= 0 ? coverageTtl : 5 * 60 * 1000
@@ -643,6 +647,12 @@ export class HybridQueryEngine implements QueryEngine {
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
   private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
   private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver)?.governs(entityId) === true,
+    )
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
     const noopDi = { resolve: <R = unknown>(_name: string): R => { throw new Error('No DI context') } }
@@ -881,6 +891,17 @@ export class HybridQueryEngine implements QueryEngine {
         }
       }
 
+      const rowAccess = await prepareQueryRowAccess(
+        resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
+        String(entity),
+        opts,
+      )
+      if (rowAccess?.rootDenied) {
+        finishProfile({ result: 'access_denied' })
+        return await applyAfterExtensions(emptyQueryResult<T>(opts))
+      }
+      const rootAccessPredicate = rowAccess?.rootPredicate('b') ?? null
+
       const qualify = (col: string) => `b.${col}`
       const hasOrganizationColumn = await this.columnExists(baseTable, 'organization_id')
       const hasTenantColumn = await this.columnExists(baseTable, 'tenant_id')
@@ -980,6 +1001,7 @@ export class HybridQueryEngine implements QueryEngine {
         const isLongTextField = field.startsWith('cf:')
           ? (await ensureNotIlikeCfMeta()).multilineKeys.has(field.slice(3))
           : undefined
+        const joinOrgScope = join?.organizationScoped === false ? null : orgScope
         return {
           entity: String(targetEntity), field: targetField,
           recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
@@ -987,7 +1009,7 @@ export class HybridQueryEngine implements QueryEngine {
           organizationIdColumn: join
             ? await this.columnExists(join.table, 'organization_id') ? `${join.alias}.organization_id` : null
             : columns.has('organization_id') ? qualify('organization_id') : null,
-          tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+          tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
           searchEnabled: notIlikeSearchEnabled, searchConfig, encryptedFields,
           isLongTextField,
           storageMode: compactCtx?.storageMode,
@@ -1181,8 +1203,9 @@ export class HybridQueryEngine implements QueryEngine {
         if (!filters.length) continue
         const join = joinMap.get(alias)
         if (!join?.entityId) continue
+        const joinOrgScope = join.organizationScoped === false ? null : orgScope
         const hasJoinedTokens = searchEnabled
-          ? await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
+          ? await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, joinOrgScope)
           : false
         const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
         const fallbackFields = filters
@@ -1366,6 +1389,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (!opts.withDeleted && hasDeletedColumn) {
           next = next.where(qualify('deleted_at'), 'is', null)
         }
+        if (rootAccessPredicate) next = next.where(rootAccessPredicate)
         return next
       }
 
@@ -1531,7 +1555,7 @@ export class HybridQueryEngine implements QueryEngine {
         let next = target
         const tableName = aliasTables.get(aliasName)
         if (!tableName) return next
-        if (orgScope && await this.columnExists(tableName, 'organization_id')) {
+        if (orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(tableName, 'organization_id')) {
           next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
         }
         if (opts.tenantId && await this.columnExists(tableName, 'tenant_id')) {
@@ -1539,6 +1563,10 @@ export class HybridQueryEngine implements QueryEngine {
         }
         if (!opts.withDeleted && await this.columnExists(tableName, 'deleted_at')) {
           next = next.where(`${aliasName}.deleted_at`, 'is', null)
+        }
+        if (rowAccess) {
+          const aliasPredicate = await rowAccess.predicateFor(joinMap.get(aliasName)?.entityId, aliasName)
+          if (aliasPredicate) next = next.where(aliasPredicate)
         }
         return next
       }
@@ -1557,7 +1585,8 @@ export class HybridQueryEngine implements QueryEngine {
         if (!['like', 'ilike'].includes(filter.op)) return unchanged
         if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return unchanged
 
-        const searchAvailable = await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
+        const joinOrgScope = join.organizationScoped === false ? null : orgScope
+        const searchAvailable = await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, joinOrgScope)
         if (!searchAvailable) return unchanged
 
         const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
@@ -1601,7 +1630,7 @@ export class HybridQueryEngine implements QueryEngine {
           recordIdColumn: `${join.alias}.id`,
           recordIdIsUuid: joinedIdIsUuid,
           tenantId: opts.tenantId ?? null,
-          organizationScope: orgScope,
+          organizationScope: joinOrgScope,
           mintAlias: searchRuntime.mintAlias,
           compactContext: joinedCompactContext,
         })
@@ -2961,6 +2990,13 @@ export class HybridQueryEngine implements QueryEngine {
 
     const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
+    const rowAccess = await prepareQueryRowAccess(
+      resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
+      String(entity),
+      opts,
+    )
+    if (rowAccess?.rootDenied) return emptyQueryResult<T>(opts)
+    const rootAccessPredicate = rowAccess?.rootPredicate(alias) ?? null
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
     const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
       && canResolveServiceReadDeks(encryptionService as TenantKeyService)
@@ -3086,6 +3122,7 @@ export class HybridQueryEngine implements QueryEngine {
         next = this.applyOrganizationScope(next, `${alias}.organization_id`, orgScope)
       }
       if (!opts.withDeleted) next = next.where(`${alias}.deleted_at`, 'is', null)
+      if (rootAccessPredicate) next = next.where(rootAccessPredicate)
       for (const filter of normalizedFilters.filter((entry) => !entry.orGroup)) {
         if (plaintextFilters && isProtected(filter.field)) continue
         if (filter.field.startsWith('cf:')) {

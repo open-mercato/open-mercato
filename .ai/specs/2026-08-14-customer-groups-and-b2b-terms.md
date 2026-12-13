@@ -1363,6 +1363,19 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-12 (Release 5 re-landing step CG2a implemented, #12388)
+
+- CG2a implemented: `CustomerCreditAccount` and `CustomerCreditLedgerEntry` with `MoneyColumns` money (`credit_limit_`, `amount_`, `balance_after_`) per RL-13, not the reference's `numeric(16,2)`; check constraint `customer_credit_accounts_credit_limit_currency_check` (§5.4); schema migration with a real `down()` (drops the FK and both tables). `yarn money:check-new-code` is clean and `.ai/money-allowlist.json` is unchanged.
+- §8.4 / C4: `encryption.ts` declares the two credit maps; the two backfill migrations (`hold_reason`, `note`) are separate, forward-only and run after the schema migration (RL-1). A real-Postgres test proves ciphertext at rest on a scope that existed before the migration.
+- Entity-shape validators take `creditLimit` as the shared `MoneyInput` (decimal string, non-negative) and an ISO 4217 `currencyCode`; they also refuse a limit in another currency, mirroring the check constraint. The update schema omits `customerId` and `currencyCode` (fixed at create). Request schemas, the update command (limit currency against the stored account currency, hold-reason state against the stored row) and the precision refusal remain CG3a; the `moneyToColumns`/`moneyFromColumns` round-trip test (§13) lands with the CG2b service that converts.
+- Both credit tables are declared privacy-exempt in `privacy.ts` (commercial credit records keyed by the company, or the person when there is no company (§6.5), kept with financial history; the free-text `hold_reason` and `note` are encrypted). The exemption lasts until `customer_groups` declares a privacy handler for credit data. `CustomerCreditAccount` joins the optimistic-lock editable-entity guard; its record_locks decision is OSS-floor-only until the CG3a command route. The append-only ledger is exempt.
+
+### 2026-12-11 (Release 5 re-landing step SA2a implemented, #12307)
+
+- §6.5 / §11 prerequisite met: `sales` emits `sales.order.cancelled`, `.confirmed`, `.deleted` and the new `.revived` as persistent events with trusted `tenantId`/`organizationId` emit options (D-R5-CG8, D-R5-CG9) on every status path, including the undo of a cancellation or a delete and the payment/shipment status writes. The undo of a delete emits the restored status with `previousStatus: null` and never `revived`.
+- D-R5-CG10: `isCancelledOrderStatus` is exported from `@open-mercato/shared/lib/sales/orderStatus`; `sales/lib/orderCancellationGuard.ts` re-exports it.
+- The order-lifecycle subscribers themselves remain step CG5b.
+
 ### 2026-12-11 — credit and approval amounts use Money/MoneyColumns (owner decision RL-13; supersedes C1 for new columns)
 
 - Review follow-up: aligned the ledger transaction, audit-worker and exposure descriptions with `COALESCE(SUM(amount_amount), 0)` / `balance_after_amount`, and the approval authorisation text with `amountGross.currency.code`.

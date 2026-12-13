@@ -1,5 +1,6 @@
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { asFunction, asValue } from 'awilix'
 import type { VectorDriver } from '../../vector/types'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -11,6 +12,8 @@ import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { createFulltextIndexingQueue, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createEmbeddingProviderProbe } from './lib/provider-probe'
+import { createSearchPrivacyHandler, type SearchPrivacyIndexerLike, type SearchPrivacyServiceLike } from './lib/privacy'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { AsyncQueueOptions, Queue } from '@open-mercato/queue'
 
 const EMBEDDING_SERVICE_KEY = '__omSearchEmbeddingService__'
@@ -19,6 +22,7 @@ const VECTOR_INDEX_QUEUE_KEY = '__omSearchVectorIndexQueue__'
 const FULLTEXT_INDEX_QUEUE_KEY = '__omSearchFulltextIndexQueue__'
 const PG_POOL_KEY = '__omSearchVectorPgPool__'
 const SHUTDOWN_KEY = '__omSearchSingletonsShutdown__'
+const SEARCH_SINGLETONS_SHUTDOWN_HOOK_ID = 'search:singletons'
 
 type SearchSingletonCache = {
   [EMBEDDING_SERVICE_KEY]?: EmbeddingService
@@ -113,15 +117,33 @@ function getOrCreateSingletons(): {
   g[FULLTEXT_INDEX_QUEUE_KEY] = fulltextIndexQueue
 
   if (!g[SHUTDOWN_KEY]) {
-    const shutdown = () => {
+    const shutdown = async () => {
       // L2: chromadb/qdrant drivers use stateless HTTP clients — no persistent
       // connection to close. Only the pg.Pool and BullMQ queues need teardown.
-      for (const driver of g[VECTOR_DRIVERS_KEY] ?? []) driver.close?.().catch(() => {})
-      g[VECTOR_INDEX_QUEUE_KEY]?.close().catch(() => {})
-      g[FULLTEXT_INDEX_QUEUE_KEY]?.close().catch(() => {})
+      const driversToClose = g[VECTOR_DRIVERS_KEY] ?? []
+      const vectorQueue = g[VECTOR_INDEX_QUEUE_KEY]
+      const fulltextQueue = g[FULLTEXT_INDEX_QUEUE_KEY]
+      delete g[EMBEDDING_SERVICE_KEY]
+      delete g[VECTOR_DRIVERS_KEY]
+      delete g[VECTOR_INDEX_QUEUE_KEY]
+      delete g[FULLTEXT_INDEX_QUEUE_KEY]
+      delete g[PG_POOL_KEY]
+      delete g[SHUTDOWN_KEY]
+      const closeSafely = (closeFn: (() => Promise<void> | void) | undefined): Promise<void> => {
+        if (!closeFn) return Promise.resolve()
+        try {
+          return Promise.resolve(closeFn()).catch(() => {})
+        } catch {
+          return Promise.resolve()
+        }
+      }
+      await Promise.allSettled([
+        ...driversToClose.map((driver) => closeSafely(driver.close ? () => driver.close!() : undefined)),
+        closeSafely(vectorQueue ? () => vectorQueue.close() : undefined),
+        closeSafely(fulltextQueue ? () => fulltextQueue.close() : undefined),
+      ])
     }
-    process.once('SIGTERM', shutdown)
-    process.once('SIGINT', shutdown)
+    registerDeferredShutdownHook(SEARCH_SINGLETONS_SHUTDOWN_HOOK_ID, shutdown)
     g[SHUTDOWN_KEY] = true
   }
 
@@ -155,6 +177,12 @@ export function register(container: AppContainer) {
       }),
       vectorIndexQueue: asFunction(() => createVectorIndexingQueue(queueStrategy, queueConnection)).singleton().disposer((queue) => queue.close()),
       fulltextIndexQueue: asFunction(() => createFulltextIndexingQueue(queueStrategy, queueConnection)).singleton().disposer((queue) => queue.close()),
+      searchPrivacyHandler: asScopedService((scope) =>
+        createSearchPrivacyHandler({
+          searchService: tryResolve<SearchPrivacyServiceLike>(scope, 'searchService'),
+          searchIndexer: tryResolve<SearchPrivacyIndexerLike>(scope, 'searchIndexer'),
+        }),
+      ),
     })
     return
   }
@@ -167,6 +195,12 @@ export function register(container: AppContainer) {
     vectorIndexQueue: asValue(vectorIndexQueue),
     fulltextIndexQueue: asValue(fulltextIndexQueue),
     embeddingProviderProbe: asScopedService(createEmbeddingProviderProbe),
+    searchPrivacyHandler: asScopedService((scope) =>
+      createSearchPrivacyHandler({
+        searchService: tryResolve<SearchPrivacyServiceLike>(scope, 'searchService'),
+        searchIndexer: tryResolve<SearchPrivacyIndexerLike>(scope, 'searchIndexer'),
+      }),
+    ),
   })
 }
 

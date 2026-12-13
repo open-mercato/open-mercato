@@ -19,7 +19,7 @@ import type { EntityManager } from "@mikro-orm/postgresql";
 import { deferAfterTransactionCommit } from "@open-mercato/shared/lib/db/afterCommit";
 import type { EventBus } from "@open-mercato/events";
 import type { DataEngine } from "@open-mercato/shared/lib/data/engine";
-import { CrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
+import { CrudHttpError, badRequest, notFound } from "@open-mercato/shared/lib/crud/errors";
 import {
   deriveResourceFromCommandId,
   invalidateCrudCache,
@@ -28,7 +28,6 @@ import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacService";
 import { resolveNotificationService } from "../../notifications/lib/notificationService";
 import { buildFeatureNotificationFromType } from "../../notifications/lib/notificationBuilder";
-import { emitSalesEvent } from "../events";
 import { setRecordCustomFields } from "@open-mercato/core/modules/entities/lib/helpers";
 import { loadCustomFieldValues } from "@open-mercato/shared/lib/crud/custom-fields";
 import {
@@ -70,6 +69,13 @@ import type {
   CatalogReferenceReader,
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
+import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
+import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
+import {
+  applyOmnibusSnapshotsToLines,
+  type OmnibusSnapshotTarget,
+  type OmnibusSourceLine,
+} from "../lib/omnibusSnapshot";
 import { Dictionary, DictionaryEntry } from "../../dictionaries/data/entities";
 import { CustomFieldValue } from "@open-mercato/core/modules/entities/data/entities";
 import type { CustomerReferenceReader } from "@open-mercato/core/modules/customers/services/customerReferenceReader";
@@ -229,6 +235,7 @@ import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculatio
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
+import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -258,6 +265,210 @@ import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/tran
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
+const documentCreateReplay = Symbol('sales.documentCreateReplay');
+const documentCreateLineIds = new WeakMap<object, string[]>();
+type DocumentCreateReplay = {
+  id: string;
+  documentNumber: string;
+  tenantId: string;
+  organizationId: string;
+  lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
+};
+type DocumentCreateReplayContext = CommandRuntimeContext & {
+  [documentCreateReplay]?: DocumentCreateReplay;
+};
+
+function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId: string; organizationId: string }) {
+  const replay = (ctx as DocumentCreateReplayContext)[documentCreateReplay];
+  if (replay && (replay.tenantId !== scope.tenantId || replay.organizationId !== scope.organizationId)) {
+    throw badRequest("[internal] sales document redo scope mismatch");
+  }
+  return replay;
+}
+
+function buildDocumentCreateReplay(
+  document: { id: string; tenantId: string; organizationId: string },
+  documentNumber: string,
+  lines: OrderGraphSnapshot['lines'],
+  inputLines: Array<Partial<OrderLineCreateInput>>,
+  lineIds?: string[],
+): DocumentCreateReplay {
+  if (lines.length !== inputLines.length || (lineIds !== undefined && (!Array.isArray(lineIds) || lineIds.length !== lines.length))) {
+    throw badRequest("[internal] sales document redo line count mismatch");
+  }
+  const uuid = z.string().uuid();
+  const validIds = (ids: string[]) => ids.every((id) => uuid.safeParse(id).success)
+    && new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
+  if (!validIds(lines.map((line) => line.id)) || (lineIds && !validIds(lineIds))) {
+    throw badRequest("[internal] sales document redo line unavailable");
+  }
+  if (lineIds) {
+    const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
+    const replayLines = lineIds.map((id) => {
+      const line = byId.get(id.toLowerCase());
+      if (!line) throw badRequest("[internal] sales document redo line unavailable");
+      return { id: line.id, snapshot: snapshotForReplay(line) };
+    });
+    return { id: document.id, documentNumber, tenantId: document.tenantId, organizationId: document.organizationId, lines: replayLines };
+  }
+  const orderedLines = [...lines].sort((left, right) => left.id.localeCompare(right.id));
+  const snapshots = orderedLines.map(snapshotForReplay);
+  const candidates = inputLines.map((inputLine, index) => {
+    const positions = orderedLines.flatMap((line, rowIndex) => line.lineNumber === (inputLine.lineNumber ?? index + 1) ? [rowIndex] : []);
+    if (positions.length <= 1) return positions;
+    const fields = ['kind', 'statusEntryId', 'productId', 'productVariantId', 'name', 'description', 'comment', 'quantityUnit', 'currencyCode', 'promotionCode', 'customFieldSetId', 'configuration', 'promotionSnapshot', 'metadata', 'customFields'] as const;
+    const amounts = ['quantity', 'unitPriceNet', 'unitPriceGross', 'discountPercent', 'taxRate'] as const;
+    const exactInput = inputLine as Partial<OrderLineCreateInput> & Record<string, unknown>;
+    return positions.filter((rowIndex) => {
+      const line = orderedLines[rowIndex];
+      return fields.every((field) => inputLine[field] === undefined || (field === 'quantityUnit'
+        ? canonicalizeUnitCode(inputLine[field]) === canonicalizeUnitCode(line[field])
+        : isDeepStrictEqual(inputLine[field], line[field])))
+        && amounts.every((field) => inputLine[field] === undefined || decimalsEqual(resolveExactDecimal(exactInput[`${field}Exact`], inputLine[field]), line[field]));
+    });
+  });
+  const assignment = matchDocumentCreateReplayLines(candidates, snapshots);
+  const replayLines = assignment.map((rowIndex) => ({ id: orderedLines[rowIndex].id, snapshot: snapshots[rowIndex] }));
+  return { id: document.id, documentNumber, tenantId: document.tenantId, organizationId: document.organizationId, lines: replayLines };
+}
+
+function matchDocumentCreateReplayLines(candidates: number[][], snapshots: OmnibusSnapshotTarget[]): number[] {
+  const rowForInput = Array<number>(candidates.length).fill(-1);
+  const inputForRow = Array<number>(snapshots.length).fill(-1);
+  for (let inputIndex = 0; inputIndex < candidates.length; inputIndex += 1) {
+    const predecessorInputForRow = Array<number>(snapshots.length).fill(-1);
+    const pending = [inputIndex];
+    let availableRow = -1;
+    for (let cursor = 0; cursor < pending.length && availableRow < 0; cursor += 1) {
+      const currentInput = pending[cursor];
+      for (const rowIndex of candidates[currentInput]) {
+        if (predecessorInputForRow[rowIndex] >= 0) continue;
+        predecessorInputForRow[rowIndex] = currentInput;
+        if (inputForRow[rowIndex] < 0) {
+          availableRow = rowIndex;
+          break;
+        }
+        pending.push(inputForRow[rowIndex]);
+      }
+    }
+    if (availableRow < 0) throw badRequest("[internal] sales document redo line unavailable");
+    while (availableRow >= 0) {
+      const matchedInput = predecessorInputForRow[availableRow];
+      const previousRow = rowForInput[matchedInput];
+      rowForInput[matchedInput] = availableRow;
+      inputForRow[availableRow] = matchedInput;
+      availableRow = previousRow;
+    }
+  }
+  const predecessors = candidates.map(() => [] as number[]);
+  candidates.forEach((rows, inputIndex) => {
+    for (const rowIndex of rows) predecessors[inputForRow[rowIndex]].push(inputIndex);
+  });
+  candidates.forEach((rows, inputIndex) => {
+    const snapshot = snapshots[rowForInput[inputIndex]];
+    const differentRows = rows.filter((rowIndex) => !isDeepStrictEqual(snapshots[rowIndex], snapshot));
+    if (!differentRows.length) return;
+    const nextInput = replayAlternatingPaths(predecessors, inputIndex);
+    if (differentRows.some((rowIndex) => nextInput[inputForRow[rowIndex]] >= 0)) {
+      throw badRequest("[internal] sales document redo line correspondence is ambiguous");
+    }
+  });
+  for (let inputIndex = 0; inputIndex < candidates.length; inputIndex += 1) {
+    const earlierRows = candidates[inputIndex].filter((rowIndex) => rowIndex < rowForInput[inputIndex] && inputForRow[rowIndex] >= inputIndex);
+    if (!earlierRows.length) continue;
+    const remainingPredecessors = candidates.map(() => [] as number[]);
+    for (let remainingInput = inputIndex; remainingInput < candidates.length; remainingInput += 1) {
+      for (const rowIndex of candidates[remainingInput]) {
+        if (inputForRow[rowIndex] >= inputIndex) remainingPredecessors[inputForRow[rowIndex]].push(remainingInput);
+      }
+    }
+    const nextInput = replayAlternatingPaths(remainingPredecessors, inputIndex);
+    const earlierRow = earlierRows.find((rowIndex) => nextInput[inputForRow[rowIndex]] >= 0);
+    if (earlierRow === undefined) continue;
+    const updates = [{ inputIndex, rowIndex: earlierRow }];
+    for (let displacedInput = inputForRow[earlierRow]; displacedInput !== inputIndex; displacedInput = nextInput[displacedInput]) {
+      updates.push({ inputIndex: displacedInput, rowIndex: rowForInput[nextInput[displacedInput]] });
+    }
+    for (const update of updates) {
+      rowForInput[update.inputIndex] = update.rowIndex;
+      inputForRow[update.rowIndex] = update.inputIndex;
+    }
+  }
+  return rowForInput;
+}
+
+function replayAlternatingPaths(predecessors: number[][], inputIndex: number): number[] {
+  const nextInput = Array<number>(predecessors.length).fill(-1);
+  nextInput[inputIndex] = inputIndex;
+  const pending = [inputIndex];
+  for (let cursor = 0; cursor < pending.length; cursor += 1) {
+    for (const predecessor of predecessors[pending[cursor]]) {
+      if (nextInput[predecessor] >= 0) continue;
+      nextInput[predecessor] = pending[cursor];
+      pending.push(predecessor);
+    }
+  }
+  return nextInput;
+}
+
+const omnibusReplaySnapshots = Symbol('sales.omnibusReplaySnapshots');
+type OmnibusReplayContext = CommandRuntimeContext & {
+  [omnibusReplaySnapshots]?: Map<string, OmnibusSnapshotTarget>;
+};
+
+function readOmnibusReplaySnapshots(ctx: CommandRuntimeContext) {
+  return (ctx as OmnibusReplayContext)[omnibusReplaySnapshots];
+}
+
+function replayLineInput<TInput extends { body?: Record<string, unknown> }>(input: TInput, body: Record<string, unknown>): TInput {
+  const replayInput = { ...input, body };
+  if (lockedGraphWriteInputs.has(input)) markLockedGraphWrite(replayInput);
+  return replayInput;
+}
+
+async function normalizeLoggedOmnibusLines<T extends { currencyCode: string; omnibusReferenceNet?: MoneySnapshot | null; omnibusReferenceGross?: MoneySnapshot | null }>(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string; currencyCode: string },
+  lines: T[],
+): Promise<T[]> {
+  const { tenantId, organizationId } = scope;
+  const currencies = new Map<string, Currency>();
+  const normalized: T[] = [];
+  for (const line of lines) {
+    const net: unknown = line.omnibusReferenceNet;
+    const gross: unknown = line.omnibusReferenceGross;
+    if (typeof net !== "string" && typeof gross !== "string") {
+      normalized.push(line);
+      continue;
+    }
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+    const code = line.currencyCode || scope.currencyCode;
+    let currency = currencies.get(code);
+    if (!currency) {
+      currency = await resolveCurrency(ctx.container, { tenantId, organizationId, code });
+      currencies.set(code, currency);
+    }
+    normalized.push({
+      ...line,
+      omnibusReferenceNet: typeof net === "string" ? snapshotMoney(createMoney(net, currency)) : line.omnibusReferenceNet,
+      omnibusReferenceGross: typeof gross === "string" ? snapshotMoney(createMoney(gross, currency)) : line.omnibusReferenceGross,
+    });
+  }
+  return normalized;
+}
+
+function snapshotForReplay(line: OrderGraphSnapshot['lines'][number]): OmnibusSnapshotTarget {
+  return {
+    omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+    omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
+    omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt ? new Date(line.omnibusPromotionAnchorAt) : null,
+    omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+    isPersonalized: line.isPersonalized ?? null,
+    personalizationReason: line.personalizationReason ?? null,
+  };
+}
+
 let warnedDeprecatedOrderPaymentLedgerInput = false
 
 // CRUD events configuration for workflow triggers
@@ -415,6 +626,12 @@ type QuoteLineSnapshot = {
   metadata: Record<string, unknown> | null;
   customFieldSetId: string | null;
   customFields: Record<string, unknown> | null;
+  omnibusReferenceNet?: MoneySnapshot | null;
+  omnibusReferenceGross?: MoneySnapshot | null;
+  omnibusPromotionAnchorAt: string | null;
+  omnibusApplicabilityReason: string | null;
+  isPersonalized: boolean | null;
+  personalizationReason: string | null;
 };
 
 type QuoteAdjustmentSnapshot = {
@@ -543,6 +760,12 @@ type OrderLineSnapshot = {
   metadata: Record<string, unknown> | null;
   customFieldSetId: string | null;
   customFields: Record<string, unknown> | null;
+  omnibusReferenceNet?: MoneySnapshot | null;
+  omnibusReferenceGross?: MoneySnapshot | null;
+  omnibusPromotionAnchorAt: string | null;
+  omnibusApplicabilityReason: string | null;
+  isPersonalized: boolean | null;
+  personalizationReason: string | null;
 };
 
 type OrderAdjustmentSnapshot = {
@@ -568,10 +791,14 @@ type OrderUndoPayload = {
   after?: OrderGraphSnapshot | null;
 };
 
+type OrderLineBulkUndoPayload = OrderUndoPayload & { lineIds?: string[] };
+type OrderCreateUndoPayload = OrderUndoPayload & { lineIds?: string[] };
+
 type QuoteUndoPayload = {
   before?: QuoteGraphSnapshot | null;
   after?: QuoteGraphSnapshot | null;
 };
+type QuoteCreateUndoPayload = QuoteUndoPayload & { lineIds?: string[] };
 
 type QuoteConvertUndoPayload = {
   quote?: QuoteGraphSnapshot | null;
@@ -652,6 +879,7 @@ type CreditMemoGraphSnapshot = {
     metadata: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
+    updatedAt?: string | Date | null;
   };
   lines: CreditMemoLineSnapshot[];
 };
@@ -1036,66 +1264,6 @@ function normalizeStatusValue(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return trimmed.length ? trimmed : null;
-}
-
-function isConfirmedOrderStatus(status: string | null): boolean {
-  return status === "confirmed";
-}
-
-async function emitOrderLifecycleEvent(input: {
-  eventId: "sales.order.confirmed" | "sales.order.cancelled";
-  order: SalesOrder;
-  previousStatus: string | null;
-}): Promise<void> {
-  await emitSalesEvent(input.eventId, {
-    id: input.order.id,
-    orderId: input.order.id,
-    orderNumber: input.order.orderNumber,
-    previousStatus: input.previousStatus,
-    status: normalizeStatusValue(input.order.status),
-    tenantId: input.order.tenantId,
-    organizationId: input.order.organizationId,
-  });
-}
-
-function emitOrderLifecycleEventsForTransition(input: {
-  order: SalesOrder;
-  previousStatus: string | null;
-}): void {
-  const nextStatus = normalizeStatusValue(input.order.status);
-  if (input.previousStatus === nextStatus) return;
-
-  if (isConfirmedOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.confirmed",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      // Surface as warning so downstream automations (e.g. WMS reservation
-      // subscriber) failing to register/persist their own follow-up state is
-      // observable in logs instead of being silently dropped. The order
-      // status transition itself is already committed at this point.
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.confirmed",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
-
-  if (isCancelledOrderStatus(nextStatus)) {
-    void emitOrderLifecycleEvent({
-      eventId: "sales.order.cancelled",
-      order: input.order,
-      previousStatus: input.previousStatus,
-    }).catch((err) => {
-      logger.warn("order lifecycle event emit failed", {
-        eventId: "sales.order.cancelled",
-        orderId: input.order.id,
-        err,
-      });
-    });
-  }
 }
 
 function resolveNoteAuthorFromAuth(auth: AuthContext | null): string | null {
@@ -1990,6 +2158,14 @@ async function loadQuoteSnapshot(
       customFields: lineCustomFields[line.id]
         ? cloneJson(lineCustomFields[line.id])
         : null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? snapshotMoney(moneyFromColumns(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? snapshotMoney(moneyFromColumns(line.omnibusReferenceGross)) : null,
+      omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
+        ? line.omnibusPromotionAnchorAt.toISOString()
+        : null,
+      omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+      isPersonalized: line.isPersonalized ?? null,
+      personalizationReason: line.personalizationReason ?? null,
     })),
     adjustments: adjustments.map((adj) => ({
       id: adj.id,
@@ -2306,6 +2482,14 @@ async function loadOrderSnapshot(
       customFields: lineCustomFields[line.id]
         ? cloneJson(lineCustomFields[line.id])
         : null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? snapshotMoney(moneyFromColumns(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? snapshotMoney(moneyFromColumns(line.omnibusReferenceGross)) : null,
+      omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
+        ? line.omnibusPromotionAnchorAt.toISOString()
+        : null,
+      omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+      isPersonalized: line.isPersonalized ?? null,
+      personalizationReason: line.personalizationReason ?? null,
     })),
     adjustments: adjustments.map((adj) => ({
       id: adj.id,
@@ -2415,43 +2599,58 @@ async function loadCreditMemoSnapshot(
   id: string,
 ): Promise<CreditMemoGraphSnapshot | null> {
   const creditMemo = await em.findOne(SalesCreditMemo, { id, deletedAt: null });
-  if (!creditMemo) return null;
-  const lines = await em.find(
-    SalesCreditMemoLine,
-    { creditMemo: creditMemo },
-    { orderBy: { lineNumber: "asc" } },
-  );
-  const [creditMemoCustomFields] = await Promise.all([
-    loadCustomFieldValues({
-      em,
-      entityId: E.sales.sales_credit_memo,
-      recordIds: [creditMemo.id],
-      tenantIdByRecord: { [creditMemo.id]: creditMemo.tenantId },
-      organizationIdByRecord: { [creditMemo.id]: creditMemo.organizationId },
-    }),
-  ]);
+  return creditMemo ? snapshotCreditMemoGraph(em, creditMemo) : null;
+}
+
+function snapshotCreditMemoHeader(
+  creditMemo: SalesCreditMemo,
+  customFields: CreditMemoGraphSnapshot["creditMemo"]["customFields"],
+): CreditMemoGraphSnapshot["creditMemo"] {
   return {
-    creditMemo: {
-      id: creditMemo.id,
-      organizationId: creditMemo.organizationId,
-      tenantId: creditMemo.tenantId,
-      creditMemoNumber: creditMemo.creditMemoNumber,
-      orderId: creditMemo.order?.id ?? null,
-      invoiceId: creditMemo.invoice?.id ?? null,
-      statusEntryId: creditMemo.statusEntryId ?? null,
-      status: creditMemo.status ?? null,
-      reason: creditMemo.reason ?? null,
-      issueDate: creditMemo.issueDate ?? null,
-      currencyCode: creditMemo.currencyCode,
-      subtotalNetAmount: String(creditMemo.subtotalNetAmount),
-      subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
-      taxTotalAmount: String(creditMemo.taxTotalAmount),
-      grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
-      grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
-      metadata: creditMemo.metadata ?? null,
-      customFieldSetId: creditMemo.customFieldSetId ?? null,
-      customFields: creditMemoCustomFields[creditMemo.id] ?? null,
-    },
+    id: creditMemo.id,
+    organizationId: creditMemo.organizationId,
+    tenantId: creditMemo.tenantId,
+    creditMemoNumber: creditMemo.creditMemoNumber,
+    orderId: creditMemo.order?.id ?? null,
+    invoiceId: creditMemo.invoice?.id ?? null,
+    statusEntryId: creditMemo.statusEntryId ?? null,
+    status: creditMemo.status ?? null,
+    reason: creditMemo.reason ?? null,
+    issueDate: creditMemo.issueDate ?? null,
+    currencyCode: creditMemo.currencyCode,
+    subtotalNetAmount: String(creditMemo.subtotalNetAmount),
+    subtotalGrossAmount: String(creditMemo.subtotalGrossAmount),
+    taxTotalAmount: String(creditMemo.taxTotalAmount),
+    grandTotalNetAmount: String(creditMemo.grandTotalNetAmount),
+    grandTotalGrossAmount: String(creditMemo.grandTotalGrossAmount),
+    metadata: cloneJson(creditMemo.metadata ?? null),
+    customFieldSetId: creditMemo.customFieldSetId ?? null,
+    customFields,
+    updatedAt: creditMemo.updatedAt ?? null,
+  };
+}
+
+async function snapshotCreditMemoGraph(
+  em: EntityManager,
+  creditMemo: SalesCreditMemo,
+): Promise<CreditMemoGraphSnapshot> {
+  const scope = { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId };
+  const lines = await findWithDecryption(
+    em,
+    SalesCreditMemoLine,
+    { creditMemo, ...scope },
+    { orderBy: { lineNumber: "asc" } },
+    scope,
+  );
+  const customFields = await loadCustomFieldValues({
+    em,
+    entityId: E.sales.sales_credit_memo,
+    recordIds: [creditMemo.id],
+    tenantIdByRecord: { [creditMemo.id]: scope.tenantId },
+    organizationIdByRecord: { [creditMemo.id]: scope.organizationId },
+  });
+  return {
+    creditMemo: snapshotCreditMemoHeader(creditMemo, customFields[creditMemo.id] ?? null),
     lines: lines.map((line) => ({
       id: line.id,
       orderLineId: line.orderLineId ?? null,
@@ -3587,10 +3786,21 @@ async function applyOrderLineResults(params: {
   calculation: SalesDocumentCalculationResult;
   sourceLines: Array<DocumentLineCreateInput & { id?: string }>;
   existingLines: SalesOrderLine[];
+  omnibusContext?: CommandRuntimeContext;
+  replaySnapshots?: Map<string, OmnibusSnapshotTarget>;
 }): Promise<void> {
-  const { em, order, calculation, sourceLines, existingLines } = params;
+  const {
+    em,
+    order,
+    calculation,
+    sourceLines,
+    existingLines,
+    omnibusContext,
+    replaySnapshots,
+  } = params;
   const existingMap = new Map(existingLines.map((line) => [line.id, line]));
   const persisted = new Set<string>();
+  const snapshotLines: Array<{ line: OmnibusSnapshotTarget; sourceLine: OmnibusSourceLine }> = [];
   const statusCache = new Map<string, string | null>();
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
@@ -3634,6 +3844,11 @@ async function applyOrderLineResults(params: {
       statusEntryId,
       status: statusValue,
     });
+    if (!existing) {
+      const replaySnapshot = replaySnapshots?.get(lineEntity.id);
+      if (replaySnapshot) Object.assign(lineEntity, replaySnapshot);
+      else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
+    }
     em.persist(lineEntity);
     const rawCustomFields = (sourceLine as any).customFields;
     if (rawCustomFields !== undefined && rawCustomFields !== null) {
@@ -3651,6 +3866,11 @@ async function applyOrderLineResults(params: {
     }
     persisted.add(lineEntity.id);
   }
+  if (omnibusContext && snapshotLines.length) {
+    await applyOmnibusSnapshotsToLines({
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: order, documentKind: "order",
+    });
+  }
   for (const [id, line] of existingMap.entries()) {
     if (!persisted.has(id)) {
       em.remove(line);
@@ -3664,10 +3884,21 @@ async function applyQuoteLineResults(params: {
   calculation: SalesDocumentCalculationResult;
   sourceLines: Array<DocumentLineCreateInput & { id?: string }>;
   existingLines: SalesQuoteLine[];
+  omnibusContext?: CommandRuntimeContext;
+  replaySnapshots?: Map<string, OmnibusSnapshotTarget>;
 }): Promise<void> {
-  const { em, quote, calculation, sourceLines, existingLines } = params;
+  const {
+    em,
+    quote,
+    calculation,
+    sourceLines,
+    existingLines,
+    omnibusContext,
+    replaySnapshots,
+  } = params;
   const existingMap = new Map(existingLines.map((line) => [line.id, line]));
   const persisted = new Set<string>();
+  const snapshotLines: Array<{ line: OmnibusSnapshotTarget; sourceLine: OmnibusSourceLine }> = [];
   const statusCache = new Map<string, string | null>();
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
@@ -3707,6 +3938,11 @@ async function applyQuoteLineResults(params: {
       statusEntryId,
       status: statusValue,
     });
+    if (!existing) {
+      const replaySnapshot = replaySnapshots?.get(lineEntity.id);
+      if (replaySnapshot) Object.assign(lineEntity, replaySnapshot);
+      else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
+    }
     em.persist(lineEntity);
     const rawCustomFields = (sourceLine as any).customFields;
     if (rawCustomFields !== undefined && rawCustomFields !== null) {
@@ -3723,6 +3959,11 @@ async function applyQuoteLineResults(params: {
       });
     }
     persisted.add(lineEntity.id);
+  }
+  if (omnibusContext && snapshotLines.length) {
+    await applyOmnibusSnapshotsToLines({
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: quote, documentKind: "quote",
+    });
   }
   for (const [id, line] of existingMap.entries()) {
     if (!persisted.has(id)) {
@@ -3752,9 +3993,16 @@ async function replaceQuoteLines(
   quote: SalesQuote,
   calculation: SalesDocumentCalculationResult,
   lineInputs: QuoteLineCreateInput[],
-): Promise<SalesQuoteLine[]> {
+  omnibusContext: CommandRuntimeContext,
+  replay?: DocumentCreateReplay,
+): Promise<{ createdLines: SalesQuoteLine[]; linesWithCustomFields: SalesQuoteLine[] }> {
   const linesWithCustomFields: SalesQuoteLine[] = [];
+  if (replay && replay.lines.length !== calculation.lines.length) {
+    throw badRequest("[internal] sales document redo line count mismatch");
+  }
   await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
+  const createdLines: SalesQuoteLine[] = [];
+  const snapshotLines: Array<{ line: OmnibusSnapshotTarget; sourceLine: OmnibusSourceLine }> = [];
   const statusCache = new Map<string, string | null>();
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
@@ -3774,13 +4022,16 @@ async function replaceQuoteLines(
     );
     const statusValue = await resolveStatus(sourceLine.statusEntryId ?? null);
     const lineEntity = em.create(SalesQuoteLine, {
-      id: randomUUID(),
+      id: replay?.lines[index].id ?? randomUUID(),
       quote,
       ...entityInput,
       status: statusValue,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    if (replay) Object.assign(lineEntity, replay.lines[index].snapshot);
+    else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
+    createdLines.push(lineEntity);
     em.persist(lineEntity);
     const { customFields } = sourceLine;
     if (customFields && Object.keys(customFields).length > 0) {
@@ -3794,7 +4045,12 @@ async function replaceQuoteLines(
       linesWithCustomFields.push(lineEntity);
     }
   }
-  return linesWithCustomFields;
+  if (omnibusContext && snapshotLines.length) {
+    await applyOmnibusSnapshotsToLines({
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: quote, documentKind: "quote",
+    });
+  }
+  return { createdLines, linesWithCustomFields };
 }
 
 async function replaceQuoteAdjustments(
@@ -3880,9 +4136,16 @@ async function replaceOrderLines(
   order: SalesOrder,
   calculation: SalesDocumentCalculationResult,
   lineInputs: OrderLineCreateInput[],
-): Promise<SalesOrderLine[]> {
+  omnibusContext: CommandRuntimeContext,
+  replay?: DocumentCreateReplay,
+): Promise<{ createdLines: SalesOrderLine[]; linesWithCustomFields: SalesOrderLine[] }> {
   const linesWithCustomFields: SalesOrderLine[] = [];
+  if (replay && replay.lines.length !== calculation.lines.length) {
+    throw badRequest("[internal] sales document redo line count mismatch");
+  }
   await em.nativeDelete(SalesOrderLine, { order: order.id });
+  const createdLines: SalesOrderLine[] = [];
+  const snapshotLines: Array<{ line: OmnibusSnapshotTarget; sourceLine: OmnibusSourceLine }> = [];
   const statusCache = new Map<string, string | null>();
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
@@ -3902,7 +4165,7 @@ async function replaceOrderLines(
     );
     const statusValue = await resolveStatus(sourceLine.statusEntryId ?? null);
     const lineEntity = em.create(SalesOrderLine, {
-      id: randomUUID(),
+      id: replay?.lines[index].id ?? randomUUID(),
       order,
       ...entityInput,
       reservedQuantity: "0",
@@ -3913,6 +4176,9 @@ async function replaceOrderLines(
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    if (replay) Object.assign(lineEntity, replay.lines[index].snapshot);
+    else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
+    createdLines.push(lineEntity);
     em.persist(lineEntity);
     const { customFields } = sourceLine;
     if (customFields && Object.keys(customFields).length > 0) {
@@ -3926,7 +4192,12 @@ async function replaceOrderLines(
       linesWithCustomFields.push(lineEntity);
     }
   }
-  return linesWithCustomFields;
+  if (omnibusContext && snapshotLines.length) {
+    await applyOmnibusSnapshotsToLines({
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: order, documentKind: "order",
+    });
+  }
+  return { createdLines, linesWithCustomFields };
 }
 
 async function replaceOrderAdjustments(
@@ -4119,8 +4390,10 @@ async function resolveDocumentCreateNumber(
   ensureOrganizationScope(ctx, organizationId);
   if (suppliedNumber !== undefined) {
     await ensureDocumentNumberEditPermission(ctx, scope);
-    return suppliedNumber;
   }
+  const replay = readDocumentCreateReplay(ctx, scope);
+  if (replay) return replay.documentNumber;
+  if (suppliedNumber !== undefined) return suppliedNumber;
   const generator = ctx.container.resolve<SalesDocumentNumberGenerator>("salesDocumentNumberGenerator");
   return (await generator.generate({ ...scope, kind })).number;
 }
@@ -4616,7 +4889,7 @@ async function undoQuoteGraph(
       };
       tx.clear();
     }
-    restored = await restoreQuoteGraph(tx, snapshot, ctx, quote && after ? after : null);
+    restored = await restoreQuoteGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.quote, snapshot.lines) }, ctx, quote && after ? after : null);
     await tx.flush();
   });
   if (!restored) return;
@@ -4817,6 +5090,14 @@ async function restoreQuoteGraph(
         : null,
       metadata: line.metadata ? cloneJson(line.metadata) : null,
       customFieldSetId: line.customFieldSetId ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
+      omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
+        ? new Date(line.omnibusPromotionAnchorAt)
+        : null,
+      omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+      isPersonalized: line.isPersonalized ?? null,
+      personalizationReason: line.personalizationReason ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -4958,20 +5239,24 @@ async function restoreQuoteGraph(
   return quote;
 }
 
-async function throwDocumentUndoStale(kind: "order" | "quote"): Promise<never> {
+async function throwDocumentUndoStale(kind: "order" | "quote" | "credit_memo"): Promise<never> {
   const { translate } = await resolveTranslations();
-  throw new CrudHttpError(409, {
-    error:
-      kind === "order"
+  const error =
+    kind === "order"
+      ? translate(
+          "sales.documents.errors.undoStaleOrder",
+          "This change can no longer be undone because the order was changed afterwards.",
+        )
+      : kind === "quote"
         ? translate(
-            "sales.documents.errors.undoStaleOrder",
-            "This change can no longer be undone because the order was changed afterwards.",
-          )
-        : translate(
             "sales.documents.errors.undoStaleQuote",
             "This change can no longer be undone because the quote was changed afterwards.",
-          ),
-  });
+          )
+        : translate(
+            "sales.documents.errors.undoStaleCreditMemo",
+            "This change can no longer be undone because the credit memo was changed afterwards.",
+          );
+  throw new CrudHttpError(409, { error });
 }
 
 type ComparableRecord = Record<string, unknown>;
@@ -5207,6 +5492,7 @@ async function undoOrderGraph(
 ): Promise<void> {
   ensureOrderScope(ctx, before.order.organizationId, before.order.tenantId);
   let restored: SalesOrder | undefined;
+  let previousStatus: string | null = null;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5227,12 +5513,15 @@ async function undoOrderGraph(
         },
         addresses: await restoreAdditionalAddressBags("order", before.addresses, after.addresses, current.addresses),
       } : before;
-      restored = await restoreOrderGraph(tx, snapshot, ctx, exists ? after : null);
+      const result = await restoreOrderGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.order, snapshot.lines) }, ctx, exists ? after : null);
+      restored = result.order;
+      previousStatus = result.previousStatus;
       await tx.flush();
     },
     true,
   );
   if (!restored) return;
+  await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus });
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5252,7 +5541,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<SalesOrder> {
+): Promise<{ order: SalesOrder; previousStatus: string | null }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5265,6 +5554,7 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
     },
   );
+  const existedBeforeRestore = Boolean(order);
   let existingLines: SalesOrderLine[] = [];
   if (order) {
     if (isCancelledOrderStatus(snapshot.order.status) && !isCancelledOrderStatus(order.status)) {
@@ -5366,6 +5656,7 @@ async function restoreOrderGraph(
     });
     em.persist(order);
   }
+  const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
@@ -5482,6 +5773,14 @@ async function restoreOrderGraph(
         : null,
       metadata: line.metadata ? cloneJson(line.metadata) : null,
       customFieldSetId: line.customFieldSetId ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
+      omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
+        ? new Date(line.omnibusPromotionAnchorAt)
+        : null,
+      omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+      isPersonalized: line.isPersonalized ?? null,
+      personalizationReason: line.personalizationReason ?? null,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -5628,7 +5927,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return order;
+  return { order, previousStatus };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
@@ -5677,7 +5976,8 @@ const createQuoteCommand = {
         lineNumber: line.lineNumber ?? index + 1,
       })),
     );
-    const quoteId = randomUUID();
+    const replay = readDocumentCreateReplay(ctx, parsed);
+    const quoteId = replay?.id ?? randomUUID();
     const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const quote = em.create(SalesQuote, {
       id: quoteId,
@@ -5892,6 +6192,7 @@ const createQuoteCommand = {
     // Persist the quote header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built quote committed (#2336).
+    let createdLines: SalesQuoteLine[] = [];
     let recurrence: QuoteRecurrenceSnapshot | null | undefined;
     let createdSnapshot: QuoteGraphSnapshot | null = null;
     await withAtomicFlush(
@@ -5905,7 +6206,14 @@ const createQuoteCommand = {
             });
           }
           em.persist(quote);
-          linesWithCustomFields = await replaceQuoteLines(em, quote, calculation, normalizedLineInputs);
+          ({ createdLines, linesWithCustomFields } = await replaceQuoteLines(
+            em,
+            quote,
+            calculation,
+            normalizedLineInputs,
+            ctx,
+            replay,
+          ));
           await replaceQuoteAdjustments(
             em,
             quote,
@@ -6019,6 +6327,7 @@ const createQuoteCommand = {
     );
 
     const result: CreateQuoteResult = { quoteId: quote.id, ...(recurrence ? { recurrence } : {}) };
+    documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
@@ -6037,7 +6346,8 @@ const createQuoteCommand = {
       payload: {
         undo: {
           after,
-        } satisfies QuoteUndoPayload,
+          lineIds: documentCreateLineIds.get(result),
+        } satisfies QuoteCreateUndoPayload,
       },
     };
   },
@@ -6071,8 +6381,18 @@ const createQuoteCommand = {
       await tx.flush();
     });
   },
-  redo({ input, ctx, logEntry }): Promise<CreateQuoteResult> {
-    return createQuoteCommand.execute(input, ctx, true, logEntry);
+  async redo({ input, ctx, logEntry }): Promise<CreateQuoteResult> {
+    const payload = extractUndoPayload<QuoteCreateUndoPayload>(logEntry);
+    const after = payload?.after;
+    if (!after) return createQuoteCommand.execute(input, ctx, true, logEntry);
+    ensureQuoteScope(ctx, after.quote.organizationId, after.quote.tenantId);
+    const parsed = quoteCreateSchema.parse(input);
+    const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+    };
+    return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
 } satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
 
@@ -7040,8 +7360,8 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
-    emitOrderLifecycleEventsForTransition({ order, previousStatus });
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
     // wrote EAV custom fields still returned the pre-update values on the next
@@ -7211,7 +7531,8 @@ const createOrderCommand = {
       })),
     );
 
-    const orderId = randomUUID()
+    const replay = readDocumentCreateReplay(ctx, parsed);
+    const orderId = replay?.id ?? randomUUID()
     if (parsed.recurrence) {
       await assertRecurringOrderStatusAllowed(
         em,
@@ -7477,6 +7798,7 @@ const createOrderCommand = {
     // Persist the order header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built order committed (#2336).
+    let createdLines: SalesOrderLine[] = [];
     let recurrence: OrderRecurrenceSnapshot | null | undefined;
     let createdSnapshot: OrderGraphSnapshot | null = null;
     await withAtomicFlush(
@@ -7490,7 +7812,14 @@ const createOrderCommand = {
             });
           }
           em.persist(order);
-          linesWithCustomFields = await replaceOrderLines(em, order, calculation, modedLineInputs);
+          ({ createdLines, linesWithCustomFields } = await replaceOrderLines(
+            em,
+            order,
+            calculation,
+            modedLineInputs,
+            ctx,
+            replay,
+          ));
           await replaceOrderAdjustments(
             em,
             order,
@@ -7603,7 +7932,7 @@ const createOrderCommand = {
       "created",
     );
 
-    emitOrderLifecycleEventsForTransition({
+    await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
     });
@@ -7622,6 +7951,7 @@ const createOrderCommand = {
           }
         : {}),
     };
+    documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
   },
@@ -7640,7 +7970,8 @@ const createOrderCommand = {
       payload: {
         undo: {
           after,
-        } satisfies OrderUndoPayload,
+          lineIds: documentCreateLineIds.get(result),
+        } satisfies OrderCreateUndoPayload,
       },
     };
   },
@@ -7678,8 +8009,18 @@ const createOrderCommand = {
       },
     );
   },
-  redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
-    return createOrderCommand.execute(input, ctx, true, logEntry);
+  async redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
+    const payload = extractUndoPayload<OrderCreateUndoPayload>(logEntry);
+    const after = payload?.after;
+    if (!after) return createOrderCommand.execute(input, ctx, true, logEntry);
+    ensureOrderScope(ctx, after.order.organizationId, after.order.tenantId);
+    const parsed = orderCreateSchema.parse(input);
+    const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: buildDocumentCreateReplay(after.order, after.order.orderNumber, await normalizeLoggedOmnibusLines(ctx, after.order, after.lines), replayInputs ?? [], payload.lineIds),
+    };
+    return createOrderCommand.execute(input, replayCtx, true, logEntry);
   },
 } satisfies CommandHandler<OrderCreateInput, CreateOrderResult>;
 
@@ -7799,6 +8140,7 @@ const deleteOrderCommand: CommandHandler<
       ],
       { transaction: true },
     );
+    await emitOrderDeletedEvent(order);
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     await Promise.all([
       queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
@@ -8156,6 +8498,14 @@ const convertQuoteToOrderCommand: CommandHandler<
             : null,
           metadata: line.metadata ? cloneJson(line.metadata) : null,
           customFieldSetId: line.customFieldSetId ?? null,
+          omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+          omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
+          omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
+            ? new Date(line.omnibusPromotionAnchorAt)
+            : null,
+          omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
+          isPersonalized: line.isPersonalized ?? null,
+          personalizationReason: line.personalizationReason ?? null,
           createdAt: new Date(),
           updatedAt: new Date(),
         });
@@ -8402,7 +8752,7 @@ const convertQuoteToOrderCommand: CommandHandler<
       if (noteIds.length) {
         await em.nativeDelete(SalesNote, { id: { $in: noteIds } });
       }
-      await restoreQuoteGraph(em, quoteSnapshot, ctx);
+      await restoreQuoteGraph(em, { ...quoteSnapshot, lines: await normalizeLoggedOmnibusLines(ctx, quoteSnapshot.quote, quoteSnapshot.lines) }, ctx);
       await em.flush();
     };
     if (orderSnapshot) {
@@ -9263,7 +9613,7 @@ const orderLineUpsertCommand: CommandHandler<
         changedLineServiceReference(updatedSnapshot, existingSnapshot?.serviceId),
       );
       const lineId = updatedSnapshot.id;
-      const mergedLines = parsed.id
+      const mergedLines = parsed.id && !readOmnibusReplaySnapshots(ctx)?.has(parsed.id)
         ? lineSnapshots.map((line) =>
             line.id === parsed.id ? updatedSnapshot : line,
           )
@@ -9280,7 +9630,7 @@ const orderLineUpsertCommand: CommandHandler<
           ? updatedSnapshot.currencyCode.trim().toUpperCase()
           : null;
       if (
-        !parsed.id &&
+        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
         lineSnapshots.length === 0 &&
         firstLineCurrency &&
         firstLineCurrency !== order.currencyCode
@@ -9330,6 +9680,8 @@ const orderLineUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
+        omnibusContext: ctx,
+        replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
       return { result: { orderId: order.id, lineId }, calculation };
@@ -9363,6 +9715,22 @@ const orderLineUpsertCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     await undoOrderGraph(ctx, before, payload?.after);
+  },
+  redo: async ({ input, ctx, logEntry }) => {
+    const payload = extractUndoPayload<OrderUndoPayload>(logEntry);
+    if (!payload?.before || !payload.after) {
+      throw badRequest("[internal] sales line redo snapshot unavailable");
+    }
+    const previousIds = new Set(payload.before.lines.map((line) => line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.order, payload.after.lines.filter((line) => !previousIds.has(line.id)));
+    const replayCtx: OmnibusReplayContext = {
+      ...ctx,
+      [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),
+    };
+    const body = input.body ?? {};
+    const lineId = typeof body.id === "string" ? body.id : created[0]?.id;
+    if (!lineId) throw badRequest("[internal] sales line redo id unavailable");
+    return orderLineUpsertCommand.execute(replayLineInput(input, { ...body, id: lineId }), replayCtx);
   },
 };
 
@@ -9607,7 +9975,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
         ...parsed.lines.flatMap((line) => (line.id ? [line.id] : [])),
       ];
       for (const id of referencedIds) {
-        if (existingSnapshotsById.has(id)) continue;
+        if (existingSnapshotsById.has(id) || readOmnibusReplaySnapshots(ctx)?.has(id)) continue;
         throw notFound(
           translate(
             "sales.documents.detail.error",
@@ -9743,6 +10111,8 @@ const orderLineBulkUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
+        omnibusContext: ctx,
+        replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
       return { result: { orderId: order.id, lineIds }, calculation };
@@ -9767,12 +10137,12 @@ const orderLineBulkUpsertCommand: CommandHandler<
       snapshotBefore: before ?? null,
       snapshotAfter: after,
       payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
+        undo: { before, after, lineIds: result.lineIds } satisfies OrderLineBulkUndoPayload,
       },
     };
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<OrderUndoPayload>(logEntry);
+    const payload = extractUndoPayload<OrderLineBulkUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
     // Same path as every other order-graph undo: it locks the order, refuses
@@ -9781,6 +10151,46 @@ const orderLineBulkUpsertCommand: CommandHandler<
     // restore (#6462, #6833) — restores inside one transaction, and refreshes
     // the query index.
     await undoOrderGraph(ctx, before, payload?.after);
+  },
+  redo: async ({ input, ctx, logEntry }) => {
+    const payload = extractUndoPayload<OrderLineBulkUndoPayload>(logEntry);
+    if (!payload?.before || !payload.after) {
+      throw badRequest("[internal] sales line redo snapshot unavailable");
+    }
+    const previousIds = new Set(payload.before.lines.map((line) => line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.order, payload.after.lines.filter((line) => !previousIds.has(line.id)));
+    const replayCtx: OmnibusReplayContext = {
+      ...ctx,
+      [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),
+    };
+    const body = input.body ?? {};
+    const originalLines = Array.isArray(body.lines) ? body.lines : [];
+    let lineIds = payload.lineIds;
+    if (!lineIds) {
+      const parsed = orderLineBulkUpsertSchema.parse(body);
+      const deleteIds = new Set(parsed.deleteIds);
+      let projectedLines = payload.before.lines
+        .filter((line) => !deleteIds.has(line.id))
+        .sort((left, right) => left.lineNumber - right.lineNumber);
+      const snapshotsById = new Map(payload.after.lines.map((line) => [line.id, line]));
+      let createdIndex = 0;
+      const provisionalIds = parsed.lines.map((entry) => {
+        const line = entry.id ? snapshotsById.get(entry.id) : created[createdIndex++];
+        if (!line) throw badRequest("[internal] sales line redo snapshot unavailable");
+        projectedLines = placeOrderLine(projectedLines, line, entry.lineNumber ?? null);
+        return line.id;
+      });
+      const finalLines = [...payload.after.lines].sort((left, right) => left.lineNumber - right.lineNumber);
+      const finalIds = new Map(projectedLines.map((line, index) => [line.id, finalLines[index]?.id]));
+      lineIds = provisionalIds.map((id) => {
+        const originalId = previousIds.has(id) ? id : finalIds.get(id);
+        if (!originalId) throw badRequest("[internal] sales line redo id unavailable");
+        return originalId;
+      });
+    }
+    if (lineIds.length !== originalLines.length) throw badRequest("[internal] sales line redo line count mismatch");
+    const lines = originalLines.map((line, index) => ({ ...line, id: lineIds[index] }));
+    return orderLineBulkUpsertCommand.execute(replayLineInput(input, { ...body, lines }), replayCtx);
   },
 };
 
@@ -10046,7 +10456,7 @@ const quoteLineUpsertCommand: CommandHandler<
         changedLineServiceReference(updatedSnapshot, existingSnapshot?.serviceId),
       );
 
-      const mergedLines = parsed.id
+      const mergedLines = parsed.id && !readOmnibusReplaySnapshots(ctx)?.has(parsed.id)
         ? lineSnapshots.map((line) =>
             line.id === parsed.id ? updatedSnapshot : line,
           )
@@ -10063,7 +10473,7 @@ const quoteLineUpsertCommand: CommandHandler<
           ? updatedSnapshot.currencyCode.trim().toUpperCase()
           : null;
       if (
-        !parsed.id &&
+        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
         lineSnapshots.length === 0 &&
         firstLineCurrency &&
         firstLineCurrency !== quote.currencyCode
@@ -10110,6 +10520,8 @@ const quoteLineUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
+        omnibusContext: ctx,
+        replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
       return { result: { quoteId: quote.id, lineId }, calculation };
@@ -10143,6 +10555,22 @@ const quoteLineUpsertCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     await undoQuoteGraph(ctx, before, payload?.after);
+  },
+  redo: async ({ input, ctx, logEntry }) => {
+    const payload = extractUndoPayload<QuoteUndoPayload>(logEntry);
+    if (!payload?.before || !payload.after) {
+      throw badRequest("[internal] sales line redo snapshot unavailable");
+    }
+    const previousIds = new Set(payload.before.lines.map((line) => line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.quote, payload.after.lines.filter((line) => !previousIds.has(line.id)));
+    const replayCtx: OmnibusReplayContext = {
+      ...ctx,
+      [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),
+    };
+    const body = input.body ?? {};
+    const lineId = typeof body.id === "string" ? body.id : created[0]?.id;
+    if (!lineId) throw badRequest("[internal] sales line redo id unavailable");
+    return quoteLineUpsertCommand.execute(replayLineInput(input, { ...body, id: lineId }), replayCtx);
   },
 };
 
@@ -11939,21 +12367,61 @@ function applyCreditMemoHeaderUpdate(
   if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
 }
 
+function sameExactDecimal(
+  left: string | number | null | undefined,
+  right: string | number | null | undefined,
+): boolean {
+  const leftDecimal = parseDecimal(left);
+  const rightDecimal = parseDecimal(right);
+  if (!leftDecimal || !rightDecimal) return (left ?? null) === (right ?? null);
+  return leftDecimal.eq(rightDecimal);
+}
+
+function isCreditMemoHeaderUndoCurrent(
+  current: SalesCreditMemo,
+  expected: CreditMemoGraphSnapshot["creditMemo"],
+): boolean {
+  if (expected.updatedAt != null && !auditValuesEqual(current.updatedAt, expected.updatedAt)) {
+    return false;
+  }
+  return (
+    current.id === expected.id &&
+    current.organizationId === expected.organizationId &&
+    current.tenantId === expected.tenantId &&
+    current.creditMemoNumber === expected.creditMemoNumber &&
+    (current.order?.id ?? null) === (expected.orderId ?? null) &&
+    (current.invoice?.id ?? null) === (expected.invoiceId ?? null) &&
+    (current.statusEntryId ?? null) === (expected.statusEntryId ?? null) &&
+    (current.status ?? null) === (expected.status ?? null) &&
+    (current.reason ?? null) === (expected.reason ?? null) &&
+    auditValuesEqual(current.issueDate ?? null, expected.issueDate ?? null) &&
+    current.currencyCode === expected.currencyCode &&
+    sameExactDecimal(current.subtotalNetAmount, expected.subtotalNetAmount) &&
+    sameExactDecimal(current.subtotalGrossAmount, expected.subtotalGrossAmount) &&
+    sameExactDecimal(current.taxTotalAmount, expected.taxTotalAmount) &&
+    sameExactDecimal(current.grandTotalNetAmount, expected.grandTotalNetAmount) &&
+    sameExactDecimal(current.grandTotalGrossAmount, expected.grandTotalGrossAmount) &&
+    auditValuesEqual(cloneJson(current.metadata ?? null), cloneJson(expected.metadata ?? null)) &&
+    (current.customFieldSetId ?? null) === (expected.customFieldSetId ?? null)
+  );
+}
+
+function findCreditMemoHeader(
+  em: EntityManager,
+  id: string,
+  scope: Pick<SalesCreditMemo, "organizationId" | "tenantId">,
+  options: { refresh: true; lockMode?: LockMode.PESSIMISTIC_WRITE },
+) {
+  return findOneWithDecryption(em, SalesCreditMemo, { id, ...scope, deletedAt: null }, options, scope);
+}
+
+const lockedCreditMemoSnapshots = new WeakMap<object, LockedGraphSnapshots<CreditMemoGraphSnapshot>>();
+
 const updateCreditMemoCommand: CommandHandler<
   z.infer<typeof creditMemoUpdateSchema>,
   { creditMemoId: string }
 > = {
   id: "sales.credit_memos.update",
-  async prepare(input, ctx) {
-    const id = requireId(input);
-    const em = ctx.container.resolve("em") as EntityManager;
-    const snapshot = await loadCreditMemoSnapshot(em, id);
-    if (snapshot) {
-      ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
-    }
-    return snapshot ? { before: snapshot } : {};
-  },
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(
       creditMemoUpdateSchema.parse(rawInput ?? {}),
@@ -11964,24 +12432,49 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-    if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== creditMemo.creditMemoNumber) {
-      await ensureDocumentNumberEditPermission(ctx, creditMemo);
-    }
-
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId });
-    }
-
-    applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
+    const result = { creditMemoId: id };
+    let creditMemo!: SalesCreditMemo;
+    let before!: CreditMemoGraphSnapshot;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+          }
+          ensureOrganizationScope(ctx, locked.organizationId);
+          ensureTenantScope(ctx, locked.tenantId);
+          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          const resolvedStatus = parsed.statusEntryId === undefined
+            ? undefined
+            : await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+                tenantId: locked.tenantId,
+                organizationId: locked.organizationId,
+              });
+          before = await snapshotCreditMemoGraph(em, locked);
+          applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
+          locked.updatedAt = new Date();
+        },
+        async () => {
+          const persisted = await findCreditMemoHeader(em, id, scope, { refresh: true });
+          if (!persisted) throw new Error("[internal] Locked credit memo disappeared during update");
+          creditMemo = persisted;
+          const after = {
+            creditMemo: snapshotCreditMemoHeader(persisted, before.creditMemo.customFields),
+            lines: before.lines,
+          };
+          lockedCreditMemoSnapshots.set(result, { before, after });
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -12009,14 +12502,12 @@ const updateCreditMemoCommand: CommandHandler<
       "updated",
     );
 
-    return { creditMemoId: creditMemo.id };
+    return result;
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadCreditMemoSnapshot(em, result.creditMemoId);
-  },
+  captureAfter: (_input, result) => lockedCreditMemoSnapshots.get(result)?.after,
   buildLog: async ({ input, result, snapshots }) => {
-    const before = snapshots.before as CreditMemoGraphSnapshot | undefined;
+    const before = lockedCreditMemoSnapshots.get(result)?.before ??
+      (snapshots.before as CreditMemoGraphSnapshot | undefined);
     const after = snapshots.after as CreditMemoGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -12045,31 +12536,48 @@ const updateCreditMemoCommand: CommandHandler<
     const payload = extractUndoPayload<CreditMemoUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
+    const after = payload?.after ?? (logEntry.snapshotAfter as CreditMemoGraphSnapshot | undefined);
+    const scope = {
+      organizationId: before.creditMemo.organizationId,
+      tenantId: before.creditMemo.tenantId,
+    };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOne(SalesCreditMemo, { id: before.creditMemo.id });
-    if (!creditMemo) return;
-    ensureOrganizationScope(ctx, creditMemo.organizationId);
-    ensureTenantScope(ctx, creditMemo.tenantId);
-    creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
-    creditMemo.order = before.creditMemo.orderId
-      ? em.getReference(SalesOrder, before.creditMemo.orderId)
-      : null;
-    creditMemo.invoice = before.creditMemo.invoiceId
-      ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
-      : null;
-    creditMemo.statusEntryId = before.creditMemo.statusEntryId;
-    creditMemo.status = before.creditMemo.status;
-    creditMemo.reason = before.creditMemo.reason;
-    creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
-    creditMemo.currencyCode = before.creditMemo.currencyCode;
-    creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
-    creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
-    creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
-    creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
-    creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
-    creditMemo.metadata = before.creditMemo.metadata;
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const creditMemo = await findCreditMemoHeader(em, before.creditMemo.id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!creditMemo || !after?.creditMemo || !isCreditMemoHeaderUndoCurrent(creditMemo, after.creditMemo)) {
+            return throwDocumentUndoStale("credit_memo");
+          }
+          creditMemo.creditMemoNumber = before.creditMemo.creditMemoNumber;
+          creditMemo.order = before.creditMemo.orderId
+            ? em.getReference(SalesOrder, before.creditMemo.orderId)
+            : null;
+          creditMemo.invoice = before.creditMemo.invoiceId
+            ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
+            : null;
+          creditMemo.statusEntryId = before.creditMemo.statusEntryId;
+          creditMemo.status = before.creditMemo.status;
+          creditMemo.reason = before.creditMemo.reason;
+          creditMemo.issueDate = before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : null;
+          creditMemo.currencyCode = before.creditMemo.currencyCode;
+          creditMemo.subtotalNetAmount = before.creditMemo.subtotalNetAmount;
+          creditMemo.subtotalGrossAmount = before.creditMemo.subtotalGrossAmount;
+          creditMemo.taxTotalAmount = before.creditMemo.taxTotalAmount;
+          creditMemo.grandTotalNetAmount = before.creditMemo.grandTotalNetAmount;
+          creditMemo.grandTotalGrossAmount = before.creditMemo.grandTotalGrossAmount;
+          creditMemo.metadata = before.creditMemo.metadata ? cloneJson(before.creditMemo.metadata) : null;
+          creditMemo.updatedAt = new Date();
+        },
+      ],
+      { transaction: true },
+    );
   },
 };
 

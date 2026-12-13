@@ -18,7 +18,7 @@ import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connec
 import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
 import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
-import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
+import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
   MAX_TYPE_FILTER_CANDIDATES,
@@ -713,6 +713,9 @@ export function createAsyncQueue<T = unknown>(
         jobId: failedJob?.id,
         attemptNumber,
       })
+      if (exhausted) {
+        recordJobExhausted(name)
+      }
 
       if (!onJobAbandoned) return
       // Any other reason means a handler ran and threw. That failure is the handler's own and it has

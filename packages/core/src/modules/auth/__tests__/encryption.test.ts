@@ -25,4 +25,16 @@ describe('auth defaultEncryptionMaps', () => {
       { field: 'source' },
     ]))
   })
+
+  it('encrypts consent_event ip_address only (source is an unencrypted sealed tag)', () => {
+    const entry = defaultEncryptionMaps.find((m) => m.entityId === 'auth:consent_event')
+    expect(entry).toBeDefined()
+    expect(entry!.fields).toEqual([{ field: 'ip_address' }])
+  })
+
+  it('encrypts consent_subject subject_salt', () => {
+    const entry = defaultEncryptionMaps.find((m) => m.entityId === 'auth:consent_subject')
+    expect(entry).toBeDefined()
+    expect(entry!.fields).toEqual([{ field: 'subject_salt' }])
+  })
 })

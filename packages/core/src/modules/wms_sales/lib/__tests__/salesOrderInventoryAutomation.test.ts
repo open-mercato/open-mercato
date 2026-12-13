@@ -355,6 +355,25 @@ describe('cancelled sales orders (issue #4521)', () => {
 
 describe('releaseInventoryForCancelledOrder', () => {
   const execute = jest.fn(async () => ({ result: {} }))
+  const featureTogglesService = {
+    getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+    invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+  }
+  const payload = { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  function buildCtx(orderRows: Array<{ id: string; status: string | null }>) {
+    const queryEngine = { query: jest.fn().mockResolvedValue({ items: orderRows }) }
+    const ctx = {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'commandBus') return { execute }
+        if (name === 'queryEngine') return queryEngine
+        if (name === 'featureTogglesService') return featureTogglesService
+        throw new Error(`Unexpected resolve: ${name}`)
+      },
+    }
+    return { ctx, queryEngine }
+  }
 
   beforeEach(() => {
     findWithDecryptionMock.mockReset()
@@ -370,30 +389,9 @@ describe('releaseInventoryForCancelledOrder', () => {
     execute
       .mockRejectedValueOnce(new CrudHttpError(409, { error: 'invalid_reservation_state' }))
       .mockResolvedValueOnce({ result: {} })
+    const { ctx } = buildCtx([{ id: 'order-1', status: 'canceled' }])
 
-    const em = { fork: () => ({}) }
-    const featureTogglesService = {
-      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
-      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
-    }
-
-    await expect(
-      releaseInventoryForCancelledOrder(
-        {
-          orderId: 'order-1',
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
-        },
-        {
-          resolve: (name: string) => {
-            if (name === 'em') return em
-            if (name === 'commandBus') return { execute }
-            if (name === 'featureTogglesService') return featureTogglesService
-            throw new Error(`Unexpected resolve: ${name}`)
-          },
-        },
-      ),
-    ).resolves.toBeUndefined()
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
 
     expect(execute).toHaveBeenCalledTimes(2)
     expect(emitWmsEventMock).not.toHaveBeenCalled()
@@ -401,6 +399,38 @@ describe('releaseInventoryForCancelledOrder', () => {
       'wms.inventory.release',
       expect.objectContaining({
         input: expect.objectContaining({ reservationId: 'reservation-still-active' }),
+      }),
+    )
+  })
+
+  it('skips a stale cancellation for an order that is live again', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
+    const { ctx, queryEngine } = buildCtx([{ id: 'order-1', status: 'confirmed' }])
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
+
+    expect(queryEngine.query).toHaveBeenCalledWith(
+      'sales:sales_order',
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        filters: { id: { $eq: 'order-1' } },
+      }),
+    )
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('still releases when the order row no longer exists', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'reservation-active' } as InventoryReservation])
+    const { ctx } = buildCtx([])
+
+    await expect(releaseInventoryForCancelledOrder(payload, ctx)).resolves.toBeUndefined()
+
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({
+        input: expect.objectContaining({ reservationId: 'reservation-active' }),
       }),
     )
   })

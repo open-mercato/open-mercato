@@ -1,6 +1,9 @@
 import { CommandBus, commandRegistry, registerCommand } from '@open-mercato/shared/lib/commands'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import { createVisitBookingSerializingCommandBus } from '../visitBookingSerialization'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 
 const mockEvaluateVisitAvailability = jest.fn()
 const mockQuery = jest.fn()
@@ -20,8 +23,12 @@ jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
 
 jest.mock('@open-mercato/shared/lib/query/engine', () => ({
   BasicQueryEngine: class {
+    readonly constructorArgs: unknown[]
+    constructor(...args: unknown[]) {
+      this.constructorArgs = args
+    }
     query(...args: unknown[]) {
-      return mockQuery(...args)
+      return mockQuery(...args, this.constructorArgs)
     }
   },
 }))
@@ -539,6 +546,75 @@ describe('Visit booking command serialization', () => {
         ctx: updateContext() as never,
       })).resolves.toBeDefined()
       expect(mockQuery).toHaveBeenCalledTimes(1)
+      expect(acquiredKeys).toEqual([])
+      expect(mockEvaluateVisitAvailability).not.toHaveBeenCalled()
+    })
+
+    it('reads a governed interaction under the locks with the system availability subject', async () => {
+      const hook: AccessScopeQueryHook = {
+        governs: (entityId) => entityId.startsWith('customers:'),
+        decide: jest.fn(async (_entityId, subject) => subject.kind === 'system'
+          ? { kind: 'unrestricted' as const }
+          : { kind: 'deny' as const, reason: 'principal-cannot-see-row' }),
+      }
+      const container = {
+        resolve: (token: string) => token === 'accessScopeQueryHook' ? hook : visitContainer().resolve(token),
+      }
+      const queriedHooks: unknown[] = []
+      mockQuery.mockImplementation(async (entity: string, options: Record<string, unknown>, engineArgs: unknown[]) => {
+        const resolveHook = engineArgs[3] as () => AccessScopeQueryHook | null
+        queriedHooks.push(resolveHook())
+        const access = await prepareQueryRowAccess(resolveHook(), entity, options as never)
+        if (access?.rootDenied) return { items: [], total: 0 }
+        return { items: [storedVisit()], total: 1 }
+      })
+      mockEvaluateVisitAvailability.mockImplementation(async ({ input, queryEngine }: {
+        input: { staffUserIds: string[] }
+        queryEngine: { constructorArgs: unknown[] }
+      }) => {
+        queriedHooks.push((queryEngine.constructorArgs[3] as () => unknown)())
+        return input.staffUserIds.map((id) => ({ type: 'staff', id, status: 'available', reasonKey: null }))
+      })
+      const bus = createVisitBookingSerializingCommandBus({
+        commandBus: createContendingCommandBus({ bookings: 0 }, [], [], lockingEntityManager(new AdvisoryLockManager(), [], [])) as never,
+      })
+
+      await expect(bus.execute('customers.interactions.update', {
+        input: { id: INTERACTION_ID, scheduledAt: new Date('2026-10-01T11:00:00.000Z') },
+        ctx: { ...updateContext(), container } as never,
+      })).resolves.toBeDefined()
+
+      expect(hook.decide).toHaveBeenCalledWith(
+        'customers:customer_interaction',
+        expect.objectContaining({ kind: 'system', tenantId: TENANT_ID, reason: 'example-visit-availability' }),
+      )
+      expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'principal' }))
+      expect(mockEvaluateVisitAvailability).toHaveBeenCalledTimes(1)
+      expect(queriedHooks.length).toBeGreaterThanOrEqual(2)
+      expect(queriedHooks.every((resolved) => resolved === hook)).toBe(true)
+    })
+
+    it('probes the stored type for a trusted system actor update that omits the tenant', async () => {
+      const acquiredKeys: string[] = []
+      mockQuery.mockImplementation(async () => ({ items: [storedVisit({ interaction_type: 'task' })], total: 1 }))
+      const { ctx: trusted } = buildTrustedCommandContext({
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        actorType: 'system',
+        reason: 'example_customers_sync:inbound',
+      })
+      const bus = createVisitBookingSerializingCommandBus({
+        commandBus: createContendingCommandBus({ bookings: 0 }, [], [], lockingEntityManager(new AdvisoryLockManager(), acquiredKeys, [])) as never,
+      })
+      await expect(bus.execute('customers.interactions.update', {
+        input: { id: INTERACTION_ID, scheduledAt: new Date('2026-10-01T11:00:00.000Z') },
+        ctx: { ...trusted, container: visitContainer() } as never,
+      })).resolves.toBeDefined()
+      expect(mockQuery).toHaveBeenCalledWith(
+        'customers:customer_interaction',
+        expect.objectContaining({ tenantId: TENANT_ID }),
+        expect.anything(),
+      )
       expect(acquiredKeys).toEqual([])
       expect(mockEvaluateVisitAvailability).not.toHaveBeenCalled()
     })
