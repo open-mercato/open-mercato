@@ -329,6 +329,7 @@ export default async function handle(
             } catch (deadLetterErr) {
               if (isInboundSourcesChangedError(deadLetterErr)) throw deadLetterErr
               logger.warn('could not check the inbound sources before a dead-letter; aborting page so cursor is not advanced', { channelId: channel.id, err: deadLetterErr })
+              reportPollFailure(deadLetterErr, channel, 'communication_channels.poll_dead_letter_check_failed')
               transientIngestAbort = true
               return
             }
@@ -340,6 +341,7 @@ export default async function handle(
       // Reading the setting state failed (pool acquire timeout, statement
       // timeout): keep the cursor and handle it like any other poll failure,
       // with backoff and the channel's error state.
+      reportPollFailure(err, channel, 'communication_channels.poll_fence_check_failed')
       await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
       return
     }
@@ -373,6 +375,7 @@ export default async function handle(
   try {
     committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
   } catch (err) {
+    reportPollFailure(err, channel, 'communication_channels.poll_commit_failed')
     await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
     return
   }
@@ -514,6 +517,23 @@ async function commitPollProgress(
     return true
   })
   return committed === true
+}
+
+type PollFailureCode =
+  | 'communication_channels.poll_dead_letter_check_failed'
+  | 'communication_channels.poll_fence_check_failed'
+  | 'communication_channels.poll_commit_failed'
+
+function reportPollFailure(err: unknown, channel: CommunicationChannel, code: PollFailureCode): void {
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code,
+      attributes: { channelId: channel.id, providerKey: channel.providerKey },
+    })
+  } catch {
+    logger.warn('poll failure could not be reported', { channelId: channel.id, code })
+  }
 }
 
 async function handlePollError(

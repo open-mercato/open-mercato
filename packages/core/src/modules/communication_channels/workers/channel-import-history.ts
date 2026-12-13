@@ -149,11 +149,14 @@ export default async function handle(
   let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
   let importedCount = 0
 
-  const reportFailureWriteError = (error: unknown) => {
+  const reportFailureWriteError = (
+    error: unknown,
+    code: 'communication_channels.import_history_fail_write_failed' | 'communication_channels.import_history_fail_reread_failed' = 'communication_channels.import_history_fail_write_failed',
+  ) => {
     try {
       getTelemetryRuntime()?.reportError(error, {
         module: 'communication_channels',
-        code: 'communication_channels.import_history_fail_write_failed',
+        code,
         attributes: { channelId, progressJobId },
       })
     } catch {
@@ -172,7 +175,7 @@ export default async function handle(
     guard: (transaction: EntityManager) => Promise<void>,
     detail: { errorMessage: string; errorStack?: string },
     failure: { errorName: string; code?: unknown },
-    options: { uncheckedReason?: ImportStopReason; reportError?: boolean } = {},
+    options: { uncheckedReason?: ImportStopReason } = {},
   ): Promise<'stored' | 'stale' | 'unchecked'> => {
     const uncheckedReason = options.uncheckedReason ?? 'failed'
     let checkPassed = false
@@ -196,7 +199,7 @@ export default async function handle(
           stored = await progressService.getJob(progressJobId, progressContext)
         } catch (readErr) {
           logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
-          reportFailureWriteError(readErr)
+          reportFailureWriteError(readErr, 'communication_channels.import_history_fail_reread_failed')
         }
         if (!stored || stored.status === 'running' || stored.status === 'pending') {
           try {
@@ -217,21 +220,17 @@ export default async function handle(
         stale
           ? 'history import failed after its inbound sources changed; storing the stop message only'
           : 'could not check the inbound sources before storing an import error; storing a generic failure',
-        { channelId, errorName: failure.errorName, code: failure.code },
+        { channelId, errorName: failure.errorName, code: failure.code, err: stale ? undefined : failErr },
       )
-      if (options.reportError !== false || (!stale && typeof progressService.failJobGuarded === 'function')) {
+      if (!stale && typeof progressService.failJobGuarded === 'function') {
         try {
-          const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
-            name: failure.errorName,
-            code: failure.code,
-          })
-          getTelemetryRuntime()?.reportError(reported, {
+          getTelemetryRuntime()?.reportError(failErr, {
             module: 'communication_channels',
-            code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
-            attributes: { channelId },
+            code: 'communication_channels.import_history_guard_check_failed',
+            attributes: { channelId, progressJobId },
           })
         } catch {
-          logger.warn('could not report an import history failure', { channelId })
+          logger.warn('could not report a failed inbound sources check', { channelId })
         }
       }
       const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : uncheckedReason
@@ -503,7 +502,7 @@ export default async function handle(
           }),
         },
         { errorName: 'InboundSourcesUnreadable' },
-        { uncheckedReason: 'sources_unreadable_unnamed', reportError: false },
+        { uncheckedReason: 'sources_unreadable_unnamed' },
       )
       return
     }

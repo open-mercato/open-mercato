@@ -515,8 +515,8 @@ describe('channel-import-history worker', () => {
     await handler(buildJob(), ctx as never)
     expect(progressService.failJob).toHaveBeenCalledTimes(1)
     expect(mockReportError).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ code: 'communication_channels.import_history_failure_unchecked' }),
+      expect.objectContaining({ message: 'lock timeout' }),
+      expect.objectContaining({ code: 'communication_channels.import_history_guard_check_failed' }),
     )
   })
 

@@ -328,6 +328,8 @@ class ImapflowClient implements ImapClient {
   async statusMailboxes(options: ImapConnectionOptions, paths: string[]): Promise<ImapMailboxStatus[]> {
     const client = await this.openConnection(options)
     const out: ImapMailboxStatus[] = []
+    let unavailableCount = 0
+    let firstUnavailableName: string | undefined
     try {
       for (const path of paths) {
         try {
@@ -343,13 +345,17 @@ class ImapflowClient implements ImapClient {
           })
         } catch (error) {
           const classified = classifyMailboxError(error)
-          if (classified.code === 'unavailable') reportMailboxStatusFailure(error)
+          if (classified.code === 'unavailable') {
+            unavailableCount += 1
+            firstUnavailableName ??= error instanceof Error ? error.name : typeof error
+          }
           out.push({ path, error: classified })
         }
       }
     } finally {
       await client.logout().catch(() => undefined)
     }
+    if (unavailableCount > 0) reportMailboxStatusFailure(unavailableCount, paths.length, firstUnavailableName)
     return out
   }
 
@@ -411,9 +417,13 @@ const MISSING_MAILBOX_PATTERN = /nonexistent|does ?n[o']t exist|not exist|no suc
 
 const mailboxStatusLogger = createLogger('channel_imap').child({ component: 'imap-client' })
 
-function reportMailboxStatusFailure(error: unknown): void {
+function reportMailboxStatusFailure(failedCount: number, requestedCount: number, errorName: string | undefined): void {
   try {
-    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code: 'channel_imap.mailbox_status_failed' })
+    getTelemetryRuntime()?.reportError(new Error('[internal] IMAP STATUS failed for selected mailboxes'), {
+      module: 'channel_imap',
+      code: 'channel_imap.mailbox_status_failed',
+      attributes: { failedCount, requestedCount, ...(errorName ? { errorName } : {}) },
+    })
   } catch {
     mailboxStatusLogger.warn('could not report a mailbox status failure')
   }

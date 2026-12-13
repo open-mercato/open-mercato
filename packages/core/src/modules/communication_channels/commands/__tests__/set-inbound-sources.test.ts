@@ -389,6 +389,20 @@ describe('setInboundSources', () => {
     expect(row.channelState).toMatchObject({ historyId: '100', pushStatus: 'active', pushReconcilePending: true })
     expect(scheduleWatchReconciliation).toHaveBeenCalledWith(expect.objectContaining({ id: CHANNEL }), { tenantId: TENANT, organizationId: ORG })
   })
+
+  it('schedules reconciliation when the watch re-register reports a failure without throwing', async () => {
+    const row = buildRow({ providerKey: 'gmail', channelState: { historyId: '100', pushStatus: 'active' } })
+    ;(pushRegister as jest.Mock).mockResolvedValue({ pushStatus: 'failed', channelId: CHANNEL, channelState: {}, error: { code: 'no_inbound_labels' } })
+    const { container } = setup(row, buildAdapter({ providerKey: 'gmail', registerPush: jest.fn() }))
+    const result = await setInboundSources({
+      container,
+      scope: ownerScope,
+      input: { channelId: CHANNEL, inboundSources: ['Offers'], expectedVersion: null },
+    })
+    expect(result.pushStatus).toBe('failed')
+    expect(row.channelState).toMatchObject({ pushReconcilePending: true })
+    expect(scheduleWatchReconciliation).toHaveBeenCalledWith(expect.objectContaining({ id: CHANNEL }), { tenantId: TENANT, organizationId: ORG })
+  })
 })
 
 describe('getInboundSources', () => {

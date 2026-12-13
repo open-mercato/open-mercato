@@ -643,6 +643,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         } catch (error) {
           if (error instanceof ImapUidValidityChangedError) {
             logger.warn('skipping a mailbox whose UIDVALIDITY changed while it was searched during history import', { mailbox: status.path })
+            issues.push({ source: status.path, code: 'unavailable' })
           } else {
             logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
             reportMailboxFailure(error, 'channel_imap.mailbox_search_failed')
@@ -704,6 +705,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (current !== undefined && current !== folder.uidValidity) {
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
         droppedFolders.add(batch.folder)
+        issues.push({ source: folder.path, code: 'unavailable' })
         continue
       }
       let fetched: ImapFetchedMessage[]
@@ -717,6 +719,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         if (!(error instanceof ImapUidValidityChangedError)) throw error
         logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
         droppedFolders.add(batch.folder)
+        issues.push({ source: folder.path, code: 'unavailable' })
         continue
       }
       for (const item of fetched) {

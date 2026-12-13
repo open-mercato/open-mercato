@@ -191,12 +191,12 @@ function channelScopeOf(channel: CommunicationChannel) {
 }
 
 type InboundSourcesFailureCode =
-  | 'communication_channels.inbound_sources.credentials_failed'
-  | 'communication_channels.inbound_sources.event_emit_failed'
-  | 'communication_channels.inbound_sources.list_failed'
-  | 'communication_channels.inbound_sources.prepare_failed'
-  | 'communication_channels.inbound_sources.push_reregister_failed'
-  | 'communication_channels.inbound_sources.watch_reconcile_mark_failed'
+  | 'communication_channels.inbound_sources_credentials_failed'
+  | 'communication_channels.inbound_sources_event_emit_failed'
+  | 'communication_channels.inbound_sources_list_failed'
+  | 'communication_channels.inbound_sources_prepare_failed'
+  | 'communication_channels.inbound_sources_push_reregister_failed'
+  | 'communication_channels.inbound_sources_watch_reconcile_mark_failed'
 
 function reportInboundSourcesFailure(error: unknown, channel: CommunicationChannel, code: InboundSourcesFailureCode): void {
   logger.warn('inbound sources operation failed', { channelId: channel.id, code, err: error })
@@ -235,14 +235,14 @@ export async function getInboundSources(params: {
   try {
     credentials = await resolveChannelCredentialsForSources(params.container, channel, adapter)
   } catch (error) {
-    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.credentials_failed')
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_credentials_failed')
     return { ...base, providerError: { code: 'provider_unavailable' } }
   }
   try {
     const available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     return { ...base, available, missing: missingInboundSources(configured, available) }
   } catch (error) {
-    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.list_failed')
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_list_failed')
     return { ...base, providerError: { code: 'provider_unavailable' } }
   }
 }
@@ -259,7 +259,7 @@ async function markWatchReconcilePending(em: EntityManager, channel: Communicati
       await transaction.flush()
     })
   } catch (error) {
-    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.watch_reconcile_mark_failed')
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_watch_reconcile_mark_failed')
   }
 }
 
@@ -302,7 +302,7 @@ export async function setInboundSources(params: {
   try {
     credentials = await resolveChannelCredentialsForSources(container, channel, adapter)
   } catch (error) {
-    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.credentials_failed')
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_credentials_failed')
     throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
   }
   if (input.inboundSources === null) {
@@ -312,7 +312,7 @@ export async function setInboundSources(params: {
     try {
       available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     } catch (error) {
-      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.list_failed')
+      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_list_failed')
       throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
     }
     const selection = resolveInboundSourcesSelection(input.inboundSources, available)
@@ -351,7 +351,7 @@ export async function setInboundSources(params: {
         nextSources,
       })
     } catch (error) {
-      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.prepare_failed')
+      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_prepare_failed')
       throw new CrudHttpError(502, { error: message(translate, 'providerUnavailable'), code: 'provider_unavailable' })
     }
   }
@@ -431,8 +431,12 @@ export async function setInboundSources(params: {
         options: { preserveSyncCursor: true },
       })
       pushStatus = registration.error?.code === 'push_inactive' ? undefined : registration.pushStatus
+      if (pushStatus === 'failed') {
+        await markWatchReconcilePending(em, channel)
+        await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
+      }
     } catch (error) {
-      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.push_reregister_failed')
+      reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_push_reregister_failed')
       pushStatus = 'failed'
       await markWatchReconcilePending(em, channel)
       await scheduleWatchReconciliation(channel, { tenantId: channel.tenantId, organizationId: channel.organizationId })
@@ -451,7 +455,7 @@ export async function setInboundSources(params: {
       organizationId: channel.organizationId ?? null,
     })
   } catch (error) {
-    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.event_emit_failed')
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_event_emit_failed')
   }
 
   return {

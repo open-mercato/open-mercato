@@ -3,6 +3,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ChannelIngestDeadLetter } from '../data/entities'
 import type { NormalizedInboundMessage } from './adapter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isInboundSourcesChangedError } from './inbound-sources-fence'
 
 const logger = createLogger('communication_channels').child({ component: 'dead-letter' })
@@ -47,6 +48,18 @@ export interface WriteIngestDeadLetterArgs {
   guard?: (transaction: EntityManager) => Promise<void>
 }
 
+function reportDeadLetterWriteFailure(err: unknown, channelId: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.dead_letter_write_failed',
+      attributes: { channelId },
+    })
+  } catch {
+    logger.warn('dead-letter write failure could not be reported', { channelId })
+  }
+}
+
 /**
  * Persist a `ChannelIngestDeadLetter` row for a permanently-failed inbound
  * message so an operator can replay it later. Best-effort: a failure to write
@@ -65,6 +78,7 @@ export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Pr
       await insertDeadLetter(em, args)
     } catch (ddlErr) {
       logger.error('failed to record dead-letter for channel', { channelId: channel.id, err: ddlErr })
+      reportDeadLetterWriteFailure(ddlErr, channel.id)
     }
     return
   }
@@ -81,6 +95,7 @@ export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Pr
   } catch (ddlErr) {
     if (!inserting || isInboundSourcesChangedError(ddlErr)) throw ddlErr
     logger.error('failed to record dead-letter for channel', { channelId: channel.id, err: ddlErr })
+    reportDeadLetterWriteFailure(ddlErr, channel.id)
   }
 }
 
