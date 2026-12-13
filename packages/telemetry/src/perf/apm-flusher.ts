@@ -80,7 +80,7 @@ export function createCircuitBreaker(options: { failureThreshold: number; openMs
       return true
     },
     openMsTotal(nowMs) {
-      return openTotal + (openedAt === null ? 0 : Math.max(0, Math.min(nowMs, openUntil) - openedAt))
+      return openTotal + (openedAt === null ? 0 : Math.max(0, nowMs - openedAt))
     },
     opens: () => openCount,
   }

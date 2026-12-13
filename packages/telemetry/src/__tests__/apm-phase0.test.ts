@@ -57,6 +57,7 @@ describe('circuit breaker', () => {
     expect(breaker.state(10)).toBe('open')
     expect(breaker.canAttempt(10)).toBe(false)
     expect(breaker.state(30_002)).toBe('half-open')
+    expect(breaker.openMsTotal(40_002)).toBe(40_000)
     expect(breaker.canAttempt(30_002)).toBe(true)
     expect(breaker.canAttempt(30_003)).toBe(false)
     expect(breaker.recordFailure(30_004)).toBe(true)
