@@ -193,6 +193,7 @@ export function createShippingCarrierService(deps: {
           serviceCode: input.serviceCode,
           credentials: mergedCredentials,
           labelFormat: input.labelFormat,
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         })
         carrierShipmentCreated = true
         const shipment = em.create(CarrierShipment, {
