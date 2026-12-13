@@ -46,7 +46,9 @@ function successfulApiCall<T>(result: T) {
 }
 
 const dict = {
+  'api.errors.serviceUnavailable': 'Service temporarily unavailable. Please try again in a moment.',
   'dashboard.loadError': 'Failed to load dashboard',
+  'dashboard.retry': 'Retry',
   'dashboard.widget.loadError': 'Unable to load widget.',
   'dashboard.empty.noWidgets.title': 'No dashboard widgets yet',
   'dashboard.empty.noWidgets.description': 'Dashboard widgets will appear here after you add a module.',
@@ -139,6 +141,18 @@ describe('DashboardScreen', () => {
     // Wait for the layout to load first
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
     // Then wait for the widget module to load
+    expect(await screen.findByText('Widget body')).toBeInTheDocument()
+  })
+
+  it('shows a translated notice alongside readable widgets when part of the layout is unavailable', async () => {
+    jest.mocked(apiCall).mockResolvedValue(successfulApiCall({
+      ...widgetResponse,
+      meta: { degraded: true },
+    }))
+
+    renderWithProviders(<DashboardScreen />, { dict })
+
+    expect(await screen.findByText(dict['api.errors.serviceUnavailable'])).toBeInTheDocument()
     expect(await screen.findByText('Widget body')).toBeInTheDocument()
   })
 
@@ -237,22 +251,48 @@ describe('DashboardScreen', () => {
   })
 
   it('shows an informational empty state when no dashboard widgets are registered', async () => {
-    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     ;(getDashboardWidgets as jest.Mock).mockReturnValue([])
-    ;(apiCall as jest.Mock).mockResolvedValue({
-      ok: false,
-      status: 500,
-      result: null,
-      response: createMockResponse(500),
-    })
+    ;(apiCall as jest.Mock).mockResolvedValue(successfulApiCall({
+      layout: { items: [] },
+      widgets: [],
+      allowedWidgetIds: [],
+      canConfigure: false,
+      context: null,
+    }))
 
     renderWithProviders(<DashboardScreen />, { dict })
 
     expect(await screen.findByText('No dashboard widgets yet')).toBeInTheDocument()
     expect(screen.getByText('Dashboard widgets will appear here after you add a module.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to load dashboard')).not.toBeInTheDocument()
+  })
 
-    errorSpy.mockRestore()
+  it.each([500, 503])('offers retry after a cold layout request fails with %s and the client registry is empty', async (status) => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    jest.mocked(getDashboardWidgets).mockReturnValue([])
+    jest.mocked(apiCall)
+      .mockResolvedValueOnce({
+        ok: false,
+        status,
+        result: null,
+        response: createMockResponse(status),
+      })
+      .mockResolvedValue(successfulApiCall(widgetResponse))
+
+    try {
+      renderWithProviders(<DashboardScreen />, { dict })
+
+      expect(await screen.findByText('Failed to load dashboard')).toBeInTheDocument()
+      expect(screen.queryByText('No dashboard widgets yet')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(await screen.findByText('Widget body')).toBeInTheDocument()
+      expect(screen.queryByText('Failed to load dashboard')).not.toBeInTheDocument()
+      expect(apiCall).toHaveBeenCalledTimes(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('shows a widget load error when the registered module cannot be found', async () => {

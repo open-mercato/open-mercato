@@ -81,7 +81,7 @@ export {
   type ResolvedCitation,
   type ResolvedCitationStep,
 } from './citations/registry'
-export { mergeConsecutiveCitationParts, readCitationsPayload } from './citations/merge'
+export { collectMessageCitations, mergeConsecutiveCitationParts, readCitationsPayload } from './citations/merge'
 export {
   MutationPreviewCard,
   FieldDiffCard,

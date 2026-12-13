@@ -81,6 +81,12 @@ export const features = [
     dependsOn: ['workflows.instances.view', 'workflows.definitions.view'],
   },
   {
+    id: 'workflows.instances.advance',
+    title: 'Manually advance workflow instances',
+    module: moduleId,
+    dependsOn: ['workflows.instances.view'],
+  },
+  {
     id: 'workflows.instances.cancel',
     title: 'Cancel workflow instances',
     module: moduleId,

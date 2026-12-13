@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -60,11 +61,13 @@ async function postAgentApiRun(
   request: APIRequestContext,
   token: string | null,
   agentId: string = GATED_AGENT_ID,
+  forwardedFor?: string,
 ) {
   return request.fetch(agentApiRunPath(agentId), {
     method: 'POST',
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(forwardedFor ? { 'X-Forwarded-For': forwardedFor } : {}),
       'Content-Type': 'application/json',
     },
     data: JSON.stringify({ input: GATED_AGENT_INPUT }),
@@ -179,6 +182,81 @@ test.describe('TC-AGENT-ACC-010: agent-token door', () => {
     } finally {
       await deleteExternalAgentClient(request, adminToken, scoped)
       await deleteExternalAgentClient(request, adminToken, unprivileged)
+    }
+  })
+
+  test('isolates signed principal quotas while preserving trusted proxy and live grant checks', async ({ request }) => {
+    test.skip(
+      process.env.OM_TEST_RATE_LIMIT_MODE !== 'enabled' ||
+        process.env.RATE_LIMIT_AGENT_ORCH_AGENT_API_RUN_POINTS !== '2' ||
+        process.env.RATE_LIMIT_TRUST_PROXY_DEPTH !== '2',
+      'requires an isolated agent-token app and runner with rate limits enabled, two run points and proxy depth two',
+    )
+    const adminToken = await getAuthToken(request, 'admin')
+    const scope = adminScope(adminToken)
+    let first: ExternalAgentClient | null = null
+    let second: ExternalAgentClient | null = null
+    try {
+      first = await createExternalAgentClient(request, adminToken, scope, {
+        label: 'admission-first',
+        roleFeatures: [AGENT_RUN_FEATURE],
+        scopes: ['agent:support.policy_check'],
+      })
+      second = await createExternalAgentClient(request, adminToken, scope, {
+        label: 'admission-second',
+        roleFeatures: [AGENT_RUN_FEATURE],
+        scopes: ['agent:support.policy_check'],
+      })
+      const firstMint = await mintAgentToken(request, first)
+      const secondMint = await mintAgentToken(request, second)
+      expect(firstMint.status).toBe(200)
+      expect(secondMint.status).toBe(200)
+      expect(firstMint.accessToken).toBeTruthy()
+      expect(secondMint.accessToken).toBeTruthy()
+
+      const invalid = await postAgentApiRun(request, 'invalid.agent.token')
+      const wrongAudience = await postAgentApiRun(request, adminToken)
+      for (const response of [invalid, wrongAudience]) {
+        expect(response.status()).toBe(401)
+        expect(await readJsonSafe<DoorBody>(response)).toEqual({ error: 'unauthorized' })
+      }
+      expect((await postAgentApiRun(request, null)).status(), 'invalid credentials share the anonymous quota').toBe(429)
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const denied = await postAgentApiRun(request, firstMint.accessToken)
+        expect(denied.status()).toBe(403)
+        expect(await readJsonSafe<DoorBody>(denied)).toMatchObject({ code: INVOKE_DENIED_CODE })
+      }
+      const exhausted = await postAgentApiRun(request, firstMint.accessToken)
+      expect(exhausted.status()).toBe(429)
+      expect(exhausted.headers()['x-ratelimit-limit']).toBe('2')
+
+      const independent = await postAgentApiRun(request, secondMint.accessToken)
+      expect(independent.status(), 'the second principal retains its no-IP budget').toBe(403)
+
+      const octets = Buffer.from(randomUUID().slice(0, 6), 'hex')
+      const forwardedFor = `10.${[...octets].join('.')}, 192.0.2.1`
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect((await postAgentApiRun(request, firstMint.accessToken, GATED_AGENT_ID, forwardedFor)).status()).toBe(403)
+      }
+      expect(
+        (await postAgentApiRun(request, secondMint.accessToken, GATED_AGENT_ID, forwardedFor)).status(),
+        'different principals share the trusted address budget',
+      ).toBe(429)
+
+      const revokeResponse = await apiRequest(
+        request,
+        'POST',
+        `/api/agent_orchestrator/identity/grants/${encodeURIComponent(second.grantId)}/revoke`,
+        { token: adminToken, data: {} },
+      )
+      expect(revokeResponse.status(), await revokeResponse.text()).toBe(200)
+      const revoked = await postAgentApiRun(request, secondMint.accessToken)
+      expect(revoked.status(), 'the next admitted request rechecks the revoked grant').toBe(401)
+      expect(await readJsonSafe<DoorBody>(revoked)).toEqual({ error: 'unauthorized' })
+    } finally {
+      await deleteExternalAgentClient(request, adminToken, first)
+      await deleteExternalAgentClient(request, adminToken, second)
     }
   })
 

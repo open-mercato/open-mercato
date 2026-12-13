@@ -1,21 +1,17 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import {
-  addDecimals,
   decimalToNumber,
   decimalToString,
   decimalsEqual,
-  divideDecimals,
-  multiplyDecimals,
   parseDecimal,
   resolveAmountDecimalPlaces,
   resolveIsoCurrencyDecimalPlaces,
-  roundDecimal,
 } from '@open-mercato/shared/lib/decimal'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import { deriveBuyerPriceSide } from '../lib/buyerPriceDerivation'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
+import type { CatalogCommerceLookup } from './catalogCommerceLookup'
 
 /**
  * Pricing context for a single cart/order line: the buyer's scoping dimensions plus the
@@ -92,21 +88,9 @@ export interface CatalogBuyerPricingService {
   ): Promise<ResolvedLinePrice>
 }
 
-function parseAmount(value: string | number | null | undefined): number | null {
-  if (value === null || value === undefined || value === '') return null
-  const numeric = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(numeric) ? numeric : null
-}
-
 function parseExactAmount(value: string | number | null | undefined): string | null {
   const parsed = parseDecimal(value)
   return parsed ? decimalToString(parsed) : null
-}
-
-function deriveSide(other: string, ratePercent: string, target: 'net' | 'gross', decimalPlaces: number): string {
-  const factor = addDecimals(1, divideDecimals(ratePercent, 100))
-  const derived = target === 'gross' ? multiplyDecimals(other, factor) : divideDecimals(other, factor)
-  return decimalToString(roundDecimal(derived, decimalPlaces))
 }
 
 type AmountSource = {
@@ -119,71 +103,15 @@ function rowAmountSource(row: PriceRow): AmountSource {
   return { net: row.unitPriceNet, gross: row.unitPriceGross, rowTaxRate: row.taxRate }
 }
 
-type TaxRateCandidate = Pick<
-  SalesTaxRate,
-  'rate' | 'customerGroupId' | 'channelId' | 'priority' | 'isDefault' | 'code' | 'startsAt' | 'endsAt'
->
-
-function compareTaxRates(left: TaxRateCandidate, right: TaxRateCandidate): number {
-  const channelDiff = (right.channelId ? 1 : 0) - (left.channelId ? 1 : 0)
-  if (channelDiff !== 0) return channelDiff
-  const defaultDiff = (right.isDefault ? 1 : 0) - (left.isDefault ? 1 : 0)
-  if (defaultDiff !== 0) return defaultDiff
-  const priorityDiff = (right.priority ?? 0) - (left.priority ?? 0)
-  if (priorityDiff !== 0) return priorityDiff
-  return left.code < right.code ? -1 : left.code > right.code ? 1 : 0
-}
-
-/**
- * Same multi-group rule as the storefront's `selectStorefrontTaxRate`: `sales_tax_rates.customer_group_id`
- * is single-valued, so the rate of the highest-priority group (in `customerGroupIds` order) that
- * has one wins; otherwise the ungrouped rate applies.
- */
-function selectBuyerTaxRate(rates: TaxRateCandidate[], customerGroupIds: string[], date: Date): number | null {
-  const active = rates.filter(
-    (rate) => (!rate.startsAt || rate.startsAt <= date) && (!rate.endsAt || rate.endsAt >= date),
-  )
-  const pick = (candidates: TaxRateCandidate[]): number | null => {
-    if (!candidates.length) return null
-    const [best] = [...candidates].sort(compareTaxRates)
-    return parseAmount(best.rate)
-  }
-  for (const groupId of customerGroupIds) {
-    const groupRate = pick(active.filter((rate) => rate.customerGroupId === groupId))
-    if (groupRate !== null) return groupRate
-  }
-  return pick(active.filter((rate) => !rate.customerGroupId))
-}
-
 function createFallbackTaxRateLoader(
+  lookup: CatalogCommerceLookup | undefined,
   em: EntityManager,
   scope: BuyerPricingScope,
   context: BuyerPricingContext,
 ): () => Promise<number | null> {
   let pending: Promise<number | null> | null = null
   return () => {
-    if (!pending) {
-      pending = (async () => {
-        if (!em.getMetadata().has(SalesTaxRate)) return null
-        const groupIds = context.customerGroupIds
-        const where: FilterQuery<SalesTaxRate> = {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          deletedAt: null,
-          productCategoryId: null,
-          $and: [
-            context.channelId
-              ? { $or: [{ channelId: null }, { channelId: context.channelId }] }
-              : { channelId: null },
-            groupIds.length
-              ? { $or: [{ customerGroupId: null }, { customerGroupId: { $in: groupIds } }] }
-              : { customerGroupId: null },
-          ],
-        }
-        const rates = await findWithDecryption(em, SalesTaxRate, where, undefined, scope)
-        return selectBuyerTaxRate(rates, groupIds, context.date)
-      })()
-    }
+    pending ??= lookup?.resolveBuyerTaxRate(em, scope, context) ?? Promise.resolve(null)
     return pending
   }
 }
@@ -221,8 +149,14 @@ async function resolveBothSides(
   const rate = rowRate ?? (fallback === null ? null : parseExactAmount(fallback))
   if (rate === null) return toSides(net0, gross0, null)
   const ratePercent = decimalToNumber(rate)
-  if (net0 !== null) return toSides(net0, deriveSide(net0, rate, 'gross', decimalPlaces), ratePercent)
-  return toSides(deriveSide(gross0 as string, rate, 'net', decimalPlaces), gross0, ratePercent)
+  if (net0 !== null) {
+    return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
+  }
+  return toSides(
+    deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
+    gross0,
+    ratePercent,
+  )
 }
 
 function sameExactAmount(left: string | null, right: string | null): boolean {
@@ -301,7 +235,10 @@ function selectCurrentAndNextTier(
 }
 
 export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingService {
-  constructor(private readonly pricingService: CatalogPricingService) {}
+  constructor(
+    private readonly pricingService: CatalogPricingService,
+    private readonly commerceLookup?: CatalogCommerceLookup,
+  ) {}
 
   async resolveLinePrice(
     em: EntityManager,
@@ -309,7 +246,7 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     context: BuyerPricingContext,
     scope: BuyerPricingScope,
   ): Promise<ResolvedLinePrice> {
-    const fallbackRate = createFallbackTaxRateLoader(em, scope, context)
+    const fallbackRate = createFallbackTaxRateLoader(this.commerceLookup, em, scope, context)
     const decimalPlaces = resolveAmountDecimalPlaces(
       context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
     )

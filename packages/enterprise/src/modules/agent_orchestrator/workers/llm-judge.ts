@@ -1,8 +1,14 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE, type LlmJudgeJobPayload } from '../lib/queue'
+import {
+  AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE,
+  AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE,
+  getAgentOrchestratorQueue,
+  type LlmJudgeJobPayload,
+} from '../lib/queue'
 import { createModelJudge, runLlmJudgeForRun } from '../lib/eval/llmJudge'
+import { enqueueOtelExportForRunEvent } from '../lib/trace/otel/exportJob'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('agent_orchestrator').child({ worker: 'llm-judge' })
@@ -12,7 +18,11 @@ const logger = createLogger('agent_orchestrator').child({ worker: 'llm-judge' })
  * trace ingest command for a sampled subset of runs; scores each run's output
  * against the tenant's enabled llm_judge assertions and appends warn results.
  * Never on the critical path — a model/provider failure only logs (the run's
- * gate verdict already stands).
+ * gate verdict already stands). Judge results usually land after the run's
+ * OTel export, so a job whose run has committed judge results (written now or
+ * by an earlier delivery of this job) re-enqueues that export. Export ids are
+ * deterministic, so a repeated export merges. A failed export enqueue fails the
+ * job, so the queue retry re-sends the already-committed results.
  */
 export const metadata: WorkerMeta = {
   queue: AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE,
@@ -26,14 +36,33 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
+  let committedResults = 0
   try {
-    await runLlmJudgeForRun(em, scope, runId, createModelJudge(container))
+    const result = await runLlmJudgeForRun(em, scope, runId, createModelJudge(container))
+    committedResults = result.judged + result.skipped
   } catch (error) {
     // Warn-only tier: a judge/provider failure must not fail the job loudly or
     // affect the run's gate verdict. Log and move on.
     logger.warn('llm_judge scoring failed', {
       runId,
       error: error instanceof Error ? error.message : String(error),
+    })
+  }
+  if (committedResults === 0) return
+  let exportEnqueueError: unknown = null
+  await enqueueOtelExportForRunEvent({ id: runId, tenantId: scope.tenantId }, container, {
+    enqueue: async (exportJob, options) => {
+      try {
+        return await getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(exportJob, options)
+      } catch (error) {
+        exportEnqueueError = error
+        throw error
+      }
+    },
+  })
+  if (exportEnqueueError) {
+    throw new Error('[internal] llm_judge could not enqueue the OTel re-export; retrying the job', {
+      cause: exportEnqueueError,
     })
   }
 }

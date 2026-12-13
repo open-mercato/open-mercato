@@ -12,6 +12,7 @@ import {
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -49,6 +50,7 @@ const PERSON_EMAIL_CARD_ACTIONS_CONTEXT_ID = 'customers-person-email-card-action
  */
 export function EmailCardActions({ data }: EmailCardActionsProps) {
   const t = useT()
+  const channelsEnabled = useModuleEnabled('communication_channels')
   const router = useRouter()
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -68,6 +70,10 @@ export function EmailCardActions({ data }: EmailCardActionsProps) {
   const [channels, setChannels] = React.useState<ComposeEmailChannel[] | null>(null)
 
   React.useEffect(() => {
+    if (channelsEnabled === false) {
+      setChannels([])
+      return
+    }
     let cancelled = false
     apiCall<{ items?: unknown[] }>('/api/communication_channels/me/channels', {
       method: 'GET',
@@ -91,7 +97,7 @@ export function EmailCardActions({ data }: EmailCardActionsProps) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [channelsEnabled])
 
   const refreshTimeline = React.useCallback(() => {
     router.refresh()

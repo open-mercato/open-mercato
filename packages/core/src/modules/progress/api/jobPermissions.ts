@@ -1,18 +1,18 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveFeatureCheckContext, resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { ProgressListViewer } from '../lib/progressService'
 import type { ProgressJob } from '../data/entities'
 import { hasWritableProgressScope, resolveProgressRequestScope } from './requestScope'
 
 export const progressCancelFeatures = ['progress.cancel']
 
-export function createProgressJobMutationPolicy(container: AwilixContainer, auth: NonNullable<AuthContext>) {
+function createProgressManageCheck(container: AwilixContainer, auth: NonNullable<AuthContext>) {
   const manageAccessByOrganization = new Map<string | null, Promise<boolean>>()
 
-  return async (job: Pick<ProgressJob, 'startedByUserId' | 'organizationId'>): Promise<boolean> => {
-    if (job.startedByUserId === auth.sub) return true
-    const organizationId = job.organizationId ?? null
+  return (organizationId: string | null): Promise<boolean> => {
     const knownAccess = manageAccessByOrganization.get(organizationId)
     if (knownAccess) return knownAccess
 
@@ -23,6 +23,33 @@ export function createProgressJobMutationPolicy(container: AwilixContainer, auth
     })
     manageAccessByOrganization.set(organizationId, access)
     return access
+  }
+}
+
+export function createProgressJobMutationPolicy(container: AwilixContainer, auth: NonNullable<AuthContext>) {
+  const canManage = createProgressManageCheck(container, auth)
+  return async (job: Pick<ProgressJob, 'startedByUserId' | 'organizationId'>): Promise<boolean> =>
+    job.startedByUserId === auth.sub || await canManage(job.organizationId ?? null)
+}
+
+export async function resolveProgressListViewer(
+  container: AwilixContainer,
+  auth: NonNullable<AuthContext>,
+  tenantId: string,
+  organizationIds: string[] | null,
+): Promise<ProgressListViewer> {
+  const managedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+    em: container.resolve<EntityManager>('em'),
+    rbac: container.resolve<RbacService>('rbacService'),
+    subject: auth.sub,
+    tenantId,
+    organizationIds,
+    requiredFeatures: ['progress.manage'],
+  })
+  return {
+    userId: auth.sub,
+    managedOrganizationIds: managedOrganizationIds ?? organizationIds,
+    canManageWithoutOrganization: managedOrganizationIds === null && organizationIds === null,
   }
 }
 

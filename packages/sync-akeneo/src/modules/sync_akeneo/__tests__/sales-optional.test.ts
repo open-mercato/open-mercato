@@ -49,6 +49,7 @@ import type { IntegrationStateService } from '@open-mercato/core/modules/integra
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { GET } from '../api/discovery/route'
 import { applyAkeneoEnvPreset } from '../lib/preset'
 import { metadata } from '../index'
@@ -172,5 +173,41 @@ describe('sync_akeneo with the sales module disabled', () => {
     const productsMapping = createdMappings.find((entry) => entry.entityType === 'products')
     expect(productsMapping?.mapping.settings?.products?.priceMappings ?? []).toEqual([])
     expect(salesChannelLookups()).toEqual([])
+  })
+
+  describe('once the enabled-modules registry is bootstrapped', () => {
+    afterEach(() => jest.restoreAllMocks())
+
+    it('discovery follows the registry over entity metadata', async () => {
+      jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+      const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+      mockCredentials = { apiUrl: 'https://example.akeneo.com' }
+
+      const res = await GET(new Request('http://localhost/api/sync_akeneo/discovery'))
+
+      const body = await res.json()
+      expect(isModuleEnabled).toHaveBeenCalledWith('sales')
+      expect(body.localChannels).toEqual([])
+      expect(salesChannelLookups()).toEqual([])
+    })
+
+    it('env preset skips sales channel lookups when the registry disables sales', async () => {
+      jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+      jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+      const credentialsService = { save: jest.fn(async () => undefined), resolve: jest.fn(async () => null) }
+      const integrationStateService = { upsert: jest.fn(async () => undefined) }
+
+      const result = await applyAkeneoEnvPreset({
+        em: mockEm as unknown as EntityManager,
+        credentialsService: credentialsService as unknown as CredentialsService,
+        integrationStateService: integrationStateService as unknown as IntegrationStateService,
+        scope: { organizationId: orgId, tenantId },
+        force: true,
+        env: PRESET_ENV,
+      })
+
+      expect(result).toEqual({ status: 'configured', discoveryApplied: true })
+      expect(salesChannelLookups()).toEqual([])
+    })
   })
 })

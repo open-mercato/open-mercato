@@ -3309,7 +3309,17 @@ No schema, route URL, response shape, event ID, or ACL ID changes. Operators sho
 
 Coverage: route tests exercise scoped RBAC, explicit/inherited visibility and real hub lookup failures; command-to-bridge tests prove a source-less public forward and replies remain internal after failure. `TC-MSG-DRAFT-EMAIL-001` uses temporary users and roles to verify allowed and refused public sends with explicit and inherited visibility. A refusal leaves the draft in its prior state.
 
+## Migration & Backward Compatibility — message audit visibility
+
+Action history returns Message snapshots and field changes to the sender, current recipients who also had access to every saved version, and channel readers with access to the matching public conversation. Historical drafts are sender-only. The policy requires a live message in the audit request's exact tenant and organization. When it cannot establish access, the audit entry keeps its metadata and returns null for snapshots and changes. The same projection runs for related history and CSV export. Conflict history reads without a viewer return metadata only.
+
+The existing CRM redaction provider key remains supported. The Messages provider registers independently through the protected resource prefix. Response fields remain nullable and stored undo and redo data require no migration. Existing audit entries take effect as soon as the patched readers are deployed.
+
+Coverage includes the Messages provider and conflicts unit tests, plus `TC-AUD-MESSAGE-VISIBILITY` for JSON, related replies, and draft CSV export using temporary users and a scoped audit role.
+
 ## Changelog
+
+- 2026-12-02 — Enforced Message visibility in audit history and CSV export.
 
 - 2026-11-21: Required the email feature for public draft sends and made channel lookup failures deny public sends and keep forwards internal (#6703).
 

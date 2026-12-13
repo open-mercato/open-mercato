@@ -20,6 +20,7 @@ import {
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'reaction-processor' })
 
@@ -81,6 +82,7 @@ async function handleInbound(payload: ReactionInboundJob, ctx: HandlerContext): 
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: payload.scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: payload.scope.organizationId ?? null,
     organizationIds: payload.scope.organizationId ? [payload.scope.organizationId] : null,
@@ -174,7 +176,7 @@ async function callAdapterOutbound(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
@@ -183,6 +185,7 @@ async function callAdapterOutbound(
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialsScope,
     },

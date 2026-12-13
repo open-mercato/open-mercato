@@ -63,14 +63,13 @@ function isReceiptChecked(delivery: PushNotificationDelivery): boolean {
   return (delivery.providerResponse as { receiptChecked?: unknown } | null | undefined)?.receiptChecked === true
 }
 
-/**
- * A `DeviceNotRegistered` receipt only proves the token the delivery targeted is dead. The device may
- * have re-registered a fresh token in place since then, so it is pruned only while its current token
- * still ends with the delivery's `token_snapshot`.
- */
-function stillHoldsDeadToken(device: UserDevice, delivery: PushNotificationDelivery): boolean {
-  if (!device.pushToken || !delivery.tokenSnapshot) return false
-  return device.pushToken.slice(-delivery.tokenSnapshot.length) === delivery.tokenSnapshot
+function readSentTokenGeneration(delivery: PushNotificationDelivery): { hash: string; updatedAt: Date } | null {
+  const generation = delivery.providerResponse?.sentTokenGeneration
+  if (!generation || typeof generation !== 'object' || !('hash' in generation) || !('updatedAt' in generation)) return null
+  const { hash, updatedAt } = generation
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || typeof updatedAt !== 'string') return null
+  const version = new Date(updatedAt)
+  return Number.isNaN(version.getTime()) ? null : { hash, updatedAt: version }
 }
 
 function markReceiptChecked(delivery: PushNotificationDelivery, unregistered: boolean): void {
@@ -89,7 +88,7 @@ function markReceiptChecked(delivery: PushNotificationDelivery, unregistered: bo
  * provider whose adapter implements the optional `PushReceiptChecker` capability, poll receipts using
  * the same channel credentials as the send path. A `DeviceNotRegistered` receipt is routed through the
  * SAME `softDeleteUnregisteredDevice` contract the synchronous path uses — no separate deletion path —
- * but only for a device that is still active and still holds the dead token (see `stillHoldsDeadToken`).
+ * but only for a device that is still active on the exact token generation used for the send.
  * `MessageRateExceeded` and other transient receipt errors resolve the receipt but never kill the token.
  * The returned `unregistered` count is the number of devices queued for deactivation.
  *
@@ -233,12 +232,18 @@ export async function checkPushReceipts(
         if (!outcome.unregistered) continue
         delivery.lastError = DEVICE_UNREGISTERED
         const device = devicesById.get(delivery.userDeviceId)
-        if (!device || !stillHoldsDeadToken(device, delivery)) {
+        const generation = readSentTokenGeneration(delivery)
+        if (
+          !device?.pushToken ||
+          !generation ||
+          device.pushTokenUpdatedAt?.getTime() !== generation.updatedAt.getTime() ||
+          createHash('sha256').update(device.pushToken).digest('hex') !== generation.hash
+        ) {
           logger.info('Push receipt reported an unregistered token the device no longer holds; device kept', {
             tenantId: scope.tenantId,
             deliveryId: delivery.id,
             userDeviceId: delivery.userDeviceId,
-            reason: !device ? 'device_inactive' : device.pushToken ? 'token_rotated' : 'no_token',
+            reason: !device ? 'device_inactive' : !device.pushToken ? 'no_token' : !generation ? 'generation_unknown' : 'token_rotated',
           })
           continue
         }
@@ -248,10 +253,7 @@ export async function checkPushReceipts(
           tenantId: device.tenantId,
           userId: device.userId,
           organizationId: device.organizationId ?? null,
-          expectedPushToken: {
-            hash: createHash('sha256').update(device.pushToken ?? '').digest('hex'),
-            updatedAt: device.pushTokenUpdatedAt ?? null,
-          },
+          expectedPushToken: generation,
         })
         unregistered += 1
       }

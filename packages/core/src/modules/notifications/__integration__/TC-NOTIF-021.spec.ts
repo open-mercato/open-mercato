@@ -9,6 +9,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-021: Native notification child action keys', () => {
   for (const key of nativeKeys) {
     for (const action of [...actionNames, 'Dismiss'] as const) {

@@ -38,6 +38,8 @@ packages/cli/src/
 └── __tests__/    # Tests for generator output
 ```
 
+`mercato module list` and `mercato module doctor` inspect app source without bootstrapping. See the [module dependency guide](../../apps/docs/docs/architecture/module-dependencies.mdx).
+
 ## Generator System
 
 The CLI auto-discovers module files across all packages and `apps/mercato/src/modules/`. It scans for:
@@ -151,6 +153,7 @@ Rules:
 - MUST only use `import type` (no runtime imports) so the file is safe to execute at generation time
 - The `id` is deduped across modules; the first registered definition wins
 - If a module is disabled, its `generators.ts` is never loaded, so its output files are not written
+- Optional `validate({ pluginId, entries })` runs before plugin outputs are written; entries carry `moduleId`, `sourceFile`, `importPath`, `importName`, `readSource()` (never imported). A throw fails `yarn generate` for `required: true` plugins and only warns otherwise
 
 ## Testing Generator Changes
 
