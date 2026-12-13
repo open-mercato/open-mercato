@@ -45,7 +45,7 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
-import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { UserTask as UserTaskEntity, type UserTask } from '../data/entities'
 import {
   collectTaskEntityTypes,
@@ -253,7 +253,7 @@ export function resolveAllowedTaskEntityTypes(
     // A missing key is a resolution failure, never a pass — the same rule the
     // predicate applies, so the two cannot disagree about a row.
     if (!decision || decision.kind !== 'requires') continue
-    if (!hasAllFeatures(context.principal.grantedFeatures, decision.features)) continue
+    if (!authorizeFeatures(decision.features, context.principal)) continue
     allowed.push(entityType)
   }
   return allowed
@@ -496,9 +496,10 @@ export function partitionTaskPage(
  * legitimate knowledge that the row exists at all.
  */
 export function canDiagnoseTaskRefusal(principal: BackofficeTaskPrincipal): boolean {
-  return (
-    principal.isSuperAdmin || hasFeature(principal.grantedFeatures, WORKFLOWS_TASKS_VIEW_ALL_FEATURE)
-  )
+  return authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], {
+    grantedFeatures: principal.grantedFeatures,
+    unrestricted: principal.isSuperAdmin,
+  })
 }
 
 export type TaskRefusal = {
