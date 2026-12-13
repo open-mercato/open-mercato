@@ -1429,7 +1429,7 @@
     {
       "capabilityId": "module.acl-features",
       "title": "ACL feature declarations with dependencies",
-      "description": "Declarative feature ids used by `requireFeatures` guards, including `dependsOn` chains so granting a manage feature implies its view feature.",
+      "description": "Declarative feature ids used by `requireFeatures` guards, including `dependsOn` chains, so the ACL editor warns when a manage feature is granted without its view feature (`dependsOn` is advisory and grants nothing).",
       "coverageKind": "example",
       "referenceStatus": "canonical",
       "readStatus": "readable",
