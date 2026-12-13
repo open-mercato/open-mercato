@@ -2,9 +2,9 @@
 # usage: run-mode.sh <mode: off|otel|apm|otel-apm> [outage]
 set -u
 MODE=$1; OUTAGE=${2:-}
-W=/Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/ed44c288-4e05-420d-8635-21bbeb6e626a
-S=/tmp/apm-ed44-smoke; B=/opt/homebrew/opt/postgresql@17/bin; R=/tmp/apm-ed44-pg
-source /tmp/apm-ed44-env.sh
+W=${APM_SMOKE_REPO:-$(cd "$(dirname "$0")/../../../.." && pwd)}
+S=${APM_SMOKE_DIR:-/tmp/apm-ed44-smoke}; B=${APM_SMOKE_PG_BIN:-/opt/homebrew/opt/postgresql@17/bin}; R=${APM_SMOKE_PG_DIR:-/tmp/apm-ed44-pg}
+source "${APM_SMOKE_ENV:-/tmp/apm-ed44-env.sh}"
 unset TELEMETRY_BACKEND OM_APM_ENABLED OM_APM_DATABASE_URL
 case $MODE in
   otel|otel-apm) export TELEMETRY_BACKEND=otlp OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4399 OTEL_METRIC_EXPORT_INTERVAL=10000 TELEMETRY_SAMPLING_RATIO=1;;
