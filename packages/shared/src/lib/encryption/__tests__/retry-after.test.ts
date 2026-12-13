@@ -1,7 +1,7 @@
 import { resolveEncryptionRetryAfterSeconds } from '../kms'
 
 describe('resolveEncryptionRetryAfterSeconds', () => {
-  const keys = ['VAULT_ADDR', 'OM_KMS_DRIVER', 'VAULT_RECOVERY_COOLDOWN_MS'] as const
+  const keys = ['VAULT_ADDR', 'VAULT_TOKEN', 'OM_KMS_DRIVER', 'VAULT_RECOVERY_COOLDOWN_MS'] as const
   const saved: Partial<Record<(typeof keys)[number], string | undefined>> = {}
 
   beforeEach(() => {
@@ -26,9 +26,17 @@ describe('resolveEncryptionRetryAfterSeconds', () => {
 
   it('uses the Vault recovery cooldown while Vault is configured', () => {
     process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    process.env.VAULT_TOKEN = 'test-token'
     expect(resolveEncryptionRetryAfterSeconds()).toBe(30)
     process.env.VAULT_RECOVERY_COOLDOWN_MS = '4500'
     expect(resolveEncryptionRetryAfterSeconds()).toBe(5)
+  })
+
+  it('omits Retry-After when VAULT_ADDR is set without VAULT_TOKEN, a configuration error (D69)', () => {
+    process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    expect(resolveEncryptionRetryAfterSeconds()).toBeNull()
+    process.env.VAULT_TOKEN = '  '
+    expect(resolveEncryptionRetryAfterSeconds()).toBeNull()
   })
 
   it('uses the cooldown under a selected KMS driver', () => {

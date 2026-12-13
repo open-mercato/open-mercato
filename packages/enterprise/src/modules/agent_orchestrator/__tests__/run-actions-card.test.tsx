@@ -63,13 +63,11 @@ describe('RunActionsCard', () => {
     )
   })
 
-  it('uses the authorized deal title and user label when available', async () => {
+  it('uses the authorized deal title and the server-resolved user name when available', async () => {
     const dealId = '44444444-4444-4444-8444-444444444444'
     const actorUserId = '55555555-5555-4555-8555-555555555555'
     mockedApiCall.mockImplementation(async (path) => {
-      const items = path.startsWith('/api/auth/users?')
-        ? [{ id: actorUserId, name: 'Case reviewer' }]
-        : path.startsWith('/api/customers/deals?')
+      const items = path.startsWith('/api/customers/deals?')
           ? [{ id: dealId, title: 'Calibration update' }]
           : [{
               id: 'action-1',
@@ -77,6 +75,7 @@ describe('RunActionsCard', () => {
               resourceKind: 'customers.deal',
               resourceId: dealId,
               actorUserId,
+              actorUserName: 'Case reviewer',
               correlation: {},
               createdAt: '2026-10-28T10:00:00.000Z',
             }]
@@ -87,6 +86,31 @@ describe('RunActionsCard', () => {
 
     expect((await screen.findByText('Case reviewer')).getAttribute('title')).toBe(actorUserId)
     expect(screen.getByText('customers.deal · Calibration update')).toBeTruthy()
+    expect(mockedApiCall.mock.calls.some(([path]) => String(path).startsWith('/api/auth/users'))).toBe(false)
+  })
+
+  it('falls back to the short user id when the server resolved no name', async () => {
+    respond(200, {
+      items: [{
+        id: 'log-2',
+        commandId: 'customers.deals.update',
+        actionLabel: 'Update deal',
+        resourceKind: null,
+        resourceId: null,
+        actorUserId: '44444444-4444-4444-8444-444444444444',
+        actorUserName: null,
+        onBehalfOfUserId: null,
+        onBehalfOfUserName: null,
+        sourceKey: 'agent',
+        correlation: {},
+        createdAt: '2026-10-28T10:00:00.000Z',
+      }],
+      total: 1,
+    })
+
+    renderWithProviders(<RunActionsCard runId={RUN_ID} />, { dict })
+
+    expect((await screen.findByText('44444444')).getAttribute('title')).toBe('44444444-4444-4444-8444-444444444444')
   })
 
   it('opts out of the global forbidden flash so a missing audit permission stays silent', async () => {

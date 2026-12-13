@@ -3,6 +3,7 @@ import type { EventSubscriber } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -659,7 +660,24 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       expect(reportedCodes()).toEqual([REVOCATION_FAILED])
     }, CASE_TIMEOUT_MS)
 
-    it('erases with force and no DEK through an id-only lookup, with no KMS call after the failed resolution', async () => {
+    it('erases only with force when loading the outer encrypted field fails', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      const before = await readRawRows(owner)
+      mockReadCredentialRowLayered.mockRejectedValueOnce(new EncryptionUnavailableError())
+
+      await expectGrantError(disconnect(owner), 'disconnect_tokens_unreadable')
+      expect(await readRawRows(owner)).toEqual(before)
+
+      mockReadCredentialRowLayered.mockRejectedValueOnce(new EncryptionUnavailableError())
+      const result = expectErased(await disconnect(owner, { options: { force: true } }))
+
+      expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
+      expect(await readTombstoneCredentials(owner)).toEqual({})
+      expect(revokeRequests()).toEqual([])
+    }, CASE_TIMEOUT_MS)
+
+    it('erases with force and no DEK through an id-only lookup after one read that creates no key (D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       const noDekKms = createTestKms({ behavior: 'no_dek' })
@@ -669,10 +687,25 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       const result = expectErased(await disconnect(owner, { deps: { kms: noDekKms }, options: { force: true } }))
 
       expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
-      expect(mockReadCredentialRowLayered).not.toHaveBeenCalled()
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
+      expect(mockReadCredentialRowLayered).toHaveBeenCalledTimes(1)
       expect(mockWithAdvisoryXactLock).toHaveBeenCalledTimes(1)
       expect(await readTombstoneCredentials(owner)).toEqual({})
+    }, CASE_TIMEOUT_MS)
+    it('erases with force while the field-level KMS is down for the row load and for the erase itself', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      harness().setKms({ isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null })
+      mockReadCredentialRowLayered.mockClear()
+
+      await expectGrantError(disconnect(owner, { deps: { kms: createTestKms({ behavior: 'no_dek' }) } }), 'disconnect_tokens_unreadable')
+
+      const result = expectErased(await disconnect(owner, { deps: { kms: createTestKms({ behavior: 'no_dek' }) }, options: { force: true } }))
+
+      expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
+      expect(mockReadCredentialRowLayered).toHaveBeenCalledTimes(2)
+      expect(await readTombstoneCredentials(owner)).toEqual({})
+      expect(revokeRequests()).toEqual([])
     }, CASE_TIMEOUT_MS)
   })
 
@@ -830,7 +863,7 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
   })
 
   describe('DEK pin (A23, disconnect)', () => {
-    it('answers disconnect_tokens_unreadable with no DEK before any Grant Lock attempt and calls no KMS after the failed resolution', async () => {
+    it('answers disconnect_tokens_unreadable with no DEK from the read under the Grant Lock, creating no key and writing nothing (D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       const before = await readRawRows(owner)
@@ -839,8 +872,8 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
 
       await expectGrantError(disconnect(owner, { deps: { kms: noDekKms } }), 'disconnect_tokens_unreadable')
 
-      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
+      expect(mockWithAdvisoryXactLock).toHaveBeenCalledTimes(1)
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
       expect(await readRawRows(owner)).toEqual(before)
       expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)

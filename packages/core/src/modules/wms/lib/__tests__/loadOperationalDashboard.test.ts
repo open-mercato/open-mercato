@@ -620,7 +620,7 @@ describe('loadOperationalDashboard helpers', () => {
     )
   })
 
-  it('loadPastDueDailyCounts joins balances with available stock without warehouse scope', async () => {
+  it('scopes both Past Due balance joins to the lot organization and tenant', async () => {
     const now = new Date('2026-05-28T12:00:00.000Z')
     jest.useFakeTimers()
     jest.setSystemTime(now)
@@ -643,12 +643,21 @@ describe('loadOperationalDashboard helpers', () => {
       tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     })
 
-    const pastDueSparklineSql = execute.mock.calls
-      .map((call) => String(call[0]))
-      .find((sql) => sql.includes('expires_at < bucket.day') && sql.includes('generate_series'))
+    const queries = execute.mock.calls.map((call) => String(call[0]))
+    const pastDueKpiSql = queries.find((sql) =>
+      sql.includes('count(distinct l.id)') && sql.includes('l.expires_at < ?'),
+    )
+    expect(pastDueKpiSql).toContain('b.organization_id = l.organization_id')
+    expect(pastDueKpiSql).toContain('b.tenant_id = l.tenant_id')
+
+    const pastDueSparklineSql = queries.find((sql) =>
+      sql.includes('expires_at < bucket.day') && sql.includes('generate_series'),
+    )
 
     expect(pastDueSparklineSql).toBeDefined()
     expect(pastDueSparklineSql).toContain('join wms_inventory_balances b')
+    expect(pastDueSparklineSql).toContain('b.organization_id = l.organization_id')
+    expect(pastDueSparklineSql).toContain('b.tenant_id = l.tenant_id')
     expect(pastDueSparklineSql).toContain('quantity_allocated')
     expect(pastDueSparklineSql).not.toContain('b.warehouse_id = ?')
 

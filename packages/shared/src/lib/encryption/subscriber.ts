@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { EntityMetadata, EventArgs, EventSubscriber, FlushEventArgs } from '@mikro-orm/core'
+import type { EntityMetadata, EventArgs, EventSubscriber, FlushEventArgs, TransactionEventArgs } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DriverException, ReferenceKind } from '@mikro-orm/core'
 import { resolveEntityIdFromMetadata } from './entityIds'
@@ -11,7 +11,7 @@ import {
   runWithSealedReadsKept,
   type WriteDecision,
 } from './tenantDataEncryptionService'
-import { forgetEncryptionPolicyMemo } from './policyMemo'
+import { forgetEncryptionPolicyMemo, forgetUnitOfWorkEncryptionPolicyMemo } from './policyMemo'
 import { isTenantDataEncryptionEnabled } from './toggles'
 import { isEncryptionDebugEnabled } from './toggles'
 import { isEncryptedReadEnabled } from './readGate'
@@ -99,6 +99,7 @@ function isJsonColumnProperty(prop: unknown): boolean {
  * @deprecated The subscriber no longer writes plaintext on its own; a write without a key follows
  * `OM_ENCRYPTION_UNAVAILABLE_POLICY` inside `TenantDataEncryptionService.requireWriteDek`, which owns
  * the throttled warning. Kept for import compatibility; resets that throttle.
+ * earliest-removal=0.13.0
  */
 export function resetEncryptionPausedWarnThrottle(): void {
   resetPlaintextWriteWarningsForTests()
@@ -148,6 +149,27 @@ function isInTransaction(em: unknown): boolean {
     return false
   }
   return false
+}
+
+const ENCRYPTION_MAP_TABLE = 'encryption_maps'
+const flushedExplicitTransactions = new WeakSet<object>()
+
+type FlushedChangeSet = { meta?: { tableName?: string; collection?: string } }
+
+/**
+ * Whether a flush wrote an encryption map, the only write that can change an encryption policy.
+ * Every other flush keeps the policies already read in this bounded request, instead of reading them
+ * again after each write. Map writers that bypass the unit of work (`upsertCanonicalEncryptionMap`,
+ * `invalidateMap`) drop the memos themselves. When the change sets cannot be read, assume a map
+ * was written.
+ */
+function flushWroteEncryptionMap(args: FlushEventArgs): boolean {
+  const uow = (args as { uow?: { getChangeSets?: () => FlushedChangeSet[] } }).uow
+  if (typeof uow?.getChangeSets !== 'function') return true
+  return uow.getChangeSets().some((changeSet) => {
+    const table = changeSet.meta?.tableName ?? changeSet.meta?.collection
+    return typeof table !== 'string' || table.split('.').pop() === ENCRYPTION_MAP_TABLE
+  })
 }
 
 export class TenantEncryptionSubscriber implements EventSubscriber<any> {
@@ -654,7 +676,18 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   }
 
   afterFlush(args: FlushEventArgs) {
-    forgetEncryptionPolicyMemo(args.em as unknown as EntityManager)
+    const em = args.em as unknown as EntityManager
+    // MikroORM restores the outer transaction before afterFlush. An implicit flush has none.
+    const transaction = em.getTransactionContext?.()
+    if (transaction) flushedExplicitTransactions.add(transaction)
+    if (flushWroteEncryptionMap(args)) forgetEncryptionPolicyMemo(em)
+    else forgetUnitOfWorkEncryptionPolicyMemo(em)
+  }
+
+  afterTransactionCommit(args: TransactionEventArgs) {
+    if (args.transaction && flushedExplicitTransactions.delete(args.transaction)) {
+      forgetEncryptionPolicyMemo(args.em as unknown as EntityManager)
+    }
   }
 
   async afterFind(args: EventArgs<any> & { entities?: unknown[] }) {

@@ -131,6 +131,32 @@ describe('query_index delete_one coverage refresh throttling', () => {
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('requires strict search acknowledgement in consistency mode %s', async (alwaysConsistent) => {
+    mockIsReadProjectionAlwaysConsistent.mockReturnValue(alwaysConsistent)
+    const { ctx, emitEvent } = alwaysConsistent ? createAlwaysConsistentContext() : createContext()
+    const failure = new Error('search unavailable')
+    emitEvent.mockRejectedValueOnce(failure)
+
+    await expect(handleDeleteOne({
+      entityType: 'attachments:attachment_document_section',
+      recordId: 'section-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      suppressCoverage: true,
+      propagateSearchDeleteFailure: true,
+    }, ctx)).rejects.toBe(failure)
+    expect(emitEvent).toHaveBeenCalledWith(
+      'search.delete_record',
+      expect.objectContaining({ recordId: 'section-1', requireAcknowledgement: true }),
+      { rethrowHandlerErrors: true },
+    )
+    expect(mockMarkDeleted).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recordId: 'section-1', purgeOrphanTokens: true }),
+    )
+    expect(mockRecordIndexerError).toHaveBeenCalledTimes(1)
+  })
+
   it('emits coverage.refresh only once for repeated deletes of the same scope within the throttle window', async () => {
     const { ctx, emitEvent } = createContext()
     const payload = { entityType: 'query_index:throttle_entity', recordId: 'r1', tenantId: 't1', organizationId: null }

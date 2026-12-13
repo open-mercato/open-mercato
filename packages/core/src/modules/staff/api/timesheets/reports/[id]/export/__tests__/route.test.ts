@@ -14,6 +14,12 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const REPORT_ID = '44444444-4444-4444-8444-444444444444'
 const OTHER_ID = '55555555-5555-4555-8555-555555555555'
+const mockProjectAccess = jest.fn(async () => ({ canManageAll: false, projectIds: ['project'], staffMemberId: 'member' }))
+
+jest.mock('../../../../../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
+}))
+
 const mockFindOne = jest.fn()
 const mockPersist = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
@@ -267,4 +273,11 @@ describe('report export money permissions', () => {
     expect(buildReportSheet).not.toHaveBeenCalled()
     expect(mockPersist).not.toHaveBeenCalled()
   })
+})
+
+
+it('does not serialize a report outside the viewer’s projects', async () => {
+  mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: 'member' })
+  expect((await exportReport('csv')).status).toBe(404)
+  expect(buildReportSheet).not.toHaveBeenCalled()
 })

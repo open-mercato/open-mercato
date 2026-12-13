@@ -25,8 +25,8 @@ export type PgTestPool = {
  * A real Postgres 16 with the integrations credential, log and state tables and the encryption maps.
  * `em` is the ORM's root EntityManager, carrying the tenant field-encryption subscriber; tests fork it.
  * `setKms(kms)` makes every `createKmsService()` (a Jest module mock the test file declares) and the
- * field-level layer use `kms` (its optional `getTenantReadDeks`, `getCachedTenantDek` and
- * `invalidateDek` are forwarded only when `kms` defines them, so a single-key KMS stays single-key), and drops the DEKs the static field-level cache holds for every tenant
+ * field-level layer use `kms` (its optional `getTenantReadDeks`, `getCachedTenantDek`,
+ * `resolveTenantWriteDek` and `invalidateDek` are forwarded only when `kms` defines them, so a single-key KMS stays single-key), and drops the DEKs the static field-level cache holds for every tenant
  * seen so far, so no key carries over between cases. `openPool(options)` opens another pool (its own
  * size, acquire timeout or `idle_in_transaction_session_timeout`) on the same database; `close()`
  * closes the pools it opened.
@@ -227,6 +227,17 @@ export async function startPgTestOrm(options: PgTestOrmOptions = {}): Promise<Pg
   Object.defineProperty(kmsSwitch, 'getCachedTenantDek', {
     enumerable: true,
     get: () => active.getCachedTenantDek?.bind(active),
+  })
+  Object.defineProperty(kmsSwitch, 'resolveTenantWriteDek', {
+    enumerable: true,
+    get: () => {
+      const resolveTenantWriteDek = active.resolveTenantWriteDek?.bind(active)
+      if (!resolveTenantWriteDek) return undefined
+      return (tenantId: string, options?: { createIfMissing?: boolean }) => {
+        seenTenantIds.add(tenantId)
+        return resolveTenantWriteDek(tenantId, options)
+      }
+    },
   })
   Object.defineProperty(kmsSwitch, 'invalidateDek', {
     enumerable: true,

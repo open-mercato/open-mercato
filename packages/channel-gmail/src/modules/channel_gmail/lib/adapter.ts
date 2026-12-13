@@ -1104,6 +1104,8 @@ class GmailChannelAdapter implements ChannelAdapter {
         // advancing past the unprocessed messages so the next tick retries them.
         return { messages: out, hardFailed: true }
       }
+      const labelIds = raw.labelIds ?? ref.labelIds ?? []
+      if (labelIds.includes('DRAFT')) continue
       if (sources && !acceptsGmailMessage(raw.labelIds, sources)) continue
       const rawBuffer = decodeBase64Url(raw.raw)
       // `internalDate` is when Gmail received the message; the MIME Date header
@@ -1113,7 +1115,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         rawMessage: rawBuffer,
         gmailMessageId: raw.id,
         gmailThreadId: raw.threadId,
-        gmailLabelIds: raw.labelIds ?? ref.labelIds ?? [],
+        gmailLabelIds: labelIds,
         accountIdentifier,
         receivedAt,
       })

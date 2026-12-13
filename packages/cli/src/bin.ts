@@ -36,6 +36,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     const appDir = resolver.getAppDir()
     const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
     await bootstrapQueueProviders(appDir)
+    const { bootstrapSchedulerTriggerProviders } = await import('./lib/scheduler-provider-manifest.js')
+    await bootstrapSchedulerTriggerProviders(appDir)
 
     if (mode === 'server-start') return true
 
@@ -102,6 +104,10 @@ async function main(): Promise<number> {
     ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
     : requestedBootstrapMode
 
+  if (bootstrapMode === 'dev-supervisor' && requiresDatabaseRuntimeForMigration()) {
+    bootstrapMode = 'full'
+  }
+
   let serverStartServices: ServerStartServices | undefined
   if (bootstrapMode === 'server-start') {
     if (discoveryChild || requiresDatabaseRuntimeForMigration()) {
@@ -151,6 +157,8 @@ async function main(): Promise<number> {
   if (discoveryChild) await sendServerStartDiscovery(getServerStartDiscovery())
   else code = await run(process.argv, serverStartServices)
   if (bootstrapMode !== 'none') {
+    const { closeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
+    await closeSchedulerTriggerProviders()
     const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
     await closeQueueProviders()
   }

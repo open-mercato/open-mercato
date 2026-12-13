@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createWebhookDelivery, processWebhookDeliveryJob } from '../../../../lib/delivery'
 import { isWebhookIntegrationEnabled } from '../../../../lib/integration-state'
-import { findScopedWebhook, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../../helpers'
+import { canRevealWebhookCredentialHeaders, findScopedWebhook, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../../helpers'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['webhooks.test'] },
@@ -70,6 +70,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     return json({ error: 'Invalid request payload' }, { status: 400 })
   }
 
+  const revealSecrets = await canRevealWebhookCredentialHeaders(scope.container, scope.auth, webhook)
   const delivery = await createWebhookDelivery({
     em,
     webhook,
@@ -91,7 +92,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   return json({
     success: true,
-    delivery: serializeDeliveryDetail(delivery),
+    delivery: serializeDeliveryDetail(delivery, revealSecrets),
   })
 }
 

@@ -1,6 +1,6 @@
 # Pre-implementation re-audit — Phase 3 of the KMS-unavailable policy (PR #11796), verified
 
-- **Spec:** `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` at PR head `1312220295` (D53–D70, Steps 3a–3d).
+- **Spec:** `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` at PR head `1312220295` (D53–D70, Steps 3a–3d).
 - **Code:** `main` `7c7b30f24f` (contains #11616 and #11768). #11793 (the D53 hotfix) is still open.
 - **Method:** each proposed fix was checked a second time against the code before it was recommended. The Vault response shapes were checked on a real Vault 2.2.2 dev container.
 

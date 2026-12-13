@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
+import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -35,9 +35,7 @@ import {
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
-import {
-  useCustomFieldDefs,
-} from '@open-mercato/ui/backend/utils/customFieldDefs'
+import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
   normalizeCustomFieldFilterOptions,
@@ -62,6 +60,9 @@ import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { USER_TIMEZONE } from '../../../lib/localDay'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
+
+const EMPTY_CUSTOM_FIELD_DEFINITIONS: CustomFieldDefDto[] = []
+const FIELD_DEFINITION_ENTITY_IDS = [E.customers.customer_entity, E.customers.customer_person_profile]
 
 function makePeoplePresets(): FilterPreset[] {
   return [
@@ -314,10 +315,10 @@ export default function CustomersPeoplePage() {
     }
   }, [dictionaryMaps])
 
-  const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
-    [E.customers.customer_entity, E.customers.customer_person_profile],
-    { keyExtras: [scopeVersion] },
+  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+    FIELD_DEFINITION_ENTITY_IDS,
   )
+  const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
@@ -411,13 +412,12 @@ export default function CustomersPeoplePage() {
         const fallback: PeopleResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.people.list.error.load')
+          if (cancelled) return
+          const payload = call.result as { error?: string } | undefined
+          const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
+          setCacheStatus(null)
+          setLoadError(message)
           flash(message, 'error')
-          if (!cancelled) {
-            setCacheStatus(null)
-            setLoadError(message)
-          }
           return
         }
         const payload = call.result ?? fallback
@@ -432,11 +432,9 @@ export default function CustomersPeoplePage() {
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.people.list.error.load')
-          flash(message, 'error')
+          const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
+          flash(message, 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -894,7 +892,7 @@ export default function CustomersPeoplePage() {
   return (
     <Page>
       <PageBody>
-        <DataTable<PersonRow>
+        <DataTableWithFieldDefinitions<PersonRow>
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
@@ -918,7 +916,8 @@ export default function CustomersPeoplePage() {
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('customers.people.list.searchPlaceholder')}
-          entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
+          entityIds={FIELD_DEFINITION_ENTITY_IDS}
+          definitions={fieldDefinitions}
           perspective={{ tableId: extensionPoints.hosts.peopleTable.tableId }}
           onRowClick={(row) => router.push(`/backend/customers/people-v2/${row.id}`)}
           sortable
