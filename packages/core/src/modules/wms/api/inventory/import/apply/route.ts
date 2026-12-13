@@ -34,7 +34,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Apply inventory CSV import',
       description:
-        'Applies validated inventory import rows via wms.inventory.adjust commands (idempotent skip when delta is zero). In additive mode, re-sending a row of the same importBatchId with the same target and delta returns the original movement instead of posting it again. In reconcile mode, a resend is rejected with import_delta_tampering once the live balance no longer matches the delta that was validated, before it would reach the replay check.',
+        'Applies validated inventory import rows via wms.inventory.adjust commands. An unchanged row in the same importBatchId returns the original movement. An edited applied row fails replay matching, even with a zero delta. New rows with zero delta are skipped. Reconcile requests still need a delta validated against the live balance and match the original absolute target on replay.',
       requestBody: { contentType: 'application/json', schema: inventoryImportApplySchema },
       responses: [{ status: 200, description: 'Import applied', schema: successSchema }],
       errors: [

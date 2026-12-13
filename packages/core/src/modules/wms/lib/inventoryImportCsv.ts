@@ -117,18 +117,40 @@ function* readCsvRows(text: string, delimiter: ',' | ';'): Generator<string[], v
   }
 }
 
-function countRecognizedHeaders(headers: string[]): number {
-  return headers.filter((header) => Object.hasOwn(HEADER_ALIASES, normalizeHeader(header))).length
+const REQUIRED_IMPORT_COLUMNS = [
+  ['warehouseCode', 'warehouseId'],
+  ['locationCode', 'locationId'],
+  ['sku', 'catalogVariantId'],
+  ['quantity'],
+] as const
+
+function readCsvDialect(text: string, delimiter: ',' | ';') {
+  const rows = readCsvRows(text, delimiter)
+  const headers = rows.next().value ?? []
+  const mappedColumns = new Set(detectColumnMappings(headers).map((mapping) => mapping.targetField))
+  const requiredMappings = REQUIRED_IMPORT_COLUMNS.filter((fields) =>
+    fields.some((field) => mappedColumns.has(field)),
+  ).length
+
+  const sample: string[][] = []
+  for (let index = 0; index < 20; index += 1) {
+    const row = rows.next()
+    if (row.done) break
+    sample.push(row.value)
+  }
+  const widthMatch = headers.length > 1 && sample.length > 0
+    ? sample.filter((row) => row.length === headers.length).length / sample.length
+    : 0
+  return { headers, rows, sample, requiredMappings, widthMatch }
 }
 
 export function parseCsvText(text: string): { headers: string[]; rows: string[][] } {
-  const commaRows = readCsvRows(text, ',')
-  const semicolonRows = readCsvRows(text, ';')
-  const commaHeaders = commaRows.next().value ?? []
-  const semicolonHeaders = semicolonRows.next().value ?? []
-  const useSemicolon = countRecognizedHeaders(semicolonHeaders) > countRecognizedHeaders(commaHeaders)
-  const headers = useSemicolon ? semicolonHeaders : commaHeaders
-  return { headers: headers.map((header) => header.trim()), rows: Array.from(useSemicolon ? semicolonRows : commaRows) }
+  const comma = readCsvDialect(text, ',')
+  const semicolon = readCsvDialect(text, ';')
+  const useSemicolon = semicolon.requiredMappings > comma.requiredMappings ||
+    (semicolon.requiredMappings === comma.requiredMappings && semicolon.widthMatch > comma.widthMatch)
+  const { headers, rows, sample } = useSemicolon ? semicolon : comma
+  return { headers: headers.map((header) => header.trim()), rows: [...sample, ...rows] }
 }
 
 export function mapCsvRowsToImportRawRows(

@@ -10,10 +10,10 @@ import {
 
 describe('inventoryImportCsv', () => {
   it('parses quoted CSV cells with commas and escaped quotes', () => {
-    const text = 'warehouse_code,location_code,sku,quantity\n"WH-1","A-01","SKU, special","10"'
+    const text = 'warehouse_code,location_code,sku,quantity\n"WH-1","A-01","SKU, ""special""","10"'
     const parsed = parseCsvText(text)
     expect(parsed.headers).toEqual(['warehouse_code', 'location_code', 'sku', 'quantity'])
-    expect(parsed.rows).toEqual([['WH-1', 'A-01', 'SKU, special', '10']])
+    expect(parsed.rows).toEqual([['WH-1', 'A-01', 'SKU, "special"', '10']])
   })
 
   it('parses semicolon-separated CSV saved by Excel under a comma-decimal locale', () => {
@@ -47,6 +47,24 @@ describe('inventoryImportCsv', () => {
     expect(parsed.headers).toEqual(['sku', 'quantity', 'remarks; please; verify; before import'])
     expect(parsed.rows).toEqual([['SKU-1', '5', 'looks fine']])
     expect(parseInventoryImportCsv(text)).toEqual([{ sku: 'SKU-1', quantity: '5' }])
+  })
+
+  it.each([
+    'Notes;sku;qty;lot;serial;warehouse',
+    'Notes;sku;qty;lot;serial;warehouse;location',
+  ])('prefers the comma mapping and row width for an ignored header containing aliases (%s)', (ignoredHeader) => {
+    const csv = `warehouse_code,location_code,sku,quantity,${ignoredHeader}\nWH-1,A-01,SKU-1,5,OK\n`
+
+    expect(parseInventoryImportCsv(csv)).toEqual([
+      { warehouseCode: 'WH-1', locationCode: 'A-01', sku: 'SKU-1', quantity: '5' },
+    ])
+  })
+
+  it('uses commas when the required mappings and matching row widths are tied', () => {
+    expect(parseCsvText('sku,quantity;sku\nSKU-1,5;SKU-2')).toEqual({
+      headers: ['sku', 'quantity;sku'],
+      rows: [['SKU-1', '5;SKU-2']],
+    })
   })
 
   it('detects the separator from the header after blank, empty-cell, and comment lines', () => {

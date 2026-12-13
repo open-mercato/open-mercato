@@ -29,6 +29,7 @@ import type {
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from '../commands/shared'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
+import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
 
 type ImportScope = {
   tenantId: string
@@ -577,22 +578,43 @@ const movementQuantityFormat = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 4,
 })
 
-/**
- * A replayed row must have posted the same target bucket and amount as the current row;
- * a CSV edited between a failed apply and its retry (same importBatchId/rowNumber) must
- * not be reported as applied against a stale movement.
- */
+function fingerprintImportRow(row: InventoryImportApplyRowInput, mode: InventoryImportMode): string {
+  return createHash('sha256').update(JSON.stringify([
+    mode,
+    row.warehouseId.toLowerCase(),
+    row.locationId.toLowerCase(),
+    row.catalogVariantId.toLowerCase(),
+    row.lotId?.toLowerCase() ?? null,
+    row.serialNumber ?? null,
+    row.quantity,
+    // Revalidation may change the reconcile delta while retaining the same target.
+    mode === 'additive' ? row.delta : null,
+  ])).digest('hex')
+}
+
 function movementMatchesRow(
   movement: InventoryMovement,
   row: InventoryImportApplyRowInput,
+  mode: InventoryImportMode,
+  fingerprint: string,
 ): boolean {
+  const metadata = movement.metadata
+  const importMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null
+  if (typeof importMetadata?.csvImportSubmittedRowFingerprint === 'string') {
+    return importMetadata.csvImportSubmittedRowFingerprint === fingerprint
+  }
+  const matchesQuantity = mode === 'reconcile'
+    ? importMetadata?.targetQuantity === row.quantity
+    : importMetadata?.targetQuantity === undefined &&
+      Math.abs(row.delta) >= 0.000001 &&
+      toNumber(movement.quantity) === Number(movementQuantityFormat.format(row.delta))
   return (
+    matchesQuantity &&
     resolveRelationId(movement.warehouse) === row.warehouseId.toLowerCase() &&
     resolveRelationId(movement.locationTo) === row.locationId.toLowerCase() &&
     movement.catalogVariantId === row.catalogVariantId.toLowerCase() &&
     resolveRelationId(movement.lot) === (row.lotId?.toLowerCase() ?? null) &&
-    (movement.serialNumber ?? null) === (row.serialNumber ?? null) &&
-    toNumber(movement.quantity) === Number(movementQuantityFormat.format(row.delta))
+    (movement.serialNumber ?? null) === (row.serialNumber ?? null)
   )
 }
 
@@ -686,19 +708,14 @@ export async function applyInventoryImport(
   let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
 
   for (const row of applyRows) {
-    if (Math.abs(row.delta) < 0.000001) {
-      skipped += 1
-      resultRows.push({ rowNumber: row.rowNumber, status: 'skipped' })
-      continue
-    }
-
     try {
       legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
       const referenceId = buildImportRowReferenceId(input.importBatchId, row.rowNumber)
       const legacyMovementId = (await legacyMovementIdsByRow).get(row.rowNumber)
       const lockKey = buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)
+      const fingerprint = fingerprintImportRow(row, mode)
 
-      const outcome = await withImportRowLock(em, lockKey, async (trx, transactionLifetime) => {
+      const movementId = await withImportRowLock(em, lockKey, async (trx, transactionLifetime) => {
         const indexedMovement = await findOneWithDecryption(
           trx,
           InventoryMovement,
@@ -719,13 +736,30 @@ export async function applyInventoryImport(
             : null)
 
         if (existingMovement) {
-          if (!movementMatchesRow(existingMovement, row)) {
+          if (!movementMatchesRow(existingMovement, row, mode, fingerprint)) {
             throw new CrudHttpError(409, { error: 'import_row_replay_mismatch', rowNumber: row.rowNumber })
           }
           return existingMovement.id
         }
+        if (Math.abs(row.delta) < 0.000001) return null
 
-        return commandBus.execute<InventoryAdjustInput, { movementId: string }>('wms.inventory.adjust', {
+        const importMetadata = {
+          importBatchId: input.importBatchId,
+          importRowNumber: row.rowNumber,
+          source: 'csv_import' as const,
+          targetQuantity: mode === 'reconcile' ? row.quantity : undefined,
+        }
+        const commandContext: InventoryImportCommandContext = {
+          ...ctx,
+          transactionalEm: trx,
+          transactionLifetime,
+          [inventoryImportIdentity]: Object.freeze({
+            ...scope,
+            referenceId,
+            metadata: Object.freeze({ ...importMetadata, csvImportSubmittedRowFingerprint: fingerprint }),
+          }),
+        }
+        const { result } = await commandBus.execute<InventoryAdjustInput, { movementId: string }>('wms.inventory.adjust', {
           input: {
             organizationId: input.organizationId,
             tenantId: input.tenantId,
@@ -739,19 +773,19 @@ export async function applyInventoryImport(
             referenceType: 'manual' as const,
             referenceId,
             performedBy: input.performedBy,
-            metadata: {
-              importBatchId: input.importBatchId,
-              importRowNumber: row.rowNumber,
-              source: 'csv_import',
-              ...(mode === 'reconcile' ? { targetQuantity: row.quantity } : {}),
-            },
+            metadata: importMetadata,
           },
-          ctx: { ...ctx, transactionalEm: trx, transactionLifetime },
+          ctx: commandContext,
         })
+        return result.movementId
       })
 
+      if (movementId === null) {
+        skipped += 1
+        resultRows.push({ rowNumber: row.rowNumber, status: 'skipped' })
+        continue
+      }
       applied += 1
-      const movementId = typeof outcome === 'string' ? outcome : outcome.result.movementId
       resultRows.push({ rowNumber: row.rowNumber, status: 'applied', movementId })
     } catch (error) {
       failed += 1

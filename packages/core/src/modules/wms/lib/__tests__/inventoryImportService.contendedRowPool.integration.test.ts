@@ -7,6 +7,7 @@ import { SqlEntityManager } from '@mikro-orm/sql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import type { TransactionOutcome } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import {
   InventoryBalance,
@@ -16,7 +17,7 @@ import {
   WarehouseLocation,
   WarehouseZone,
 } from '../../data/entities'
-import type { InventoryImportApplyRowInput } from '../../data/validators'
+import { inventoryAdjustSchema, type InventoryImportApplyRowInput } from '../../data/validators'
 import { emitWmsEvent } from '../../events'
 import { applyInventoryImport } from '../inventoryImportService'
 import '../../commands/inventory-actions'
@@ -180,6 +181,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
   })
 
   afterEach(() => {
+    registerCommandInterceptors([])
     jest.restoreAllMocks()
   })
 
@@ -302,7 +304,12 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
         reason: 'Opening stock',
         referenceType: 'manual',
         referenceId: randomUUID(),
-        metadata: { source: 'csv_import', importBatchId: batch.toUpperCase(), importRowNumber: first.rowNumber },
+        metadata: {
+          source: 'csv_import',
+          importBatchId: batch.toUpperCase(),
+          importRowNumber: first.rowNumber,
+          csvImportSubmittedRowFingerprint: 'ignored on a normal adjustment',
+        },
       },
       ctx: buildCtx(),
     })
@@ -313,5 +320,61 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     await expect(movementCount(batch)).resolves.toBe(2)
     await expect(onHand(first.catalogVariantId)).resolves.toBe(2)
     await expect(onHand(second.catalogVariantId)).resolves.toBe(4)
+  }, CASE_TIMEOUT_MS)
+
+  it('replays the submitted row after a command interceptor rewrites the adjustment', async () => {
+    const batch = randomUUID()
+    const row = importRow(1, randomUUID(), 5)
+    const rewrittenReferenceId = randomUUID()
+    const beforeExecute = jest.fn((input: unknown) => {
+      const adjustment = inventoryAdjustSchema.parse(input)
+      return {
+        modifiedInput: {
+          delta: adjustment.delta + 2,
+          referenceType: 'po',
+          referenceId: rewrittenReferenceId,
+          metadata: {
+            ...adjustment.metadata,
+            importBatchId: rewrittenReferenceId,
+            importRowNumber: 12,
+            csvImportSubmittedRowFingerprint: 'rewritten',
+            extraUnits: 2,
+          },
+        },
+      }
+    })
+    registerCommandInterceptors([{
+      moduleId: 'wms',
+      interceptors: [{
+        id: 'wms.test.adjust-import-quantity',
+        targetCommand: 'wms.inventory.adjust',
+        beforeExecute,
+      }],
+    }])
+
+    const initial = await apply(batch, [row])
+    expect(initial.summary).toEqual({ applied: 1, skipped: 0, failed: 0 })
+    const movement = await entityManager().findOneOrFail(InventoryMovement, { id: initial.rows[0].movementId })
+    expect(Number(movement.quantity)).toBe(7)
+    expect(movement.referenceType).toBe('manual')
+    expect(movement.referenceId).not.toBe(rewrittenReferenceId)
+    expect(movement.metadata).toMatchObject({
+      source: 'csv_import',
+      importBatchId: batch,
+      importRowNumber: 1,
+      extraUnits: 2,
+    })
+
+    const retry = await apply(batch, [row])
+    expect(retry.rows).toEqual(initial.rows)
+    await expect(apply(batch, [{ ...row, quantity: 7, delta: 7 }])).rejects.toMatchObject({
+      status: 409,
+      body: { rows: [{ rowNumber: 1, status: 'failed', error: 'import_row_replay_mismatch' }] },
+    })
+    expect(beforeExecute).toHaveBeenCalledTimes(1)
+    await expect(movementCount(batch)).resolves.toBe(1)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(7)
+    expect(publishCrudChanges).toHaveBeenCalledTimes(1)
+    expect(emitWmsEvent).toHaveBeenCalledTimes(1)
   }, CASE_TIMEOUT_MS)
 })

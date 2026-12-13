@@ -294,7 +294,7 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
               warehouseCode: `TCW25W${suffix}`,
               locationCode: `BIN-${suffix}`,
               sku: `TCW25-V-${suffix}`,
-              quantity: '12',
+              quantity: '20',
             },
           ],
         },
@@ -306,32 +306,54 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       const reconcileValidation = (await readJsonSafe<ImportValidationResponse>(reconcileValidateResponse)) ?? {}
       const reconcileRow = reconcileValidation.rows?.[0]
       expect(reconcileRow?.status).toBe('warning')
-      expect(reconcileRow?.resolved?.delta).toBe(-18)
+      expect(reconcileRow?.resolved?.delta).toBe(-10)
 
-      const reconcileApplyResponse = await apiRequest(request, 'POST', '/api/wms/inventory/import/apply', {
-        token: adminToken,
-        data: {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          importBatchId: reconcileValidation.importBatchId,
-          continueOnError: true,
-          mode: 'reconcile',
-          rows: [
-            {
-              rowNumber: 1,
-              warehouseId: reconcileRow?.resolved?.warehouseId,
-              locationId: reconcileRow?.resolved?.locationId,
-              catalogVariantId: reconcileRow?.resolved?.catalogVariantId,
-              quantity: reconcileRow?.resolved?.quantity,
-              delta: reconcileRow?.resolved?.delta,
-            },
-          ],
+      const reconciliation = {
+        rowNumber: 1,
+        warehouseId: reconcileRow?.resolved?.warehouseId,
+        locationId: reconcileRow?.resolved?.locationId,
+        catalogVariantId: reconcileRow?.resolved?.catalogVariantId,
+        quantity: reconcileRow?.resolved?.quantity,
+        delta: reconcileRow?.resolved?.delta,
+      }
+      const applyReconciliation = (row: typeof reconciliation) => apiRequest(
+        request, 'POST', '/api/wms/inventory/import/apply', {
+          token: adminToken,
+          data: {
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+            importBatchId: reconcileValidation.importBatchId,
+            continueOnError: true,
+            mode: 'reconcile',
+            rows: [row],
+          },
         },
-      })
+      )
+      const reconcileApplyResponse = await applyReconciliation(reconciliation)
       expect(reconcileApplyResponse.ok(), `reconcile apply failed: ${reconcileApplyResponse.status()}`).toBeTruthy()
+      const reconcileResult = await readJsonSafe<ImportApplyResponse>(reconcileApplyResponse)
+      const reconcileMovementId = reconcileResult?.rows?.[0]?.movementId
+      expect(reconcileMovementId).toBeTruthy()
+
+      const staleRetry = await applyReconciliation(reconciliation)
+      expect(staleRetry.status()).toBe(400)
+      expect(await readJsonSafe(staleRetry)).toMatchObject({ error: 'import_delta_tampering' })
+
+      const revalidatedRetry = await applyReconciliation({ ...reconciliation, delta: 0 })
+      expect(revalidatedRetry.status()).toBe(200)
+      expect(await readJsonSafe<ImportApplyResponse>(revalidatedRetry)).toMatchObject({
+        ok: true,
+        rows: [{ status: 'applied', movementId: reconcileMovementId }],
+      })
+      const editedRetry = await applyReconciliation({ ...reconciliation, quantity: 10 })
+      expect(editedRetry.status()).toBe(200)
+      expect(await readJsonSafe<ImportApplyResponse>(editedRetry)).toMatchObject({
+        ok: false,
+        rows: [{ status: 'failed', error: 'import_row_replay_mismatch' }],
+      })
 
       const balanceAfterReconcile = await fetchBalance(request, adminToken, warehouseId!, variantId)
-      expect(toNumber(balanceAfterReconcile?.quantity_on_hand)).toBe(12)
+      expect(toNumber(balanceAfterReconcile?.quantity_on_hand)).toBe(20)
 
       const tamperedResponse = await apiRequest(request, 'POST', '/api/wms/inventory/import/apply', {
         token: adminToken,
@@ -577,6 +599,21 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
         rowNumber: 1,
         status: 'applied',
         movementId: firstMovementId,
+      })
+
+      const zeroRow = { ...applyData.rows[0], quantity: 0, delta: 0 }
+      const editedToZero = await apiRequest(request, 'POST', '/api/wms/inventory/import/apply', {
+        token: adminToken,
+        data: { ...applyData, rows: [zeroRow, { ...zeroRow, rowNumber: 2 }] },
+      })
+      expect(editedToZero.status()).toBe(200)
+      expect(await readJsonSafe<ImportApplyResponse>(editedToZero)).toMatchObject({
+        ok: false,
+        summary: { applied: 0, skipped: 1, failed: 1 },
+        rows: [
+          { rowNumber: 1, status: 'failed', error: 'import_row_replay_mismatch' },
+          { rowNumber: 2, status: 'skipped' },
+        ],
       })
 
       const balance = await fetchBalance(request, adminToken, warehouseId!, variantId)

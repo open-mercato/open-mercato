@@ -75,6 +75,7 @@ import {
   type AllocationBucket,
 } from '../lib/wmsReservationService'
 import { buildMovementIdempotencyKey } from '../lib/inventoryIdempotency'
+import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
   ensureOrganizationScope,
   ensureTenantScope,
@@ -780,6 +781,21 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const ambientEm = ctx.transactionalEm && ownsTransactionLifetime(ctx.transactionalEm, ctx.transactionLifetime)
       ? ctx.transactionalEm
       : null
+    const importIdentity = (ctx as InventoryImportCommandContext)[inventoryImportIdentity]
+    if (importIdentity) {
+      if (!ambientEm) throw new Error('[internal] Inventory import requires its owned row transaction')
+      if (
+        input.tenantId.toLowerCase() !== importIdentity.tenantId.toLowerCase() ||
+        input.organizationId.toLowerCase() !== importIdentity.organizationId.toLowerCase()
+      ) {
+        throw new CrudHttpError(403, { error: 'import_scope_mismatch' })
+      }
+      input.referenceType = 'manual'
+      input.referenceId = importIdentity.referenceId
+      input.metadata = { ...input.metadata, ...importIdentity.metadata }
+    } else if (input.metadata) {
+      delete input.metadata.csvImportSubmittedRowFingerprint
+    }
     const adjust = async (trx: EntityManager) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
