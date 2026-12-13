@@ -72,7 +72,7 @@ function normalizeRoleFeaturesMap(raw: Record<string, unknown> | undefined): Rec
     if (!role || !Array.isArray(rawFeatures)) continue
     let bucket = merged.get(role)
     for (const feature of rawFeatures) {
-      if (typeof feature !== 'string' || !feature) continue
+      if (typeof feature !== 'string') continue
       if (!bucket) {
         bucket = new Set<string>()
         merged.set(role, bucket)

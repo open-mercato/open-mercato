@@ -185,6 +185,15 @@ describe('roleAclSyncFingerprint', () => {
     expect(malformed).not.toBe(absent)
   })
 
+  it('treats a blank staff feature as part of the declaration, as the staff merge does', () => {
+    const withAdmin = (admin: string[]): RoleAclSyncFingerprintModule[] => [
+      { id: 'auth', setup: { defaultRoleFeatures: { admin } } },
+    ]
+    expect(computeRoleAclSyncFingerprint(withAdmin(['auth.*', '']))).not.toBe(
+      computeRoleAclSyncFingerprint(withAdmin(['auth.*'])),
+    )
+  })
+
   it('formats the provisioning watermark from the row count and latest update', () => {
     expect(formatRoleProvisioningWatermark('staff', 3, new Date('2026-12-13T09:00:00.000Z'))).toBe(
       'staff:3:2026-12-13T09:00:00.000Z',
