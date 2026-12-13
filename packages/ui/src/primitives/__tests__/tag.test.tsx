@@ -51,6 +51,17 @@ describe('Tag primitive', () => {
     expect(root!.className).toContain('text-status-success-text')
   })
 
+  it('draws brand text in the contrast-tuned purple text token, not raw brand-violet', () => {
+    render(<Tag variant="brand" dot>AI</Tag>)
+    const root = screen.getByText('AI').closest('[data-slot="tag"]') as HTMLElement
+    expect(root.className).toContain('text-badge-purple-text')
+    expect(root.className).not.toMatch(/(^|\s)text-brand-violet(\s|$)/)
+    // Surface and dot keep the brand accent.
+    expect(root.className).toContain('bg-brand-violet/10')
+    expect(root.className).toContain('border-brand-violet/30')
+    expect(root.querySelector('[aria-hidden="true"]')!.className).toContain('bg-brand-violet')
+  })
+
   it('renders a leading dot when dot=true', () => {
     render(
       <Tag variant="error" dot>
