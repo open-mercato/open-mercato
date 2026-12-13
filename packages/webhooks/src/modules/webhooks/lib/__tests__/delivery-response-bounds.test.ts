@@ -98,6 +98,7 @@ function buildEm(delivery: DeliveryRecord) {
   return {
     findOne: jest.fn(async () => delivery),
     flush: jest.fn(async () => undefined),
+    nativeUpdate: jest.fn(async () => 1),
   } as unknown as EntityManager
 }
 
