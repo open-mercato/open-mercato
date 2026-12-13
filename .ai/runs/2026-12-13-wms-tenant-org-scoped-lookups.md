@@ -43,9 +43,9 @@ Scope the remaining WMS inventory lookups to the command's tenant and organizati
 
 ### Phase 1: Scoped lookups and error reporting
 
-- [ ] 1.1 Add tenant/organization filters to the listed lookups and the lock key
-- [ ] 1.2 Log and report low-stock check failures
+- [x] 1.1 Add tenant/organization filters to the listed lookups and the lock key — 7357ea0b8f6
+- [x] 1.2 Log and report low-stock check failures — 7357ea0b8f6
 
 ### Phase 2: Tests
 
-- [ ] 2.1 Unit tests for scoped lookups, foreign-organization low-stock and error reporting
+- [x] 2.1 Unit tests for scoped lookups, foreign-organization low-stock and error reporting — 63a91f6e035
