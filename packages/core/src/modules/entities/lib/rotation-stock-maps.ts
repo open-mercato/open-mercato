@@ -35,7 +35,7 @@ export function resolveAccessLogOrganizationAggregate(rules: readonly ActiveRota
     const columns = [...new Set(group.map(rule => rule.column))].filter(column =>
       accessLogRotationColumns.has(column) && !excluded.has(column) && !globalHashes.has(column),
     )
-    if (columns.length) aggregate.set(tenantId, columns.sort())
+    if (columns.length) aggregate.set(tenantId, columns.sort((left, right) => left < right ? -1 : left > right ? 1 : 0))
   }
   return aggregate
 }
