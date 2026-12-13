@@ -2,10 +2,10 @@
   "version": 1,
   "generatedNote": "Derived asset — the app-facing projection of the repository source-link inventory, regenerated with `yarn workspace create-mercato-app harness:generate-source-link-inventory`. Never hand-edit. Harness cases resolve `context.sourceReferenceIds` against `referenceId` here; a record with `readStatus: \"qa-only\"` is validation evidence only and is refused as a case reference.",
   "derived": {
-    "ownerCount": 34,
-    "recordCount": 178,
-    "sourceRequiredCount": 152,
-    "readableCount": 178,
+    "ownerCount": 35,
+    "recordCount": 179,
+    "sourceRequiredCount": 153,
+    "readableCount": 179,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -104,6 +104,30 @@
       "readStatus": "readable",
       "resolvedPath": "src/modules/example/references/surface-map.md",
       "moduleId": "example",
+      "capabilityIds": [],
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
+      "referenceId": "guides/contracts:.ai/guides/privacy.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/contracts.md",
+      "heading": "Module and Data Contracts",
+      "href": "privacy.md",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/guides/privacy.md",
+      "moduleId": null,
       "capabilityIds": [],
       "presets": [
         "classic",

@@ -268,15 +268,15 @@ test('the inventory covers exactly the checked topic registry, in both direction
     assert.equal(record.requirement, topic?.requirement)
   }
   assert.equal(inventory.derived.recordCount, inventory.records.length)
-  assert.equal(inventory.derived.sourceRequiredCount, 152)
-  assert.equal(inventory.records.length, 178)
-  assert.equal(inventory.derived.renderedLinkCount, 154)
+  assert.equal(inventory.derived.sourceRequiredCount, 153)
+  assert.equal(inventory.records.length, 179)
+  assert.equal(inventory.derived.renderedLinkCount, 155)
 })
 
 test('every source-required record resolves to a file a generated app really contains', () => {
   const inventory = checkedInventory()
   const sourceRequired = inventory.records.filter((record) => record.requirement === 'source-required')
-  assert.equal(sourceRequired.length, 152)
+  assert.equal(sourceRequired.length, 153)
   for (const record of sourceRequired) {
     assert.ok(record.href, `${record.topicId} must record the exact rendered href`)
 
@@ -470,6 +470,7 @@ test('capability joins come from the example surface inventory, not from the top
     [
       '.ai/guides/customers-calendar.md',
       '.ai/guides/infrastructure-providers.md',
+      '.ai/guides/privacy.md',
       '.ai/skills/om-data-model-design/references/sensitive-data.md',
       '.ai/skills/om-system-extension/references/extension-branches.md',
       'node_modules/@open-mercato/cli/src/lib/eject.ts',

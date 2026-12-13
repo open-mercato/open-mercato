@@ -14,6 +14,7 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
+import { resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { sendExistingAccountNotice } from '@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice'
 import VerificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/VerificationEmail'
 import AdminNotificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/AdminNotificationEmail'
@@ -194,9 +195,13 @@ export async function POST(req: Request) {
       }
 
       const service = new OnboardingService(em)
+      const termsSnapshot = await resolveOnboardingTermsSnapshot(container, {
+        headers: req.headers,
+        locale,
+      })
       let request, token
       try {
-        const result = await service.createOrUpdateRequest(parsed.data)
+        const result = await service.createOrUpdateRequest(parsed.data, { termsSnapshot })
         request = result.request
         token = result.token
       } catch (err) {

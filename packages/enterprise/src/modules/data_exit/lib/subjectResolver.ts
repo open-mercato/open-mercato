@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/shared/modules/privacy'
 import { buildMaskedSubjectLabel } from './subjectMasking'
 import {
+  getEffectiveErasePhase,
   resolvePrivacyHandler,
   type RegisteredPrivacyClass,
   type SubjectPrivacyRegistry,
@@ -39,7 +40,7 @@ export type ResolveSubjectsResult = {
 export type ResolveSubjectsDeps = {
   container: AwilixContainer
   registry: SubjectPrivacyRegistry
-  resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyHandler | null
+  resolveHandler?: (dataClass: RegisteredPrivacyClass) => Partial<PrivacyHandler> | null
   now?: () => number
 }
 
@@ -91,6 +92,7 @@ export async function resolveSubjects(
     scope: PrivacyScope
     identifiers: PrivacyIdentifier[]
     budgetMs?: number
+    requireRootVerification?: boolean
   },
 ): Promise<ResolveSubjectsResult> {
   const availableKindSet = new Set(deps.registry.identifierKinds.map((entry) => entry.kind))
@@ -130,7 +132,13 @@ export async function resolveSubjects(
     if (relevantIdentifiers.length === 0) continue
 
     const handler = getHandler(dataClass)
-    if (!handler || typeof handler.findSubjects !== 'function') continue
+    if (!handler || typeof handler.findSubjects !== 'function') {
+      if (input.requireRootVerification && getEffectiveErasePhase(dataClass) === 'root') {
+        markScanIncomplete()
+        failedLookupClasses.add(dataClass)
+      }
+      continue
+    }
 
     for (const identifier of relevantIdentifiers) {
       try {
@@ -188,7 +196,7 @@ export async function resolveSubjects(
     let maskedLabel = buildMaskedSubjectLabel({ fallbackId: entry.subject.id })
     const ownerClass = ownerClassBySubjectKind.get(entry.subject.kind)
     const ownerHandler = ownerClass ? getHandler(ownerClass) : null
-    if (ownerHandler) {
+    if (!input.requireRootVerification && ownerHandler && typeof ownerHandler.exportSubject === 'function') {
       try {
         const exported = await ownerHandler.exportSubject({
           scope: input.scope,
