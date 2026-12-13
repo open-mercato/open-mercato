@@ -5,7 +5,7 @@ import {
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
-import { parseDeclaredCustomerRoleFeatures } from './customerRoleFeatureDeclarations'
+import { parseDeclaredCustomerRoleFeatures } from '@open-mercato/shared/modules/customerRoleFeatureDeclarations'
 
 export type CustomerRoleAclSyncEntry = {
   roleSlug: string

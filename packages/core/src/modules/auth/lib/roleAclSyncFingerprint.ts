@@ -4,7 +4,7 @@ import type { Module } from '@open-mercato/shared/modules/registry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { parseDeclaredCustomerRoleFeatures } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleFeatureDeclarations'
+import { parseDeclaredCustomerRoleFeatures } from '@open-mercato/shared/modules/customerRoleFeatureDeclarations'
 
 export const ROLE_ACL_SYNC_FINGERPRINT_MODULE_ID = 'auth'
 export const ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME = 'role_acl_sync_fingerprint'
