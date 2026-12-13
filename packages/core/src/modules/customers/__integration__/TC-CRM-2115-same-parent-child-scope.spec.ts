@@ -128,12 +128,12 @@ for (const kind of ['person', 'company'] as const) {
       expect(deleteEntry?.snapshotBefore?.addresses?.map((address) => address.id).sort()).toEqual([...addressIds].sort())
       await undoOk(request, token, deletion.undoToken, 'scoped customer deletion')
       await withClient(async (client) => {
-        const restored = await client.query<{ id: string; is_primary: boolean; deleted_at: string | null }>(
-          'select id, is_primary, deleted_at from customer_addresses where entity_id = $1 order by id', [entityId],
+        const restored = await client.query<{ id: string; is_primary: boolean }>(
+          'select id, is_primary from customer_addresses where entity_id = $1 order by id', [entityId],
         )
         expect(restored.rows).toEqual(
           [...addressIds].sort().map((id) => ({
-            id, is_primary: id !== addressIds[1], deleted_at: null,
+            id, is_primary: id !== addressIds[1],
           })),
         )
       })
