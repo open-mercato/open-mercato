@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { CustomerRole, CustomerRoleAcl, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { updateRoleSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
@@ -26,18 +26,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.view' })
+  if (!target.ok) return target.response
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
     deletedAt: null,
   })
   if (!role) {
@@ -46,7 +42,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const acl = await em.findOne(CustomerRoleAcl, {
     role: role.id as any,
-    tenantId: auth.tenantId,
+    tenantId: target.scope.tenantId,
   })
 
   const features = acl && Array.isArray(acl.featuresJson) ? acl.featuresJson : []
@@ -73,11 +69,8 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
 
   let body: unknown
   try {
@@ -95,8 +88,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
     deletedAt: null,
   })
   if (!role) {
@@ -132,15 +124,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   await em.nativeUpdate(CustomerRole, {
     id: role.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
   }, updates)
 
   void emitCustomerAccountsEvent('customer_accounts.role.updated', {
     id: role.id,
     name: updates.name as string || role.name,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
   }).catch(() => undefined)
 
   return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
@@ -153,18 +143,14 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
     deletedAt: null,
   })
   if (!role) {
@@ -203,20 +189,18 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   await em.nativeUpdate(CustomerRole, {
     id: role.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
   }, { deletedAt: new Date() })
   await em.nativeUpdate(CustomerRoleAcl, {
     role: role.id as any,
-    tenantId: auth.tenantId,
+    tenantId: target.scope.tenantId,
   }, { deletedAt: new Date() })
 
   void emitCustomerAccountsEvent('customer_accounts.role.deleted', {
     id: role.id,
     name: role.name,
     slug: role.slug,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
   }).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
