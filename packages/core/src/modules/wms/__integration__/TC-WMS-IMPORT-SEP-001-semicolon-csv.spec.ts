@@ -43,7 +43,7 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
     const suffix = randomUUID().slice(0, 8)
     const warehouseCode = `TCSEPW${suffix}`
     const locationCode = `BIN-${suffix}`
-    const variantSku = `TCSEP-V-${suffix}; "KIT, A"`
+    const variantSku = `TCSEP-V-${suffix}`
 
     const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', [
       ...WMS_IMPORT_FEATURES,
@@ -84,8 +84,8 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
       })
 
       const csv = [
-        'warehouse_code;location_code;sku;quantity;lot_number;serial_number',
-        `${warehouseCode};${locationCode};"${variantSku.replaceAll('"', '""')}";7;;`,
+        'warehouse_code;location_code;notes;sku;quantity;lot_number;serial_number',
+        `${warehouseCode};${locationCode};"Rack A; boxed, marked ""fragile""";"${variantSku}";7;;`,
       ].join('\r\n')
 
       const response = await apiRequest(request, 'POST', '/api/wms/inventory/import/validate', {
@@ -120,7 +120,7 @@ test.describe('TC-WMS-IMPORT-SEP-001: Inventory CSV import accepts semicolon-sep
 
       await importDialog.getByRole('button', { name: 'Dalej' }).click()
       await expect(importDialog.getByText('Krok 2 z 3 · Mapowanie kolumn CSV na pola')).toBeVisible()
-      await expect(importDialog.getByText('Zmapowane kolumny: 6 z 6 · wykryte wiersze: 1')).toBeVisible()
+      await expect(importDialog.getByText('Zmapowane kolumny: 6 z 7 · wykryte wiersze: 1')).toBeVisible()
 
       await importDialog.getByRole('button', { name: 'Dalej' }).click()
       await expect(importDialog.getByText('Krok 3 z 3 · Podgląd i import')).toBeVisible()
