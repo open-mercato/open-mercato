@@ -74,6 +74,28 @@ describe('redactPii', () => {
   it('is a no-op for text with no PII', () => {
     expect(redactPii('connection refused')).toBe('connection refused')
   })
+
+  it('preserves short and safe metric identifier tokens while catching exact minimum-length PII patterns', () => {
+    expect(redactPii('')).toBe('')
+    expect(redactPii('hit')).toBe('hit')
+    expect(redactPii('miss')).toBe('miss')
+    expect(redactPii('a@b.c')).toBe('a@b.c')
+    expect(redactPii('service')).toBe('service')
+    expect(redactPii('coalesced')).toBe('coalesced')
+    expect(redactPii('sales.order')).toBe('sales.order')
+    expect(redactPii('om.encryption.dek_cache')).toBe('om.encryption.dek_cache')
+    expect(redactPii('feature_toggles.feature_toggle_override')).toBe('feature_toggles.feature_toggle_override')
+
+    // Exact minimum lengths for every pattern
+    expect(redactPii('a@b.cd')).toBe('[redacted-email]')
+    expect(redactPii('Basic x')).toBe('Basic [redacted]')
+    expect(redactPii('Bearer\tsecret-tab')).toBe('Bearer [redacted]')
+    expect(redactPii('Basic\nsecret-nl')).toBe('Basic [redacted]')
+    expect(redactPii('cookie:x')).toBe('cookie:[redacted]')
+    expect(redactPii('cookie=x')).toBe('cookie=[redacted]')
+    expect(redactPii('eyJaaaa.aaa.aaaaaaaa')).toBe('[redacted]')
+    expect(redactPii(`Omk_a1b2c3d4.${'0123456789abcdef'.repeat(3)}`)).toBe('[redacted]')
+  })
 })
 
 describe('redactAttributes', () => {
