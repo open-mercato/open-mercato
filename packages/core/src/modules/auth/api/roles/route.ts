@@ -232,7 +232,11 @@ export async function GET(req: Request) {
     filters.push({ tenantId: tenantFilter })
   }
   const where = filters.length > 1 ? { $and: filters } : filters[0]
-  const [rows, count] = await em.findAndCount(Role, where, { limit: pageSize, offset: (page - 1) * pageSize })
+  const [rows, count] = await em.findAndCount(Role, where, {
+    limit: pageSize,
+    offset: (page - 1) * pageSize,
+    orderBy: { name: 'ASC', id: 'ASC' },
+  })
   const roleIds = rows.map((r: any) => String(r.id))
   const counts: Record<string, number> = {}
   if (roleIds.length) {
