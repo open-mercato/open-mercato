@@ -57,7 +57,7 @@ async function importQuantities(
       ...scope,
       mode,
       importBatchId: validation.importBatchId,
-      continueOnError: false,
+      continueOnError: mode === 'reconcile',
       rows: (validation.rows ?? []).map((row) => row.resolved),
     },
   })
