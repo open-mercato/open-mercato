@@ -15,7 +15,11 @@ const executeAdjustment = jest.fn(async (_commandId: string, { input }: { input:
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
     const services: Record<string, unknown> = {
-      em: {},
+      em: {
+        findOne: jest.fn(async () => null),
+        getConnection: () => ({ execute: jest.fn(async () => []) }),
+        execute: jest.fn(async () => []),
+      },
       commandBus: { execute: executeAdjustment },
     }
     return { resolve: (name: string) => services[name] }
