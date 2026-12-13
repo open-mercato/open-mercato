@@ -1,6 +1,8 @@
 import type { ImapCredentials } from './credentials'
 import { resolveSafeHostAddress } from './host-pinning'
 import { assertTransportAllowed } from './transport'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 
 /**
  * Thin wrapper around `imapflow` so the adapter and tests can stay agnostic of
@@ -340,7 +342,9 @@ class ImapflowClient implements ImapClient {
             },
           })
         } catch (error) {
-          out.push({ path, error: classifyMailboxError(error) })
+          const classified = classifyMailboxError(error)
+          if (classified.code === 'unavailable') reportMailboxStatusFailure(error)
+          out.push({ path, error: classified })
         }
       }
     } finally {
@@ -404,6 +408,16 @@ function toOptionalNumber(value: unknown): number | undefined {
 }
 
 const MISSING_MAILBOX_PATTERN = /nonexistent|does ?n[o']t exist|not exist|no such mailbox|unknown mailbox|mailbox not found/i
+
+const mailboxStatusLogger = createLogger('channel_imap').child({ component: 'imap-client' })
+
+function reportMailboxStatusFailure(error: unknown): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code: 'channel_imap.mailbox_status_failed' })
+  } catch {
+    mailboxStatusLogger.warn('could not report a mailbox status failure')
+  }
+}
 
 /**
  * `not_found` when the server says the mailbox does not exist (RFC 5530

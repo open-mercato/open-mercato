@@ -22,12 +22,16 @@ const logger = createLogger('communication_channels').child({ component: 'push-r
 const PUSH_REGISTER_MAX_SOURCE_ATTEMPTS = 3
 const WATCH_RECONCILE_DELAY_MS = 60_000
 
+type PushRegisterFailureCode =
+  | 'communication_channels.watch_reconcile_mark_failed'
+  | 'communication_channels.watch_stop_after_turn_off_failed'
+
 /**
  * The attempt budget ran out while saves kept landing: the channel is marked
  * `pushReconcilePending` and the renewal worker re-registers it against the
  * newest saved labels shortly after, keeping the sync cursor.
  */
-function reportPushRegisterError(error: unknown, channelId: string, code: string): void {
+function reportPushRegisterError(error: unknown, channelId: string, code: PushRegisterFailureCode): void {
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'communication_channels', code, attributes: { channelId } })
   } catch {

@@ -149,6 +149,18 @@ export default async function handle(
   let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
   let importedCount = 0
 
+  const reportFailureWriteError = (error: unknown) => {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.import_history_fail_write_failed',
+        attributes: { channelId, progressJobId },
+      })
+    } catch {
+      logger.warn('could not report a failed progress failure write', { progressJobId })
+    }
+  }
+
   /**
    * Stores failure detail that depends on the setting the run started from
    * (provider text, source names) only in a write whose transaction first
@@ -176,6 +188,7 @@ export default async function handle(
     } catch (failErr) {
       if (checkPassed) {
         logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+        reportFailureWriteError(failErr)
         // The check passed but the write may not have committed (the update
         // or COMMIT failed): make sure the job does not stay running.
         let stored: Awaited<ReturnType<typeof progressService.getJob>> = null
@@ -183,6 +196,7 @@ export default async function handle(
           stored = await progressService.getJob(progressJobId, progressContext)
         } catch (readErr) {
           logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
+          reportFailureWriteError(readErr)
         }
         if (!stored || stored.status === 'running' || stored.status === 'pending') {
           try {
@@ -193,6 +207,7 @@ export default async function handle(
             )
           } catch (secondErr) {
             logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+            reportFailureWriteError(secondErr)
           }
         }
         return 'stored'
@@ -204,7 +219,7 @@ export default async function handle(
           : 'could not check the inbound sources before storing an import error; storing a generic failure',
         { channelId, errorName: failure.errorName, code: failure.code },
       )
-      if (options.reportError !== false) {
+      if (options.reportError !== false || (!stale && typeof progressService.failJobGuarded === 'function')) {
         try {
           const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
             name: failure.errorName,
@@ -228,6 +243,7 @@ export default async function handle(
         )
       } catch (secondErr) {
         logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+        reportFailureWriteError(secondErr)
       }
       return stale ? 'stale' : 'unchecked'
     }

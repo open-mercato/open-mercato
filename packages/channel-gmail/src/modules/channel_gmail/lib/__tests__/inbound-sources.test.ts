@@ -209,6 +209,22 @@ describe('Gmail selected labels', () => {
     expect(page.messages).toHaveLength(0)
   })
 
+  it('decides on the fetched message labels, not the labels the history entry carried', async () => {
+    fakeApi({
+      history: [{ id: '1', messagesAdded: [{ message: { id: 'moved', threadId: 't', labelIds: ['Label_1'] } }] }],
+      messages: {},
+    })
+    const api = (await import('../gmail-client')).getGmailApiClient()
+    setGmailApiClient({
+      ...api,
+      getMessageRaw: async (_auth, id) => ({ id, threadId: 't', raw: raw('moved@mail.gmail.com') }),
+    })
+    const page = await getGmailChannelAdapter().fetchHistory({
+      conversationId: 'c', credentials, scope, channelState: { historyId: '100' }, inboundSources: ['Label_1'],
+    })
+    expect(page.messages).toHaveLength(0)
+  })
+
   it('reports a deleted label and keeps reading the remaining ones', async () => {
     fakeApi({
       history: [{ id: '1', messagesAdded: [{ message: { id: 'offer', threadId: 't', labelIds: ['Label_1'] } }] }],

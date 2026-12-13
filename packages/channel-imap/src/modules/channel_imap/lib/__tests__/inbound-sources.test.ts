@@ -1,3 +1,8 @@
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 import { ImapUidValidityChangedError, classifyMailboxError, setImapClient, type ImapClient, type ImapMailboxStatus } from '../imap-client'
 import { getImapChannelAdapter } from '../adapter'
 import { buildInboundSourceOptions, configuredImapSources, rebaseImapStateForSources } from '../inbound-sources'
@@ -102,7 +107,10 @@ function decodeState(nextCursor: string | undefined): Record<string, unknown> {
   return decodeCursor(nextCursor) as Record<string, unknown>
 }
 
-afterEach(() => setImapClient(null))
+afterEach(() => {
+  setImapClient(null)
+  mockReportError.mockClear()
+})
 
 describe('IMAP default path stays unchanged', () => {
   it.each([[undefined], [null], [['INBOX']], [['inbox']]])('uses SELECT INBOX and the old cursor shape for %p', async (inboundSources) => {
@@ -257,6 +265,7 @@ describe('IMAP selected mailboxes', () => {
     })
     expect(page.sourceIssues).toEqual([{ source: 'Offers', code: 'unavailable', message: 'Mailbox is locked' }])
     expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), { module: 'channel_imap', code: 'channel_imap.mailbox_fetch_failed' })
   })
 
   it('keeps the cursor and reports the folder when it is rebuilt between STATUS and the fetch', async () => {
@@ -273,6 +282,7 @@ describe('IMAP selected mailboxes', () => {
     expect(page.messages).toEqual([])
     expect(page.sourceIssues).toEqual([expect.objectContaining({ source: 'Offers', code: 'unavailable' })])
     expect(decodeState(page.nextCursor).folders).toEqual({ Offers: { uidValidity: 3, uidNext: 5 } })
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 
   it('applies the per-poll cap across folders and rotates the starting folder', async () => {

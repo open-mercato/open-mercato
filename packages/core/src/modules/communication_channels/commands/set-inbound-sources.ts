@@ -231,8 +231,14 @@ export async function getInboundSources(params: {
   }
   if (!supportsInboundSources(adapter)) return base
   if (!isReadableChannel(channel)) return { ...base, providerError: { code: 'channel_not_connected' } }
+  let credentials: Record<string, unknown>
   try {
-    const credentials = await resolveChannelCredentialsForSources(params.container, channel, adapter)
+    credentials = await resolveChannelCredentialsForSources(params.container, channel, adapter)
+  } catch (error) {
+    reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources.credentials_failed')
+    return { ...base, providerError: { code: 'provider_unavailable' } }
+  }
+  try {
     const available = await adapter.listInboundSources({ credentials, scope: channelScopeOf(channel) })
     return { ...base, available, missing: missingInboundSources(configured, available) }
   } catch (error) {

@@ -452,7 +452,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         })
       } catch (error) {
         logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
-        reportMailboxFailure(error, 'channel_imap.mailbox_fetch_failed')
+        if (!(error instanceof ImapUidValidityChangedError)) reportMailboxFailure(error, 'channel_imap.mailbox_fetch_failed')
         issues.push({ source: path, code: 'unavailable', message: error instanceof Error ? error.message.slice(0, 200) : undefined })
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         continue

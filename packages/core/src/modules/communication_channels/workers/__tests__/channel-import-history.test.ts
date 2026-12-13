@@ -1,3 +1,7 @@
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
 // Spec B § Phase B6 — channel-import-history worker tests.
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -497,6 +501,23 @@ describe('channel-import-history worker', () => {
     await expect(handler(buildJob(), ctx as never)).rejects.toThrow('imap connection reset')
     expect(progressService.failJob).toHaveBeenCalledTimes(1)
     expect((progressService.failJob as jest.Mock).mock.calls[0][1]).toEqual({ errorMessage: 'History import failed. Messages imported before the failure: 0.' })
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'terminating connection due to administrator command' }),
+      expect.objectContaining({ code: 'communication_channels.import_history_fail_write_failed' }),
+    )
+  })
+
+  it('reports a failed source check before storing the unreadable-sources outcome', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockResolvedValueOnce({ messages: [], hasMore: false, sourceIssues: [{ source: 'Offers', code: 'unavailable' }] })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    ;(progressService.failJobGuarded as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('lock timeout'), { code: '55P03' }))
+    await handler(buildJob(), ctx as never)
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'communication_channels.import_history_failure_unchecked' }),
+    )
   })
 
   it('stores a generic failure without provider text when the check before the error cannot run', async () => {
