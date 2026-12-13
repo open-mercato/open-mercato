@@ -22,7 +22,8 @@ describe('request observer seam', () => {
     try {
       const handle = startObservedRequest()
       finishObservedRequest(handle, 'POST', '/api/things', 201)
-      expect(finished).toEqual([['POST', '/api/things', 201]])
+      finishObservedRequest(handle, 'GET', '/api/things', 200, 'tenant-1')
+      expect(finished).toEqual([['POST', '/api/things', 201, null], ['GET', '/api/things', 200, 'tenant-1']])
     } finally {
       dispose()
     }
