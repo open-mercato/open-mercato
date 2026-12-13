@@ -10,6 +10,8 @@ Run `yarn db:migrate`: it adds the nullable columns `communication_channels.inbo
 - New ACL feature `communication_channels.channel.inbound_sources.manage` lets a user choose the folders or labels of a shared mailbox (a channel without an owner). The default admin and superadmin roles get it from `yarn mercato auth sync-role-acls` or tenant setup; grant it to custom roles that manage shared mailboxes. Owners of a personal channel change its sources with `communication_channels.connect_user_channel`, the feature they already use to connect it.
 - `GET` and `PUT /api/communication_channels/channels/:id/inbound-sources` log in to the mail provider and are rate limited per user and channel; tune it with the optional `RATE_LIMIT_COMMUNICATION_CHANNELS_INBOUND_SOURCES_POINTS`, `_DURATION` and `_BLOCK_DURATION` env vars (defaults 30 requests per 60 seconds, no block).
 - **Behaviour change.** The history import job's `resultSummary.importedCount` (progress jobs API) now counts only newly created messages; the new `processedCount` counts every message read, which `importedCount` reported before.
+- **Behaviour change.** A history import stopped because the channel's sources changed, the channel was removed or deactivated, or a selected source could not be read now fails with a localized `errorMessage` (in the requesting user's locale) instead of `History import stopped early after N messages: …`.
+- **Behaviour change.** When a channel is deactivated or removed while a poll, Gmail push sync or history import is running, the messages of the run that are not yet stored are dropped without a dead-letter entry; nothing is ingested for an inactive channel.
 
 ## Rolling back below the channel inbound sources release (#11160)
 

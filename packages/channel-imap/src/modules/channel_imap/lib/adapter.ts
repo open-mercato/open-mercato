@@ -63,8 +63,19 @@ import {
 import { resolveOutboundAttachmentBytes } from '@open-mercato/core/modules/communication_channels/lib/outbound-attachments'
 import { getImportHistoryLimits } from '@open-mercato/core/modules/communication_channels/lib/import-history-limits'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('channel_imap')
+
+type ImapMailboxFailureCode = 'channel_imap.mailbox_fetch_failed' | 'channel_imap.mailbox_search_failed'
+
+function reportMailboxFailure(error: unknown, code: ImapMailboxFailureCode): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code })
+  } catch {
+    logger.warn('could not report a mailbox failure', { code })
+  }
+}
 
 /**
  * IMAP+SMTP `ChannelAdapter`. Inbound is polling-driven (`realtimePush: false`),
@@ -441,6 +452,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         })
       } catch (error) {
         logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
+        reportMailboxFailure(error, 'channel_imap.mailbox_fetch_failed')
         issues.push({ source: path, code: 'unavailable', message: error instanceof Error ? error.message.slice(0, 200) : undefined })
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         continue
@@ -633,6 +645,7 @@ class ImapChannelAdapter implements ChannelAdapter {
             logger.warn('skipping a mailbox whose UIDVALIDITY changed while it was searched during history import', { mailbox: status.path })
           } else {
             logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
+            reportMailboxFailure(error, 'channel_imap.mailbox_search_failed')
             issues.push({ source: status.path, code: 'unavailable' })
           }
           continue

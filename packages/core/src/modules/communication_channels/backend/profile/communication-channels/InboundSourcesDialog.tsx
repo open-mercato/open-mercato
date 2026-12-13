@@ -108,11 +108,17 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
     setLoadError(null)
     setFormError(null)
     setSourceErrors({})
-    const response = await apiCall<SourcesView>(
-      `/api/communication_channels/channels/${encodeURIComponent(channelId)}/inbound-sources`,
-    )
-    setLoading(false)
-    if (!response.ok || !response.result) {
+    let response: Awaited<ReturnType<typeof apiCall<SourcesView>>> | null = null
+    try {
+      response = await apiCall<SourcesView>(
+        `/api/communication_channels/channels/${encodeURIComponent(channelId)}/inbound-sources`,
+      )
+    } catch {
+      response = null
+    } finally {
+      setLoading(false)
+    }
+    if (!response || !response.ok || !response.result) {
       setView(null)
       setLoadError(t('communication_channels.profile.inboundSources.errors.load', 'Could not load the mailbox sources.'))
       return
