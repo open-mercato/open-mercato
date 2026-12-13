@@ -1,0 +1,120 @@
+{
+  "name": "public",
+  "namespaces": [
+    "public"
+  ],
+  "tables": [
+    {
+      "name": "enterprise_kms_bindings",
+      "schema": "public",
+      "columns": {
+        "id": { "name": "id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": true, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "gen_random_uuid()", "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "singleton_key": { "name": "singleton_key", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": true, "length": null, "precision": null, "scale": null, "default": "'default'", "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "status": { "name": "status", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "deployment_namespace": { "name": "deployment_namespace", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "driver_id": { "name": "driver_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "edition": { "name": "edition", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "'enterprise'", "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "profile_id": { "name": "profile_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "settings_revision": { "name": "settings_revision", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "allowed_kek_refs": { "name": "allowed_kek_refs", "type": "jsonb", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "'[]'::jsonb", "comment": null, "collation": null, "enumItems": [], "mappedType": "json" },
+        "epoch": { "name": "epoch", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "1", "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "maintenance_fence_reason": { "name": "maintenance_fence_reason", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "maintenance_checkpoint_id": { "name": "maintenance_checkpoint_id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "created_at": { "name": "created_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" },
+        "updated_at": { "name": "updated_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" }
+      },
+      "indexes": [
+        { "keyName": "enterprise_kms_bindings_pkey", "columnNames": ["id"], "composite": false, "constraint": true, "primary": true, "unique": true },
+        { "keyName": "enterprise_kms_bindings_singleton_key_unique", "columnNames": ["singleton_key"], "composite": false, "constraint": true, "primary": false, "unique": true }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "nativeEnums": {}
+    },
+    {
+      "name": "enterprise_kms_scopes",
+      "schema": "public",
+      "columns": {
+        "id": { "name": "id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": true, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "gen_random_uuid()", "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "deployment_namespace": { "name": "deployment_namespace", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "scope_kind": { "name": "scope_kind", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "logical_key_id": { "name": "logical_key_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "status": { "name": "status", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "active_generation": { "name": "active_generation", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "active_wrapper_revision": { "name": "active_wrapper_revision", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "created_at": { "name": "created_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" },
+        "updated_at": { "name": "updated_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" }
+      },
+      "indexes": [
+        { "keyName": "enterprise_kms_scopes_pkey", "columnNames": ["id"], "composite": false, "constraint": true, "primary": true, "unique": true },
+        { "keyName": "enterprise_kms_scopes_ns_kind_key_unique", "columnNames": ["deployment_namespace", "scope_kind", "logical_key_id"], "composite": true, "constraint": true, "primary": false, "unique": true }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "nativeEnums": {}
+    },
+    {
+      "name": "enterprise_kms_dek_envelopes",
+      "schema": "public",
+      "columns": {
+        "id": { "name": "id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": true, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "gen_random_uuid()", "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "scope_id": { "name": "scope_id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "deployment_namespace": { "name": "deployment_namespace", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "scope_kind": { "name": "scope_kind", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "logical_key_id": { "name": "logical_key_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "generation": { "name": "generation", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "wrapper_revision": { "name": "wrapper_revision", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "driver_id": { "name": "driver_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "profile_id": { "name": "profile_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "settings_revision": { "name": "settings_revision", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "kek_ref": { "name": "kek_ref", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "wrap_format": { "name": "wrap_format", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "context_digest": { "name": "context_digest", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "wrapped_dek_blob": { "name": "wrapped_dek_blob", "type": "bytea", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "blob" },
+        "status": { "name": "status", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "binding_epoch": { "name": "binding_epoch", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "activated_at": { "name": "activated_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" },
+        "created_at": { "name": "created_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" },
+        "updated_at": { "name": "updated_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" }
+      },
+      "indexes": [
+        { "keyName": "enterprise_kms_dek_envelopes_pkey", "columnNames": ["id"], "composite": false, "constraint": true, "primary": true, "unique": true },
+        { "keyName": "enterprise_kms_dek_envelopes_slot_rev_unique", "columnNames": ["deployment_namespace", "logical_key_id", "generation", "wrapper_revision"], "composite": true, "constraint": true, "primary": false, "unique": true },
+        { "keyName": "enterprise_kms_dek_envelopes_scope_status_idx", "columnNames": ["scope_id", "status"], "composite": true, "constraint": false, "primary": false, "unique": false }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "nativeEnums": {}
+    },
+    {
+      "name": "enterprise_kms_maintenance_checkpoints",
+      "schema": "public",
+      "columns": {
+        "id": { "name": "id", "type": "uuid", "unsigned": false, "autoincrement": false, "primary": true, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "gen_random_uuid()", "comment": null, "collation": null, "enumItems": [], "mappedType": "uuid" },
+        "kind": { "name": "kind", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "status": { "name": "status", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "source_profile": { "name": "source_profile", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "source_driver_id": { "name": "source_driver_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "target_profile": { "name": "target_profile", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "target_driver_id": { "name": "target_driver_id", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "deployment_namespace": { "name": "deployment_namespace", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "base_epoch": { "name": "base_epoch", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "target_epoch": { "name": "target_epoch", "type": "int", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "integer" },
+        "scope_inventory": { "name": "scope_inventory", "type": "jsonb", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "'[]'::jsonb", "comment": null, "collation": null, "enumItems": [], "mappedType": "json" },
+        "recovery_artifact_ref": { "name": "recovery_artifact_ref", "type": "text", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "text" },
+        "ciphertext_rewritten": { "name": "ciphertext_rewritten", "type": "boolean", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": null, "precision": null, "scale": null, "default": "false", "comment": null, "collation": null, "enumItems": [], "mappedType": "boolean" },
+        "summary": { "name": "summary", "type": "jsonb", "unsigned": false, "autoincrement": false, "primary": false, "nullable": true, "unique": false, "length": null, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "json" },
+        "created_at": { "name": "created_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" },
+        "updated_at": { "name": "updated_at", "type": "timestamptz(6)", "unsigned": false, "autoincrement": false, "primary": false, "nullable": false, "unique": false, "length": 6, "precision": null, "scale": null, "default": null, "comment": null, "collation": null, "enumItems": [], "mappedType": "datetime" }
+      },
+      "indexes": [
+        { "keyName": "enterprise_kms_maintenance_checkpoints_pkey", "columnNames": ["id"], "composite": false, "constraint": true, "primary": true, "unique": true },
+        { "keyName": "enterprise_kms_checkpoints_status_idx", "columnNames": ["status", "created_at"], "composite": true, "constraint": false, "primary": false, "unique": false }
+      ],
+      "checks": [],
+      "foreignKeys": {},
+      "nativeEnums": {}
+    }
+  ],
+  "views": []
+}

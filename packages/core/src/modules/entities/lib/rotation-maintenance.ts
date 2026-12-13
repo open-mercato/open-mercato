@@ -2,10 +2,14 @@ export type MaintenanceConnection = {
   execute(query: string, parameters: unknown[]): Promise<unknown>
 }
 export type MaintenanceRow = Record<string, unknown>
-export type MaintenanceScope = { tenantId: string; organizationId: string | null }
+export type MaintenanceScope = { tenantId: string | null; organizationId: string | null }
 type MaintenanceColumnTypes = ReadonlyMap<string, 'json' | 'jsonb' | null>
 export const MAINTENANCE_BATCH_SIZE = 8
 export const MAINTENANCE_ROW_BYTES = 1024 * 1024
+
+function tenantScopeSql(scope: MaintenanceScope): string {
+  return scope.tenantId === null ? 'tenant_id IS NOT DISTINCT FROM ?' : 'tenant_id = ?'
+}
 
 export function quoteMaintenanceIdentifier(identifier: string): string {
   if (!identifier || identifier.includes('\0')) throw new Error('[internal] Invalid maintenance identifier')
@@ -27,6 +31,7 @@ export async function* readMaintenanceBatches(
   scope: MaintenanceScope,
   batchSize = MAINTENANCE_BATCH_SIZE,
   initialCursor?: string[] | null,
+  rowFilters: Readonly<Record<string, string>> = {},
 ): AsyncGenerator<MaintenanceRow[]> {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) throw new Error('[internal] Invalid maintenance batch size')
   if (!primaryKeys.length) throw new Error('[internal] Maintenance requires a complete primary key')
@@ -39,8 +44,9 @@ export async function* readMaintenanceBatches(
     return primaryKeys.includes(name) || columnTypes?.get(name) ? `${value}::text AS ${column}` : value
   }).join(', ')
   const keys = primaryKeys.map((key) => `maintenance_rows.${quoteMaintenanceIdentifier(key)}`)
-  const scopeSql = 'tenant_id = ? AND organization_id IS NOT DISTINCT FROM ?'
-  const scopeValues = [scope.tenantId, scope.organizationId]
+  const filters = Object.entries(rowFilters)
+  const scopeSql = `${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ?${filters.map(([column]) => ` AND ${quoteMaintenanceIdentifier(column)} = ?`).join('')}`
+  const scopeValues = [scope.tenantId, scope.organizationId, ...filters.map(([, value]) => value)]
   const oversized = await connection.execute(
     `SELECT 1 FROM ${table} WHERE ${scopeSql} AND octet_length(convert_to(jsonb_build_array(${projection})::text, 'UTF8')) > ? LIMIT 1`,
     [...scopeValues, MAINTENANCE_ROW_BYTES],
@@ -83,13 +89,13 @@ export async function writeMaintenanceRow(
   const identity = primaryKeys.map((key) => `${quoteMaintenanceIdentifier(key)} = ?`).join(' AND ')
   const unchanged = columns.map((column) => unchangedColumn(column, columnTypes?.get(column))).join(' AND ')
   const result = await connection.execute(
-    `UPDATE ${table} SET ${assignments} WHERE ${identity} AND tenant_id = ? AND organization_id IS NOT DISTINCT FROM ? AND ${unchanged} RETURNING ${primaryKeys.map(quoteMaintenanceIdentifier).join(', ')}`,
+    `UPDATE ${table} SET ${assignments} WHERE ${identity} AND ${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ? AND ${unchanged} RETURNING ${primaryKeys.map(quoteMaintenanceIdentifier).join(', ')}`,
     [...Object.values(updates), ...primaryKeys.map((key) => row[key]), scope.tenantId, scope.organizationId, ...columns.map((column) => row[column])],
   )
   if (!Array.isArray(result) || result.length !== 1) throw new Error('[internal] A row changed concurrently during encryption maintenance; stop writers before retrying')
   if (verifyPersisted) {
     const committed = await connection.execute(
-      `SELECT ${primaryKeys.map(quoteMaintenanceIdentifier).join(', ')} FROM ${table} WHERE ${identity} AND tenant_id = ? AND organization_id IS NOT DISTINCT FROM ? AND ${unchanged}`,
+      `SELECT ${primaryKeys.map(quoteMaintenanceIdentifier).join(', ')} FROM ${table} WHERE ${identity} AND ${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ? AND ${unchanged}`,
       [...primaryKeys.map((key) => row[key]), scope.tenantId, scope.organizationId, ...Object.values(updates)],
     )
     if (!Array.isArray(committed) || committed.length !== 1) throw new Error('[internal] Persisted encryption maintenance readback did not match intended values')
@@ -122,7 +128,7 @@ export async function verifyMaintenanceBatch(
   const result = await connection.execute(
     `WITH maintenance_readback AS MATERIALIZED (
       SELECT ${selected.map(quoteMaintenanceIdentifier).join(', ')} FROM ${table}
-      WHERE tenant_id = ? AND organization_id IS NOT DISTINCT FROM ? AND ${keyTuple} IN (${identities.join(', ')})
+      WHERE ${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ? AND ${keyTuple} IN (${identities.join(', ')})
     ) SELECT count(*)::text AS verified FROM maintenance_readback WHERE ${comparisons.join(' OR ')}`, parameters,
   )
   if (!Array.isArray(result) || result.length !== 1 || String((result[0] as { verified?: unknown }).verified) !== String(writes.length)) throw new Error('[internal] Persisted encryption maintenance batch did not match intended values')

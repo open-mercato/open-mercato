@@ -4,6 +4,10 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 function readId(payload: unknown): string | null {
   if (!payload || typeof payload !== 'object') return null
   const record = payload as Record<string, unknown>

@@ -1,7 +1,8 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CustomerDealPersonLink,
   CustomerEntity,
@@ -14,8 +15,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
-  findMatchingEntityIdsBySearchTokensAcrossSources,
+  resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
 import { buildCustomFieldFiltersFromQuery, extractAllCustomFieldEntries, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -23,7 +23,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
   createCustomersCrudOpenApi,
@@ -82,6 +82,45 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+const personListFields = [
+  'id',
+  'display_name',
+  'description',
+  'owner_user_id',
+  'created_by_user_id',
+  'primary_email',
+  'primary_phone',
+  'status',
+  'lifecycle_stage',
+  'source',
+  'next_interaction_at',
+  'next_interaction_name',
+  'next_interaction_ref_id',
+  'next_interaction_icon',
+  'next_interaction_color',
+  'organization_id',
+  'tenant_id',
+  'kind',
+  'created_at',
+  'updated_at',
+]
+const personAdvancedFilterFields = [
+  'person_profile.first_name',
+  'person_profile.last_name',
+  'person_profile.preferred_name',
+  'person_profile.job_title',
+  'person_profile.department',
+  'person_profile.seniority',
+  'person_profile.timezone',
+  'person_profile.linked_in_url',
+  'person_profile.twitter_url',
+  'tag_assignments.tag_id',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  personListFields, personAdvancedFilterFields,
+  { allowCustomFields: true },
+)
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -96,28 +135,8 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.customers.customer_entity,
-    fields: [
-      'id',
-      'display_name',
-      'description',
-      'owner_user_id',
-      'created_by_user_id',
-      'primary_email',
-      'primary_phone',
-      'status',
-      'lifecycle_stage',
-      'source',
-      'next_interaction_at',
-      'next_interaction_name',
-      'next_interaction_ref_id',
-      'next_interaction_icon',
-      'next_interaction_color',
-      'organization_id',
-      'tenant_id',
-      'kind',
-      'created_at',
-      'updated_at',
-    ],
+    fields: personListFields,
+    advancedFilterFields: personAdvancedFilterFields,
     sortFieldMap: {
       name: 'display_name',
       displayName: 'display_name',
@@ -132,14 +151,17 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
+      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {
         const matchingIds = ctx
-          ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+          ? await resolveListSearchEntityIds({
               ctx,
               query: query.search,
+              listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
@@ -157,12 +179,6 @@ const crud = makeCrudRoute({
                 {
                   entityType: E.customers.customer_person_profile,
                   fields: [
-                    'display_name',
-                    'primary_email',
-                    'primary_phone',
-                    'status',
-                    'lifecycle_stage',
-                    'source',
                     'first_name',
                     'last_name',
                     'preferred_name',
@@ -181,7 +197,7 @@ const crud = makeCrudRoute({
               ],
             })
           : null
-        if (matchingIds !== null && matchingIds.length > 0) {
+        if (matchingIds !== null) {
           applyEntityIdRestriction(filters, matchingIds)
         } else {
           const searchPattern = buildIlikeTerm(query.search)
@@ -253,6 +269,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }
@@ -275,6 +292,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }
@@ -311,40 +329,14 @@ const crud = makeCrudRoute({
             query,
             em,
             tenantId: ctx.auth?.tenantId ?? null,
+            allowsField: ctx.listFieldPolicy?.allows,
           })
           Object.assign(filters, cfFilters)
         } catch (err) {
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'people.list', err })
         }
       }
-      if (ctx && advancedFilterTree) {
-        const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-        const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-          ctx,
-          entityId: E.customers.customer_entity,
-          filters: advancedFilters,
-          customFieldSources: [
-            {
-              entityId: E.customers.customer_person_profile,
-              table: 'customer_people',
-              alias: 'person_profile',
-              recordIdColumn: 'id',
-              join: { fromField: 'id', toField: 'entity_id' },
-            },
-          ],
-          joins: [
-            {
-              alias: 'tag_assignments',
-              table: 'customer_tag_assignments',
-              from: { field: 'id' },
-              to: { field: 'entity_id' },
-              type: 'left',
-            },
-          ],
-        })
-        applyEntityIdRestriction(filters, matchedIds)
-      }
-      return filters
+      return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
     },
     customFieldSources: [
       {
@@ -400,7 +392,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.person_not_found', 'Person not found')),
+        })
         const normalized = normalizeProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = personUpdateSchema.parse(base)

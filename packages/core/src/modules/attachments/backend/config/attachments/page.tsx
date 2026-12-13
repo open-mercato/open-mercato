@@ -3,11 +3,13 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { AttachmentPartitionSettings } from '../../../components/AttachmentPartitionSettings'
+import { getAttachmentOcrDeploymentSnapshot } from '../../../lib/ocrHost'
 import { isPartitionSettingsLocked } from '../../../lib/partitions'
 
 export default async function AttachmentsConfigurationPage() {
   const partitionsLocked = isPartitionSettingsLocked()
   const s3Enabled = parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)
+  const ocrDeployment = partitionsLocked ? null : await getAttachmentOcrDeploymentSnapshot()
   const { t } = await resolveTranslations()
   const lockedTitle = t('attachments.partitions.locked.title', 'Partition settings locked')
   const lockedDescription = t(
@@ -32,7 +34,9 @@ export default async function AttachmentsConfigurationPage() {
             </AlertDescription>
           </Alert>
         ) : null}
-        {!partitionsLocked ? <AttachmentPartitionSettings s3Enabled={s3Enabled} /> : null}
+        {!partitionsLocked ? (
+          <AttachmentPartitionSettings s3Enabled={s3Enabled} ocrDeployment={ocrDeployment} />
+        ) : null}
       </PageBody>
     </Page>
   )

@@ -1,5 +1,5 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass, asFunction } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoProviderRegistry } from './lib/registry'
@@ -12,6 +12,9 @@ import { ScimTokenService } from './services/scimTokenService'
 import { ScimService } from './services/scimService'
 import { SsoAuthService } from './services/ssoAuthService'
 import { SsoAuthorizationService } from './services/ssoAuthorizationService'
+import { createDefaultDnsTxtResolver } from './lib/domain-ownership'
+import { createSsoPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 export function register(container: AppContainer) {
 
@@ -25,10 +28,17 @@ export function register(container: AppContainer) {
     }),
     ssoService: asClass(SsoService).scoped(),
     accountLinkingService: asClass(AccountLinkingService).scoped(),
+    ssoDnsTxtResolver: asValue(createDefaultDnsTxtResolver()),
     ssoConfigService: asClass(SsoConfigService).scoped(),
     hrdService: asClass(HrdService).scoped(),
     scimTokenService: asClass(ScimTokenService).scoped(),
     scimService: asClass(ScimService).scoped(),
+    ssoActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    ssoPrivacyHandler: asScopedService((scope) =>
+      createSsoPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

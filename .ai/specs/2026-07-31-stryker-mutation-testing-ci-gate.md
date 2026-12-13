@@ -397,6 +397,16 @@ Nothing persists between runs; nothing else depends on it.
 
 ## 📝 Changelog
 
+### 2026-12-04 — pull requests mutate their changed lines, not whole files
+
+`scope.mjs` now reads `git diff --unified=0` and emits each file's added/modified line ranges as
+Stryker mutation ranges (`src/lib/x.ts:120-131`). Before this, a small change to a large shared file
+mutated the whole file. PR #10787 changed 58 lines across five `packages/shared` files
+(`crud/factory.ts` alone is 3,474 lines). The job then generated 4,907 mutants and was cancelled at
+92%. Files with no added lines (pure deletions, renames) are no longer mutated.
+`relatedTests.mjs` strips the range before asking Jest for related tests. A `workflow_dispatch` run
+still mutates whole files. The 240-minute limit is unchanged.
+
 ### 2026-11-24 — longer job limit for large pull requests (PR #10067)
 
 The mutation job limit increased from 150 to 240 minutes. The previous run had tested 7,955 of

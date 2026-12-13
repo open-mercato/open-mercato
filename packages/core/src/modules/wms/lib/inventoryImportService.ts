@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { E } from '#generated/entities.ids.generated'
 import {
   InventoryBalance,
@@ -140,7 +140,7 @@ async function resolveLocation(
   scope: ImportScope,
   warehouseId: string,
   row: InventoryImportRawRow,
-): Promise<{ id: string; code: string } | null> {
+): Promise<{ id: string; code: string; isActive: boolean } | null> {
   if (row.locationId) {
     const location = await findOneWithDecryption(
       em,
@@ -153,7 +153,7 @@ async function resolveLocation(
     const locationWarehouseId =
       typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
     if (locationWarehouseId !== warehouseId) return null
-    return { id: location.id, code: location.code }
+    return { id: location.id, code: location.code, isActive: location.isActive !== false }
   }
   const code = row.locationCode?.trim()
   if (!code) return null
@@ -165,7 +165,7 @@ async function resolveLocation(
     scope,
   )
   if (!location) return null
-  return { id: location.id, code: location.code }
+  return { id: location.id, code: location.code, isActive: location.isActive !== false }
 }
 
 type ResolvedCatalogVariant = { id: string; sku: string }
@@ -438,6 +438,17 @@ export async function validateInventoryImport(
       serialNumber,
     })
     const currentOnHand = existingOnHand ?? 0
+    // Additive mode (default): quantity is the amount to receive into this bucket,
+    // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
+    // quantity as the target on-hand balance instead, so it can also reduce stock.
+    const delta = mode === 'additive' ? quantity : quantity - currentOnHand
+
+    if (!location.isActive && delta > 0.000001) {
+      errors.push('inactive_location')
+      rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+      continue
+    }
+
     const bucketKey = buildBucketKey({
       warehouseId: warehouse.id,
       locationId: location.id,
@@ -480,11 +491,6 @@ export async function validateInventoryImport(
       continue
     }
     seenBuckets.set(bucketKey, rowNumber)
-
-    // Additive mode (default): quantity is the amount to receive into this bucket,
-    // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
-    // quantity as the target on-hand balance instead, so it can also reduce stock.
-    const delta = mode === 'additive' ? quantity : quantity - currentOnHand
 
     if (mode === 'reconcile') {
       if (delta < 0 && currentOnHand < Math.abs(delta) - 0.000001) {
@@ -639,7 +645,7 @@ export async function applyInventoryImport(
     } catch (error) {
       failed += 1
       const message =
-        error instanceof CrudHttpError
+        isCrudHttpError(error)
           ? String((error.body as { error?: unknown })?.error ?? 'apply_failed')
           : 'apply_failed'
       resultRows.push({

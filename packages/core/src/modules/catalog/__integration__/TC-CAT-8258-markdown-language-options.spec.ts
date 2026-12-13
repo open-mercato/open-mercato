@@ -5,6 +5,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 
 test.describe('TC-CAT-8258: custom Markdown language options', () => {
+  test.use({ viewport: { width: 1280, height: 1080 } })
   test('adds, renames and hides choices through UMES while preserving existing tags', async ({ page, request }) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
@@ -62,6 +63,7 @@ test.describe('TC-CAT-8258: custom Markdown language options', () => {
       await expect(languages.nth(0)).toHaveText('ECMAScript')
       await expect(languages.nth(1)).toHaveText('sql')
       await expect(languages.nth(2)).toHaveText('unlisted')
+      await languages.first().scrollIntoViewIfNeeded()
       await languages.first().click()
       await expect(page.getByRole('option', { name: 'Plain text', exact: true })).toBeVisible()
       await expect(page.getByRole('option', { name: 'PHP', exact: true })).toBeVisible()

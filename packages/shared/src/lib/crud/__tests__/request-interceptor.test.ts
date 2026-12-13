@@ -63,6 +63,46 @@ describe('request-scoped API admission', () => {
     expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: false, statusCode: 500 })
   })
 
+  test('returns a rejecting interceptor code in the error body for both scopes', async () => {
+    register([
+      admission({ before: async () => ({ ok: false, statusCode: 403, message: 'Write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' }) }),
+      { id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: false, statusCode: 409, code: 'ROUTE_CONFLICT' }) },
+    ])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({
+      ok: false,
+      statusCode: 403,
+      body: { error: 'Write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' },
+    })
+    expect(await runApiInterceptorsBefore(args)).toMatchObject({
+      ok: false,
+      statusCode: 409,
+      body: { error: 'Request blocked by API interceptor', code: 'ROUTE_CONFLICT' },
+    })
+  })
+
+  test('omits code from the error body when the interceptor gives none', async () => {
+    register([admission()])
+    const result = await runApiInterceptorsBefore({ ...args, scope: 'request' })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.body).not.toHaveProperty('code')
+  })
+
+  test('collects route-scope accessTerms in order and rejects them in request scope', async () => {
+    const mine = { op: 'eq' as const, column: 'owner_id', value: 'staff-1' }
+    const team = { op: 'in' as const, column: 'team_id', values: ['team-a'] }
+    register([
+      { id: 'example.mine', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [mine] }) },
+      { id: 'example.none', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [] }) },
+      { id: 'example.team', targetRoute: 'sales/*', methods: ['GET'], before: async () => ({ ok: true, accessTerms: [team] }) },
+    ])
+    expect(await runApiInterceptorsBefore(args)).toMatchObject({ ok: true, accessTerms: [mine, team] })
+    register([admission({ before: async () => ({ ok: true, accessTerms: [mine] }) })])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: false, statusCode: 500 })
+    register([admission({ before: async () => ({ ok: true, accessTerms: [] }) })])
+    expect(await runApiInterceptorsBefore({ ...args, scope: 'request' })).toMatchObject({ ok: true, accessTerms: [] })
+  })
+
   test('preserves wildcard feature policy for scoped admission', async () => {
     const before = jest.fn(async () => ({ ok: false, statusCode: 403 }))
     register([admission({ features: ['sales.orders.manage'], before })])
@@ -105,5 +145,57 @@ describe('request-scoped API admission', () => {
     finishHook()
     await body
     expect(dispose).toHaveBeenCalledTimes(1)
+  })
+  test('runs request-scoped after hooks only in request scope and honors a status replacement', async () => {
+    const routeAfter = jest.fn(async () => ({ merge: { route: true } }))
+    const requestAfter = jest.fn(async () => ({ statusCode: 404, replace: { error: 'Not found' } }))
+    register([
+      { id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], after: routeAfter },
+      admission({ before: undefined, after: requestAfter }),
+    ])
+    const response = { statusCode: 200, body: { ok: true }, headers: {} }
+    expect(await runApiInterceptorsAfter({ ...args, response })).toEqual({ ok: true, statusCode: 200, body: { ok: true, route: true }, headers: {} })
+    expect(requestAfter).not.toHaveBeenCalled()
+    expect(await runApiInterceptorsAfter({ ...args, response, scope: 'request' }))
+      .toEqual({ ok: true, statusCode: 404, body: { error: 'Not found' }, headers: {} })
+    expect(routeAfter).toHaveBeenCalledTimes(1)
+  })
+
+  test('applies an optional dynamic matcher after targetRoute in both scopes', async () => {
+    const matches = jest.fn(({ path }: { path: string }) => path === 'sales/orders')
+    const after = jest.fn(async () => ({ merge: { governed: true } }))
+    register([
+      admission({ id: 'example.dynamic', before: undefined, after, matches }),
+      { id: 'example.route-dynamic', targetRoute: 'sales/*', methods: ['GET'], matches: () => false, after },
+    ])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET', 'request').map((entry) => entry.interceptor.id)).toEqual(['example.dynamic'])
+    expect(matches).toHaveBeenCalledWith({ path: 'sales/orders', method: 'GET', scope: 'request' })
+    expect(getApiInterceptorsForRoute('sales/quotes', 'GET', 'request')).toEqual([])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET')).toEqual([])
+    const response = { statusCode: 200, body: { ok: true }, headers: {} }
+    expect(await runApiInterceptorsAfter({ ...args, routePath: 'sales/quotes', response, scope: 'request' })).toMatchObject({ body: { ok: true } })
+    expect(after).not.toHaveBeenCalled()
+    expect(await runApiInterceptorsAfter({ ...args, response, scope: 'request' })).toMatchObject({ body: { ok: true, governed: true } })
+    expect(after).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not evaluate the matcher when targetRoute or methods do not match', () => {
+    const matches = jest.fn(() => true)
+    register([admission({ targetRoute: 'catalog/*', matches })])
+    expect(getApiInterceptorsForRoute('sales/orders', 'GET', 'request')).toEqual([])
+    expect(getApiInterceptorsForRoute('catalog/products', 'POST', 'request')).toEqual([])
+    expect(matches).not.toHaveBeenCalled()
+  })
+
+  test('ignores statusCode from route-scoped after hooks', async () => {
+    register([{ id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], after: async () => ({ statusCode: 404 }) }])
+    const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} } })
+    expect(result.statusCode).toBe(200)
+  })
+
+  test.each([99, 150, 600, 200.5])('fails closed on an invalid request-scoped status %p', async (statusCode) => {
+    register([admission({ before: undefined, after: async () => ({ statusCode }) })])
+    const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} }, scope: 'request' })
+    expect(result).toMatchObject({ ok: false, statusCode: 500 })
   })
 })
