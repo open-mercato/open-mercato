@@ -65,6 +65,13 @@ async function renderSiteCatchAll({ params }: FrontendParams) {
   const match = findRouteManifestMatch(getFrontendRouteManifests(), pathname)
   if (!match) return notFound()
 
+  // Bootstrap before any branch, not only where this file builds a container: a public page
+  // (no auth gate) is loaded and rendered below, and its server component may call
+  // `createRequestContainer()` itself, which throws until `registerDiRegistrars()` has run.
+  // Without this the process's first request to such a page fails, then works once any API
+  // route has bootstrapped the process (same cold-process gap as `/start`, #5817).
+  await ensureServerBootstrap()
+
   // Customer portal auth gate — separate from staff auth
   if (match.route.requireCustomerAuth) {
     const { getCustomerAuthFromCookies } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuthServer')
@@ -74,7 +81,6 @@ async function renderSiteCatchAll({ params }: FrontendParams) {
     if (!customerAuth) {
       redirect(`/${orgSlug}/portal/login`)
     }
-    await ensureServerBootstrap()
     const portalContainer = await createRequestContainer()
     const em = portalContainer.resolve('em') as EntityManager
     const org = orgSlug
@@ -106,7 +112,6 @@ async function renderSiteCatchAll({ params }: FrontendParams) {
   let container: Awaited<ReturnType<typeof createRequestContainer>> | null = null
   const ensureContainer = async () => {
     if (!container) {
-      await ensureServerBootstrap()
       container = await createRequestContainer()
     }
     return container
