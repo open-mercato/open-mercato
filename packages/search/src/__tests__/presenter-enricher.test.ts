@@ -301,6 +301,45 @@ describe('createPresenterEnricher', () => {
     expect(enriched.presenter?.title).toBe('Stored')
   })
 
+  it('does not fall back to the stored presenter under a field projection when no doc is indexed', async () => {
+    const db = createKyselyMock([])
+    const enrich = createPresenterEnricher(db, new Map(), undefined)
+    const projectDocs = jest.fn(async (_entityId: EntityId, docs: Record<string, unknown>[]) => docs)
+    const results: SearchResult[] = [{
+      entityId: 'unknown:thing' as EntityId,
+      recordId: 'rec-9',
+      score: 1,
+      source: 'fulltext',
+      presenter: { title: 'Stored', subtitle: 'secret@example.com' },
+      url: '/y',
+    }]
+
+    const [enriched] = await enrich(results, 'tenant-1', null, { projectDocs })
+    expect(enriched.presenter).toBeUndefined()
+    expect(enriched.url).toBe('/y')
+  })
+
+  it('renders an unconfigured stored presenter from the projected doc under a field projection', async () => {
+    const doc = { id: 'rec-9', display_name: 'Ada', email: 'secret@example.com' }
+    mockedDecryptIndexDocForSearch.mockResolvedValue(doc)
+    const db = createKyselyMock([{ entity_type: 'unknown:thing', entity_id: 'rec-9', doc }])
+    const enrich = createPresenterEnricher(db, new Map(), undefined)
+    const projectDocs = jest.fn(async (_entityId: EntityId, docs: Record<string, unknown>[]) =>
+      docs.map(({ email: _email, ...rest }) => rest))
+    const results: SearchResult[] = [{
+      entityId: 'unknown:thing' as EntityId,
+      recordId: 'rec-9',
+      score: 1,
+      source: 'fulltext',
+      presenter: { title: 'Stored', subtitle: 'secret@example.com' },
+      url: '/y',
+    }]
+
+    const [enriched] = await enrich(results, 'tenant-1', null, { projectDocs })
+    expect(projectDocs).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(enriched.presenter ?? null)).not.toContain('secret@example.com')
+  })
+
   it('merges person and company profile hits into their matching customer entities', async () => {
     mockedDecryptIndexDocForSearch.mockImplementation(async (_entityId, doc) => doc)
 

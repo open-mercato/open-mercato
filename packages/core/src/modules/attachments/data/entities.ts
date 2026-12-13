@@ -121,6 +121,27 @@ export class Attachment {
   createdAt: Date = new Date()
 }
 
+@Entity({ tableName: 'attachment_privacy_cleanups' })
+export class AttachmentPrivacyCleanup {
+  @PrimaryKey({ name: 'id', type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null
+
+  @Property({ name: 'partition_code', type: 'text' })
+  partitionCode!: string
+
+  @Property({ name: 'storage_path', type: 'text', nullable: true })
+  storagePath!: string | null
+
+  @Property({ name: 'indexed_section_ids', type: 'jsonb' })
+  indexedSectionIds!: string[]
+}
+
 @Entity({ tableName: 'attachment_quota_reservations' })
 @Unique({
   name: 'attachment_quota_reservations_scope_path_unique',

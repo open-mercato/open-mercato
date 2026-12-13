@@ -14,6 +14,8 @@ import { CustomerDeal, CustomerPipeline } from '../../../../data/entities'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { decimalToString, decimalToNumber, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
@@ -98,6 +100,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
   // the deal-not-found above — so it cannot reveal that a deal exists in an
   // organization the caller cannot see.
   if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: deal.organizationId })) {
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
