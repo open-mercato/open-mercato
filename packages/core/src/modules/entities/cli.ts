@@ -22,6 +22,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
+import type { EncryptedFieldRule } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createKmsService, resolveReadDeks, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
@@ -1074,6 +1075,15 @@ const rotateEncryptionKey: ModuleCli = {
       return updated
     }
 
+    const deferredAccessLogFields = new Map<string, Map<string, EncryptedFieldRule>>()
+    const printScopeProgress = (updated: number, entityId: string, organizationId: string | null) => {
+      if (updated <= 0) return
+      console.log(translate(
+        'entities.rotation.encryptedRecords',
+        '{prefix}Encrypted {count} record(s) for {entityId} org={organizationId}',
+        { prefix: dryRun ? '[dry-run] ' : '', count: updated, entityId, organizationId: organizationId ?? 'null' },
+      ))
+    }
     let total = 0
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
@@ -1083,18 +1093,17 @@ const rotateEncryptionKey: ModuleCli = {
         const aggregateFields = entityId === accessLogRotationEntityId && scope.organizationId === null
           ? aggregateAccessLogColumns.get(scope.tenantId)
           : undefined
-        const scopedFields = aggregateFields ? fields.filter(rule => {
-          const { columnName } = resolveProperty(meta, rule.field)
-          return !columnName || !aggregateFields.includes(columnName)
-        }) : fields
-        if (!scopedFields.length) continue
-        const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
-        const updated = await processScope(operationId, entityId, meta, scopedFields, scope, scope.tenantId)
-        if (updated > 0) {
-          console.log(
-            `${dryRun ? '[dry-run] ' : ''}Encrypted ${updated} record(s) for ${entityId} org=${scope.organizationId ?? 'null'}`
-          )
+        if (aggregateFields) {
+          const deferred = deferredAccessLogFields.get(scope.tenantId) ?? new Map<string, EncryptedFieldRule>()
+          for (const rule of fields) {
+            deferred.set(resolveProperty(meta, rule.field).columnName ?? rule.field, rule)
+          }
+          deferredAccessLogFields.set(scope.tenantId, deferred)
+          continue
         }
+        const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
+        const updated = await processScope(operationId, entityId, meta, fields, scope, scope.tenantId)
+        printScopeProgress(updated, entityId, scope.organizationId)
         total += updated
       }
     }
@@ -1102,9 +1111,10 @@ const rotateEncryptionKey: ModuleCli = {
     for (const [tenantId, columns] of aggregateAccessLogColumns) {
       await maintenance.assertLive()
       const operationId = JSON.stringify(['access-log-organization-aggregate-v1', accessLogMeta.schema ?? 'public', accessLogMeta.tableName, tenantId])
-      const fields = columns.map(field => ({ field }))
-      const updated = await processScope(operationId, accessLogRotationEntityId, accessLogMeta, fields, { tenantId, organizationId: null }, tenantId)
-      if (updated > 0) console.log(`${dryRun ? '[dry-run] ' : ''}Encrypted ${updated} record(s) for ${accessLogRotationEntityId} org=null`)
+      const fields = new Map<string, EncryptedFieldRule>(columns.map(field => [field, { field }]))
+      for (const [column, rule] of deferredAccessLogFields.get(tenantId) ?? []) fields.set(column, rule)
+      const updated = await processScope(operationId, accessLogRotationEntityId, accessLogMeta, Array.from(fields.values()), { tenantId, organizationId: null }, tenantId)
+      printScopeProgress(updated, accessLogRotationEntityId, null)
       total += updated
     }
 
