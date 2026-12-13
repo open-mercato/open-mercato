@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search
@@ -327,7 +328,7 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 ### Deprecation Protocol (when changing any of the above)
 - [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
-- [ ] Documented in UPGRADE_NOTES.md
+- [ ] Documented in `upgrade-notes/unreleased/` (plus `upgrade-notes/compatibility-records/` for contract-surface records or `upgrade-notes/security-exceptions/` for Emergency Security Exceptions; never edit `UPGRADE_NOTES.md` directly or append dated entries / manual index links to `BACKWARD_COMPATIBILITY.md` in feature/fix PRs)
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
 
 ## 23. Observability & Error Reporting
