@@ -9,7 +9,7 @@ import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
-import { ensureRoles, setupInitialTenant, ensureDefaultRoleAcls, ensureCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
+import { ensureRoles, setupInitialTenant, syncDefaultRoleAcls, syncCustomRoleAcls, mergeDefaultRoleFeatures, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
 import {
   computeRoleAclSyncFingerprint,
   readStoredRoleAclSyncFingerprint,
@@ -1027,8 +1027,9 @@ async function runCacheInvalidation(tenantId: string, label: string, step: () =>
  * feature set until the RBAC entry expires.
  *
  * Each cache is invalidated on its own, so one failure does not skip the
- * others. Callers invoke this only for tenants whose staff, custom, or portal
- * ACL rows actually changed.
+ * others. Callers invoke this for tenants whose staff, custom, or portal ACL
+ * rows changed, and for every tenant whose sync failed part-way, because the
+ * steps before the failure may already have committed grants.
  */
 async function invalidateSyncedRoleAclCaches(
   resolve: (name: string) => unknown,
@@ -1078,7 +1079,7 @@ const syncRoleAcls: ModuleCli = {
 
     const { resolve } = await createRequestContainer()
     const em = resolve<EntityManager>('em')
-    const stateStore = resolveRoleAclSyncStateStore(resolve)
+    const stateStore = resolveRoleAclSyncStateStore({ resolve })
     const fingerprint = computeRoleAclSyncFingerprint(modules, { includeSuperadminRole })
 
     if (ifChanged && tenantArg === null && stateStore) {
@@ -1145,12 +1146,12 @@ const syncRoleAcls: ModuleCli = {
       // Fork per tenant so concurrent workers have isolated transactions and identity maps stay bounded.
       const tenantEm = typeof em.fork === 'function' ? em.fork() : em
       try {
-        const staffChanged = await ensureDefaultRoleAcls(tenantEm, tenantId, modules, {
+        const staffChanged = await syncDefaultRoleAcls(tenantEm, tenantId, modules, {
           includeSuperadminRole,
           precomputedFeatures: mergedStaffFeatures,
           includeCustomRoles: false,
         })
-        const customChanged = await ensureCustomRoleAcls(tenantEm, tenantId, modules, {
+        const customChanged = await syncCustomRoleAcls(tenantEm, tenantId, modules, {
           precomputedFeatures: mergedStaffFeatures,
         })
         const portal = runCustomerRoleSync ? await runCustomerRoleSync(tenantEm, tenantId) : null
@@ -1177,6 +1178,7 @@ const syncRoleAcls: ModuleCli = {
         if (typeof tenantEm.clear === 'function') {
           tenantEm.clear()
         }
+        await invalidateSyncedRoleAclCaches(resolve, tenantId, portalEnabled)
       }
     }
 

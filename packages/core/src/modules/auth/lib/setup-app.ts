@@ -688,15 +688,29 @@ export function mergeDefaultRoleFeatures(modules: readonly Module[]): MergedDefa
   }
 }
 
+export type EnsureDefaultRoleAclsOptions = {
+  includeSuperadminRole?: boolean
+  precomputedFeatures?: MergedDefaultRoleFeatures
+  includeCustomRoles?: boolean
+}
+
 export async function ensureDefaultRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
-  options: {
-    includeSuperadminRole?: boolean
-    precomputedFeatures?: MergedDefaultRoleFeatures
-    includeCustomRoles?: boolean
-  } = {},
+  options: EnsureDefaultRoleAclsOptions = {},
+): Promise<void> {
+  await syncDefaultRoleAcls(em, tenantId, modules, options)
+}
+
+/**
+ * Same as `ensureDefaultRoleAcls`, but resolves to `true` when any role ACL row was created or changed.
+ */
+export async function syncDefaultRoleAcls(
+  em: EntityManager,
+  tenantId: string,
+  modules: Module[],
+  options: EnsureDefaultRoleAclsOptions = {},
 ): Promise<boolean> {
   const includeSuperadminRole = options.includeSuperadminRole ?? true
   const includeCustomRoles = options.includeCustomRoles ?? true
@@ -720,17 +734,17 @@ export async function ensureDefaultRoleAcls(
 
   let modified = false
   if (includeSuperadminRole && superadminRole) {
-    if (await ensureRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })) {
+    if (await syncRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })) {
       modified = true
     }
   }
   if (adminRole) {
-    if (await ensureRoleAclFor(em, adminRole, tenantId, adminFeatures)) {
+    if (await syncRoleAclFor(em, adminRole, tenantId, adminFeatures)) {
       modified = true
     }
   }
   if (employeeRole) {
-    if (await ensureRoleAclFor(em, employeeRole, tenantId, employeeFeatures)) {
+    if (await syncRoleAclFor(em, employeeRole, tenantId, employeeFeatures)) {
       modified = true
     }
   }
@@ -743,7 +757,7 @@ export async function ensureDefaultRoleAcls(
     for (const [roleName, features] of customRoleFeatures) {
       const role = await findRoleByName(em, roleName, roleTenantId)
       if (role) {
-        if (await ensureRoleAclFor(em, role, tenantId, features)) {
+        if (await syncRoleAclFor(em, role, tenantId, features)) {
           modified = true
         }
       }
@@ -763,6 +777,18 @@ export async function ensureCustomRoleAcls(
   tenantId: string,
   modules?: Module[],
   options: { precomputedFeatures?: MergedDefaultRoleFeatures } = {},
+): Promise<void> {
+  await syncCustomRoleAcls(em, tenantId, modules, options)
+}
+
+/**
+ * Same as `ensureCustomRoleAcls`, but resolves to `true` when any custom role ACL row was created or changed.
+ */
+export async function syncCustomRoleAcls(
+  em: EntityManager,
+  tenantId: string,
+  modules?: Module[],
+  options: { precomputedFeatures?: MergedDefaultRoleFeatures } = {},
 ): Promise<boolean> {
   const roleTenantId = normalizeTenantId(tenantId) ?? null
   const customRoleFeatures = options.precomputedFeatures?.custom ?? mergeDefaultRoleFeatures(modules ?? tryGetModules()).custom
@@ -774,7 +800,7 @@ export async function ensureCustomRoleAcls(
   for (const [roleName, features] of customRoleFeatures) {
     const role = await findRoleByName(em, roleName, roleTenantId)
     if (role) {
-      if (await ensureRoleAclFor(em, role, tenantId, features)) {
+      if (await syncRoleAclFor(em, role, tenantId, features)) {
         modified = true
       }
       seeded++
@@ -787,6 +813,19 @@ export async function ensureCustomRoleAcls(
 }
 
 export async function ensureRoleAclFor(
+  em: EntityManager,
+  role: Role,
+  tenantId: string,
+  features: string[],
+  options: { isSuperAdmin?: boolean } = {},
+): Promise<void> {
+  await syncRoleAclFor(em, role, tenantId, features, options)
+}
+
+/**
+ * Same as `ensureRoleAclFor`, but resolves to `true` when the role ACL row was created or changed.
+ */
+export async function syncRoleAclFor(
   em: EntityManager,
   role: Role,
   tenantId: string,

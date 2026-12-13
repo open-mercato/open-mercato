@@ -147,10 +147,51 @@ describe('roleAclSyncFingerprint', () => {
     )
   })
 
-  it('resolveRoleAclSyncStateStore rejects missing or non-store services', () => {
-    expect(resolveRoleAclSyncStateStore(() => { throw new Error('missing') })).toBeNull()
-    expect(resolveRoleAclSyncStateStore(() => ({ findOne: jest.fn() }))).toBeNull()
+  it('changes when a malformed portal declaration the sync skips is corrected', () => {
+    const withPortal = (buyer: string[]): RoleAclSyncFingerprintModule[] => [
+      baseModules[0],
+      { id: 'sales', setup: { defaultCustomerRoleFeatures: { buyer } } },
+      baseModules[2],
+    ]
+    const malformed = computeRoleAclSyncFingerprint(withPortal(['portal.orders.view', '']))
+    const corrected = computeRoleAclSyncFingerprint(withPortal(['portal.orders.view']))
+    expect(malformed).not.toBe(corrected)
+    expect(computeRoleAclSyncFingerprint(withPortal(['portal.orders.view', '  ']))).not.toBe(malformed)
+  })
+
+  it('treats a blank staff feature as part of the declaration', () => {
+    const withAdmin = (admin: string[]): RoleAclSyncFingerprintModule[] => [
+      { id: 'auth', setup: { defaultRoleFeatures: { admin } } },
+    ]
+    expect(computeRoleAclSyncFingerprint(withAdmin(['auth.*', '']))).not.toBe(
+      computeRoleAclSyncFingerprint(withAdmin(['auth.*'])),
+    )
+  })
+
+  it('resolveRoleAclSyncStateStore returns null for an unregistered or non-store service', () => {
+    const unregistered = Object.assign(new Error("Could not resolve 'moduleConfigService'."), {
+      name: 'AwilixResolutionError',
+    })
+    expect(resolveRoleAclSyncStateStore({ resolve: () => { throw unregistered } })).toBeNull()
+    expect(resolveRoleAclSyncStateStore({ resolve: () => undefined })).toBeNull()
+    expect(resolveRoleAclSyncStateStore({ resolve: () => ({ findOne: jest.fn() }) })).toBeNull()
     const valid = { getRecord: jest.fn(), setValue: jest.fn() }
-    expect(resolveRoleAclSyncStateStore(() => valid)).toBe(valid)
+    expect(resolveRoleAclSyncStateStore({ resolve: () => valid })).toBe(valid)
+  })
+
+  it('resolveRoleAclSyncStateStore reports a registered service that fails to construct', () => {
+    const reportError = jest.fn()
+    const telemetry = jest.requireActual('@open-mercato/shared/lib/telemetry/runtime')
+    const spy = jest.spyOn(telemetry, 'getTelemetryRuntime').mockReturnValue({ reportError } as never)
+    try {
+      const broken = new Error('missing nested dependency')
+      expect(resolveRoleAclSyncStateStore({ resolve: () => { throw broken } })).toBeNull()
+      expect(reportError).toHaveBeenCalledWith(broken, {
+        module: 'auth',
+        code: 'auth.sync_role_acls_state_store_resolve_failed',
+      })
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

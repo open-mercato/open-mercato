@@ -2,6 +2,10 @@ import crypto from 'node:crypto'
 import { z } from 'zod'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const logger = createLogger('auth').child({ component: 'role-acl-sync-fingerprint' })
 
 export const ROLE_ACL_SYNC_FINGERPRINT_MODULE_ID = 'auth'
 export const ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME = 'role_acl_sync_fingerprint'
@@ -42,34 +46,45 @@ function compareCodePoints(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function normalizeRoleFeaturesMap(
-  raw: Record<string, unknown> | undefined,
-  options: { trim: boolean },
-): Record<string, string[]> {
-  if (!raw || typeof raw !== 'object') return {}
-  const merged = new Map<string, Set<string>>()
-  for (const [rawRole, rawFeatures] of Object.entries(raw)) {
-    const role = options.trim ? rawRole.trim() : rawRole
-    if (!role || !Array.isArray(rawFeatures)) continue
-    let bucket = merged.get(role)
-    for (const rawFeature of rawFeatures) {
-      if (typeof rawFeature !== 'string') continue
-      const feature = options.trim ? rawFeature.trim() : rawFeature
-      if (!feature) continue
-      if (!bucket) {
-        bucket = new Set<string>()
-        merged.set(role, bucket)
-      }
-      bucket.add(feature)
+const declaredCustomerRoleFeaturesSchema = z.record(
+  z.string().trim().min(1),
+  z.array(z.string().trim().min(1)),
+)
+
+function canonicalizeUnknown(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeUnknown)
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort(compareCodePoints)) {
+      sorted[key] = canonicalizeUnknown((value as Record<string, unknown>)[key])
     }
+    return sorted
   }
-  const sortedRoles = Array.from(merged.keys()).sort(compareCodePoints)
+  return value === undefined ? null : value
+}
+
+function normalizeStaffRoleFeatures(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object') return {}
   const normalized: Record<string, string[]> = {}
-  for (const role of sortedRoles) {
-    const features = Array.from(merged.get(role) ?? []).sort(compareCodePoints)
+  for (const [role, rawFeatures] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(rawFeatures)) continue
+    const features = rawFeatures.filter((feature): feature is string => typeof feature === 'string')
     if (features.length > 0) normalized[role] = features
   }
   return normalized
+}
+
+function normalizeCustomerRoleFeatures(
+  raw: unknown,
+): { features: Record<string, string[]>; invalid: unknown | null } {
+  if (raw === undefined || raw === null) return { features: {}, invalid: null }
+  const parsed = declaredCustomerRoleFeaturesSchema.safeParse(raw)
+  if (!parsed.success) return { features: {}, invalid: canonicalizeUnknown(raw) }
+  const features: Record<string, string[]> = {}
+  for (const [role, roleFeatures] of Object.entries(parsed.data)) {
+    if (roleFeatures.length > 0) features[role] = roleFeatures
+  }
+  return { features, invalid: null }
 }
 
 /**
@@ -87,6 +102,7 @@ export function computeRoleAclSyncFingerprint(
     {
       defaultRoleFeatures: Map<string, Set<string>>
       defaultCustomerRoleFeatures: Map<string, Set<string>>
+      invalidCustomerRoleFeatures: unknown[]
     }
   >()
 
@@ -97,13 +113,11 @@ export function computeRoleAclSyncFingerprint(
       entry = {
         defaultRoleFeatures: new Map(),
         defaultCustomerRoleFeatures: new Map(),
+        invalidCustomerRoleFeatures: [],
       }
       byModuleId.set(mod.id, entry)
     }
-    const staff = normalizeRoleFeaturesMap(
-      mod.setup?.defaultRoleFeatures as Record<string, unknown> | undefined,
-      { trim: false },
-    )
+    const staff = normalizeStaffRoleFeatures(mod.setup?.defaultRoleFeatures)
     for (const [role, features] of Object.entries(staff)) {
       let bucket = entry.defaultRoleFeatures.get(role)
       if (!bucket) {
@@ -112,11 +126,9 @@ export function computeRoleAclSyncFingerprint(
       }
       for (const feature of features) bucket.add(feature)
     }
-    const customer = normalizeRoleFeaturesMap(
-      mod.setup?.defaultCustomerRoleFeatures as Record<string, unknown> | undefined,
-      { trim: true },
-    )
-    for (const [role, features] of Object.entries(customer)) {
+    const customer = normalizeCustomerRoleFeatures(mod.setup?.defaultCustomerRoleFeatures)
+    if (customer.invalid !== null) entry.invalidCustomerRoleFeatures.push(customer.invalid)
+    for (const [role, features] of Object.entries(customer.features)) {
       let bucket = entry.defaultCustomerRoleFeatures.get(role)
       if (!bucket) {
         bucket = new Set<string>()
@@ -144,6 +156,9 @@ export function computeRoleAclSyncFingerprint(
         id,
         defaultRoleFeatures,
         defaultCustomerRoleFeatures,
+        ...(entry.invalidCustomerRoleFeatures.length > 0
+          ? { invalidDefaultCustomerRoleFeatures: entry.invalidCustomerRoleFeatures }
+          : {}),
       }
     })
 
@@ -161,15 +176,21 @@ function isRoleAclSyncStateStore(value: unknown): value is RoleAclSyncStateStore
   return typeof candidate.getRecord === 'function' && typeof candidate.setValue === 'function'
 }
 
-export function resolveRoleAclSyncStateStore(
-  resolve: (name: string) => unknown,
-): RoleAclSyncStateStore | null {
+export function resolveRoleAclSyncStateStore(resolver: SoftResolver): RoleAclSyncStateStore | null {
+  let service: unknown
   try {
-    const service = resolve('moduleConfigService')
-    return isRoleAclSyncStateStore(service) ? service : null
-  } catch {
+    service = tryResolve<unknown>(resolver, 'moduleConfigService')
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'auth',
+      code: 'auth.sync_role_acls_state_store_resolve_failed',
+    })
+    logger.warn('moduleConfigService is registered but could not be constructed; running a full role ACL sync', {
+      error: error instanceof Error ? error.message : String(error),
+    })
     return null
   }
+  return isRoleAclSyncStateStore(service) ? service : null
 }
 
 export async function readStoredRoleAclSyncFingerprint(

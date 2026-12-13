@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 const root = new URL('../../', import.meta.url)
 const dockerfile = readFileSync(new URL('Dockerfile', root), 'utf8')
-const runner = dockerfile.split('FROM node:24-alpine AS runner')[1]
+const runner = dockerfile.split('FROM recovery-tools AS runner')[1]
 const install = runner.match(/RUN if \[ "\$INSTALL_CHROMIUM"[\s\S]*?\n    fi/)[0]
 const ownership = runner.match(/RUN adduser -D -u 1001 omuser[\s\S]*?\n\nUSER omuser/)[0]
 const template = readFileSync(new URL('packages/create-app/template/Dockerfile', root), 'utf8')
@@ -14,6 +14,7 @@ assert.match(template, /USER omuser/)
 assert.doesNotMatch(template, /sudo|NOPASSWD/)
 assert.match(runner, /COPY docker\/scripts\/init-storage.sh \/usr\/local\/sbin\/om-init-storage/)
 assert.match(runner, /USER omuser/)
+assert.match(runner, /COPY packages\/starter\/src\/encryption-preflight.mjs \/app\/docker\/scripts\/encryption-preflight.mjs/)
 const context = mkdtempSync(join(tmpdir(), 'om-storage-smoke-'))
 const tag = `om-storage-smoke:${process.pid}`
 const container = `om-storage-smoke-${process.pid}`
@@ -30,12 +31,17 @@ try {
   for (const name of ['init-storage.sh', 'railway-entrypoint.sh', 'init-or-migrate.sh']) {
     copyFileSync(new URL(`docker/scripts/${name}`, root), join(context, name))
   }
+  writeFileSync(join(context, 'encryption-preflight.mjs'), `import { spawnSync } from 'node:child_process'
+const index = process.argv.indexOf('--run-setup-command')
+const result = spawnSync('sh', ['-c', process.argv[index + 1]], { stdio: 'inherit' })
+process.exit(result.status ?? 1)
+`)
   writeFileSync(join(context, 'Dockerfile'), `FROM node:24-alpine
 ARG INSTALL_CHROMIUM=0
 ${install}
-RUN mkdir -p /app/apps/mercato/storage /app/docker/scripts
+RUN mkdir -p /app/apps/mercato/storage /app/apps/mercato/.mercato/generated /app/docker/scripts
 COPY init-storage.sh /usr/local/sbin/om-init-storage
-COPY railway-entrypoint.sh init-or-migrate.sh /app/docker/scripts/
+COPY railway-entrypoint.sh init-or-migrate.sh encryption-preflight.mjs /app/docker/scripts/
 ${ownership}
 WORKDIR /app/apps/mercato
 `)
