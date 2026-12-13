@@ -37,6 +37,8 @@ import type * as workflowExecutorModule from './workflow-executor'
 
 export const CONDITION_STEP_TYPE = 'WAIT_FOR_CONDITION'
 
+const CLAIMED_BY_CONCURRENT_DELIVERY = 'CLAIMED_BY_CONCURRENT_DELIVERY'
+
 export const DEFAULT_CONDITION_POLL_INTERVAL_MS = 30_000
 export const MIN_CONDITION_POLL_INTERVAL_MS = 5_000
 export const MAX_CONDITION_POLL_INTERVAL_MS = 3_600_000
@@ -262,16 +264,155 @@ async function loadBranch(
   })
 }
 
+const ACTIVE_WAIT_OCCURRENCE_SQL = `exists (
+  select 1 from step_instances
+  where id = ? and workflow_instance_id = ? and tenant_id = ? and organization_id = ?
+    and step_type = '${CONDITION_STEP_TYPE}' and status = 'ACTIVE'
+)`
+
+function waitOccurrenceParams(instance: WorkflowInstance, stepInstance: StepInstance): unknown[] {
+  return [stepInstance.id, instance.id, instance.tenantId, instance.organizationId]
+}
+
+async function executeConditionalUpdate(em: EntityManager, sql: string, params: unknown[]): Promise<number> {
+  const result = (await (em as unknown as PostgreSqlEntityManager).execute(sql, params, 'run')) as
+    | { affectedRows?: number; rowCount?: number }
+    | undefined
+  return result?.affectedRows ?? result?.rowCount ?? 0
+}
+
 /**
- * Exit a satisfied (or CONTINUE-on-timeout) waiter and drive the workflow on.
- * Branch waiters take the `resumeBranch` path so sibling branches are untouched.
+ * Take the instance row lock the executor takes (`getWorkflowInstanceForExecution`
+ * selects it FOR UPDATE). Holding it for the claim and the step outcome
+ * serializes ending a wait with every executor pass over the same run: a
+ * sibling branch resumed meanwhile cannot run the fork loop until the waiter
+ * is either fully exited or still fully parked.
  */
-async function completeConditionWait(
+async function lockInstanceRow(em: EntityManager, instance: WorkflowInstance): Promise<void> {
+  await (em as unknown as PostgreSqlEntityManager).execute(
+    `select id from workflow_instances where id = ? and tenant_id = ? and organization_id = ? for update`,
+    [instance.id, instance.tenantId, instance.organizationId],
+    'all'
+  )
+}
+
+/**
+ * Claim ONE occurrence of a condition wait before any side effect of resuming
+ * it. The poll backstop and the event-driven wake can both reach the same
+ * waiter, and a run can be cancelled between the load and the resume, so the
+ * claim is a single conditional UPDATE: the parked row (the instance for a root
+ * waiter, the branch for a branch waiter) leaves PAUSED only while the very
+ * step instance this delivery resolved is still the ACTIVE wait. A stale
+ * delivery addressed to an earlier occurrence of the same step therefore
+ * cannot consume a later one, and a cancelled run is never resurrected.
+ */
+async function claimConditionWait(
+  em: EntityManager,
+  instance: WorkflowInstance,
+  stepInstance: StepInstance,
+  branch: WorkflowBranchInstance | null
+): Promise<boolean> {
+  const claimedAt = new Date()
+  if (branch) {
+    const claimed = await executeConditionalUpdate(
+      em,
+      `update workflow_branch_instances
+         set status = 'ACTIVE', pending_transition = null, updated_at = ?
+       where id = ? and workflow_instance_id = ? and tenant_id = ? and organization_id = ?
+         and status = 'PAUSED'
+         and exists (
+           select 1 from workflow_instances
+           where id = ? and tenant_id = ? and organization_id = ?
+             and status in ('RUNNING', 'PAUSED', 'FORKED')
+         )
+         and ${ACTIVE_WAIT_OCCURRENCE_SQL}`,
+      [
+        claimedAt,
+        branch.id,
+        instance.id,
+        instance.tenantId,
+        instance.organizationId,
+        instance.id,
+        instance.tenantId,
+        instance.organizationId,
+        ...waitOccurrenceParams(instance, stepInstance),
+      ]
+    )
+    if (claimed === 0) return false
+    branch.status = 'ACTIVE'
+    branch.pendingTransition = null
+    branch.updatedAt = claimedAt
+    return true
+  }
+
+  const claimed = await executeConditionalUpdate(
+    em,
+    `update workflow_instances
+       set status = 'RUNNING', updated_at = ?, wait_version = wait_version + 1
+     where id = ? and tenant_id = ? and organization_id = ?
+       and status = 'PAUSED' and current_step_id = ?
+       and ${ACTIVE_WAIT_OCCURRENCE_SQL}`,
+    [
+      claimedAt,
+      instance.id,
+      instance.tenantId,
+      instance.organizationId,
+      stepInstance.stepId,
+      ...waitOccurrenceParams(instance, stepInstance),
+    ]
+  )
+  if (claimed === 0) return false
+  // Mirror the claimed row onto the identity-mapped entity so later flushes
+  // cannot write the pre-claim status back.
+  instance.status = 'RUNNING'
+  instance.updatedAt = claimedAt
+  return true
+}
+
+type TransactionalEntityManager = EntityManager & {
+  transactional?: <TResult>(callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
+}
+
+/**
+ * End one occurrence of a wait atomically. The instance lock, the claim and
+ * `endWait` — every write that takes the step out of ACTIVE (its events, the
+ * exit or failure, the branch outcome) — commit as ONE transaction, so no
+ * other connection ever observes a claimed wait whose step is still ACTIVE:
+ *  - the fork loop never sees a branch ACTIVE while its wait is unfinished
+ *    (it runs under the same instance lock, and the claim is invisible until
+ *    the step outcome commits with it);
+ *  - a failure before the commit rolls the claim back with everything else,
+ *    so the wait is parked exactly as before and the concurrent poll — which
+ *    waited on the lock instead of reading a transient claim — still owns it.
+ * A delivery that loses the claim does nothing at all and reports `false`.
+ * Driving the run on happens after the commit, under the executor's own lock.
+ */
+async function endClaimedConditionWait(
+  em: EntityManager,
+  waiter: { instance: WorkflowInstance; stepInstance: StepInstance; branch: WorkflowBranchInstance | null },
+  endWait: (trx: EntityManager) => Promise<void>
+): Promise<boolean> {
+  const { instance, stepInstance, branch } = waiter
+  const run = async (trx: EntityManager): Promise<boolean> => {
+    await lockInstanceRow(trx, instance)
+    if (!(await claimConditionWait(trx, instance, stepInstance, branch))) return false
+    await endWait(trx)
+    return true
+  }
+  const transactionalEm = em as TransactionalEntityManager
+  if (typeof transactionalEm.transactional !== 'function') return await run(em)
+  return await transactionalEm.transactional((trx) => run(trx))
+}
+
+/**
+ * Log CONDITION_MET (unless this is a CONTINUE-on-timeout) and exit the step.
+ * Runs inside `endClaimedConditionWait`'s transaction.
+ */
+async function exitConditionWait(
   em: EntityManager,
   container: AwilixContainer,
   params: {
     instance: WorkflowInstance
-    definition: WorkflowDefinition
     stepInstance: StepInstance
     branch: WorkflowBranchInstance | null
     attempts: number
@@ -281,12 +422,10 @@ async function completeConditionWait(
     userId?: string
   }
 ): Promise<void> {
-  const { instance, definition, stepInstance, branch, attempts, waitedMs, wokenBy, timedOut, userId } = params
+  const { instance, stepInstance, branch, attempts, waitedMs, wokenBy, timedOut, userId } = params
 
   const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
   const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
-  const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
-  const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
   const outputData: Record<string, unknown> = {
     stepType: CONDITION_STEP_TYPE,
@@ -310,31 +449,40 @@ async function completeConditionWait(
     })
   }
 
+  await stepHandler.exitStep(em, stepInstance, outputData)
+}
+
+/**
+ * Drive the workflow on from an exited waiter, after the claim committed.
+ * Branch waiters resume only their own branch, so sibling branches are
+ * untouched.
+ */
+async function continueAfterConditionWait(
+  em: EntityManager,
+  container: AwilixContainer,
+  params: {
+    instance: WorkflowInstance
+    definition: WorkflowDefinition
+    stepInstance: StepInstance
+    branch: WorkflowBranchInstance | null
+    userId?: string
+  }
+): Promise<void> {
+  const { instance, definition, stepInstance, branch, userId } = params
+
+  const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
+  const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
+
   if (branch) {
-    const { resumeBranch } = await import('./parallel-handler')
-    const resumed = await resumeBranch(em, {
-      instanceId: instance.id,
-      branchInstanceId: branch.id,
-      tenantId: instance.tenantId,
-      organizationId: instance.organizationId,
-      exitStepInstanceId: stepInstance.id,
-      exitOutput: outputData,
-    })
-    if (resumed) {
-      await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
-    }
+    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
     return
   }
-
-  await stepHandler.exitStep(em, stepInstance, outputData)
 
   const autoTransitions = ((definition.definition?.transitions ?? []) as Array<Record<string, unknown>>).filter(
     (transition) => transition.fromStepId === stepInstance.stepId && transition.trigger === 'auto'
   )
 
   if (autoTransitions.length === 0) {
-    instance.status = 'RUNNING'
-    instance.updatedAt = new Date()
     await em.flush()
     return
   }
@@ -350,12 +498,13 @@ async function completeConditionWait(
   const firstValidTransition = validTransitions.find((candidate) => candidate.isValid)
 
   if (!firstValidTransition || !firstValidTransition.transition) {
-    instance.status = 'RUNNING'
-    instance.updatedAt = new Date()
     await em.flush()
     return
   }
 
+  // The claim already flipped the instance PAUSED -> RUNNING (#9296): the
+  // executor treats a PAUSED instance as parked and would stop the run right
+  // after the traversed step.
   const transitionResult = await transitionHandler.executeTransition(
     em,
     container,
@@ -386,7 +535,11 @@ async function completeConditionWait(
   await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
 }
 
-/** Timeout with `onTimeout: 'FAIL'` — fail the step and take the normal compensation path. */
+/**
+ * Timeout with `onTimeout: 'FAIL'` — fail the step (and its branch). Runs
+ * inside `endClaimedConditionWait`'s transaction; the caller fails the run
+ * once it committed.
+ */
 async function failConditionWait(
   em: EntityManager,
   container: AwilixContainer,
@@ -398,11 +551,10 @@ async function failConditionWait(
     waitedMs: number
     userId?: string
   }
-): Promise<void> {
+): Promise<string> {
   const { instance, stepInstance, branch, attempts, waitedMs, userId } = params
 
   const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
-  const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
   const errorMessage = `WAIT_FOR_CONDITION timed out after ${waitedMs}ms without the condition becoming true`
   const now = new Date()
@@ -428,7 +580,7 @@ async function failConditionWait(
     organizationId: instance.organizationId,
   })
 
-  await workflowExecutor.completeWorkflow(em, container, instance.id, 'FAILED', { error: errorMessage })
+  return errorMessage
 }
 
 async function resolveWaiter(
@@ -507,16 +659,27 @@ export async function evaluateWaitCondition(
     userId,
   })
 
+  const claimTarget = { instance, stepInstance, branch: waiter.branch }
+
   if (met) {
-    await completeConditionWait(em, container, {
+    const claimed = await endClaimedConditionWait(em, claimTarget, (trx) =>
+      exitConditionWait(trx, container, {
+        instance,
+        stepInstance,
+        branch: waiter.branch,
+        attempts,
+        waitedMs,
+        wokenBy: 'poll',
+        timedOut: false,
+        userId,
+      })
+    )
+    if (!claimed) return { outcome: 'noop', reason: CLAIMED_BY_CONCURRENT_DELIVERY }
+    await continueAfterConditionWait(em, container, {
       instance,
       definition,
       stepInstance,
       branch: waiter.branch,
-      attempts,
-      waitedMs,
-      wokenBy: 'poll',
-      timedOut: false,
       userId,
     })
     return { outcome: 'met' }
@@ -527,43 +690,59 @@ export async function evaluateWaitCondition(
   const attemptCapReached = attempts >= resolveConditionAttemptCap(waiter.config)
 
   if (deadlinePassed || attemptCapReached) {
-    const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
-    await eventLogger.logWorkflowEvent(em, {
-      workflowInstanceId: instance.id,
-      stepInstanceId: stepInstance.id,
-      ...(waiter.branch ? { branchInstanceId: waiter.branch.id } : {}),
-      eventType: 'CONDITION_TIMED_OUT',
-      eventData: {
-        stepId: stepInstance.stepId,
-        attempts,
-        waitedMs,
-        onTimeout: waiter.config.onTimeout,
-        attemptCapReached,
-      },
-      userId,
-      tenantId: instance.tenantId,
-      organizationId: instance.organizationId,
-    })
+    let failureMessage: string | null = null
+    const claimed = await endClaimedConditionWait(em, claimTarget, async (trx) => {
+      const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
+      await eventLogger.logWorkflowEvent(trx, {
+        workflowInstanceId: instance.id,
+        stepInstanceId: stepInstance.id,
+        ...(waiter.branch ? { branchInstanceId: waiter.branch.id } : {}),
+        eventType: 'CONDITION_TIMED_OUT',
+        eventData: {
+          stepId: stepInstance.stepId,
+          attempts,
+          waitedMs,
+          onTimeout: waiter.config.onTimeout,
+          attemptCapReached,
+        },
+        userId,
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+      })
 
-    if (waiter.config.onTimeout === 'CONTINUE') {
-      await completeConditionWait(em, container, {
+      if (waiter.config.onTimeout === 'CONTINUE') {
+        await exitConditionWait(trx, container, {
+          instance,
+          stepInstance,
+          branch: waiter.branch,
+          attempts,
+          waitedMs,
+          wokenBy: 'poll',
+          timedOut: true,
+          userId,
+        })
+      } else {
+        failureMessage = await failConditionWait(trx, container, {
+          instance,
+          stepInstance,
+          branch: waiter.branch,
+          attempts,
+          waitedMs,
+          userId,
+        })
+      }
+    })
+    if (!claimed) return { outcome: 'noop', reason: CLAIMED_BY_CONCURRENT_DELIVERY }
+
+    if (failureMessage !== null) {
+      const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
+      await workflowExecutor.completeWorkflow(em, container, instance.id, 'FAILED', { error: failureMessage })
+    } else {
+      await continueAfterConditionWait(em, container, {
         instance,
         definition,
         stepInstance,
         branch: waiter.branch,
-        attempts,
-        waitedMs,
-        wokenBy: 'poll',
-        timedOut: true,
-        userId,
-      })
-    } else {
-      await failConditionWait(em, container, {
-        instance,
-        stepInstance,
-        branch: waiter.branch,
-        attempts,
-        waitedMs,
         userId,
       })
     }
@@ -665,18 +844,30 @@ export async function wakeConditionWaiters(
     if (!met) continue
 
     const nowMs = Date.now()
-    await completeConditionWait(em, container, {
+    const claimed = await endClaimedConditionWait(
+      em,
+      { instance, stepInstance, branch: waiter.branch },
+      (trx) =>
+        exitConditionWait(trx, container, {
+          instance,
+          stepInstance,
+          branch: waiter.branch,
+          attempts: 1,
+          waitedMs: waitedMsSince(stepInstance, nowMs),
+          wokenBy: 'context-write',
+          timedOut: false,
+          userId,
+        })
+    )
+    if (!claimed) continue
+    woken.push(stepInstance.stepId)
+    await continueAfterConditionWait(em, container, {
       instance,
       definition,
       stepInstance,
       branch: waiter.branch,
-      attempts: 1,
-      waitedMs: waitedMsSince(stepInstance, nowMs),
-      wokenBy: 'context-write',
-      timedOut: false,
       userId,
     })
-    woken.push(stepInstance.stepId)
   }
 
   return { woken }

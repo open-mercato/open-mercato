@@ -172,11 +172,13 @@ miss it is a no-op (the pending poll job still stands).
    (normal compensation path); `onTimeout: 'CONTINUE'` → `exitStep` with
    `outputData.timedOut = true` and continue.
 
-Branch-scoped waits take the `resumeBranch(...)` path from `parallel-handler.ts`, exactly as
-`fireTimer` does for `branchInstanceId` (`lib/timer-handler.ts:60-84`).
-
-Steps 1–2 run inside the existing transaction + pessimistic instance lock, so a concurrent
-context write cannot interleave with an evaluation.
+Poll and context wakes contend for the same active step occurrence under the executor's
+instance row lock. The scoped claim and the step outcome commit together. A root claim
+sets the instance to `RUNNING` and increments its wait version. A branch claim clears its
+pending transition and records the branch outcome before a sibling can advance it. The
+workflow continues after the claim transaction. A lost claim reports a poll no-op and
+leaves the step out of the context PATCH response. If the claim transaction rolls back,
+the pending poll can still claim the same wait without extending its deadline.
 
 ### Why both paths
 
@@ -361,7 +363,7 @@ type in the same change.
 - `deadlineAt` is **not** extended by a slow re-enqueue
 - Attempt cap reached → forced timeout
 - Instance already resumed (event-driven won the race) → poll job is a **no-op**, not an error
-- Branch-scoped wait → `resumeBranch` path, sibling branches untouched
+- Branch-scoped wait → only the claimed branch advances, with its step outcome recorded before the fork executor can run it
 - Nested-group and `is_not_null` (the "wait for variable" shorthand) conditions
 
 ### Unit — validators
@@ -384,6 +386,8 @@ type in the same change.
 - Stale `updated_at` → 409 with the structured optimistic-lock conflict body
 
 ### Integration — `__integration__/TC-WF-*.spec.ts`
+- `TC-WF-080` covers context wake to completion, concurrent context writes, and cancellation
+- `condition-handler.pg.integration.test.ts` covers a sibling racing the branch claim and a poll racing a rolled-back context wake
 - Author a `WAIT_FOR_CONDITION` workflow in the visual editor, start it, PATCH context, observe resume
 - Timeout path end-to-end with the worker running
 
@@ -442,6 +446,7 @@ Phases 1 and 3 are independently mergeable; Phase 2 depends on Phase 1.
 
 ## Changelog
 
+- **2026-12-13** — Claim the active condition wait before ending it (#9296). Serialize the claim and step outcome with the executor so duplicate delivery and rollback leave the wait's observable state consistent.
 - **2026-07-20** — Initial draft. Scope: `WAIT_FOR_CONDITION` step type, event-driven + polled
   resume, mandatory timeout, branch awareness. Rejected the activity-type alternative on
   state-machine grounds.
