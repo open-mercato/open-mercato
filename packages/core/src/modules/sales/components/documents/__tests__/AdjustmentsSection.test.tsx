@@ -34,8 +34,9 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   createCrudFormError: (message: string) => new Error(message),
 }))
 
+const mockSurfaceRecordConflict = jest.fn((_err: unknown, _t: unknown, _options?: unknown) => false)
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
-  surfaceRecordConflict: () => false,
+  surfaceRecordConflict: (err: unknown, t: unknown, options?: unknown) => mockSurfaceRecordConflict(err, t, options),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -122,6 +123,29 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     })
     mockCreateCrud.mockResolvedValue({ ok: true, result: { id: 'adj-1' } })
     mockDeleteCrud.mockResolvedValue({ ok: true, result: {} })
+    mockSurfaceRecordConflict.mockImplementation(() => false)
+  })
+
+  it('keeps the edit dialog open with its draft when a save hits an optimistic-lock conflict', async () => {
+    quoteAdjustmentsItems = [{ id: 'adj-1', label: 'QA shipping', kind: 'shipping', amount_net: 5, amount_gross: 6.15, position: 0 }]
+    const conflict = Object.assign(new Error('conflict'), { status: 409 })
+    mockUpdateCrud.mockRejectedValue(conflict)
+    mockSurfaceRecordConflict.mockImplementation(() => true)
+    const { getByTestId } = render(
+      <SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt={null} />,
+    )
+    await waitFor(() => expect(getByTestId('row-adj-1')).toBeTruthy())
+    fireEvent.click(getByTestId('row-action-edit'))
+    await waitFor(() => expect(getByTestId('adjustment-dialog-open')).toBeTruthy())
+    const onSubmit = dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>
+    let rejection: unknown = null
+    await act(async () => {
+      await onSubmit({ id: 'adj-1', label: 'Stale draft', kind: 'shipping', amountNet: 7, amountGross: 7, currencyCode: 'USD' }).catch((err: unknown) => { rejection = err })
+    })
+    expect(rejection).toBe(conflict)
+    expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(conflict, expect.any(Function), expect.objectContaining({ onRefresh: expect.any(Function) }))
+    expect(getByTestId('adjustment-dialog-open')).toBeTruthy()
+    expect(dialogProps[dialogProps.length - 1].initialAdjustment).toEqual(expect.objectContaining({ id: 'adj-1' }))
   })
 
   it.each([

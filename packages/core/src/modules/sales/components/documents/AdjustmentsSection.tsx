@@ -374,13 +374,7 @@ export function SalesDocumentAdjustmentsSection({
           setActiveAdjustment(null)
         }
       } catch (err) {
-        if (
-          handleSectionMutationError(err, t, () => void loadAdjustments())
-        ) {
-          setDialogOpen(false)
-          setActiveAdjustment(null)
-          return
-        }
+        handleSectionMutationError(err, t, () => void loadAdjustments())
         throw err
       }
     },
