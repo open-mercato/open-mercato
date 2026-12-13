@@ -1,3 +1,4 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 import { catalogAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, registerProcessActivation, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
@@ -46,6 +47,9 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     registerIndexDocEnricher(catalogProductScopeKeysEnricher)
   }, () => validateIndexDocEnricher(catalogProductScopeKeysEnricher))
   container.register({
+    catalogActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     catalogAnalyticsFixtures: asValue(catalogAnalyticsFixtures),
     catalogPricingService: asFunction(({ eventBus }: AppCradle) => {
       return new DefaultCatalogPricingService(eventBus ?? null)

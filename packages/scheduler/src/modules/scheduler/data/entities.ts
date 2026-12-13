@@ -84,7 +84,7 @@ export class ScheduledJob {
 
 /**
  * Host-owned durable occurrence reservations and claim fencing for active-clock
- * trigger providers (such as `@open-mercato/scheduler-trigger-postgres`).
+ * trigger providers (such as `@open-mercato/scheduler-provider-postgres`).
  *
  * Intentionally stores no target payloads, credentials, or raw error stacks.
  */
