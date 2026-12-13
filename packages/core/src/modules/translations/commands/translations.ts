@@ -289,44 +289,38 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
     if (!after) return throwTranslationUndoConflict()
     const db = resolveDb(ctx)
 
-    try {
-      const restored = await db.transaction().execute(async (trx) => {
-        const current = await trx
-          .selectFrom('entity_translations')
-          .selectAll()
-          .where('entity_type', '=', after.entityType)
-          .where('entity_id', '=', after.entityId)
-          .where(sql<boolean>`tenant_id is not distinct from ${after.tenantId}`)
-          .where(sql<boolean>`organization_id is not distinct from ${after.organizationId}`)
-          .forUpdate()
-          .executeTakeFirst()
+    const eventId = await db.transaction().execute(async (trx) => {
+      const current = await trx
+        .selectFrom('entity_translations')
+        .selectAll()
+        .where('entity_type', '=', after.entityType)
+        .where('entity_id', '=', after.entityId)
+        .where(sql<boolean>`tenant_id is not distinct from ${after.tenantId}`)
+        .where(sql<boolean>`organization_id is not distinct from ${after.organizationId}`)
+        .forUpdate()
+        .executeTakeFirst()
 
-        if (!current || current.id !== after.id || !sameTranslations(current.translations, after.translations)) {
-          return throwTranslationUndoConflict()
-        }
+      if (!current || current.id !== after.id || !sameTranslations(current.translations, after.translations)) {
+        return throwTranslationUndoConflict()
+      }
 
-        if (!before || !before.translations) {
-          await trx.deleteFrom('entity_translations').where('id', '=', current.id).execute()
-          return 'removed' as const
-        }
+      if (!before || !before.translations) {
+        await trx.deleteFrom('entity_translations').where('id', '=', current.id).execute()
+        return 'translations.translation.deleted'
+      }
 
-        await trx
-          .updateTable('entity_translations')
-          .set({
-            translations: sql`${JSON.stringify(before.translations)}::jsonb`,
-            updated_at: sql`now()`,
-          })
-          .where('id', '=', current.id)
-          .execute()
-        return 'restored' as const
-      })
-      await emitTranslationChange(
-        restored === 'removed' ? 'translations.translation.deleted' : 'translations.translation.updated',
-        after,
-      )
-    } finally {
-      await dropTranslatedListCache(ctx, after.entityType, after.tenantId)
-    }
+      await trx
+        .updateTable('entity_translations')
+        .set({
+          translations: sql`${JSON.stringify(before.translations)}::jsonb`,
+          updated_at: sql`now()`,
+        })
+        .where('id', '=', current.id)
+        .execute()
+      return 'translations.translation.updated'
+    })
+    await emitTranslationChange(eventId, after)
+    await dropTranslatedListCache(ctx, after.entityType, after.tenantId)
   },
 }
 
@@ -388,53 +382,51 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
     const payload = extractUndoPayload<TranslationUndoPayload>(logEntry)
     const before = payload?.before
     if (!before || !before.translations) return
-    try {
-      const inserted = await restoreDeletedTranslation(before, ctx)
-      if (inserted) await emitTranslationChange('translations.translation.updated', before)
-    } finally {
+    if (await restoreDeletedTranslation(before, ctx)) {
+      await emitTranslationChange('translations.translation.updated', before)
       await dropTranslatedListCache(ctx, before.entityType, before.tenantId)
     }
   },
 }
 
 async function restoreDeletedTranslation(before: TranslationSnapshot, ctx: CommandRuntimeContext): Promise<boolean> {
-    const db = resolveDb(ctx)
+  const db = resolveDb(ctx)
 
-    const existing = await db
-      .selectFrom('entity_translations')
-      .select(['id', 'translations'])
-      .where('entity_type', '=', before.entityType)
-      .where('entity_id', '=', before.entityId)
-      .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
-      .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
-      .executeTakeFirst()
+  const existing = await db
+    .selectFrom('entity_translations')
+    .select(['id', 'translations'])
+    .where('entity_type', '=', before.entityType)
+    .where('entity_id', '=', before.entityId)
+    .where(sql<boolean>`tenant_id is not distinct from ${before.tenantId}`)
+    .where(sql<boolean>`organization_id is not distinct from ${before.organizationId}`)
+    .executeTakeFirst()
 
-    if (existing) {
-      if (sameTranslations(existing.translations, before.translations)) return false
+  if (existing) {
+    if (sameTranslations(existing.translations, before.translations)) return false
+    return throwTranslationUndoConflict()
+  }
+
+  try {
+    await db
+      .insertInto('entity_translations')
+      .values({
+        ...(before.id ? { id: before.id } : {}),
+        entity_type: before.entityType,
+        entity_id: before.entityId,
+        organization_id: before.organizationId,
+        tenant_id: before.tenantId,
+        translations: sql`${JSON.stringify(before.translations)}::jsonb`,
+        created_at: sql`now()`,
+        updated_at: sql`now()`,
+      })
+      .execute()
+    return true
+  } catch (err) {
+    if (isUniqueViolation(err, 'entity_translations_scope_uq') || isUniqueViolation(err, 'entity_translations_pkey')) {
       return throwTranslationUndoConflict()
     }
-
-    try {
-      await db
-        .insertInto('entity_translations')
-        .values({
-          ...(before.id ? { id: before.id } : {}),
-          entity_type: before.entityType,
-          entity_id: before.entityId,
-          organization_id: before.organizationId,
-          tenant_id: before.tenantId,
-          translations: sql`${JSON.stringify(before.translations)}::jsonb`,
-          created_at: sql`now()`,
-          updated_at: sql`now()`,
-        })
-        .execute()
-      return true
-    } catch (err) {
-      if (isUniqueViolation(err, 'entity_translations_scope_uq') || isUniqueViolation(err, 'entity_translations_pkey')) {
-        return throwTranslationUndoConflict()
-      }
-      throw err
-    }
+    throw err
+  }
 }
 
 registerCommand(saveTranslationCommand)

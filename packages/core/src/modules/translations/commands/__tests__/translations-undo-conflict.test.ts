@@ -17,6 +17,11 @@ jest.mock('../../events', () => ({
   emitTranslationsEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
+const mockDropCache = jest.fn().mockResolvedValue(undefined)
+jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
+  invalidateTranslationOverlayCache: mockDropCache,
+}))
+
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
@@ -55,6 +60,7 @@ class FakeDb {
   nextId = 1
   lockedReads = 0
   failNextInsertWithUniqueViolation = false
+  nextCommitError: Error | null = null
 
   selectFrom() {
     return this.query('select')
@@ -73,7 +79,23 @@ class FakeDb {
   }
 
   transaction() {
-    return { execute: async <T>(callback: (trx: FakeDb) => Promise<T>) => callback(this) }
+    return {
+      execute: async <T>(callback: (trx: FakeDb) => Promise<T>) => {
+        const before = structuredClone(this.rows)
+        try {
+          const result = await callback(this)
+          if (this.nextCommitError) {
+            const error = this.nextCommitError
+            this.nextCommitError = null
+            throw error
+          }
+          return result
+        } catch (error) {
+          this.rows = before
+          throw error
+        }
+      },
+    }
   }
 
   private query(kind: 'select' | 'update' | 'insert' | 'delete') {
@@ -491,6 +513,7 @@ describe('translations undo emits reindex events', () => {
     await runSave(save, ctx, { en: { name: 'Shoe' } })
     const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await undo(save, ctx, updateLog)
 
@@ -504,6 +527,7 @@ describe('translations undo emits reindex events', () => {
     const ctx = makeCtx(db)
     const createLog = await runSave(save, ctx, { en: { name: 'Shoe' } })
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await undo(save, ctx, createLog)
 
@@ -518,6 +542,7 @@ describe('translations undo emits reindex events', () => {
     await runSave(save, ctx, { en: { name: 'Shoe' } })
     const deleteLog = await runDelete(remove, ctx)
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await undo(remove, ctx, deleteLog)
 
@@ -533,10 +558,12 @@ describe('translations undo emits reindex events', () => {
     const deleteLog = await runDelete(remove, ctx)
     insertRow(db, { en: { name: 'Shoe' } })
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await undo(remove, ctx, deleteLog)
 
     expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
   })
 
   it('does not emit when a save undo is refused as a conflict', async () => {
@@ -547,10 +574,12 @@ describe('translations undo emits reindex events', () => {
     const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
     await runSave(save, ctx, { en: { name: 'Trainer' } })
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await expect(undo(save, ctx, updateLog)).rejects.toEqual(conflict)
 
     expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -566,6 +595,7 @@ describe('translations undo emits reindex events', () => {
       : await runDelete(remove, ctx)
     const enqueueError = new Error('queue unavailable')
     emit.mockClear()
+    mockDropCache.mockClear()
     emit.mockRejectedValueOnce(enqueueError)
 
     await expect(undo(kind === 'save' ? save : remove, ctx, log)).resolves.toBeUndefined()
@@ -579,6 +609,41 @@ describe('translations undo emits reindex events', () => {
     }))
   })
 
+  it.each(['create', 'update'] as const)('has no side effects on a rolled-back %s undo', async (kind) => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    const createLog = await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = kind === 'create' ? createLog : await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    const current = structuredClone(db.rows)
+    const commitError = new Error('[internal] transaction did not commit')
+    db.nextCommitError = commitError
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(save, ctx, log)).rejects.toThrow(commitError)
+
+    expect(db.rows).toEqual(current)
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+  })
+
+  it('has no side effects when a concurrent mutation wins the delete restore', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = await runDelete(remove, ctx)
+    db.failNextInsertWithUniqueViolation = true
+    emit.mockClear()
+    mockDropCache.mockClear()
+
+    await expect(undo(remove, ctx, log)).rejects.toEqual(conflict)
+
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
+  })
+
   it('does not emit when a delete undo is refused as a conflict', async () => {
     const { save, remove, emit } = loadHandlers()
     const db = new FakeDb()
@@ -587,9 +652,11 @@ describe('translations undo emits reindex events', () => {
     const deleteLog = await runDelete(remove, ctx)
     insertRow(db, { de: { name: 'Schuh' } })
     emit.mockClear()
+    mockDropCache.mockClear()
 
     await expect(undo(remove, ctx, deleteLog)).rejects.toEqual(conflict)
 
     expect(emit).not.toHaveBeenCalled()
+    expect(mockDropCache).not.toHaveBeenCalled()
   })
 })
