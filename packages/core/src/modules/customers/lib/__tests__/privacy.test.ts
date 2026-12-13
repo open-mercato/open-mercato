@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomerContactPoint, CustomerEntity, CustomerPersonProfile } from '../../data/entities'
@@ -147,10 +148,10 @@ describe('customersPrivacyHandler', () => {
       expect(where).toEqual({ entity: personId, tenantId, organizationId: orgId })
       return points
     })
-    const em = {
+    const em: Pick<EntityManager, 'count'> = {
       count: jest.fn(async (entity: unknown) => (entity === CustomerContactPoint ? points.length : 0)),
-    } as any
-    const handler = createCustomersPrivacyHandler(em, null)
+    }
+    const handler = createCustomersPrivacyHandler(em as EntityManager, null)
     const request = { scope: { tenantId, organizationId: orgId }, subject: { kind: 'customers:person', id: personId }, lookup: {} }
 
     const count = await handler.countSubject!(request)

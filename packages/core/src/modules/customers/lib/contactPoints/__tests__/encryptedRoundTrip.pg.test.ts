@@ -12,6 +12,8 @@ import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryp
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { PrivacyEraseReceiptTransaction } from '@open-mercato/shared/modules/privacy'
+import { createCustomersPrivacyHandler } from '../../privacy'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
@@ -88,6 +90,71 @@ describeWithPostgres('contact point command with tenant encryption', () => {
       registerEntityIds(priorIds)
       jest.restoreAllMocks()
     }
+  })
+
+  it.each([
+    { mode: 'anonymize', fallbackToAnonymize: false },
+    { mode: 'hard_delete', fallbackToAnonymize: false },
+    { mode: 'hard_delete', fallbackToAnonymize: true },
+  ] as const)('erases encrypted contact history for $mode with fallback=$fallbackToAnonymize', async (options) => {
+    const { CustomerEntity, CustomerContactPoint, CustomerDeal, CustomerDealPersonLink } = customerEntities
+    const writer = orm.em.fork()
+    const person = writer.create(CustomerEntity, {
+      ...scope, kind: 'person', displayName: 'Contact owner', primaryEmail: 'owner@example.org', primaryPhone: '+48500111222',
+    })
+    const other = writer.create(CustomerEntity, { ...scope, kind: 'person', displayName: 'Other person' })
+    const preserved = writer.create(CustomerContactPoint, { ...scope, entity: other, kind: 'email', value: 'other@example.org', normalizedValue: 'other@example.org' })
+    if (options.fallbackToAnonymize) {
+      const deal = writer.create(CustomerDeal, { ...scope, title: 'Shared deal' })
+      for (const participant of [person, other]) writer.create(CustomerDealPersonLink, { person: participant, deal })
+    }
+    const points = (['email', 'phone'] as const).flatMap((kind) =>
+      [0, 1, 2].map((index) => {
+        const value = kind === 'email' ? ['owner', 'secondary', 'removed'][index] + '@example.org' : '+4850011122' + (2 + index)
+        return writer.create(CustomerContactPoint, {
+          ...scope, entity: person, kind, value, normalizedValue: value, deliverySource: 'private-provider',
+          isPrimary: index === 0, deletedAt: index === 2 ? new Date() : null,
+        })
+      }))
+    await writer.flush()
+
+    const request = { scope, subject: { kind: 'customers:person', id: person.id }, lookup: {} }
+    const refs = points.map(({ id }) => ({ entityType, recordId: id, organizationId: scope.organizationId }))
+    const erase = createCustomersPrivacyHandler(orm.em.fork()).eraseSubject!
+    const contactFilter = { ...scope, entity: person.id }
+    const count = () => orm.em.fork().count(CustomerContactPoint, contactFilter)
+    const readPerson = () => findOneWithDecryption(orm.em.fork(), CustomerEntity, { ...scope, id: person.id }, undefined, scope)
+    for (const wrongScope of [{ ...scope, tenantId: randomUUID() }, { ...scope, organizationId: randomUUID() }]) {
+      expect(await erase({ ...request, scope: wrongScope }, { ...options, dryRun: false })).toMatchObject({ deleted: 0, anonymized: 0, touched: [] })
+    }
+    const hardDelete = options.mode === 'hard_delete' && !options.fallbackToAnonymize
+    const preview = await erase(request, { ...options, dryRun: true })
+    expect(preview).toMatchObject({ deleted: hardDelete ? 7 : 6, anonymized: hardDelete ? 0 : 1, blockers: [] })
+    expect(preview.tableBreakdown).toContainEqual({ table: 'customer_contact_points', action: 'delete', count: 6 })
+    expect(preview.deletedRefs).toEqual(expect.arrayContaining(refs))
+    expect(preview.touched).toEqual(expect.arrayContaining(refs))
+    expect(await count()).toBe(6)
+
+    let failReceipt = true
+    const withReceipt: PrivacyEraseReceiptTransaction = (kind, mutate) => orm.em.fork().transactional(async (tx) => {
+      expect(kind).toBe('erase')
+      const result = await mutate(tx)
+      expect(result).toEqual(preview)
+      expect(await tx.count(CustomerContactPoint, contactFilter)).toBe(0)
+      if (failReceipt) throw new Error('[internal] receipt failure')
+      return result
+    })
+    const execution = { runId: randomUUID(), receiptId: randomUUID(), leaseToken: randomUUID(), withReceipt }
+    const apply = () => erase(request, { ...options, dryRun: false, execution })
+    await expect(apply()).rejects.toThrow('[internal] receipt failure')
+    expect(await count()).toBe(6)
+    expect(await readPerson()).toMatchObject({ primaryEmail: person.primaryEmail, primaryPhone: person.primaryPhone, isActive: true })
+    failReceipt = false
+    await expect(apply()).resolves.toEqual(preview)
+    expect(await count()).toBe(0)
+    expect(await orm.em.fork().count(CustomerContactPoint, { ...scope, entity: other.id, id: preserved.id })).toBe(1)
+    if (hardDelete) expect(await readPerson()).toBeNull()
+    else expect(await readPerson()).toMatchObject({ primaryEmail: null, primaryPhone: null, isActive: false })
   })
 
   it('encrypts mapped columns, refuses writes without a key by default, and limits plaintext fallback to writes', async () => {

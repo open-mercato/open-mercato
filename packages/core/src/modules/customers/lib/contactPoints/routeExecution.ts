@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -95,7 +95,7 @@ export async function executeInRouteTransaction<TInput = unknown, TResult = unkn
 
 type RouteContext = Awaited<ReturnType<typeof resolveContactPointRequestScope>> & {
   auth: NonNullable<AuthContext>
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: AppContainer
   em: EntityManager
 }
 
@@ -116,6 +116,7 @@ export type ContactPointHandlerContext = { auth?: AuthContext | null }
 
 export async function withContactPointRoute<TInput>(
   req: Request,
+  { container, em }: Pick<RouteContext, 'container' | 'em'>,
   schema: z.ZodType<TInput>,
   run: (input: TInput, ctx: RouteContext) => Promise<Response>,
   handlerContext?: ContactPointHandlerContext,
@@ -130,9 +131,7 @@ export async function withContactPointRoute<TInput>(
     if (req.method === 'DELETE') z.literal('').parse((await req.text()).trim())
     const raw = read || req.method === 'DELETE' ? buildQueryParams(new URL(req.url).searchParams) : await readJsonSafe(req)
     const input = schema.parse(raw)
-    const container = await createRequestContainer()
     const scope = await resolveContactPointRequestScope(container, auth, req, read ? 'read' : 'write')
-    const em = container.resolve<EntityManager>('em').fork()
     return await run(input, { ...scope, em, container, auth })
   } catch (error) {
     const failure = resolveEncryptionWriteHttpError(error, req.method) ?? error

@@ -70,7 +70,6 @@ function fixture() {
     rollback: async () => { inTransaction = false; sequence.push('rollback') },
     flush: jest.fn(), isInTransaction: () => inTransaction,
     transactional: (run: (em: EntityManager) => Promise<Response>) => run(em),
-    fork: () => em,
   }
   const em = manager as unknown as EntityManager
   const execute = jest.fn(async (commandId: string, { input, ctx }: { input: Record<string, unknown>; ctx: CommandRuntimeContext }) => {
@@ -91,7 +90,7 @@ function fixture() {
   }
   const container = createContainer().register({ em: asValue(em), commandBus: asValue({ execute }), rbacService: asValue(rbac) })
   jest.mocked(createRequestContainer).mockResolvedValue(container)
-  return { state, scope, parent, target, execute, runAfterSuccess, sequence, manager, rbac }
+  return { state, scope, parent, target, container, execute, runAfterSuccess, sequence, manager, rbac }
 }
 
 const cases = {
@@ -137,6 +136,16 @@ describe.each(allRoutes)('%s access sequence', (route) => {
       expect(await response.json()).toEqual({ error: 'customers.errors.access_denied' })
     }
     expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('reuses one request container and its manager through the parent lookup', async () => {
+    const { state, container, manager } = fixture()
+    state.parentExists = false
+    const response = await cases[route].run(request(route, { version: timestamp }))
+    expect(response.status).toBe(404)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(resolveFeatureCheckContext).mock.calls[0][0].container).toBe(container)
+    expect(jest.mocked(findOneWithDecryption).mock.calls[0][0]).toBe(manager)
   })
 
   it('uses the auth the dispatcher already resolved instead of authenticating the request again', async () => {

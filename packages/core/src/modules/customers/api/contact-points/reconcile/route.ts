@@ -1,3 +1,4 @@
+import { contactPointRequestResources } from '../requestResources'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { contactPointReconcileRequestSchema } from '../../../data/validators'
@@ -11,8 +12,8 @@ import { runReconcileGuardPass } from '../../../lib/contactPoints/routeGuards'
 
 export const metadata = { POST: { requireAuth: true } }
 
-export function POST(req: Request, handlerContext?: ContactPointHandlerContext) {
-  return withContactPointRoute(req, contactPointReconcileRequestSchema, async ({ entityId, kinds }, context) => {
+export async function POST(req: Request, handlerContext?: ContactPointHandlerContext) {
+  return withContactPointRoute(req, await contactPointRequestResources(), contactPointReconcileRequestSchema, async ({ entityId, kinds }, context) => {
     const { em, container, auth, filterIds, scope } = context
     const parent = await resolveContactPointParent(em, container, { auth, filterIds, entityId, mode: 'write' })
     const pass = await runReconcileGuardPass({

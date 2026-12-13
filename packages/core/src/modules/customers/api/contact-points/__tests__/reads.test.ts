@@ -45,7 +45,7 @@ function setup(kind: 'person' | 'company' = 'person') {
   const requestEm = { transactional, execute: jest.fn().mockResolvedValue([{ ids: [], total: 0, hasEntries: false }]), findOne: jest.fn(), find: jest.fn(), persist: jest.fn(), flush: jest.fn() }
   const resolveAncestorIds = jest.fn(async () => [ancestorId])
   const container = createContainer().register({
-    em: asValue({ fork: () => requestEm }),
+    em: asValue(requestEm),
     rbacService: asValue({ userHasAllFeatures: async () => true, userHasAllFeaturesWithEntityManager: async () => true }),
     organizationHierarchyService: asValue({ resolveAncestorIds }),
   })

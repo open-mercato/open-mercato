@@ -1,3 +1,4 @@
+import { contactPointRequestResources } from './requestResources'
 import { E } from '#generated/entities.ids.generated'
 import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { contactPointNotFound } from '../../lib/contactPoints/errors'
@@ -98,7 +99,7 @@ async function listContactPoints(
 }
 
 export async function GET(req: Request, handlerContext?: ContactPointHandlerContext) {
-  return withContactPointRoute(req, contactPointListQuerySchema, async (query, { container, em, auth, filterIds }) => {
+  return withContactPointRoute(req, await contactPointRequestResources(), contactPointListQuerySchema, async (query, { container, em, auth, filterIds }) => {
     const result = await em.transactional(async (snapshot) => {
       const readGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
       const parent = await resolveContactPointParent(snapshot, container, { auth, filterIds, entityId: query.entityId, mode: 'read', readGuard })
@@ -113,9 +114,9 @@ const responseSchemas = { create: contactPointCreateResponseSchema, update: cont
 
 type MutationRequest = ReturnType<(typeof requestSchemas)[ContactPointOperation]['parse']>
 
-function mutate(req: Request, operation: ContactPointOperation, handlerContext?: ContactPointHandlerContext) {
+async function mutate(req: Request, operation: ContactPointOperation, handlerContext?: ContactPointHandlerContext) {
   const schema = requestSchemas[operation]
-  return withContactPointRoute<MutationRequest>(req, schema, async (payload, context) => {
+  return withContactPointRoute<MutationRequest>(req, await contactPointRequestResources(), schema, async (payload, context) => {
     const { em, container, auth, filterIds, scope } = context
     const { parent, target } = 'id' in payload
       ? await resolveContactPointTarget(em, container, { auth, filterIds, id: payload.id, mode: 'write' })
