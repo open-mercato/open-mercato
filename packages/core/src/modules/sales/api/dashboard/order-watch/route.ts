@@ -5,11 +5,13 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SalesOrder } from '../../../data/entities'
+import { E } from '#generated/entities.ids.generated'
 
 const requiredFeatures = ['sales.orders.view', 'dashboards.view']
 export const metadata = { GET: { requireAuth: true, requireFeatures: requiredFeatures } }
@@ -68,7 +70,9 @@ export async function GET(request: Request) {
   const orders = await findWithDecryption(em, SalesOrder, {
     id: { $in: ids }, tenantId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}), deletedAt: null,
   }, { fields: ['id', 'orderNumber', 'customerEntityId', 'organizationId'], orderBy: { placedAt: 'asc', id: 'asc' } }, { tenantId, organizationId })
-  return respond(orders.map((order) => ({ id: order.id, orderNumber: order.orderNumber, customerId: order.customerEntityId ?? null })))
+  const readable = await resolveRouteRecordReadGuard(container, { request, auth, requiredFeatures })
+    .filterRows(E.sales.sales_order, orders, (order) => order.id, (order) => order.organizationId)
+  return respond(readable.map((order) => ({ id: order.id, orderNumber: order.orderNumber, customerId: order.customerEntityId ?? null })))
 }
 
 export const openApi: OpenApiRouteDoc = {
