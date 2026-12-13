@@ -1142,6 +1142,7 @@ const syncRoleAcls: ModuleCli = {
     let cursor = 0
 
     const syncSingleTenant = async (tenantId: string): Promise<void> => {
+      // Fork per tenant so concurrent workers have isolated transactions and identity maps stay bounded.
       const tenantEm = typeof em.fork === 'function' ? em.fork() : em
       try {
         const staffChanged = await ensureDefaultRoleAcls(tenantEm, tenantId, modules, {

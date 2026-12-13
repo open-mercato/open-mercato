@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { z } from 'zod'
 import type { Module } from '@open-mercato/shared/modules/registry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export const ROLE_ACL_SYNC_FINGERPRINT_MODULE_ID = 'auth'
 export const ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME = 'role_acl_sync_fingerprint'
@@ -181,8 +182,11 @@ export async function readStoredRoleAclSyncFingerprint(
         ROLE_ACL_SYNC_FINGERPRINT_CONFIG_NAME,
         { tenantId: null, organizationId: null },
       )
-    } catch {
-      // Cache invalidation is best-effort; proceed to read authoritative storage.
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'auth',
+        code: 'auth.sync_role_acls_fingerprint_cache_invalidation_failed',
+      })
     }
   }
   const record = await store.getRecord(
