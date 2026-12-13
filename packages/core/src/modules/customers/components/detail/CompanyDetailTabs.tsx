@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Users, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
+import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
@@ -11,10 +11,11 @@ import { useDealsAccess } from './useDealsAccess'
 import { usePeopleAccess } from './usePeopleAccess'
 import { DetailTabRail } from './DetailTabRail'
 
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
+export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
 
 export type CompanyTabId =
   | 'people'
+  | 'hierarchy'
   | 'deals'
   | 'activity-log'
   | 'changelog'
@@ -96,6 +97,11 @@ function DefaultCompanyDetailTabs({
             },
           ]
         : []),
+      {
+        id: 'hierarchy',
+        label: t('customers.companies.detail.tabs.hierarchy', 'Hierarchy'),
+        icon: <GitBranch className="size-4" aria-hidden />,
+      },
       ...(canViewDeals
         ? [
             {

@@ -3,7 +3,9 @@ import {
   resolveSearchConfig,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 export type IndexDocumentScope = {
   organizationId?: string | null
@@ -17,6 +19,11 @@ export type IndexCustomFieldValue = {
   tenantId?: string | null
 }
 
+/**
+ * @deprecated `search_text` is no longer written to `search_tokens`; retained in
+ * `entity_indexes.doc` only as a bridge for `OM_SEARCH_ENABLED=false` / no-token
+ * fallback queries. earliest-removal=0.13.0
+ */
 export const AGGREGATE_SEARCH_FIELD = 'search_text'
 
 export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
@@ -29,16 +36,39 @@ export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entit
   }
 }
 
+export function omitCustomerLookupHashes(
+  doc: Record<string, unknown>,
+  entityType: string | null | undefined,
+): Record<string, unknown> {
+  if (
+    entityType !== 'customers:customer_entity'
+    && entityType !== 'customers:customer_person_profile'
+    && entityType !== 'customers:customer_company_profile'
+  ) return doc
+
+  const filtered = { ...doc }
+  omitCustomerPhoneLookupField(filtered, entityType)
+  delete filtered.primary_email_hash
+  delete filtered.domain_hash
+  return filtered
+}
+
 /**
  * Controls which fields may contribute text to the `search_text` aggregate.
  *
- * Both properties are optional so existing callers keep working unchanged: an
+ * Every property is optional so existing callers keep working unchanged: an
  * omitted `config` is resolved from the environment, and an omitted `entityType`
  * means only the global blocklist entries apply.
+ *
+ * `guardCiphertext` is the search-token ciphertext guard resolved for the row
+ * (`resolveCiphertextGuard`). When it is on, a value still shaped like an encryption
+ * envelope is one no read key opened, so it is left out of the aggregate instead of
+ * being concatenated into text that would tokenize into hashes of base64 noise.
  */
 export type AggregateSearchOptions = {
   entityType?: string | null
   config?: SearchConfig
+  guardCiphertext?: boolean
 }
 
 function normalizeScopeValue(value: string | null | undefined): string | null {
@@ -64,6 +94,7 @@ function collectAggregateSearchValues(
   value: unknown,
   entityType: string | null,
   config: SearchConfig,
+  guardCiphertext: boolean,
 ): string[] {
   const lower = field.toLowerCase()
   if (
@@ -80,32 +111,45 @@ function collectAggregateSearchValues(
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
 
+  const isIndexable = (entry: string) =>
+    entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
+
   if (typeof value === 'string') {
     const trimmed = value.trim()
-    return trimmed.length > 0 ? [trimmed] : []
+    return isIndexable(trimmed) ? [trimmed] : []
   }
 
   if (Array.isArray(value)) {
     return value
       .filter((entry): entry is string => typeof entry === 'string')
       .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0)
+      .filter(isIndexable)
   }
 
   return []
 }
 
+/**
+ * @deprecated `search_text` is retained in `entity_indexes.doc` only as a compatibility
+ * bridge through `0.12.x` and is no longer written to `search_tokens`.
+ * earliest-removal=0.13.0
+ */
 export function attachAggregateSearchField(
   doc: Record<string, unknown>,
   options: AggregateSearchOptions = {},
 ): Record<string, unknown> {
   const config = options.config ?? resolveSearchConfig()
   const entityType = options.entityType ?? null
+  const guardCiphertext = options.guardCiphertext === true
   const parts: string[] = []
   const seen = new Set<string>()
 
   for (const [field, value] of Object.entries(doc)) {
-    const values = collectAggregateSearchValues(field, value, entityType, config)
+    if (isAddressValuesIndexField(entityType, field)) {
+      delete doc[field]
+      continue
+    }
+    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
     for (const entry of values) {
       const key = entry.toLowerCase()
       if (seen.has(key)) continue
@@ -122,6 +166,10 @@ export function attachAggregateSearchField(
 }
 
 /**
+ * @deprecated `search_text` is retained in `entity_indexes.doc` only as a compatibility
+ * bridge through `0.12.x` and is no longer written to `search_tokens`.
+ * earliest-removal=0.13.0
+ *
  * Recomputes the aggregate on a shallow copy of `doc`.
  *
  * Search tokens are built from the *decrypted* index document, while the document
@@ -156,16 +204,16 @@ export function buildIndexDocument(
   options: AggregateSearchOptions = {},
 ): Record<string, unknown> {
   const doc: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(baseRow)) {
+  for (const [key, value] of Object.entries(omitCustomerLookupHashes(baseRow, options.entityType))) {
     doc[key] = value
   }
-  omitCustomerPhoneLookupField(doc, options.entityType)
 
   const scopeOrg = normalizeScopeValue(scope.organizationId ?? null)
   const scopeTenant = normalizeScopeValue(scope.tenantId ?? null)
 
   const grouped = new Map<string, unknown[]>()
-  for (const field of customFieldValues) {
+  const indexableCustomFields = options.entityType && isAddressCustomFieldHost(options.entityType) ? [] : customFieldValues
+  for (const field of indexableCustomFields) {
     const org = normalizeScopeValue(field.organizationId ?? null)
     const tenant = normalizeScopeValue(field.tenantId ?? null)
 

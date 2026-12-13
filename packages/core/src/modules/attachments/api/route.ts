@@ -22,7 +22,8 @@ import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
 import { StorageDriverFactory } from '../lib/drivers'
-import { OcrService, shouldUseLlmOcr } from '../lib/ocrService'
+import { shouldUseLlmOcr } from '../lib/ocrService'
+import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
 import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
@@ -64,6 +65,8 @@ import type { AttachmentQuotaService } from '../lib/quota-service'
 import { resolveAttachmentsUploadRateLimitConfig } from '../lib/ocrLimits'
 import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('attachments')
 
@@ -581,8 +584,7 @@ async function uploadAttachment(req: Request) {
       : resolveDefaultAttachmentOcrEnabled()
   let extractedContent: string | null = null
   const wantsLlmOcr = requiresOcr && shouldUseLlmOcr(fileMimeType, safeName)
-  const ocrService = wantsLlmOcr ? new OcrService() : null
-  const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
+  const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
 
   if (requiresOcr && !useLlmOcr) {
     const { filePath: localPath, cleanup } = await uploadDriver.toLocalPath(partition.code, storedPath)
@@ -651,6 +653,7 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 
@@ -664,7 +667,7 @@ async function uploadAttachment(req: Request) {
       logger.error('Failed to queue OCR processing', { err: error })
     }
   } else if (wantsLlmOcr) {
-    logger.warn('OCR requested but OPENAI_API_KEY not configured, falling back to text extraction when available')
+    logger.warn('OCR requested but no document OCR provider is available; falling back to native text extraction when supported')
   }
 
   if (dataEngine) {

@@ -19,7 +19,7 @@ describe('customer_accounts signup — organization lookup must bind tenantId', 
   const helperSource = readSource('lib/organizationLookup.ts')
 
   test('signup delegates the lookup to the shared helper (no raw SQL in the route)', () => {
-    expect(signupSource).toMatch(/findOrganizationInTenant\s*\(\s*em\s*,\s*organizationId\s*,\s*tenantId\s*\)/)
+    expect(signupSource).toMatch(/findOrganizationInTenant\s*\(\s*bootstrapEm\s*,\s*organizationId\s*,\s*tenantId\s*\)/)
     expect(signupSource).not.toMatch(/FROM\s+organizations\s+WHERE/i)
   })
 
@@ -77,12 +77,15 @@ describe('customer_accounts login — emailVerifiedAt gate blocks unverified acc
   test('login verification gate runs after verifyPassword so we do not disclose existence', () => {
     const passwordIdx = source.indexOf('passwordValid')
     const gateIdx = source.search(/if\s*\(\s*!\s*user\.emailVerifiedAt\s*\)/)
-    const sessionIdx = source.indexOf('createSession')
+    const secondFactorIdx = source.indexOf('await consultCustomerSecondFactorGate(')
+    const sessionIdx = source.indexOf('await issueCustomerSessionResponse(')
     expect(passwordIdx).toBeGreaterThan(-1)
     expect(gateIdx).toBeGreaterThan(-1)
+    expect(secondFactorIdx).toBeGreaterThan(-1)
     expect(sessionIdx).toBeGreaterThan(-1)
     expect(gateIdx).toBeGreaterThan(passwordIdx)
-    expect(gateIdx).toBeLessThan(sessionIdx)
+    expect(gateIdx).toBeLessThan(secondFactorIdx)
+    expect(secondFactorIdx).toBeLessThan(sessionIdx)
   })
 
   test('unverified-email response body reuses generic invalid-credentials copy (no enumeration oracle)', () => {

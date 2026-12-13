@@ -11,6 +11,7 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { PUSH_STATE_KEYS } from '../lib/push-state'
 import type { PushRegistration } from '../lib/adapter'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 /**
  * Spec C § Phase C5 — Register provider push delivery for a channel.
@@ -131,13 +132,13 @@ export async function pushRegister(params: {
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
   }
   const refreshed = await refreshCredentialsIfNeeded(
-    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
     { credentialsService },
   )
   credentials = refreshed.credentials

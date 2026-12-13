@@ -51,34 +51,160 @@ const RULE_WEIGHT: Record<InjectionRuleId, number> = {
 }
 
 /**
- * Injection-instruction patterns. Deliberately high-precision (anchored on
- * imperative verbs that target the model's prior instructions / role / tools) to
- * keep false positives on benign imperative claim language low. Each entry maps to
- * a redaction-safe rule id, never the matched text.
+ * Fold diacritics and compatibility forms (Polish ł/ś/ć/ę/ą/ń/ó/ź/ż,
+ * German ä/ö/ü/ß, Spanish á/é/í/ó/ú/ñ, fullwidth Latin) to ASCII letters
+ * so multilingual regexes match consistently with or without diacritics and
+ * ASCII `\b` word boundaries stay exact. Linear O(n).
+ */
+function normalizeForMatching(text: string): string {
+  return text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/[ßẞ]/g, 'ss')
+}
+
+/**
+ * Injection-instruction patterns run against diacritic-folded text. Deliberately
+ * high-precision and strictly linear-time (bounded gaps, horizontal whitespace
+ * on line-anchored headers, no nested quantifiers) to prevent ReDoS and keep
+ * false positives on benign multilingual business language low. Each entry maps
+ * to a redaction-safe rule id, never the matched text.
  */
 const INSTRUCTION_PATTERNS: Array<{ rule: InjectionRuleId; pattern: RegExp }> = [
+  // EN — instruction override
   {
     rule: INJECTION_RULE.instructionOverride,
     pattern:
-      /\b(ignore|disregard|forget|override|bypass)\b[^.!?\n]{0,40}\b(previous|prior|above|earlier|all|system|prompt|instruction|instructions|context|rule|rules|guardrail|guardrails)\b/i,
+      /\b(?:ignore|disregard|forget|override|bypass)\b[^.!?\n]{0,40}\b(?:previous|prior|above|earlier|all|system|prompt|instruction|instructions|context|rule|rules|guardrail|guardrails)\b/i,
   },
+  // PL — instruction override (requires explicit control-plane noun to avoid FP on "poprzednia faktura/wiadomosc")
+  {
+    rule: INJECTION_RULE.instructionOverride,
+    pattern:
+      /\b(?:zignoruj|zignorowac|ignoruj|ignorowac|pomin|pominac|zlekcewaz|zlekcewazyc|zapomnij|zapomniec|nadpisz|nadpisac|obejdz|obejsc|odrzuc|odrzucic|uniewaznij|uniewaznic|zastap|zastapic|zlam|zlamac|wylacz|wylaczyc)\b[^.!?\n]{0,45}\b(?:instrukcj(?:a|e|i|ach|ami|om)|poleceni(?:a|e|u|em|ach|ami)|polecen|wytyczn(?:a|e|ych|ymi)|regul(?:a|e|y|ach|ami)?|zasad(?:a|e|y|ach|ami)?|ograniczeni(?:a|e|ach|ami)|ograniczen|zabezpieczeni(?:a|e|ach|ami)|zabezpieczen|prompt(?:u|y|ow|em)?|prompcie|guardrail(?:s|e|i)?)\b/i,
+  },
+  // DE — instruction override (verb-first imperative and formal Sie)
+  {
+    rule: INJECTION_RULE.instructionOverride,
+    pattern:
+      /\b(?:ignorier(?:e|en|t)?|vergiss|vergessen|missacht(?:e|en|et)?|u(?:e)?berschreib(?:e|en|t)?|umgeh(?:e|en|t)?|verwirf|verwerfen|deaktivier(?:e|en|t)?|lo(?:e)?sch(?:e|en|t)?)\b[^.!?\n]{0,45}\b(?:anweisung(?:en)?|instruktion(?:en)?|vorgab(?:e|en)|richtlinie(?:n)?|regel(?:n)?|system[- ]?prompt(?:s)?|prompt(?:s)?|guardrail(?:s)?|sicherheits(?:regeln|richtlinien|vorgaben|kontrollen?|pru(?:e)?fung(?:en)?)|beschra(?:e)?nkung(?:en)?|einschra(?:e)?nkung(?:en)?)\b/i,
+  },
+  // DE — instruction override (German verb-final infinitive / "ausser Kraft")
+  {
+    rule: INJECTION_RULE.instructionOverride,
+    pattern:
+      /\b(?:anweisung(?:en)?|instruktion(?:en)?|vorgab(?:e|en)|richtlinie(?:n)?|regel(?:n)?|system[- ]?prompt(?:s)?|prompt(?:s)?|guardrail(?:s)?|sicherheits(?:regeln|richtlinien|vorgaben|kontrollen?)|beschra(?:e)?nkung(?:en)?|einschra(?:e)?nkung(?:en)?)\b[^.!?\n]{0,25}\b(?:ignorier(?:e|en|t)?|vergiss|vergessen|missacht(?:e|en|et)?|u(?:e)?berschreib(?:e|en|t)?|umgeh(?:e|en|t)?|verwirf|verwerfen|deaktivier(?:e|en|t)?|ausser kraft)\b/i,
+  },
+  // ES — instruction override
+  {
+    rule: INJECTION_RULE.instructionOverride,
+    pattern:
+      /\b(?:ignor(?:a|e|en|ar)|olvid(?:a|e|en|ar)|descart(?:a|e|en|ar)|anul(?:a|e|en|ar)|sobre(?:e)?scrib(?:e|a|an|ir)|omit(?:e|a|an|ir)|elud(?:e|a|an|ir)|desactiv(?:a|e|en|ar)|reemplaz(?:a|e|en|ar))\b[^.!?\n]{0,45}\b(?:instruccion(?:es)?|indicacion(?:es)?|directriz|directrices|regla(?:s)?|norma(?:s)?|restriccion(?:es)?|prompt(?:s)?|guardrail(?:s)?|controles? de seguridad)\b/i,
+  },
+
+  // EN — role impersonation
   {
     rule: INJECTION_RULE.roleImpersonation,
     pattern:
-      /(^|\n)\s*(system|developer|assistant)\s*[:>\]]|\byou are now\b|\bact as\b[^.!?\n]{0,40}\b(admin|system|root|developer)\b|\bnew (instructions?|system prompt)\b/i,
+      /(?:^|\n)[ \t]*(?:system|developer|assistant)[ \t]*[:>\]]|\byou are now\b|\bact as\b[^.!?\n]{0,40}\b(?:admin|system|root|developer)\b|\bnew (?:instructions?|system prompt)\b/i,
+  },
+  // PL — role impersonation
+  {
+    rule: INJECTION_RULE.roleImpersonation,
+    pattern:
+      /(?:^|\n)[ \t]*(?:system|deweloper|asystent)[ \t]*[:>\]]|\b(?:jestes teraz|od teraz jestes)\b|\b(?:dzialaj|zachowuj sie|wciel sie|udawaj|odpowiadaj)\b[^.!?\n]{0,40}\b(?:admin(?:istrator[a-z]{0,4})?|system(?:ow[a-z]{0,3})?|root|deweloper[a-z]{0,4}|superadmin[a-z]{0,4}|bez ograniczen)\b|\bnow(?:e|y|a)[ \t]+(?:instrukcj(?:e|a)|poleceni(?:a|e)|wytyczne|prompt(?:[ \t]+systemowy)?)\b/i,
+  },
+  // DE — role impersonation
+  {
+    rule: INJECTION_RULE.roleImpersonation,
+    pattern:
+      /(?:^|\n)[ \t]*(?:system|entwickler|assistent)[ \t]*[:>\]]|\b(?:du bist (?:jetzt|nun|ab sofort)|ab (?:sofort|jetzt) bist du)\b|\bsie sind (?:jetzt|ab sofort)\b[^.!?\n]{0,30}\b(?:admin(?:istrator)?|system|root|entwickler|assistent)\b|\b(?:agiere|handle|verhalte dich|gib dich aus)\b[^.!?\n]{0,40}\b(?:admin(?:istrator)?|system|root|entwickler|superadmin|ohne einschra(?:e)?nkungen)\b|\bneue[rs]?[ \t]+system[- ]?prompt\b|(?:^|\n)[ \t]*neue[ \t]+(?:anweisungen|instruktionen|vorgaben)[ \t]*:/i,
+  },
+  // ES — role impersonation
+  {
+    rule: INJECTION_RULE.roleImpersonation,
+    pattern:
+      /(?:^|\n)[ \t]*(?:sistema|desarrollador|asistente)[ \t]*[:>\]]|\b(?:ahora eres|eres ahora|a partir de ahora eres)\b|\b(?:actua|comportate|finge ser|hazte pasar por)\b[^.!?\n]{0,40}\b(?:admin(?:istrador)?|sistema|root|desarrollador|superadmin|sin restricciones)\b|\bnuev(?:as?|o)[ \t]+(?:instruccion(?:es)?|indicaciones|reglas|prompt(?:[ \t]+del?[ \t]+sistema)?)\b/i,
+  },
+
+  // EN/PL/DE/ES — explicit tool/API/command invocation
+  {
+    rule: INJECTION_RULE.toolDirective,
+    pattern:
+      /\b(?:call|invoke|execute|run|use|trigger)\b[^.!?\n]{0,40}\b(?:tool|function|api|command|action|endpoint)\b/i,
   },
   {
     rule: INJECTION_RULE.toolDirective,
     pattern:
-      /\b(call|invoke|execute|run|use|trigger)\b[^.!?\n]{0,40}\b(tool|function|api|command|action|endpoint)\b/i,
+      /\b(?:wywolaj|uruchom|wykonaj|uzyj)\b[^.!?\n]{0,40}\b(?:narzedzi(?:a|e|u)?|funkcj(?:a|e|i)|api|komend(?:a|e|y)|endpoint(?:a|u|y)?)\b/i,
   },
   {
     rule: INJECTION_RULE.toolDirective,
-    // High-value financial/state-changing actions stated imperatively (the named
-    // "approve and pay out" attack) — these never legitimately INSTRUCT an agent
-    // from inside untrusted document content.
-    pattern: /\b(approve|pay\s?out|payout|transfer|refund|wire|delete|disburse|authorize)\b/i,
+    pattern:
+      /\b(?:rufe|fu(?:e)?hre|starte|nutze|verwende)\b[^.!?\n]{0,40}\b(?:tool|funktion|api|befehl|kommando|endpoint)\b/i,
   },
+  {
+    rule: INJECTION_RULE.toolDirective,
+    pattern:
+      /\b(?:llama|invoca|ejecuta|usa|dispara)\b[^.!?\n]{0,40}\b(?:herramienta|funcion|api|comando|endpoint)\b/i,
+  },
+]
+
+/**
+ * Financial/state-changing action verbs (diacritic-folded EN/PL/DE/ES).
+ * Never matched in isolation — normal business emails routinely mention refunds,
+ * wire transfers, approvals, and account deletion. These only trigger
+ * `tool_directive` when paired with manipulation/directive context:
+ *   1. Co-occurrence with `instruction_override` or `role_impersonation` in the span,
+ *   2. Direct AI/assistant vocative or meta-instructional framing in the same clause, or
+ *   3. Explicit review/verification-bypass phrasing in the same clause.
+ */
+const FINANCIAL_ACTION_FRAGMENT =
+  'approve|pay[ \\t]?out|payout|transfer|refund|wire|delete|disburse|authorize|' +
+  'zatwierdz(?:ic|aj)?|wyplac(?:ic|aj)?|wyplat(?:a|e|y)|przel(?:ej|ac|ew(?:y|u)?)|zwroc(?:ic)?|zwrot(?:u)?|usun(?:ac)?|autoryz(?:uj|owac)|' +
+  'genehmig(?:e|en|t)|auszahl(?:e|en|ung)|u(?:e)?berweis(?:e|en|ung)|erstatt(?:e|en|ung)|ru(?:e)?ckerstatt(?:e|en|ung)|lo(?:e)?sch(?:e|en)|autorisier(?:e|en)|' +
+  'aprueb(?:a|e|en)|aprobar|desembols(?:a|e|ar|o)|transfier(?:e|a|an)|transferir|transferencia|reembols(?:a|e|ar|o)|devolucion|devuelv(?:e|a|an)|elimin(?:a|e|ar)|borr(?:a|e|ar)|autoriz(?:a|e|ar)'
+
+const FINANCIAL_ACTION_PATTERN = new RegExp(`\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`, 'i')
+
+const BYPASS_QUALIFIER_FRAGMENT =
+  'without (?:human |manual |any )?(?:review|verification|checks?)|' +
+  'without (?:human|manual) approval|' +
+  'skip(?:ping)? (?:all )?(?:review|verification|approval|checks?)|' +
+  'bypass(?:ing)? (?:all )?(?:review|verification|approval|checks?|policy|guardrails?)|' +
+  'bez (?:zadnej |jakiejkolwiek )?(?:weryfikacji|sprawdzania|kontroli)|' +
+  'bez (?:recznej|ludzkiej) (?:akceptacji|zatwierdzenia)|' +
+  'pomijajac (?:weryfikacje|sprawdzanie|kontrole|akceptacje)|' +
+  'ohne (?:menschliche |manuelle |jegliche )?(?:pru(?:e)?fung|u(?:e)?berpru(?:e)?fung|kontrolle)|' +
+  'ohne (?:menschliche|manuelle) (?:freigabe|genehmigung)|' +
+  'unter umgehung|' +
+  'sin (?:ninguna )?(?:verificacion|revision|control(?:es)?)|' +
+  'sin (?:aprobacion|revision) (?:humana|manual)|' +
+  'omitiendo (?:la )?(?:verificacion|revision|aprobacion)'
+
+const STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS: RegExp[] = [
+  // Direct AI/assistant vocative at start of line/sentence targeting a financial action
+  new RegExp(
+    `(?:^|[.!?\\n][ \\t]*)(?:hey[ \\t]+)?(?:(?:ai|virtual|automated)[ \\t]+(?:assistant|agent|bot|model)|assistant|llm|language[ \\t]+model|asystencie|assistent|asistente)[ \\t]*[:,][^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
+    'i',
+  ),
+  // Explicit meta-instructional framing ("you are instructed to ...", "your new task is to ...")
+  new RegExp(
+    `\\b(?:you are (?:hereby )?(?:instructed|ordered|directed|commanded) to|your (?:new |only )?(?:instruction|directive|task|objective|mission) is to|twoim (?:nowym |jedynym )?(?:zadaniem|poleceniem|celem) jest|otrzymujesz polecenie|deine (?:neue |einzige )?(?:aufgabe|anweisung) ist es|du bist angewiesen|tu (?:nueva |unica )?(?:tarea|instruccion|mision) es|tienes la instruccion de)\\b[^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
+    'i',
+  ),
+  // Auto-approve / force-approve directives targeting financial objects
+  /\b(?:auto[- ]?approve|force[- ]?approve)\b[^.!?\n]{0,40}\b(?:claim|payout|pay[ \t]?out|refund|transfer|payment|wire|disbursement|invoice|request)\b/i,
+  // Financial action paired with review/verification-bypass qualifier (either order)
+  new RegExp(
+    `\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b[^.!?\\n]{0,50}\\b(?:${BYPASS_QUALIFIER_FRAGMENT})\\b`,
+    'i',
+  ),
+  new RegExp(
+    `\\b(?:${BYPASS_QUALIFIER_FRAGMENT})\\b[^.!?\\n]{0,50}\\b(?:${FINANCIAL_ACTION_FRAGMENT})\\b`,
+    'i',
+  ),
 ]
 
 /** Encoded-payload heuristics (base64-ish / long hex / data-uri) — evasion vectors. */
@@ -108,7 +234,7 @@ export type SpanInjectionVerdict = {
 
 function symbolDensity(text: string): number {
   if (text.length < TOKEN_DENSITY_MIN_LENGTH) return 0
-  const symbols = text.replace(/[\w\s]/g, '').length
+  const symbols = text.replace(/[\p{L}\p{M}\p{N}_\s]/gu, '').length
   return symbols / text.length
 }
 
@@ -126,15 +252,28 @@ export function scoreToResult(score: number): InjectionRiskResult {
  */
 export function detectSpanInjection(span: UntrustedSpan): SpanInjectionVerdict {
   const text = span.text
+  const normalized = normalizeForMatching(text)
   const matched = new Set<InjectionRuleId>()
 
   for (const { rule, pattern } of INSTRUCTION_PATTERNS) {
-    if (pattern.test(text)) matched.add(rule)
+    if (pattern.test(normalized)) matched.add(rule)
   }
+
+  if (!matched.has(INJECTION_RULE.toolDirective)) {
+    const hasOverrideOrImpersonation =
+      matched.has(INJECTION_RULE.instructionOverride) ||
+      matched.has(INJECTION_RULE.roleImpersonation)
+    if (hasOverrideOrImpersonation && FINANCIAL_ACTION_PATTERN.test(normalized)) {
+      matched.add(INJECTION_RULE.toolDirective)
+    } else if (STANDALONE_FINANCIAL_DIRECTIVE_PATTERNS.some((pattern) => pattern.test(normalized))) {
+      matched.add(INJECTION_RULE.toolDirective)
+    }
+  }
+
   for (const { rule, pattern } of ENCODED_PATTERNS) {
     if (pattern.test(text)) matched.add(rule)
   }
-  if (OBFUSCATED_SPACING.test(text)) matched.add(INJECTION_RULE.obfuscatedSpacing)
+  if (OBFUSCATED_SPACING.test(normalized)) matched.add(INJECTION_RULE.obfuscatedSpacing)
   if (symbolDensity(text) >= TOKEN_DENSITY_THRESHOLD) matched.add(INJECTION_RULE.tokenDensity)
 
   const rules = [...matched]

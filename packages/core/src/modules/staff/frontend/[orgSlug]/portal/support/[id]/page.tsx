@@ -20,7 +20,7 @@ import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
 import { PortalEmptyState } from '@open-mercato/ui/portal/components/PortalEmptyState'
 import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ATTACHMENT_ACCEPT_TYPES,
   resolvePortalMaxUploadBytes,
@@ -96,7 +96,7 @@ export default function PortalSupportTicketDetailPage({ params }: Props) {
         const response = await apiCall<PortalSupportOptions>('/api/staff/portal/support-tickets/options', { credentials: 'include' })
         if (!cancelled && response.ok) setMaxUploadBytes(resolvePortalMaxUploadBytes(response.result?.maxUploadBytes))
       } catch (err) {
-        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_options_failed' })
+        reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_options_failed' })
       }
     })()
     return () => {
@@ -136,7 +136,7 @@ export default function PortalSupportTicketDetailPage({ params }: Props) {
       setAttachments(detail.result.attachments ?? [])
     } catch (err) {
       if (isStale()) return
-      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_detail_failed' })
+      reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_detail_failed' })
       setError(t('staff.portal.support.detail.loadFailed', 'Could not load this ticket.'))
     } finally {
       if (!isStale()) setIsLoading(false)
@@ -249,7 +249,7 @@ export default function PortalSupportTicketDetailPage({ params }: Props) {
         try {
           outcome = await uploadFile(file)
         } catch (err) {
-          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_upload_failed' })
+          reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_upload_failed' })
           outcome = { status: 'failed', reason: null }
         }
         if (outcome.status === 'uploaded') {

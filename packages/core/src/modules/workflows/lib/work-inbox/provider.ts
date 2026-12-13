@@ -17,6 +17,7 @@
  * modules stay independent of each other's load order.
  */
 
+import type { EntityName, FilterQuery } from '@mikro-orm/core'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type {
   TaskEntityHiddenMarker,
@@ -39,6 +40,8 @@ export type WorkInboxEntityBinding = {
   entityType: string
   entityId: string
   label?: string | null
+  /** Same-origin record detail path, when the record type has one. */
+  href?: string | null
 }
 
 /**
@@ -154,6 +157,61 @@ export type WorkInboxSourceResult = {
   entityHidden?: TaskEntityHiddenMarker[]
 }
 
+/**
+ * Bounded pagination capability (#8165, spec
+ * `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`).
+ *
+ * A source declares WHICH rows are candidates as a key relation — its own
+ * entity, its own existing where builder, and the property names that feed the
+ * canonical sort key. The coordinator owns every SQL expression: it projects
+ * `(id, priority rank, due, created)` per source, unions the relations inside
+ * the database, orders once and slices the requested page before any full record
+ * reaches Node. Only the selected ids are then hydrated, so the records loaded
+ * per request stay proportional to the page size, never to the offset.
+ *
+ * Property names are trusted provider constants, never request input; filter
+ * values travel only inside `where` and are bound as parameters by the ORM.
+ */
+export type WorkInboxKeyRelation = {
+  entity: EntityName<object>
+  where: FilterQuery<object>
+  columns: {
+    id: string
+    /** Authored priority label; `null` sorts every row as `medium`. */
+    priority: string | null
+    /** Due timestamp; `null` sorts every row as undated (last). */
+    dueAt: string | null
+    createdAt: string
+  }
+}
+
+export type WorkInboxBoundedPreparation = {
+  keys: WorkInboxKeyRelation
+  /**
+   * Load ONLY the given candidate ids. MUST re-apply the source's own scoping
+   * and filters (`where` plus `id IN ids`) and never fetch a prefix. Returned
+   * rows may come back in any order; `total` is ignored.
+   */
+  hydrate: (ids: readonly string[], context: WorkInboxSourceContext) => Promise<WorkInboxSourceResult>
+}
+
+export type WorkInboxBoundedSource = {
+  /** `null` means the source cannot match this query at all (contributes zero). */
+  prepare: (
+    query: WorkInboxQuery,
+    context: WorkInboxSourceContext,
+  ) => Promise<WorkInboxBoundedPreparation | null>
+}
+
+/** Fixed codes for a source excluded from a page; never SQL, ids or raw errors. */
+export type WorkInboxSourceIssueCode = 'bounded-pagination-unsupported' | 'source-failed'
+
+export type WorkInboxSourceIssue = {
+  moduleId: string
+  kind: string
+  code: WorkInboxSourceIssueCode
+}
+
 export type WorkInboxSourceProvider = {
   kind: string
   moduleId: string
@@ -186,6 +244,18 @@ export type WorkInboxSourceProvider = {
    * were: no admission gate, `workflows.tasks.view_all` as the queue feature.
    */
   administrativeQueueFeature?: string
+  /**
+   * Bounded pagination capability. The Work Inbox coordinator reads a source
+   * through it; a source without it is reported as degraded
+   * (`bounded-pagination-unsupported`) and, for one minor release, still read
+   * through the deprecated `list` prefix (#8165).
+   */
+  bounded?: WorkInboxBoundedSource
+  /**
+   * @deprecated Prefix listing (`offset + limit` rows per source) amplifies deep
+   * pages (#8165); implement `bounded`. The Work Inbox calls it only for a source
+   * without `bounded`, as a bridge kept for one minor release.
+   */
   list: (query: WorkInboxQuery, context: WorkInboxSourceContext) => Promise<WorkInboxSourceResult>
 }
 
@@ -336,38 +406,63 @@ export function normalizeWorkInboxPriority(value: unknown): WorkInboxPriority | 
  */
 const UNSET_PRIORITY_RANK = WORK_INBOX_PRIORITIES.indexOf('medium')
 
-function priorityRank(priority: WorkInboxPriority | null): number {
+export function workInboxPriorityRank(priority: WorkInboxPriority | null): number {
   if (!priority) return UNSET_PRIORITY_RANK
   return WORK_INBOX_PRIORITIES.indexOf(priority)
 }
 
-function dueRank(dueDate: string | null): number {
-  if (!dueDate) return Number.POSITIVE_INFINITY
-  const parsed = Date.parse(dueDate)
-  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed
+/** Millisecond timestamp, or `null` for an absent or unparseable value. */
+function timestampOrNull(value: string | null): number | null {
+  if (!value) return null
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? null : parsed
 }
 
-function createdRank(createdAt: string): number {
-  const parsed = Date.parse(createdAt)
-  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed
+function compareNullableAscending(left: number | null, right: number | null): number {
+  if (left === right) return 0
+  if (left === null) return 1
+  if (right === null) return -1
+  return left < right ? -1 : 1
 }
 
 /**
- * Canonical inbox ordering (spec §6.2): priority first, then the nearest due
- * date, then oldest first. Every tier is compared explicitly and the row id
- * breaks the final tie, so the order is total and stable across providers.
+ * Byte order of the UTF-8 encoding — the same order as PostgreSQL `COLLATE "C"`.
+ * UTF-8 preserves code-point order, so comparing code points is equivalent and
+ * needs no encoder (this module also runs in the browser and in jsdom).
+ */
+export function compareWorkInboxText(left: string, right: string): number {
+  if (left === right) return 0
+  const leftPoints = Array.from(left, (char) => char.codePointAt(0) ?? 0)
+  const rightPoints = Array.from(right, (char) => char.codePointAt(0) ?? 0)
+  const shared = Math.min(leftPoints.length, rightPoints.length)
+  for (let index = 0; index < shared; index += 1) {
+    if (leftPoints[index] !== rightPoints[index]) return leftPoints[index] < rightPoints[index] ? -1 : 1
+  }
+  return leftPoints.length === rightPoints.length ? 0 : leftPoints.length < rightPoints.length ? -1 : 1
+}
+
+/**
+ * Canonical inbox ordering (spec §6.2, #8165 Q4): priority first, then the
+ * nearest due date (undated last), then oldest first (undated last), then the
+ * row id, module and kind in byte order. Absent or invalid dates compare as
+ * NULL rather than subtracting infinities, so the order is total, finite and
+ * identical to the SQL `ORDER BY` the bounded coordinator selects pages with.
  */
 export function compareWorkInboxRows(left: WorkInboxRow, right: WorkInboxRow): number {
-  const byPriority = priorityRank(left.priority) - priorityRank(right.priority)
+  const byPriority = workInboxPriorityRank(left.priority) - workInboxPriorityRank(right.priority)
   if (byPriority !== 0) return byPriority
 
-  const byDue = dueRank(left.dueDate) - dueRank(right.dueDate)
+  const byDue = compareNullableAscending(timestampOrNull(left.dueDate), timestampOrNull(right.dueDate))
   if (byDue !== 0) return byDue
 
-  const byCreated = createdRank(left.createdAt) - createdRank(right.createdAt)
+  const byCreated = compareNullableAscending(timestampOrNull(left.createdAt), timestampOrNull(right.createdAt))
   if (byCreated !== 0) return byCreated
 
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+  return (
+    compareWorkInboxText(left.id, right.id) ||
+    compareWorkInboxText(left.moduleId, right.moduleId) ||
+    compareWorkInboxText(left.kind, right.kind)
+  )
 }
 
 export function sortWorkInboxRows(rows: WorkInboxRow[]): WorkInboxRow[] {
