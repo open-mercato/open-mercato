@@ -887,6 +887,43 @@ async function throwLocationMovedConflict(): Promise<never> {
   })
 }
 
+async function isLocationInParentChain(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  locationId: string,
+  candidateParentId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  const resolvedScope = resolveScope(ctx, scope)
+  const visited = new Set<string>()
+  let currentId: string | null = candidateParentId
+  while (currentId && !visited.has(currentId)) {
+    if (currentId === locationId) return true
+    visited.add(currentId)
+    const current: WarehouseLocation | null = await findOneWithDecryption(
+      em,
+      WarehouseLocation,
+      { id: currentId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { refresh: true },
+      resolvedScope,
+    )
+    const parent: WarehouseLocation | string | null | undefined = current?.parent
+    currentId = parent ? (typeof parent === 'string' ? parent : parent.id) : null
+  }
+  return false
+}
+
+async function throwLocationParentCycle(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(422, {
+    error: translate(
+      'wms.validation.location.parentCycle',
+      'A location cannot be placed under itself or one of its own child locations.',
+    ),
+    code: 'location_parent_cycle',
+  })
+}
+
 async function assertLocationHasNoLiveChildren(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -1568,7 +1605,13 @@ async function restoreLocationFromSnapshot(
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
     const parentWarehouseId = candidateParent ? getLocationWarehouseId(candidateParent) : null
-    if (parentWarehouseId === before.warehouseId) parentRef = candidateParent
+    if (
+      candidateParent &&
+      parentWarehouseId === before.warehouseId &&
+      !(await isLocationInParentChain(em, ctx, before.id, candidateParent.id, scope))
+    ) {
+      parentRef = candidateParent
+    }
   }
   if (!record) {
     const created = em.create(WarehouseLocation, {
@@ -1756,6 +1799,9 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
               ensureOrganizationScope(ctx, lockedParent.organizationId)
               if (getLocationWarehouseId(lockedParent) !== warehouseId) {
                 throw new CrudHttpError(422, { error: 'Parent location must belong to the same warehouse.' })
+              }
+              if (await isLocationInParentChain(em, ctx, location.id, lockedParent.id, scope)) {
+                await throwLocationParentCycle()
               }
               parent = lockedParent
             }

@@ -1250,6 +1250,7 @@
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Creado desde el recibo de mercancías de compras {goodsReceiptId}",
   "wms.validation.location.deleteHasChildren": "Esta ubicación aún tiene ubicaciones hijas. Muévelas o elimínalas antes de archivarla.",
   "wms.validation.location.deleteMovedConflict": "Esta ubicación acaba de moverse a otro almacén. Inténtalo de nuevo.",
+  "wms.validation.location.parentCycle": "Una ubicación no puede colocarse bajo sí misma ni bajo una de sus propias ubicaciones hijas.",
   "wms.validation.warehouse.deleteHasStock": "Este almacén todavía tiene inventario. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de archivarlo.",
   "wms.validation.warehouse.inactivePrimary": "Los almacenes inactivos no pueden marcarse como principal.",
   "wms.validation.warehouse.primaryConflict": "Otro almacén acaba de establecerse como principal para esta organización. Vuelve a intentarlo.",

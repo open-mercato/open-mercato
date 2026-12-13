@@ -1250,6 +1250,7 @@
   "wms.subscribers.procurementGoodsReceipt.asnNotes": "Erstellt aus dem Beschaffungs-Wareneingang {goodsReceiptId}",
   "wms.validation.location.deleteHasChildren": "Dieser Lagerort hat noch untergeordnete Lagerorte. Verschieben oder löschen Sie diese, bevor Sie ihn archivieren.",
   "wms.validation.location.deleteMovedConflict": "Dieser Lagerort wurde gerade in ein anderes Lager verschoben. Bitte versuchen Sie es erneut.",
+  "wms.validation.location.parentCycle": "Ein Lagerort kann nicht sich selbst oder einem seiner eigenen untergeordneten Lagerorte untergeordnet werden.",
   "wms.validation.warehouse.deleteHasStock": "Dieses Lager enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie es archivieren.",
   "wms.validation.warehouse.inactivePrimary": "Inaktive Lager können nicht als Hauptlager markiert werden.",
   "wms.validation.warehouse.primaryConflict": "Ein anderes Lager wurde soeben als Hauptlager für diese Organisation festgelegt. Bitte versuchen Sie es erneut.",

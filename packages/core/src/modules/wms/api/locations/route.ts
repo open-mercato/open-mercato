@@ -172,6 +172,11 @@ export const openApi = createWmsCrudOpenApi({
         description: 'Location code already exists in the warehouse or the location was moved concurrently (code `location_moved`).',
         schema: z.object({ error: z.string(), code: z.enum(['location_moved']).optional() }),
       },
+      {
+        status: 422,
+        description: 'The parent location belongs to another warehouse, or is the location itself or one of its descendants (code `location_parent_cycle`).',
+        schema: z.object({ error: z.string(), code: z.enum(['location_parent_cycle']).optional() }),
+      },
     ],
   },
   del: {
