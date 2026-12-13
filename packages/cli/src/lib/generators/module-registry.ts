@@ -1,4 +1,5 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -81,6 +82,7 @@ import {
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
 import { databaseDeclarationsPlugin } from './database-declarations'
+import { loadModuleGeneratorPlugins, validateGeneratorPlugin } from './generator-plugin-loader'
 import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
@@ -166,6 +168,8 @@ type RuntimeApiMethodMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: {
     points: number
     duration: number
@@ -234,6 +238,7 @@ type SerializablePageMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  requireAnyFeatures?: string[]
   requireCustomerAuth?: boolean
   requireCustomerFeatures?: string[]
   title?: string
@@ -1853,6 +1858,9 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
+  }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rateLimit = source.rateLimit as Record<string, unknown>
     if (typeof rateLimit.points === 'number' && typeof rateLimit.duration === 'number') {
@@ -1900,7 +1908,7 @@ function detectExportedHttpMethods(sourceFile: string): HttpMethod[] {
 }
 
 function buildPageRouteProps(metaExpr: string, routePath: string): string {
-  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
+  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireAnyFeatures: (${metaExpr})?.requireAnyFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
 }
 
 function buildPageRouteManifestSpread(metaExpr: string, routePath: string): WriterFunction {
@@ -1989,6 +1997,7 @@ function normalizePageMetadata(raw: unknown): SerializablePageMetadata | null {
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
   if (Array.isArray(source.requireRoles)) normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   if (Array.isArray(source.requireFeatures)) normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  if (Array.isArray(source.requireAnyFeatures)) normalized.requireAnyFeatures = source.requireAnyFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.requireCustomerAuth === 'boolean') normalized.requireCustomerAuth = source.requireCustomerAuth
   if (Array.isArray(source.requireCustomerFeatures)) normalized.requireCustomerFeatures = source.requireCustomerFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.title === 'string') normalized.title = source.title
@@ -3152,6 +3161,7 @@ function buildPageRouteEntries(metaExpr: WriterFunction, routePath: string): Gen
     { name: 'requireAuth', value: optionalPropertyAccess(meta, 'requireAuth') },
     { name: 'requireRoles', value: optionalPropertyAccess(meta, 'requireRoles') },
     { name: 'requireFeatures', value: optionalPropertyAccess(meta, 'requireFeatures') },
+    { name: 'requireAnyFeatures', value: optionalPropertyAccess(meta, 'requireAnyFeatures') },
     { name: 'requireCustomerAuth', value: optionalPropertyAccess(meta, 'requireCustomerAuth') },
     { name: 'requireCustomerFeatures', value: optionalPropertyAccess(meta, 'requireCustomerFeatures') },
     { name: 'nav', value: optionalPropertyAccess(meta, 'nav') },
@@ -3912,21 +3922,22 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
     [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
   ])
+  const pluginEntries = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPluginEntry[]>()
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
     assertGeneratorPluginUsesTypeOnlyImports(resolved.absolutePath)
-    try {
-      const pluginMod = await import(buildCacheBustedSourceImportUrl(resolved.absolutePath))
-      const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-        pluginMod.generatorPlugins ?? pluginMod.default ?? []
-      for (const plugin of plugins) {
-        if (!pluginRegistry.has(plugin.id)) {
-          pluginRegistry.set(plugin.id, plugin)
-          pluginState.set(plugin.id, { imports: [], configs: [] })
-        }
+    const plugins = await loadModuleGeneratorPlugins({
+      moduleId: discovered.modId,
+      sourceFile: resolved.absolutePath,
+      importModule: (sourceFile) => import(buildCacheBustedSourceImportUrl(sourceFile)),
+    })
+    for (const plugin of plugins) {
+      if (!pluginRegistry.has(plugin.id)) {
+        pluginRegistry.set(plugin.id, plugin)
+        pluginState.set(plugin.id, { imports: [], configs: [] })
       }
-    } catch {}
+    }
   }
 
   const pluginOutputNames = resolveGeneratorPluginOutputNames(pluginRegistry)
@@ -4002,6 +4013,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
@@ -4100,7 +4112,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
 
     // Generator plugins: process each registered plugin's convention file
     for (const plugin of pluginRegistry.values()) {
-      processStandaloneConfig({
+      const pluginImportName = processStandaloneConfig({
         roots, imps, modId, importIdRef,
         relativePath: plugin.conventionFile,
         prefix: plugin.importPrefix,
@@ -4108,6 +4120,21 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         standaloneConfigs: pluginState.get(plugin.id)!.configs,
         configExpr: plugin.configExpr,
       })
+      const pluginFile = pluginImportName && typeof plugin.validate === 'function'
+        ? resolveModuleFile(roots, imps, plugin.conventionFile)
+        : null
+      if (pluginImportName && pluginFile) {
+        const sourceFile = pluginFile.absolutePath
+        const entries = pluginEntries.get(plugin.id) ?? []
+        entries.push({
+          moduleId: modId,
+          sourceFile,
+          importPath: sanitizeGeneratedModuleSpecifier(pluginFile.importPath),
+          importName: pluginImportName,
+          readSource: () => fs.readFileSync(sourceFile, 'utf8'),
+        })
+        pluginEntries.set(plugin.id, entries)
+      }
     }
 
     // 11. Setup: setup.ts
@@ -4125,6 +4152,11 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4347,6 +4379,15 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         name: 'dataExit',
         value: logicalOr([
           legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+          identifier('undefined'),
+        ]),
+      })
+    }
+    if (privacyImportName) {
+      setupAndBeyondEntries.push({
+        name: 'privacy',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
           identifier('undefined'),
         ]),
       })
@@ -4622,6 +4663,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     }
   }
 
+  for (const plugin of pluginRegistry.values()) {
+    await validateGeneratorPlugin({ plugin, entries: pluginEntries.get(plugin.id) ?? [] })
+  }
+
   // Generator plugin outputs (registered via modules' generators.ts)
   if (selectsRegistryOutput(options, 'plugins')) {
     for (const [pluginId, plugin] of pluginRegistry) {
@@ -4718,6 +4763,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     const indexResolved = discovered.resolve('index.ts')
@@ -4747,6 +4793,12 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4961,6 +5013,17 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
+        }),
+      })
+    }
     if (upgradeActionsImportName) {
       moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
@@ -5125,6 +5188,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // Module metadata: index.ts (overrideable)
@@ -5153,6 +5217,11 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5342,6 +5411,17 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           members: ['default', 'dataExit'],
           fallback: identifier('undefined'),
           castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
         }),
       })
     }

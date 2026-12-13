@@ -582,4 +582,62 @@ describe('NotesSection', () => {
       expect(entry?.currentUpdatedAt).toBe('2026-06-02T00:00:00.000Z')
     })
   })
+
+  it.each(['succeeds', 'fails'])('preserves a note created during a list refresh that %s', async (outcome) => {
+    const initialAdapter = createDataAdapter()
+    const { rerender } = renderWithProviders(<NotesSection {...baseProps(initialAdapter)} disableMarkdown />)
+    await screen.findByText('Existing note')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+
+    let finishRefresh: (notes: Array<{ id: string; body: string; createdAt: string; authorName: string }>) => void = () => undefined
+    let failRefresh: (error: Error) => void = () => undefined
+    const refreshingAdapter: NotesDataAdapter = {
+      ...initialAdapter,
+      list: jest.fn(() => new Promise((resolve, reject) => {
+        finishRefresh = resolve
+        failRefresh = reject
+      })),
+      create: jest.fn(async () => ({
+        id: 'note-concurrent',
+        updatedAt: '2026-06-03T00:00:00.000Z',
+      })),
+    }
+
+    rerender(<NotesSection {...baseProps(refreshingAdapter)} disableMarkdown />)
+
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
+    const submitButton = screen.getByRole('button', { name: /Add note/i })
+    expect(textarea).not.toBeDisabled()
+    expect(submitButton).not.toBeDisabled()
+
+    fireEvent.change(textarea, { target: { value: 'Note created during refresh' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => expect(refreshingAdapter.create).toHaveBeenCalledTimes(1))
+
+    await waitFor(() => expect(textarea).toHaveValue(''))
+
+    await act(async () => {
+      if (outcome === 'fails') {
+        failRefresh(new Error('Notes refresh failed'))
+        return
+      }
+      finishRefresh([
+        {
+          id: 'note-1',
+          body: 'Existing note',
+          createdAt: '2026-04-10T08:00:00.000Z',
+          authorName: 'Ada Lovelace',
+        },
+      ])
+    })
+
+    expect(await screen.findByRole('button', { name: 'Note created during refresh', exact: true })).toBeInTheDocument()
+    if (outcome === 'fails') {
+      expect(screen.getAllByText('Notes refresh failed').length).toBeGreaterThan(0)
+    } else {
+      expect(screen.getByRole('button', { name: 'Existing note', exact: true })).toBeInTheDocument()
+    }
+  })
 })

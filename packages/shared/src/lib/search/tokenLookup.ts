@@ -1,49 +1,52 @@
-import { type Kysely, sql, type RawBuilder } from 'kysely'
-import { resolveSearchConfig, type SearchConfig } from './config'
+import type {
+  ExpressionBuilder,
+  Kysely,
+  OperationNodeSource,
+  RawBuilder,
+  SelectQueryBuilder,
+} from 'kysely'
+import {
+  resolveSearchConfig,
+  resolveSearchMaxCrossTenantScopes,
+  resolveSearchMaxQueryTerms,
+  type SearchConfig,
+} from './config'
 import { isLongTextSearchField, resolveEntitySearchFieldPolicy } from './fieldPolicy'
-import { tokenizeQueryForField } from './tokenize'
 import type { SearchTokenKeyDeps } from './tokenKey'
-
-const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
+import {
+  getActiveSearchTokenProvider,
+  type BuildSearchTokensSubqueryResult,
+  type LogicalCrossSourceSpec,
+  type SearchTokenDbExecutor,
+  type SearchTokenLookupResult,
+  type SearchTokenLookupSkipReason,
+  type SearchTokenOrganizationScope,
+  type SearchTokenReadContext,
+  type SearchTokenScope,
+  type SearchTokenSubqueryExpression,
+} from './tokenProvider'
+import { tokenizeQueryForField } from './tokenize'
 
 export type SearchTokenDatabase = {
   search_tokens: {
     entity_id: string
-    entity_type: string
-    field: string
-    token_hash: string
+    entity_type: string | number
+    field: string | number
+    token_hash: string | bigint
     tenant_id: string | null
     organization_id: string | null
   }
 }
 
-/**
- * Tenant/organization scoping for a `search_tokens` lookup.
- *
- * `undefined` and `null` are NOT interchangeable:
- * - `undefined` omits the predicate entirely (the caller owns visibility).
- * - `null` emits `IS NULL` matching only globally scoped rows.
- * - `organizationIds: []` (with `organizationId === undefined`) fails closed and returns empty matches.
- */
-export type SearchTokenScope = {
-  tenantId?: string | null
-  organizationId?: string | null
-  organizationIds?: readonly string[] | null
+export type {
+  BuildSearchTokensSubqueryResult,
+  SearchTokenLookupResult,
+  SearchTokenLookupSkipReason,
+  SearchTokenScope,
 }
 
-/**
- * Why a lookup could not produce an id set. Callers MUST NOT read these as
- * "nothing matched" — the token index was never consulted, so the caller's own
- * predicate (usually an `ilike`) is still the authoritative one.
- */
-export type SearchTokenLookupSkipReason = 'empty-query' | 'search-disabled' | 'no-tokens'
-
-export type SearchTokenLookupResult =
-  | { matched: true; ids: string[] }
-  | { matched: false; reason: SearchTokenLookupSkipReason }
-
-export type FindEntityIdsBySearchTokensInput = {
-  db: Kysely<SearchTokenDatabase>
+export type FindEntityIdsBySearchTokensInput<DB = SearchTokenDatabase> = {
+  db: Kysely<DB>
   entityType: string
   query: string
   fields?: readonly string[] | null
@@ -52,32 +55,15 @@ export type FindEntityIdsBySearchTokensInput = {
   keyDeps?: SearchTokenKeyDeps
 }
 
-export type SearchTokenCrossSourceSpec = {
-  entityType: string
-  fields?: readonly string[] | null
-  mapToEntityIds?: {
-    table: string
-    sourceColumn?: string
-    targetColumn: string
-    tenantColumn?: string
-    organizationColumn?: string
-  }
-}
+export type SearchTokenCrossSourceSpec = LogicalCrossSourceSpec
 
-export type FindEntityIdsBySearchTokensAcrossSourcesInput = {
-  db: Kysely<SearchTokenDatabase>
+export type FindEntityIdsBySearchTokensAcrossSourcesInput<DB = SearchTokenDatabase> = {
+  db: Kysely<DB>
   sources: readonly SearchTokenCrossSourceSpec[]
   query: string
   scope?: SearchTokenScope
   config?: SearchConfig
   keyDeps?: SearchTokenKeyDeps
-}
-
-function assertValidSqlIdentifier(identifier: string, label: string): string {
-  if (!SQL_IDENTIFIER_RE.test(identifier)) {
-    throw new Error(`[internal] Invalid SQL identifier for ${label}: ${identifier}`)
-  }
-  return identifier
 }
 
 function isExplicitEmptyOrganizationScope(scope: SearchTokenScope | undefined): boolean {
@@ -97,28 +83,17 @@ function includesLongTextField(
 }
 
 /**
- * Resolve the record ids whose indexed `search_tokens` cover every token in
- * `query`.
- *
- * This is the encryption-safe replacement for `ilike` filtering on columns an
- * encryption map covers: the stored column holds ciphertext, so
- * `ilike '%term%'` silently matches nothing, while the token index stores
- * hashes of the plaintext and keeps matching. See issue #2990.
- *
- * Matching requires ALL query words to be present on the record, each as a
- * whole indexed word or as a prefix of one. Short fields use strict full-word
- * tokenization (`tokenizeStrictQuery`), while queries targeting `longTextFields`
- * use non-prefix-pruning `tokenizeQuery` so multi-word queries like
- * `"anna annabelle"` match both words.
+ * Resolve the record ids whose indexed `search_tokens` cover every token in `query`.
  */
-export async function findEntityIdsBySearchTokens({
+export async function findEntityIdsBySearchTokens<DB = SearchTokenDatabase>({
   db,
   entityType,
   query,
   fields,
   scope,
   config,
-}: FindEntityIdsBySearchTokensInput): Promise<SearchTokenLookupResult> {
+  keyDeps,
+}: FindEntityIdsBySearchTokensInput<DB>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
@@ -131,61 +106,36 @@ export async function findEntityIdsBySearchTokens({
 
   const scopedFields = (fields ?? []).filter((field) => typeof field === 'string' && field.length > 0)
   const isLongText = includesLongTextField(entityType, scopedFields, searchConfig)
-  const { hashes } = tokenizeQueryForField(trimmed, searchConfig, { isLongText })
-  if (!hashes.length) return { matched: false, reason: 'no-tokens' }
+  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, {
+    isLongText,
+    maxTerms: resolveSearchMaxQueryTerms(searchConfig),
+  })
+  if (!tokens.length) return { matched: false, reason: 'no-tokens' }
 
-  let builder = db
-    .selectFrom('search_tokens')
-    .select('entity_id')
-    .where('entity_type', '=', entityType)
-    .where('token_hash', 'in', hashes)
-
-  if (scopedFields.length === 1) {
-    builder = builder.where('field', '=', scopedFields[0])
-  } else if (scopedFields.length > 1) {
-    builder = builder.where('field', 'in', Array.from(scopedFields))
-  }
-
-  if (scope?.tenantId !== undefined) {
-    builder = scope.tenantId === null
-      ? builder.where('tenant_id', 'is', null)
-      : builder.where('tenant_id', '=', scope.tenantId)
-  }
-
-  if (scope?.organizationId !== undefined) {
-    builder = scope.organizationId === null
-      ? builder.where('organization_id', 'is', null)
-      : builder.where('organization_id', '=', scope.organizationId)
-  } else if (scope?.organizationIds && scope.organizationIds.length > 0) {
-    builder = builder.where('organization_id', 'in', Array.from(scope.organizationIds))
-  }
-
-  const rows = (await builder
-    .groupBy('entity_id')
-    .having(sql<boolean>`count(distinct token_hash) >= ${hashes.length}`)
-    .execute()) as Array<{ entity_id?: unknown }>
-
-  const ids = rows
-    .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-    .filter((id): id is string => typeof id === 'string' && id.length > 0)
-
-  return { matched: true, ids }
+  return getActiveSearchTokenProvider().findEntityIds(db as unknown as SearchTokenDbExecutor, {
+    entityType,
+    tokens,
+    legacyHashes: hashes,
+    fields: scopedFields,
+    scope,
+    maxCrossTenantScopes: resolveSearchMaxCrossTenantScopes(searchConfig),
+    keyDeps,
+  })
 }
 
 /**
  * Resolve entity ids matching ALL query words across one or more token sources
  * in a single SQL `UNION ALL` query, joining mapped child/profile tables before
- * `GROUP BY resolved_entity_id HAVING ...` so cross-source multi-word phrases
- * (e.g. customer entity + person/company profile) match in one round trip.
+ * `GROUP BY resolved_entity_id HAVING ...`.
  */
-export async function findEntityIdsBySearchTokensAcrossSources({
+export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenDatabase>({
   db,
   sources,
   query,
   scope,
   config,
   keyDeps,
-}: FindEntityIdsBySearchTokensAcrossSourcesInput): Promise<SearchTokenLookupResult> {
+}: FindEntityIdsBySearchTokensAcrossSourcesInput<DB>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
@@ -198,18 +148,6 @@ export async function findEntityIdsBySearchTokensAcrossSources({
     return { matched: true, ids: [] }
   }
 
-  if (sources.length === 1 && !sources[0].mapToEntityIds) {
-    return findEntityIdsBySearchTokens({
-      db,
-      entityType: sources[0].entityType,
-      query: trimmed,
-      fields: sources[0].fields,
-      scope,
-      config: searchConfig,
-      keyDeps,
-    })
-  }
-
   const normalizedSources = sources.map((source) => ({
     entityType: source.entityType,
     fields: (source.fields ?? []).filter((field) => typeof field === 'string' && field.length > 0),
@@ -219,102 +157,130 @@ export async function findEntityIdsBySearchTokensAcrossSources({
   const isLongText = normalizedSources.some((source) =>
     includesLongTextField(source.entityType, source.fields, searchConfig),
   )
-  const { hashes } = tokenizeQueryForField(trimmed, searchConfig, { isLongText })
-  if (!hashes.length) return { matched: false, reason: 'no-tokens' }
-
-  const orgIds = scope?.organizationId === undefined && scope?.organizationIds && scope.organizationIds.length > 0
-    ? Array.from(scope.organizationIds)
-    : null
-
-  const branches: RawBuilder<unknown>[] = normalizedSources.map((source) => {
-    const predicates: RawBuilder<boolean>[] = [
-      sql<boolean>`st.entity_type = ${source.entityType}`,
-      sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
-    ]
-
-    if (source.fields.length === 1) {
-      predicates.push(sql<boolean>`st.field = ${source.fields[0]}`)
-    } else if (source.fields.length > 1) {
-      predicates.push(sql<boolean>`st.field = any(${sql.val(source.fields)}::text[])`)
-    }
-
-    if (scope?.tenantId !== undefined) {
-      predicates.push(
-        scope.tenantId === null
-          ? sql<boolean>`st.tenant_id is null`
-          : sql<boolean>`st.tenant_id = ${scope.tenantId}`,
-      )
-    }
-
-    if (scope?.organizationId !== undefined) {
-      predicates.push(
-        scope.organizationId === null
-          ? sql<boolean>`st.organization_id is null`
-          : sql<boolean>`st.organization_id = ${scope.organizationId}`,
-      )
-    } else if (orgIds) {
-      predicates.push(sql<boolean>`st.organization_id = any(${sql.val(orgIds)}::uuid[])`)
-    }
-
-    if (!source.mapToEntityIds) {
-      return sql`select st.entity_id::text as resolved_entity_id, st.token_hash from search_tokens st where ${sql.join(predicates, sql` and `)}`
-    }
-
-    const table = assertValidSqlIdentifier(source.mapToEntityIds.table, 'table')
-    const sourceColumn = assertValidSqlIdentifier(source.mapToEntityIds.sourceColumn ?? 'id', 'sourceColumn')
-    const targetColumn = assertValidSqlIdentifier(source.mapToEntityIds.targetColumn, 'targetColumn')
-    const tenantColumn = assertValidSqlIdentifier(source.mapToEntityIds.tenantColumn ?? 'tenant_id', 'tenantColumn')
-    const organizationColumn = assertValidSqlIdentifier(
-      source.mapToEntityIds.organizationColumn ?? 'organization_id',
-      'organizationColumn',
-    )
-
-    if (scope?.tenantId !== undefined) {
-      predicates.push(
-        scope.tenantId === null
-          ? sql<boolean>`${sql.ref(`m.${tenantColumn}`)} is null`
-          : sql<boolean>`${sql.ref(`m.${tenantColumn}`)} = ${scope.tenantId}`,
-      )
-    }
-
-    if (scope?.organizationId !== undefined) {
-      predicates.push(
-        scope.organizationId === null
-          ? sql<boolean>`${sql.ref(`m.${organizationColumn}`)} is null`
-          : sql<boolean>`${sql.ref(`m.${organizationColumn}`)} = ${scope.organizationId}`,
-      )
-    } else if (orgIds) {
-      predicates.push(sql<boolean>`${sql.ref(`m.${organizationColumn}`)} = any(${sql.val(orgIds)}::uuid[])`)
-    }
-
-    return sql`select ${sql.ref(`m.${targetColumn}`)}::text as resolved_entity_id, st.token_hash from search_tokens st inner join ${sql.table(table)} as m on ${sql.ref(`m.${sourceColumn}`)}::text = st.entity_id where ${sql.join(predicates, sql` and `)}`
+  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, {
+    isLongText,
+    maxTerms: resolveSearchMaxQueryTerms(searchConfig),
   })
+  if (!tokens.length) return { matched: false, reason: 'no-tokens' }
 
-  const unionSql = sql.join(branches, sql` union all `)
-  const outerSql = hashes.length === 1
-    ? sql<{ entity_id: unknown }>`select distinct combined.resolved_entity_id as entity_id from (${unionSql}) as combined`
-    : sql<{ entity_id: unknown }>`select combined.resolved_entity_id as entity_id from (${unionSql}) as combined group by combined.resolved_entity_id having count(distinct combined.token_hash) >= ${hashes.length}`
+  return getActiveSearchTokenProvider().findEntityIdsAcrossSources(db as unknown as SearchTokenDbExecutor, {
+    sources: normalizedSources,
+    tokens,
+    legacyHashes: hashes,
+    scope,
+    maxCrossTenantScopes: resolveSearchMaxCrossTenantScopes(searchConfig),
+    keyDeps,
+  })
+}
 
-  const result = await outerSql.execute(db)
-  const ids = result.rows
-    .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+/**
+ * Pre-resolved compact `search_tokens` read context passed into synchronous Kysely
+ * subquery builders (`BasicQueryEngine`, `HybridQueryEngine`, `not-ilike`).
+ */
+export type CompactSearchTokenReadContext = SearchTokenReadContext
 
-  return { matched: true, ids }
+export async function prepareCompactSearchTokenReadContext<DB = SearchTokenDatabase>(params: {
+  db: Kysely<DB>
+  tenantId: string | null
+  entityTypes: Iterable<string>
+  fields: Iterable<string>
+  keyDeps?: SearchTokenKeyDeps
+}): Promise<CompactSearchTokenReadContext> {
+  return getActiveSearchTokenProvider().prepareReadContext(params.db as unknown as SearchTokenDbExecutor, {
+    tenantId: params.tenantId,
+    entityTypes: params.entityTypes,
+    fields: params.fields,
+    keyDeps: params.keyDeps,
+  })
+}
+
+export type SearchTokensOrganizationScope = SearchTokenOrganizationScope
+
+export type SearchTokensSubqueryExpression = OperationNodeSource & SearchTokenSubqueryExpression
+
+export type SearchTokensOrganizationScopeApplier<
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+> = (query: Q, column: string, scope: SearchTokensOrganizationScope) => Q
+
+export function buildSearchTokensSubquery<
+  DB = Record<string, Record<string, unknown>>,
+  TB extends keyof DB = keyof DB,
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+>(params: {
+  eb: ExpressionBuilder<DB, TB>
+  alias: string
+  entity: string
+  field: string
+  tokens?: readonly string[]
+  legacyHashes: readonly string[]
+  recordIdIsUuid?: boolean
+  tenantId?: string | null
+  organizationScope?: SearchTokensOrganizationScope | null
+  applyOrganizationScope: SearchTokensOrganizationScopeApplier<Q>
+  compactContext?: CompactSearchTokenReadContext | null
+}): BuildSearchTokensSubqueryResult {
+  return getActiveSearchTokenProvider().buildPositiveSubquery(params.eb as ExpressionBuilder<any, any>, {
+    alias: params.alias,
+    entity: params.entity,
+    field: params.field,
+    tokens: params.tokens,
+    legacyHashes: params.legacyHashes,
+    recordIdIsUuid: params.recordIdIsUuid,
+    tenantId: params.tenantId,
+    organizationScope: params.organizationScope,
+    applyOrganizationScope: params.applyOrganizationScope as (
+      query: any,
+      column: string,
+      scope: SearchTokensOrganizationScope,
+    ) => any,
+    readContext: params.compactContext,
+  })
+}
+
+export function buildSearchTokensInPredicate<
+  DB = Record<string, Record<string, unknown>>,
+  TB extends keyof DB = keyof DB,
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+>(params: {
+  eb: ExpressionBuilder<DB, TB>
+  alias: string
+  entity: string
+  field: string
+  tokens?: readonly string[]
+  legacyHashes: readonly string[]
+  recordIdColumn: string
+  recordIdIsUuid?: boolean
+  tenantId?: string | null
+  organizationScope?: SearchTokensOrganizationScope | null
+  applyOrganizationScope: SearchTokensOrganizationScopeApplier<Q>
+  compactContext?: CompactSearchTokenReadContext | null
+}): RawBuilder<boolean> {
+  return getActiveSearchTokenProvider().buildPositivePredicate(params.eb as ExpressionBuilder<any, any>, {
+    alias: params.alias,
+    entity: params.entity,
+    field: params.field,
+    tokens: params.tokens,
+    legacyHashes: params.legacyHashes,
+    recordIdColumn: params.recordIdColumn,
+    recordIdIsUuid: params.recordIdIsUuid,
+    tenantId: params.tenantId,
+    organizationScope: params.organizationScope,
+    applyOrganizationScope: params.applyOrganizationScope as (
+      query: any,
+      column: string,
+      scope: SearchTokensOrganizationScope,
+    ) => any,
+    readContext: params.compactContext,
+  })
 }
 
 /**
  * Legacy-shaped adapter for call sites that predate
  * {@link SearchTokenLookupResult}: `null` for a blank query, `[]` for every
  * other non-answer, otherwise the matched ids.
- *
- * Prefer {@link findEntityIdsBySearchTokens} in new code — the discriminated
- * result distinguishes "the index says nothing matched" from "the index was
- * never consulted", and that distinction is exactly what a `null`/`[]` pair
- * loses.
  */
-export async function findEntityIdsBySearchTokensCompat(
-  input: FindEntityIdsBySearchTokensInput,
+export async function findEntityIdsBySearchTokensCompat<DB = SearchTokenDatabase>(
+  input: FindEntityIdsBySearchTokensInput<DB>,
 ): Promise<string[] | null> {
   const result = await findEntityIdsBySearchTokens(input)
   if (result.matched) return result.ids

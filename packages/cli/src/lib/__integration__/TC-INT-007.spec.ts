@@ -81,7 +81,7 @@ const commentedModulesSource = [
   '// Central place to enable modules.',
   'export const enabledModules = [',
   '  // customer_groups stays disabled by default.',
-  "  // { id: 'customer_groups', from: '@open-mercato/core' },",
+  "  // { id: 'customer_groups', from: '@open-mercato/customer-groups' },",
   '',
   '  /* Block comment kept by module add. */',
   ']',

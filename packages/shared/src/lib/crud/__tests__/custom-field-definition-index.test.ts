@@ -2,7 +2,10 @@ import {
   buildCustomFieldDefinitionIndexFromRows,
   canReuseCustomFieldDefinitions,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldSearchMetaFromDefinitions,
+  selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
+  type CustomFieldDefinitionSummary,
 } from '../custom-field-definition-index'
 
 const row = (overrides: Partial<CustomFieldDefinitionRow> & Pick<CustomFieldDefinitionRow, 'key' | 'entityId'>): CustomFieldDefinitionRow => ({
@@ -132,5 +135,134 @@ describe('canReuseCustomFieldDefinitions', () => {
       tenantId: 't1',
       organizationIds: ['o1'],
     })).toBe(false)
+  })
+})
+
+describe('selectDefinitionForRecord', () => {
+  const summary = (
+    overrides: Partial<CustomFieldDefinitionSummary> = {},
+  ): CustomFieldDefinitionSummary => ({
+    key: 'secret_note',
+    label: 'Secret Note',
+    kind: 'text',
+    multi: false,
+    organizationId: null,
+    tenantId: null,
+    priority: 0,
+    updatedAt: 0,
+    ...overrides,
+  })
+
+  it('prefers org-scoped definition matching both org and tenant over tenant and global defs', () => {
+    const orgDef = summary({ label: 'Org', organizationId: 'org-a', tenantId: 'tenant-a', encrypted: true })
+    const tenantDef = summary({ label: 'Tenant', organizationId: null, tenantId: 'tenant-a' })
+    const globalDef = summary({ label: 'Global', organizationId: null, tenantId: null })
+
+    expect(selectDefinitionForRecord([globalDef, tenantDef, orgDef], 'org-a', 'tenant-a')).toBe(orgDef)
+    expect(selectDefinitionForRecord([globalDef, tenantDef, orgDef], 'org-other', 'tenant-a')).toBe(tenantDef)
+    expect(selectDefinitionForRecord([globalDef, tenantDef, orgDef], 'org-other', 'tenant-other')).toBe(globalDef)
+  })
+
+  it('allows an org-scoped definition with null tenantId for a tenant-scoped record', () => {
+    const orgNullTenant = summary({ label: 'OrgNullTenant', organizationId: 'org-a', tenantId: null })
+    expect(selectDefinitionForRecord([orgNullTenant], 'org-a', 'tenant-a')).toBe(orgNullTenant)
+  })
+
+  it('rejects org-scoped definitions belonging to a different tenant even when organizationId matches', () => {
+    const foreignTenantOrgDef = summary({
+      label: 'Foreign',
+      organizationId: 'org-shared',
+      tenantId: 'tenant-b',
+      encrypted: true,
+    })
+    const globalDef = summary({ label: 'Global', organizationId: null, tenantId: null })
+
+    expect(selectDefinitionForRecord([foreignTenantOrgDef], 'org-shared', 'tenant-a')).toBeNull()
+    expect(selectDefinitionForRecord([foreignTenantOrgDef, globalDef], 'org-shared', 'tenant-a')).toBe(globalDef)
+  })
+
+  it('rejects tenant-scoped org definitions when record tenantId is null', () => {
+    const tenantScopedOrgDef = summary({ label: 'TenantOrg', organizationId: 'org-a', tenantId: 'tenant-a' })
+    const nullTenantOrgDef = summary({ label: 'NullTenantOrg', organizationId: 'org-a', tenantId: null })
+
+    expect(selectDefinitionForRecord([tenantScopedOrgDef], 'org-a', null)).toBeNull()
+    expect(selectDefinitionForRecord([tenantScopedOrgDef, nullTenantOrgDef], 'org-a', null)).toBe(nullTenantOrgDef)
+  })
+
+  it('does not treat another tenant wide definition as global and returns null when no scope matches', () => {
+    const tenantBDef = summary({ label: 'TenantB', organizationId: null, tenantId: 'tenant-b', encrypted: true })
+    const foreignOrgDef = summary({ label: 'ForeignOrg', organizationId: 'org-b', tenantId: 'tenant-b' })
+
+    expect(selectDefinitionForRecord([tenantBDef], 'org-a', 'tenant-a')).toBeNull()
+    expect(selectDefinitionForRecord([tenantBDef], null, null)).toBeNull()
+    expect(selectDefinitionForRecord([foreignOrgDef], 'org-a', 'tenant-a')).toBeNull()
+    expect(selectDefinitionForRecord([foreignOrgDef], null, 'tenant-a')).toBeNull()
+  })
+})
+
+describe('resolveCustomFieldSearchMetaFromDefinitions', () => {
+  it('scopes encrypted and multiline metadata by organizationScope via selectDefinitionForRecord and skips soft-deleted defs', () => {
+    const rows = [
+      {
+        entityId: 'customers:customer_entity',
+        key: 'tier',
+        kind: 'text',
+        configJson: { encrypted: false },
+        organizationId: 'org-a',
+        tenantId: 't1',
+        deletedAt: null,
+      },
+      {
+        entityId: 'customers:customer_entity',
+        key: 'tier',
+        kind: 'multiline',
+        configJson: { encrypted: true },
+        organizationId: 'org-b',
+        tenantId: 't1',
+        deletedAt: null,
+      },
+      {
+        entityId: 'customers:customer_entity',
+        key: 'deleted_secret',
+        kind: 'multiline',
+        configJson: { encrypted: true },
+        organizationId: null,
+        tenantId: 't1',
+        deletedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: { ids: ['org-a'], includeNull: false },
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(),
+      multilineKeys: new Set(),
+    })
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: { ids: ['org-b'], includeNull: false },
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(['tier']),
+      multilineKeys: new Set(['tier']),
+    })
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: null,
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(['tier']),
+      multilineKeys: new Set(['tier']),
+    })
   })
 })

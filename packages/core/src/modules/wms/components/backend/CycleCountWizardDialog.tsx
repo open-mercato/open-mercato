@@ -1147,11 +1147,12 @@ export function CycleCountWizardDialog({
     async (query?: string) => {
       const warehouseId = form.warehouseId.trim()
       if (!warehouseId) return []
+      const inactiveLabel = t('wms.common.inactive', 'Inactive')
 
       const fromLocId = form.fromLocationId.trim()
       const toLocId = form.toLocationId.trim()
       if (!fromLocId && !toLocId) {
-        const options = await loadLocationOptions(warehouseId, query)
+        const options = await loadLocationOptions(warehouseId, query, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       }
@@ -1171,11 +1172,11 @@ export function CycleCountWizardDialog({
               : undefined)
           : undefined
         const filtered = filterLocationsByCodeRange(allLocations, fromCode, toCode)
-        const options = mapLocationOptions(filtered)
+        const options = mapLocationOptions(filtered, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       } catch {
-        const options = await loadLocationOptions(warehouseId, query)
+        const options = await loadLocationOptions(warehouseId, query, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       }
@@ -1185,6 +1186,7 @@ export function CycleCountWizardDialog({
       form.toLocationId,
       form.warehouseId,
       registerOptionLabels,
+      t,
     ],
   )
 

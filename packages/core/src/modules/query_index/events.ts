@@ -9,6 +9,8 @@ const events = [
   { id: 'query_index.upsert_one', label: 'Upsert One', category: 'lifecycle' },
   { id: 'query_index.vectorize_one', label: 'Vectorize One', category: 'lifecycle' },
   { id: 'query_index.vectorize_purge', label: 'Vectorize Purge', category: 'lifecycle' },
+  { id: 'query_index.search_token.swapped', label: 'Search Tokens Swapped', category: 'lifecycle', excludeFromTriggers: true },
+  { id: 'query_index.search_token.rekeyed', label: 'Search Tokens Rekeyed', category: 'lifecycle', excludeFromTriggers: true },
 ] as const
 
 export const eventsConfig = createModuleEvents({ moduleId: 'query_index', events })
