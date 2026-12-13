@@ -38,6 +38,16 @@ describe('AdjustmentDialog preparation and draft lifetime', () => {
     expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amountNet: 1.23, amountGross: 1.51 }))
   })
 
+  it('keeps full decimal precision of a locale-typed amount', async () => {
+    mockLocale = 'pl'
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    render(<AdjustmentDialog {...props} />)
+    await screen.findByRole('textbox', { name: 'Adjustment label' })
+    if (!mockFormSubmit) throw new Error('[internal] adjustment form missing')
+    await act(async () => mockFormSubmit?.({ label: 'QA precise', kind: 'surcharge', mode: 'amount', amountNet: '1,234567891', amountGross: '' }))
+    expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amountNetExact: '1.234567891', amountGrossExact: null }))
+  })
+
   it('refuses malformed numeric text rather than silently absorbing it', async () => {
     mockLocale = 'pl'
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })

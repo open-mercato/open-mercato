@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import { render, waitFor, fireEvent, act } from '@testing-library/react'
-import { emitSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents'
+import { emitSalesDocumentTotalsRefresh, subscribeSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents'
 
 let mockGrantedFeatures: string[] = ['sales.quotes.manage']
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
@@ -26,8 +26,9 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
   deleteCrud: (...args: unknown[]) => mockDeleteCrud(...args),
 }))
 
+const mockBuildOptimisticLockHeader = jest.fn((_updatedAt: unknown) => ({}))
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
-  buildOptimisticLockHeader: () => ({}),
+  buildOptimisticLockHeader: (updatedAt: unknown) => mockBuildOptimisticLockHeader(updatedAt),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
@@ -124,28 +125,43 @@ describe('SalesDocumentAdjustmentsSection totals-refresh self-reload (#8263)', (
     mockCreateCrud.mockResolvedValue({ ok: true, result: { id: 'adj-1' } })
     mockDeleteCrud.mockResolvedValue({ ok: true, result: {} })
     mockSurfaceRecordConflict.mockImplementation(() => false)
+    mockUpdateCrud.mockReset()
   })
 
-  it('keeps the edit dialog open with its draft when a save hits an optimistic-lock conflict', async () => {
+  it('keeps the edit dialog open on an optimistic-lock conflict and lets the draft be retried with the refreshed version', async () => {
     quoteAdjustmentsItems = [{ id: 'adj-1', label: 'QA shipping', kind: 'shipping', amount_net: 5, amount_gross: 6.15, position: 0 }]
     const conflict = Object.assign(new Error('conflict'), { status: 409 })
-    mockUpdateCrud.mockRejectedValue(conflict)
+    mockUpdateCrud.mockRejectedValueOnce(conflict).mockResolvedValueOnce({ ok: true, result: {} })
     mockSurfaceRecordConflict.mockImplementation(() => true)
-    const { getByTestId } = render(
-      <SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt={null} />,
+    const externalRefreshes: string[] = []
+    const unsubscribe = subscribeSalesDocumentTotalsRefresh((detail) => { externalRefreshes.push(detail.documentId) })
+    const { getByTestId, queryByTestId, rerender } = render(
+      <SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt="v1" />,
     )
     await waitFor(() => expect(getByTestId('row-adj-1')).toBeTruthy())
     fireEvent.click(getByTestId('row-action-edit'))
     await waitFor(() => expect(getByTestId('adjustment-dialog-open')).toBeTruthy())
-    const onSubmit = dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>
+    const draft = { id: 'adj-1', label: 'Stale draft', kind: 'shipping', amountNet: 7, amountGross: 7, currencyCode: 'USD' }
+    const getsBefore = countQuoteAdjustmentsGetCalls()
     let rejection: unknown = null
     await act(async () => {
-      await onSubmit({ id: 'adj-1', label: 'Stale draft', kind: 'shipping', amountNet: 7, amountGross: 7, currencyCode: 'USD' }).catch((err: unknown) => { rejection = err })
+      await (dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>)(draft).catch((err: unknown) => { rejection = err })
     })
     expect(rejection).toBe(conflict)
     expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(conflict, expect.any(Function), expect.objectContaining({ onRefresh: expect.any(Function) }))
     expect(getByTestId('adjustment-dialog-open')).toBeTruthy()
     expect(dialogProps[dialogProps.length - 1].initialAdjustment).toEqual(expect.objectContaining({ id: 'adj-1' }))
+    expect(externalRefreshes).toContain('quote-1')
+    await waitFor(() => expect(countQuoteAdjustmentsGetCalls()).toBe(getsBefore + 1))
+
+    rerender(<SalesDocumentAdjustmentsSection documentId="quote-1" kind="quote" currencyCode="USD" documentUpdatedAt="v2" />)
+    await act(async () => {
+      await (dialogProps[dialogProps.length - 1].onSubmit as (payload: unknown) => Promise<void>)(draft)
+    })
+    expect(mockBuildOptimisticLockHeader).toHaveBeenLastCalledWith('v2')
+    expect(mockUpdateCrud).toHaveBeenCalledTimes(2)
+    expect(queryByTestId('adjustment-dialog-open')).toBeNull()
+    unsubscribe()
   })
 
   it.each([

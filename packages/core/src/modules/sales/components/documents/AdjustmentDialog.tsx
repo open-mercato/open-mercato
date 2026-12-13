@@ -205,6 +205,11 @@ export function AdjustmentDialog({
     }
     return toExactAmount(value)
   }, [locale])
+  const formatStoredAmount = React.useCallback((exact: unknown, fallback: unknown): string | number => {
+    const canonical = toExactAmount(exact)
+    if (canonical !== null) return formatLocaleDecimalInput(canonical, locale)
+    return typeof fallback === 'number' || typeof fallback === 'string' ? fallback : ''
+  }, [locale])
   const currencyDecimalPlaces = useCurrencyDecimalPlaces(currencyCode)
   const currencyPrecision = React.useMemo<CurrencyPrecision>(
     () => ({ code: currencyCode, decimalPlaces: currencyDecimalPlaces }),
@@ -382,8 +387,8 @@ export function AdjustmentDialog({
         mode: resolvedMode,
         calculatorKey: initialAdjustment?.calculatorKey ?? '',
         rate: initialAdjustment?.rate ?? '',
-        amountNet: initialAdjustment?.amountNetExact ?? initialAdjustment?.amountNet ?? '',
-        amountGross: initialAdjustment?.amountGrossExact ?? initialAdjustment?.amountGross ?? '',
+        amountNet: formatStoredAmount(initialAdjustment?.amountNetExact, initialAdjustment?.amountNet),
+        amountGross: formatStoredAmount(initialAdjustment?.amountGrossExact, initialAdjustment?.amountGross),
         position: initialAdjustment?.position ?? '',
         customFieldSetId: initialAdjustment?.customFieldSetId ?? null,
         taxRateId: metaTaxRateId ?? defaultRate?.id ?? null,
@@ -402,7 +407,7 @@ export function AdjustmentDialog({
     return () => {
       mounted = false
     }
-  }, [adjustmentSourceKey, initialAdjustment, kindOptions, loadKindOptions, loadTaxRates, open])
+  }, [adjustmentSourceKey, formatStoredAmount, initialAdjustment, kindOptions, loadKindOptions, loadTaxRates, open])
 
   const fields = React.useMemo<CrudField<AdjustmentFormState>[]>(() => {
     const percentSuffix = (
