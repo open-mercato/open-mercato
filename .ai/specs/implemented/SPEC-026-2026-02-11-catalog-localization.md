@@ -489,13 +489,16 @@ No code changes needed to add new entities — just PUT translations via the API
 
 ### Commands / Undo
 
-Entity commands **do not** touch translations. Translations have a separate data lifecycle:
-- Creating a product does not create translations
-- Updating a product does not update translations
-- Undoing a product update does not affect translations
-- Deleting a product triggers cleanup of its translation row (via event subscriber)
+Translations have their own save and delete commands. Undoing a translation save
+restores the previous values or removes the row created by the save. Undoing a
+translation delete restores the row. Each committed undo that changes a row
+emits the existing translation event for reindexing. A conflict, rollback or
+idempotent restore does not emit a reindex event.
 
-If undo for translations is needed in the future, the translation CRUD can be wrapped in its own command. This is optional for Phase 1.
+The owner lifecycle controls visibility. A soft delete removes the searchable
+projection and retains the scoped translation row. Undo restores owner visibility
+and rebuilds its projection with those translations. Hard delete purges the row
+when the owner command captures translations or emits a cleanup event.
 
 ### Custom Fields
 
@@ -535,9 +538,9 @@ The `decorateItemsWithCustomFields()` function in `packages/shared/src/lib/crud/
 
 ### Events
 
-- `translations.updated` event emitted when PUT creates/updates a translation record
-- `translations.deleted` event emitted when DELETE removes a translation record
-- Generic entity delete events (e.g., `catalog.product.deleted`) trigger a cleanup subscriber that removes the corresponding translation row — same pattern as `entity_indexes` cleanup
+- `translations.translation.updated` is emitted when a translation is saved or undo restores its values.
+- `translations.translation.deleted` is emitted when a translation is deleted or undo removes a newly created translation.
+- `query_index.delete_one` triggers scoped cleanup of translations whose owner is physically gone. If cleanup fails, the module schedules `translations.translation.cleanup_requested` for the event worker to retry against the current owner state.
 
 ### Audit Trail
 
@@ -681,7 +684,30 @@ One generic table, one row per entity, JSONB stores all locale translations. Thi
 
 ---
 
+## Migration & Backward Compatibility
+
+### Translation lifecycle after delete and undo (#8328, #9101)
+
+| Surface | Behavior | Classification |
+|---|---|---|
+| `GET /api/translations/:entityType/:entityId` | Uses the existing scoped owner authorization from #9970. Missing and soft-deleted owners return `404`, including when the translation row exists. | STABLE |
+| Translation storage | Keeps scoped translations while an owner exists, including during soft delete. Hard-delete cleanup purges orphaned rows. | Data-preserving |
+| Translation events | Undo emits the existing updated/deleted events after the write commits. The cleanup retry event is additive. | ADDITIVE-ONLY |
+
+Client and operator guidance is in the [translation retention upgrade note](../../../upgrade-notes/unreleased/2026-12-13-translation-retention-and-undo.md).
+
+### Regression coverage
+
+- `TC-TRANS-025-owner-undo.spec.ts` covers the resource delete and audit undo APIs, retained rows, translation visibility, the query index, hard-delete purge, orphaned rows and field definitions across org and tenant boundaries.
+- `TC-TRANS-026-translation-undo-reindex.spec.ts` exercises translation PUT and DELETE followed by audit undo and verifies the indexed value.
+- Translation command and subscriber tests cover the scoped delete and retry queries, enqueue failure reporting, rollback, idempotent restoration and concurrent mutation conflicts.
+
+---
+
 ## Changelog
+
+### 2026-12-13
+- Retain and restore translations with soft-deleted owners, retry orphan cleanup and refresh the translated search projection after undo.
 
 ### 2026-02-13 (v3)
 - Complete rewrite per pkarw direction (issue #527, Feb 12 comment)
