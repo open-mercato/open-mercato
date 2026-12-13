@@ -46,7 +46,8 @@ test.describe('TC-AUTH-076: roles list pages in a stable order', () => {
         seen.push(...(body?.items ?? []).map((item) => ({ id: item.id, name: item.name })))
       }
 
-      expect(seen.map((item) => item.id).sort()).toEqual([...roleIds].sort())
+      const byId = (left: string, right: string) => left.localeCompare(right)
+      expect(seen.map((item) => item.id).sort(byId)).toEqual([...roleIds].sort(byId))
       expect(new Set(seen.map((item) => item.id)).size).toBe(letters.length)
       expect(seen.map((item) => item.name)).toEqual(
         ['a', 'b', 'c', 'd', 'e'].map((letter) => `QA 076 ${stamp} ${letter}`),
