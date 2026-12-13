@@ -546,14 +546,16 @@ export function LookupSelect({
               size="sm"
               className="h-7 min-w-0 flex-1 justify-start gap-2 px-2 text-left font-normal hover:bg-accent-indigo/10 hover:text-accent-indigo"
               onClick={reopenList}
-              aria-label={resolvedChangeLabel}
               title={resolvedChangeLabel}
             >
+              {/* The accessible name comes from the visible selection and ends with the
+                  "Change" hint, so it contains the visible text (WCAG 2.5.3). */}
               <Check className="size-4 shrink-0 text-accent-indigo" aria-hidden="true" />
               <span className="truncate text-sm text-foreground">{collapsedSelectionLabel}</span>
               {collapsedSelectionSubtitle ? (
-                <span className="hidden truncate text-xs text-muted-foreground sm:inline">{collapsedSelectionSubtitle}</span>
+                <span className="hidden truncate text-xs text-muted-foreground sm:inline">{' '}{collapsedSelectionSubtitle}</span>
               ) : null}
+              <span className="sr-only">{' '}{resolvedChangeLabel}</span>
             </Button>
           )}
           {disabled ? null : (
