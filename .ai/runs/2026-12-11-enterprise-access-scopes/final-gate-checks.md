@@ -122,3 +122,24 @@ Env as above. Runner: local mode (no compose `app` container).
 | `yarn check:client-boundaries` | ✅ report only, no access_scopes entries |
 
 `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES` (applies both new migrations in the ephemeral DB): ✅ 35 passed, 1 skipped (rate-limit case, gated). New cases: TC-ACCESS-SCOPES-010 "concurrent owner assignments leave exactly one live owner" and the unresolvable-manager step of TC-ACCESS-SCOPES-009 pass. `.ai/qa/email-capture.jsonl` changes discarded.
+
+## 2026-12-13T13:06:30Z — Re-verify after merging `origin/main` (step 9.1-main-merge, merge `1538b991cd`)
+
+#12151 was squash-merged into `main` (`f85835ac85`) and the PR base is now `main`. All seven seam fixes from this run (30f0efb5f9, b158175259, 1466ab58d8, 710e10f7aa, 5706c949e1, d473eb7dc0, ff05d0d273) are on `main`. Their files are byte-identical between the pre-merge branch head and `main`, so no seam change had to be carried.
+
+Conflicts: `feature-policy-authorization-coverage.test.ts` (main's 15 entries plus the two access_scopes entries, ceiling 15 -> 17), `query_index/di.ts` (main's privacy import), `sso/di.ts` (our sync hooks plus main's privacy handlers), `.ai/qa/gated-integration-tests.md` (union). The RLS inventory, notification doc map and module snapshots merged cleanly. No main migrations touch `access_scopes`.
+
+Env: enterprise, access-scopes, SSO and fixture flags. Runner: local mode (no compose `app` container).
+
+| Check | Result |
+|---|---|
+| `yarn generate` | ✅ exit 0, no generated-file drift |
+| `yarn build:packages` | ✅ 104 tasks |
+| `yarn typecheck` (enterprise/core/shared tsbuildinfo cleared) | ✅ 104 tasks |
+| enterprise jest `access_scopes`, `access_scope_fixtures`, `sso`, `lib/rls` | ✅ 107 suites, 1410 tests |
+| core `npx jest src/__tests__` | ✅ 52 suites, 840 passed, 7 skipped |
+| shared jest | ✅ 427 suites passed (16 skipped), 5930 passed, 141 skipped |
+| `yarn i18n:check-sync` | ✅ |
+| `yarn test:integration:ephemeral --force-rebuild --no-reuse-env TC-ACCESS-SCOPES` | ✅ 35 passed, 1 skipped (rate-limit case, gated), 3.8 min |
+
+Environment notes, not caused by the merge: the worktree needed a second `yarn install` after the merge, because `main` added the `scheduler-provider-*` workspace packages. The app's Next type-check step ran out of memory at the default 8 GB heap with every enterprise flag on, so the run used `OM_BUILD_NODE_OPTIONS=--max-old-space-size=16384`. `.ai/qa/email-capture.jsonl` changes discarded.

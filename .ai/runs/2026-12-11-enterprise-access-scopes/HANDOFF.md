@@ -1,16 +1,16 @@
 # Handoff — 2026-12-11-enterprise-access-scopes
 
-**Last updated:** 2026-12-12T04:21:31Z
-**Branch:** feat/enterprise-access-scopes-impl (base feat/record-access-extension-seams, PR #12151)
+**Last updated:** 2026-12-13T13:06:30Z
+**Branch:** feat/enterprise-access-scopes-impl (base `main`; #12151 merged)
 **PR:** https://github.com/open-mercato/open-mercato/pull/12281
 **Current phase/step:** complete — every Tasks row done
-**Status:** complete; PR ready for review, merge blocked on #12151
+**Status:** complete; `origin/main` merged (step 9.1-main-merge), gate green, PR ready for human QA and review
 
 ## What just happened
-- Final gate green; OSS seam gaps found by the integration run fixed in #12151 and merged; review approved after 8.3 and 8.4 fixes.
+- #12151 squash-merged into `main`; `origin/main` merged in with a merge commit (`1538b991cd`). All seven seam fixes are on `main`. Gate re-run green, including TC-ACCESS-SCOPES (35 passed, 1 gated skip).
 
 ## Next concrete action
-- After #12151 merges: retarget #12281 to `main`, merge main in, rerun `TC-ACCESS-SCOPES`, then lift `blocked`.
+- Human QA and review of #12281 (base `main`).
 
 ## Follow-ups (enterprise)
 - Undo of an owner change does not restore removed shares; role deletion leaves role-grantee shares; cached child detail views not flushed on share change.

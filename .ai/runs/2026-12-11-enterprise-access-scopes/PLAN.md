@@ -2,7 +2,7 @@
 
 Source spec: .ai/specs/enterprise/2026-11-20-enterprise-access-scopes.md
 OSS seams spec: .ai/specs/2026-12-10-record-access-extension-seams.md (PR #12151, the base of this stacked PR)
-Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-seams; retarget to main after #12151 merges)
+Branch: feat/enterprise-access-scopes-impl (base: main; #12151 merged and brought in by step 9.1-main-merge)
 
 ## Tasks
 
@@ -72,6 +72,7 @@ Branch: feat/enterprise-access-scopes-impl (base: feat/record-access-extension-s
 | 8 | 8.4-review-fix-2 | Review: one live owner assignment per record (partial unique index, `Migration20261212100000`), 409 `ACCESS_SCOPE_OWNER_CONFLICT` on a lost race or an undo that would add a second owner | inline | done | d65b392465 |
 | 8 | 8.4-review-fix-3 | Review: an unresolvable or unreadable SCIM `manager` keeps the existing SSO reporting line (warning logged); only an explicitly empty or null manager clears it | inline | done | 19d8696429 |
 | 8 | 8.4-review-fix-4 | Review: share and assignment lists by grantee or user count and page only records the caller can read | inline | done | b0d304395f |
+| 9 | 9.1-main-merge | Merge `origin/main` after #12151 squash-merged; PR base is now `main`; 4 conflicts resolved, ceiling 15 -> 17 | inline | done | 1538b991cd |
 
 ## Goal
 

@@ -309,3 +309,9 @@
 - `om-auto-review-pr` pass 1: request changes, 11 fixes (8.3-review-fix-1..11) and 4 decisions applied (8.4-review-fix-1..4: (user, role) grant keying, one-owner index, SCIM manager kept, readable-only totals).
 - Re-review on 2f99ef49f0: approved; three Low follow-ups (unbounded readable-list scan, pre-migration grant undo returns 404 — noted in upgrade notes, pruner timing).
 - PR: https://github.com/open-mercato/open-mercato/pull/12281 — status complete; blocked until #12151 merges and the PR is retargeted to main.
+
+## 2026-12-13T13:06:30Z — Step 9.1-main-merge: `origin/main` merged, base is now `main`
+- #12151 squash-merged into `main` (`f85835ac85`). Merged `origin/main` with `--no-ff` (`1538b991cd`): no rebase, no force-push.
+- All seven seam fixes from this run are on `main`, and their files are identical to the branch, so nothing had to be carried.
+- Coverage-test ceiling raised from 15 to 17, for the two access_scopes allowlist entries only.
+- Gate green (see final-gate-checks.md). Heads-up: the Next app build's type check needs more than the default 8 GB heap (`OM_BUILD_NODE_OPTIONS`) with every enterprise flag on. This is an environment issue, not a code change.
