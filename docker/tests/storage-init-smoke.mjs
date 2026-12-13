@@ -71,7 +71,7 @@ grep -Fx start "$storage/commands"
 grep -Fx writable "$storage/existing/attachment"
 as_app 'sh /app/docker/scripts/railway-entrypoint.sh'
 grep -Fx db:migrate "$storage/commands"
-grep -Fx 'mercato auth sync-role-acls' "$storage/commands"
+grep -Fx 'mercato auth sync-role-acls --if-changed' "$storage/commands"
 test "$(stat -c %u /etc/om-storage-sentinel)" = 0
 test "$(stat -c %u "$storage/hardlink")" = 0
 deny 'sudo -n /bin/chown omuser:omuser /etc/om-storage-sentinel'

@@ -15,6 +15,12 @@ yarn mercato auth sync-role-acls --tenant <tenantId>
 # Sync every tenant in the connected database
 yarn mercato auth sync-role-acls
 
+# Skip in O(1) when module default role features have not changed since the last full sync (used on container boot)
+yarn mercato auth sync-role-acls --if-changed
+
+# Control worker pool concurrency for multi-tenant syncs (default 8, clamped to 1..16)
+yarn mercato auth sync-role-acls --concurrency 4
+
 # Skip the superadmin role (defensive — superadmin grants isSuperAdmin)
 yarn mercato auth sync-role-acls --tenant <tenantId> --no-superadmin
 ```
@@ -23,8 +29,10 @@ yarn mercato auth sync-role-acls --tenant <tenantId> --no-superadmin
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--tenant <id>` | none — iterates every tenant | Restrict the sync to one tenant. Accepts `--tenantId` and `--tenant_id` as aliases. |
+| `--tenant <id>` | none — iterates every tenant | Restrict the sync to one tenant. Accepts `--tenantId` and `--tenant_id` as aliases. Always forces concurrency `1` and ignores `--if-changed`. |
 | `--no-superadmin` | off (superadmin is synced) | Skip writing the `superadmin` role ACL. Use when you do not want to touch `isSuperAdmin` on the target tenant. |
+| `--if-changed` | off (always syncs) | Compute a canonical SHA-256 fingerprint of enabled modules' `defaultRoleFeatures`, `defaultCustomerRoleFeatures`, and `--no-superadmin`. Exits `0` in O(1) without scanning tenants when it matches the last zero-failure global sync stored in `module_configs`. |
+| `--concurrency <n>` | `8` (forced to `1` with `--tenant`) | Number of tenants synced in parallel using isolated `EntityManager` forks. Clamped to `1..16`. |
 
 ## Behavior
 
@@ -33,7 +41,10 @@ yarn mercato auth sync-role-acls --tenant <tenantId> --no-superadmin
 - For each role, calls `ensureRoleAclFor`, which:
   - Creates the `RoleAcl` row if missing.
   - Merges missing features into an existing ACL — **additive only**. Features that are already granted (including ones not declared by any module) are preserved.
-- Runs tenant-by-tenant; logs `✅ Synced role ACLs for tenant <id>` per tenant.
+- Precomputes merged `defaultRoleFeatures` and `defaultCustomerRoleFeatures` maps once before processing tenants.
+- Processes tenants in a bounded worker pool with isolated `EntityManager` forks and logs `✅ Synced role ACLs for tenant <id>` per tenant.
+- Invalidates RBAC, navigation, and portal RBAC caches only for tenants whose staff, custom, or portal ACL rows actually changed.
+- Persists the global module-feature fingerprint after a zero-failure full sync so subsequent `--if-changed` boots exit in O(1).
 - Safe to run multiple times — idempotent.
 
 ## When to Run
