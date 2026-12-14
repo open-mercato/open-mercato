@@ -111,6 +111,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       score: caseRun.score ?? null,
       latency_ms: caseRun.latencyMs ?? null,
       cost_minor: caseRun.costMinor ?? null,
+      currency: caseRun.currency ?? null,
       error_message: caseRun.errorMessage ?? null,
       created_at: caseRun.createdAt.toISOString(),
     })),
