@@ -78,6 +78,19 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     persist(_entity: unknown) {
       return { flush: async () => undefined }
     },
+    async transactional<Result>(work: (tx: typeof em) => Promise<Result>): Promise<Result> {
+      return work(em)
+    },
+    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null }) {
+      const table = tableFor(entityCtor)
+      let deleted = 0
+      for (const [id, record] of table) {
+        if (record.userId !== where.user || record.usedAt !== null) continue
+        table.delete(id)
+        deleted += 1
+      }
+      return deleted
+    },
     async findOne(entityCtor: unknown, where: Record<string, unknown>) {
       const table = tableFor(entityCtor)
       for (const record of table.values()) {
