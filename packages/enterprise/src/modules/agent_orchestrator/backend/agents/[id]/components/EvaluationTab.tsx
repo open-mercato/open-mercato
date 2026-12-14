@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { Binary, LockKeyhole, Plus, Play, Sparkles } from 'lucide-react'
+import { Binary, LockKeyhole, Plus, Play, Sparkles, Upload } from 'lucide-react'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
 import {
   Accordion,
@@ -43,6 +43,8 @@ import { EvalCaseDrawer } from './EvalCaseDrawer'
 import { RunEvaluationDrawer } from './RunEvaluationDrawer'
 import { EvalResultsDrawer } from './EvalResultsDrawer'
 import EvalRegressionSection from './EvalRegressionSection'
+import { EvalSetExportMenu } from './EvalSetExportMenu'
+import { EvalSetImportDialog } from './EvalSetImportDialog'
 import { shortCaseId } from '../../../../components/subjectRef'
 
 type EvaluationSection = 'assertions' | 'cases' | 'runs' | 'regressions'
@@ -158,7 +160,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   const locale = useLocale()
   const [section, setSection] = React.useState<EvaluationSection>(initialSection ?? 'assertions')
 
-  const [features, setFeatures] = React.useState<{ canManage: boolean; canRun: boolean } | null>(null)
+  const [features, setFeatures] = React.useState<{ canManage: boolean; canRun: boolean; canExport: boolean } | null>(null)
   const [assertions, setAssertions] = React.useState<AssertionRow[]>([])
   const [cases, setCases] = React.useState<EvalCaseRow[]>([])
   const [runs, setRuns] = React.useState<EvalRunRow[]>([])
@@ -169,6 +171,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   const [assertionDrawer, setAssertionDrawer] = React.useState<{ open: boolean; row: AssertionRow | null }>({ open: false, row: null })
   const [caseDrawer, setCaseDrawer] = React.useState<{ open: boolean; mode: 'view' | 'create'; id: string | null }>({ open: false, mode: 'view', id: null })
   const [runDrawerOpen, setRunDrawerOpen] = React.useState(false)
+  const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [resultsRunId, setResultsRunId] = React.useState<string | null>(null)
 
   const loadedRef = React.useRef(false)
@@ -261,7 +264,9 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.eval.run'] }),
+        body: JSON.stringify({
+          features: ['agent_orchestrator.eval.manage', 'agent_orchestrator.eval.run', 'agent_orchestrator.eval.export'],
+        }),
       },
       { fallback: { granted: [] } },
     ).then((call) => {
@@ -270,6 +275,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       setFeatures({
         canManage: hasAllFeatures(['agent_orchestrator.eval.manage'], granted),
         canRun: hasAllFeatures(['agent_orchestrator.eval.run'], granted),
+        canExport: hasAllFeatures(['agent_orchestrator.eval.export'], granted),
       })
     })
     return () => { cancelled = true }
@@ -350,6 +356,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
 
   const canManage = features?.canManage ?? false
   const canRun = features?.canRun ?? false
+  const canExport = features?.canExport ?? false
 
   const filteredCases = React.useMemo(
     () => (caseFilter === 'all' ? cases : cases.filter((row) => row.status === caseFilter)),
@@ -620,10 +627,17 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
                 </SegmentedControlItem>
               ))}
             </SegmentedControl>
-            <Button type="button" size="sm" onClick={() => setCaseDrawer({ open: true, mode: 'create', id: null })}>
-              <Plus className="mr-1.5 size-4" />
-              {t('agent_orchestrator.evalCases.actions.new')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {canExport ? <EvalSetExportMenu agentId={agentId} /> : null}
+              <Button type="button" variant="outline" size="sm" onClick={() => setImportDialogOpen(true)} data-testid="eval-set-import-trigger">
+                <Upload className="mr-1.5 size-4" />
+                {t('agent_orchestrator.evalSets.import.action')}
+              </Button>
+              <Button type="button" size="sm" onClick={() => setCaseDrawer({ open: true, mode: 'create', id: null })}>
+                <Plus className="mr-1.5 size-4" />
+                {t('agent_orchestrator.evalCases.actions.new')}
+              </Button>
+            </div>
           </div>
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.cases', 'Cases')} />
@@ -711,6 +725,12 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
         agentId={agentId}
         agentLabel={agentLabel}
         onStarted={() => { void loadRuns().then((result) => { if (!result.forbidden) setRuns(result.rows) }) }}
+      />
+      <EvalSetImportDialog
+        open={importDialogOpen}
+        onOpenChange={setImportDialogOpen}
+        agentId={agentId}
+        onImported={() => { void reloadAll({ silent: true }) }}
       />
       <EvalResultsDrawer
         open={resultsRunId != null}

@@ -1,4 +1,12 @@
 {
+  "gus_regon.credentials.apiKey.helpText": "GUS에서 BIR1.1 API용으로 발급한 사용자 키입니다. 프로덕션 및 CRM 회사 카드에 필요합니다. 테스트 모드에서 비워 두면 조회에만 공개 GUS 테스트 키를 사용합니다.",
+  "gus_regon.credentials.apiKey.label": "BIR API 키",
+  "gus_regon.credentials.environment.helpText": "테스트 모드에서는 합성 데이터가 있는 GUS 테스트 레지스트리를 사용합니다. 프로덕션에는 본인의 BIR API 키가 필요합니다.",
+  "gus_regon.credentials.environment.label": "환경",
+  "gus_regon.credentials.environment.options.production": "프로덕션",
+  "gus_regon.credentials.environment.options.test": "테스트(GUS 합성 데이터)",
+  "gus_regon.credentials.showOnCompanyForms.helpText": "회사 생성 및 편집 양식에 ‘GUS에서 가져오기’ 카드를 추가합니다. 기본적으로 꺼져 있으며 API 키를 입력해야 적용됩니다.",
+  "gus_regon.credentials.showOnCompanyForms.label": "CRM 회사 양식에 표시",
   "gus_regon.errors.internal": "내부 서버 오류",
   "gus_regon.errors.nipInvalid": "NIP가 유효하지 않습니다(체크섬 오류)",
   "gus_regon.errors.nipRequired": "nip 쿼리 매개변수가 필요합니다",

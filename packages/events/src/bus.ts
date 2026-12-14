@@ -1,12 +1,14 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import {
   isBroadcastEvent,
   isCoalescedBroadcastEvent,
@@ -259,6 +261,7 @@ type EventJobData = {
 // base dir is cwd-relative, so it stays per-bus.
 const EVENTS_PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 const EVENTS_PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
+const EVENTS_PRODUCER_SHUTDOWN_HOOK_ID = 'events:producer'
 const BROADCAST_COALESCER_SHUTDOWN_KEY = '__openMercatoBroadcastCoalescerShutdown__'
 
 function isSharedProducerEnabled(): boolean {
@@ -277,15 +280,22 @@ function getProducerQueueRegistry(): Map<string, Queue<EventJobData>> {
 
 function registerProducerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]) return
-  const shutdown = () => {
+  const shutdown = async () => {
     const registry = getProducerQueueRegistry()
-    for (const sharedQueue of registry.values()) {
-      Promise.resolve(sharedQueue.close()).catch(() => {})
-    }
+    const queues = [...registry.values()]
     registry.clear()
+    delete (globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]
+    await Promise.allSettled(
+      queues.map((sharedQueue) => {
+        try {
+          return Promise.resolve(sharedQueue.close()).catch(() => {})
+        } catch {
+          return Promise.resolve()
+        }
+      }),
+    )
   }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  registerDeferredShutdownHook(EVENTS_PRODUCER_SHUTDOWN_HOOK_ID, shutdown)
   ;(globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY] = true
 }
 
@@ -415,7 +425,7 @@ function createEventBusWithState(
 
   // Determine queue strategy from options or environment
   const queueStrategy = opts.queueStrategy ??
-    (process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local')
+    (resolveQueueStrategySetting() === 'async' ? 'async' : 'local')
 
   /**
    * Gets or creates the queue instance for persistent events.
@@ -429,21 +439,22 @@ function createEventBusWithState(
     if (queueStrategy !== 'async' || !isSharedProducerEnabled()) {
       if (!queueState.queue) {
         queueState.queue = queueStrategy === 'async'
-          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-              connection: { url: getRedisUrlOrThrow('QUEUE') },
-            })
+          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async')
           : createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'local')
       }
       return queueState.queue
     }
 
-    const redisUrl = getRedisUrlOrThrow('QUEUE')
+    const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${redisUrl}`
+    const bullPrefix = getBullMQPrefix()
+    const cacheKey = bullPrefix
+      ? `async:${bullPrefix}:${JSON.stringify(connection)}`
+      : `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-        connection: { url: redisUrl },
+        connection,
       })
       registry.set(cacheKey, shared)
       registerProducerShutdownHook()

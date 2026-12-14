@@ -6,6 +6,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import MfaEnrolledEmail from '../emails/mfa-enrolled'
 import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notificationTypes } from '../notifications'
 
 export const metadata = {
@@ -18,6 +19,7 @@ type MfaEnrolledPayload = {
   userId: string
   methodId: string
   methodType: string
+  principalType?: string | null
   enrolledAt?: string
 }
 
@@ -75,6 +77,8 @@ export default async function notificationSubscriber(
   payload: MfaEnrolledPayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
+
   const typeDef = notificationTypes.find((type) => type.type === 'security.mfa.enrolled')
   if (!typeDef) return
 

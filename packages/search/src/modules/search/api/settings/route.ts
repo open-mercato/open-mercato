@@ -6,7 +6,7 @@ import type { SearchService } from '@open-mercato/search'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely } from 'kysely'
+import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
 import { getReindexLockStatus } from '../../lib/reindex-lock'
 import { settingsOpenApi } from '../openapi'
 
@@ -66,6 +66,11 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    const em = auth.tenantId ? container.resolve<EntityManager>('em') : null
+    const scope = em && auth.tenantId
+      ? await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, metadata.GET.requireFeatures)
+      : null
+    const organizationIds = scope?.ok ? scope.organizationIds : []
     const strategies: StrategyStatus[] = []
     let defaultStrategies: string[] = []
     let fulltextStats: FulltextStats | null = null
@@ -86,8 +91,7 @@ export async function GET(req: Request) {
           })
         }
 
-        // Get fulltext stats if available and tenant is set
-        if (auth.tenantId) {
+        if (auth.tenantId && organizationIds === null) {
           const fulltextStrategy = searchStrategies.find(
             (s: unknown) => (s as { id?: string })?.id === 'fulltext'
           ) as FullTextSearchStrategy | undefined
@@ -131,13 +135,12 @@ export async function GET(req: Request) {
     let fulltextReindexLock: ReindexLock | null = null
     let vectorReindexLock: ReindexLock | null = null
 
-    if (auth.tenantId) {
-      const em = container.resolve('em') as EntityManager
-      const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+    if (auth.tenantId && em && (organizationIds === null || organizationIds.length > 0)) {
+      const db = em.getKysely()
 
       // Check fulltext lock (auto-cleans stale locks based on heartbeat)
       const fulltextLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'fulltext' })
-      if (fulltextLockStatus) {
+      if (fulltextLockStatus && canReadReindexProgress(organizationIds, fulltextLockStatus.organizationId)) {
         const startedAt = new Date(fulltextLockStatus.startedAt)
         fulltextReindexLock = {
           type: 'fulltext',
@@ -151,7 +154,7 @@ export async function GET(req: Request) {
 
       // Check vector lock (auto-cleans stale locks based on heartbeat)
       const vectorLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
-      if (vectorLockStatus) {
+      if (vectorLockStatus && canReadReindexProgress(organizationIds, vectorLockStatus.organizationId)) {
         const startedAt = new Date(vectorLockStatus.startedAt)
         vectorReindexLock = {
           type: 'vector',

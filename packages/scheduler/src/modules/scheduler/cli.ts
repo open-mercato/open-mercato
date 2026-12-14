@@ -1,3 +1,4 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -13,8 +14,19 @@ import { auditSchedulerModuleQueueRows } from './lib/safeQueueTargets'
 import { isScheduleSourceModuleDisabled } from './lib/sourceModuleAvailability'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
+import type { SchedulerActiveClockCallbacks } from '../../trigger-provider/types.js'
 import type { ExecuteSchedulePayload } from './workers/execute-schedule.worker.js'
+import {
+  closeSchedulerTriggerProviders,
+  ensureSchedulerTriggerProvidersInitialized,
+  isExplicitSchedulerTriggerProviderSelected,
+  readSchedulerTriggerStatus,
+  resolveSchedulerTriggerProviderForOperations,
+} from '../../trigger-provider/runtime.js'
+import {
+  createPostgresActiveClockCallbacks,
+  readPostgresDeploymentHealthFromEm,
+} from './lib/postgresTriggerStore.js'
 
 const invocationContainers = new AsyncLocalStorage<AppContainer[]>()
 
@@ -117,7 +129,7 @@ const statusCommand: ModuleCli = {
       nextRunAt: { $lte: new Date() },
     })
 
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine('\n📊 Scheduler Status\n')
     writeLine(`Strategy: ${queueStrategy === 'async' ? 'BullMQ (async)' : 'Local (polling)'}`)
@@ -132,6 +144,24 @@ const statusCommand: ModuleCli = {
     writeLine(`  Total: ${totalCount}`)
     writeLine(`  Enabled: ${enabledCount}`)
     writeLine(`  Due Now: ${dueCount}`)
+    writeLine('')
+
+    const triggerStatus = await readSchedulerTriggerStatus({
+      fresh: true,
+      callbacks: {
+        readDeploymentHealth: (opts) => readPostgresDeploymentHealthFromEm(em, opts),
+      },
+    })
+    writeLine('Trigger Provider:')
+    writeLine(`  Provider: ${triggerStatus.status.provider}`)
+    writeLine(`  Mode: ${triggerStatus.status.mode}`)
+    writeLine(`  State: ${triggerStatus.status.state}`)
+    if (triggerStatus.status.reasonCode) {
+      writeLine(`  Reason: ${triggerStatus.status.reasonCode}`)
+    }
+    if (triggerStatus.attentionRequiredCount !== undefined) {
+      writeLine(`  Attention Required: ${triggerStatus.attentionRequiredCount}`)
+    }
     writeLine('')
   },
 }
@@ -166,7 +196,7 @@ const runCommand: ModuleCli = {
     writeLine('')
 
     // Mirrors scheduler.jobs.trigger: under the local strategy nothing consumes scheduler-execution.
-    if ((process.env.QUEUE_STRATEGY || 'local') !== 'async') {
+    if ((resolveQueueStrategySetting()) !== 'async') {
       throw new Error(
         'Manual trigger requires QUEUE_STRATEGY=async (with the local strategy due schedules run via `mercato scheduler start`)',
       )
@@ -184,7 +214,7 @@ const runCommand: ModuleCli = {
     let executionQueue: Queue<ExecuteSchedulePayload> | null = null
     try {
       executionQueue = createQueue<ExecuteSchedulePayload>('scheduler-execution', 'async', {
-        connection: { url: getRedisUrlOrThrow('QUEUE') },
+        connection: getQueueRedisConnectionOptions(),
       })
       const queueJobId = databaseContext
         ? await runWithFreshDatabaseExecutionContext(databaseContext, () => executionQueue!.enqueue(payload))
@@ -203,9 +233,84 @@ const runCommand: ModuleCli = {
   },
 }
 
+async function createLocalActiveClockCallbacks(): Promise<{
+  callbacks: SchedulerActiveClockCallbacks
+  close: () => Promise<void>
+}> {
+  const localService = isDatabaseRuntimeEnabled()
+    ? new LocalSchedulerService(unavailableProcessDependency, (queue) => createQueue(queue, 'local'), {
+      tenantHasFeature: unavailableProcessDependency, userHasAllFeatures: unavailableProcessDependency,
+    })
+    : (await createSchedulerContainer()).resolve<LocalSchedulerService>('localSchedulerService')
+  await localService.start({ externallyClocked: true })
+  return {
+    callbacks: {
+      async reserveDueOccurrences({ batchSize, signal }) {
+        await localService.runPoll({ batchSize, signal })
+        return { reservedCount: 0, skippedCount: 0 }
+      },
+      async publishPendingOccurrences() {
+        return {
+          publishedCount: 0, failedCount: 0, oldestPendingAt: null, pendingCount: 0, attentionRequiredCount: 0,
+        }
+      },
+      async recordHeartbeat() {},
+    },
+    close: () => localService.stop(),
+  }
+}
+
 const startCommand: ModuleCli = {
   command: 'start',
   async run() {
+    if (isExplicitSchedulerTriggerProviderSelected()) {
+      try {
+        await ensureSchedulerTriggerProvidersInitialized()
+        const provider = await resolveSchedulerTriggerProviderForOperations()
+        if (!provider) {
+          throw new Error('Selected scheduler trigger provider did not resolve to an active runtime')
+        }
+        if (
+          provider.capabilities.activeClock
+          && typeof provider.start === 'function'
+        ) {
+          writeLine(`🚀 Starting scheduler trigger controller (provider: ${provider.id})...\n`)
+          let closeCallbacks: (() => Promise<void>) | undefined
+          const abortController = new AbortController()
+          const gracefulShutdown = () => {
+            writeLine('\n📛 Shutting down scheduler trigger controller...')
+            abortController.abort()
+          }
+          process.on('SIGINT', gracefulShutdown)
+          process.on('SIGTERM', gracefulShutdown)
+          try {
+            const localClock = provider.capabilities.requiredExecutionBaseline === 'local'
+            const container = localClock || isDatabaseRuntimeEnabled() ? null : await createSchedulerContainer()
+            const host = localClock
+              ? await createLocalActiveClockCallbacks()
+              : createPostgresActiveClockCallbacks({
+                emProvider: container ? () => container.resolve<EntityManager>('em') : undefined,
+              })
+            closeCallbacks = host.close
+            await provider.start({ signal: abortController.signal, callbacks: host.callbacks })
+          } finally {
+            process.off('SIGINT', gracefulShutdown)
+            process.off('SIGTERM', gracefulShutdown)
+            try {
+              await closeSchedulerTriggerProviders()
+            } finally {
+              await closeCallbacks?.()
+            }
+            writeLine('✓ Stopped')
+          }
+          return
+        }
+      } catch (error: unknown) {
+        writeErrorLine(`❌ Failed to start scheduler trigger provider: ${error instanceof Error ? error.message : String(error)}`)
+        process.exit(1)
+      }
+    }
+
     const resolve = isDatabaseRuntimeEnabled()
       ? (name: string) => name === 'bullmqSchedulerService'
         ? new BullMQSchedulerService(unavailableProcessDependency)
@@ -213,7 +318,7 @@ const startCommand: ModuleCli = {
           tenantHasFeature: unavailableProcessDependency, userHasAllFeatures: unavailableProcessDependency,
         }, { pollIntervalMs: parseInt(process.env.SCHEDULER_POLL_INTERVAL_MS || '30000', 10) })
       : (await createSchedulerContainer()).resolve
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
 
     writeLine(`🚀 Starting scheduler (strategy: ${queueStrategy})...\n`)
 

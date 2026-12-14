@@ -1,0 +1,6 @@
+{
+  "channel_fcm.credentials.appName.helpText": "Optionaler Name für die Firebase-App-Instanz. Lassen Sie das Feld leer, um ihn automatisch zu bestimmen.",
+  "channel_fcm.credentials.appName.label": "App-Name (optional)",
+  "channel_fcm.credentials.serviceAccountJson.helpText": "Öffnen Sie in der Firebase-Konsole Projekteinstellungen → Dienstkonten und generieren Sie einen neuen privaten Schlüssel. Fügen Sie den gesamten JSON-Inhalt ein. Die Daten werden verschlüsselt gespeichert.",
+  "channel_fcm.credentials.serviceAccountJson.label": "Dienstkonto (JSON)"
+}

@@ -40,6 +40,11 @@ import {
   clearTaskEntityRegistrationsForTests,
   registerTaskEntityLinkBuilders,
 } from '../task-entity-registry'
+import {
+  makeBoundedStubSource,
+  makeMemoryWorkInboxReadSession,
+  type MemoryReadSession,
+} from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -115,17 +120,14 @@ function makeStubSource(
   moduleId: string,
   rows: WorkInboxRow[],
 ): WorkInboxSourceProvider {
-  return {
-    kind,
-    moduleId,
-    list: async () => ({ rows, total: rows.length }),
-  }
+  return makeBoundedStubSource(kind, moduleId, rows)
 }
 
-function makeContext(em: unknown): WorkInboxSourceContext {
+function makeContext(em: unknown, session?: MemoryReadSession): WorkInboxSourceContext {
   return {
     scope,
     resolve: <T,>(name: string): T => {
+      if (name === 'workInboxReadSession' && session) return session as T
       if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
       return em as T
     },
@@ -464,7 +466,7 @@ describe('user_task row projection', () => {
 describe('work inbox merge service', () => {
   beforeEach(() => clearWorkInboxSources())
 
-  const context = makeContext({})
+  const context = makeContext({}, makeMemoryWorkInboxReadSession())
 
   test('returns just the workflow tasks when no other source is registered', async () => {
     registerWorkInboxSources([
@@ -495,7 +497,7 @@ describe('work inbox merge service', () => {
         moduleId: 'agent_orchestrator',
         sources: [
           makeStubSource('agent_disposition', 'agent_orchestrator', [
-            makeRow({ id: 'disposition', kind: 'agent_disposition', priority: 'extreme' }),
+            makeRow({ id: 'disposition', kind: 'agent_disposition', moduleId: 'agent_orchestrator', priority: 'extreme' }),
           ]),
         ],
       },
@@ -535,13 +537,9 @@ describe('work inbox merge service', () => {
       {
         moduleId: 'agent_orchestrator',
         sources: [
-          {
-            kind: 'agent_disposition',
-            moduleId: 'agent_orchestrator',
-            list: async () => {
-              throw new Error('[internal] disposition service unavailable')
-            },
-          },
+          makeBoundedStubSource('agent_disposition', 'agent_orchestrator', [], {
+            prepareError: new Error('[internal] disposition service unavailable'),
+          }),
         ],
       },
     ])
@@ -550,6 +548,9 @@ describe('work inbox merge service', () => {
 
     expect(result.rows.map((row) => row.id)).toEqual(['task-1'])
     expect(result.degradedKinds).toEqual(['agent_disposition'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'agent_orchestrator', kind: 'agent_disposition', code: 'source-failed' },
+    ])
   })
 
   test('claim-next candidates are the unassigned role-queued items, in inbox order', async () => {

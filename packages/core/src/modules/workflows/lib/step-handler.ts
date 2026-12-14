@@ -36,6 +36,7 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
+import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
@@ -51,12 +52,14 @@ import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
 import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 
 const logger = createLogger('workflows')
+const MAX_SUB_WORKFLOW_DEPTH = 16
 
 // ============================================================================
 // Types and Interfaces
@@ -79,6 +82,7 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
+  errorCode?: WorkflowFailureCode
 }
 
 export class StepExecutionError extends Error {
@@ -296,6 +300,7 @@ export async function markStepInstanceFailed(
   stepInstance: StepInstance,
   failure: {
     error: string
+    code?: WorkflowFailureCode
     details?: unknown
     branchInstanceId?: string | null
     userId?: string
@@ -307,6 +312,7 @@ export async function markStepInstanceFailed(
   stepInstance.status = 'FAILED'
   stepInstance.errorData = {
     error: failure.error,
+    ...(failure.code ? { code: failure.code } : {}),
     details: failure.details ?? undefined,
   }
   stepInstance.exitedAt = now
@@ -400,6 +406,7 @@ export async function executeStep(
       // caller was free to tolerate. The row is now terminal on both paths.
       await markStepInstanceFailed(em, stepInstance, {
         error: result.error ?? 'Step execution failed',
+        code: result.errorCode,
         details: result.outputData,
         branchInstanceId: branch?.id ?? null,
         userId: context.userId,
@@ -658,6 +665,7 @@ async function handleAutomatedStep(
       workflowContext: context.workflowContext,
       stepContext: { stepId: stepDef.stepId, stepName: stepDef.stepName },
       stepInstanceId: stepInstance.id,
+      branchInstanceId: branch?.id,
       userId: context.userId,
       interpolationMode: context.interpolationMode,
     })
@@ -694,9 +702,11 @@ async function handleAutomatedStep(
     const failures = results.filter(r => !r.success && !r.async)
     if (failures.length > 0) {
       const errorMessages = failures.map(f => `${f.activityName || f.activityId}: ${f.error}`).join('; ')
+      const errorCode = failures.length === 1 ? failures[0].errorCode : undefined
       return {
         status: 'FAILED',
         error: `${failures.length} activity(ies) failed: ${errorMessages}`,
+        ...(errorCode ? { errorCode } : {}),
         outputData: {
           failures: failures.map(f => ({
             activityId: f.activityId,
@@ -1149,10 +1159,19 @@ async function handleSubWorkflowStep(
 ): Promise<StepExecutionResult> {
   const { subWorkflowId, inputMapping, outputMapping, version } = stepDef.config || {}
 
-  if (!subWorkflowId) {
+  if (typeof subWorkflowId !== 'string' || !subWorkflowId) {
     return {
       status: 'FAILED',
       error: 'Sub-workflow ID not specified in step configuration'
+    }
+  }
+
+  const ancestors = [...(instance.metadata?.subWorkflowAncestors ?? []), instance.workflowId]
+  if (ancestors.length > MAX_SUB_WORKFLOW_DEPTH || ancestors.includes(subWorkflowId)) {
+    const { translate } = await resolveTranslations()
+    return {
+      status: 'FAILED',
+      error: translate('workflows.errors.subWorkflowNesting', 'Sub-workflow nesting is too deep or contains a cycle.'),
     }
   }
 
@@ -1202,6 +1221,7 @@ async function handleSubWorkflowStep(
       correlationKey: instance.correlationKey || undefined,
       metadata: {
         ...instance.metadata,
+        subWorkflowAncestors: ancestors,
         labels: {
           ...instance.metadata?.labels,
           parentInstanceId: instance.id,

@@ -102,7 +102,7 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(pkgModulePath('orders', 'backend', 'page.tsx'), 'export default function OrdersBackendPage() { return null }\n')
   touchFile(
     pkgModulePath('orders', 'api', 'orders', 'route.ts'),
-    "export const metadata = { path: '/orders' }\nexport function GET() { return new Response('ok') }\n",
+    "export const metadata = { path: '/orders', GET: { requireFeatures: ['sales.orders.view'], legacyRequireFeatures: [['catalog.view']] } }\nexport function GET() { return new Response('ok') }\n",
   )
   touchFile(
     pkgModulePath('orders', 'subscribers', 'on-created.ts'),
@@ -125,6 +125,14 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(
     pkgModulePath('orders', 'encryption.ts'),
     "export const defaultEncryptionMaps = [{ entityId: 'orders:sales_order', fields: [{ field: 'customer_email' }] }]\nexport default defaultEncryptionMaps\n",
+  )
+  touchFile(
+    pkgModulePath('orders', 'data-exit.ts'),
+    "export const dataExit = { exclude: { 'orders:order_cache': { reason: 'derived cache' } } }\nexport default dataExit\n",
+  )
+  touchFile(
+    pkgModulePath('orders', 'privacy.ts'),
+    "export const privacy = { dataClasses: [{ id: 'orders.orders', subjectKinds: ['customers:person'], tables: ['sales_orders'], handler: 'ordersPrivacyHandler', eraseMode: 'anonymize', identifierKinds: ['person_id'] }] }\nexport default privacy\n",
   )
   touchFile(
     pkgModulePath('orders', 'integration.ts'),
@@ -255,6 +263,11 @@ describe('module registry variant parity', () => {
     expect([...appVariant.keys()].sort()).toEqual(ids)
   })
 
+  it('preserves the method-specific legacy feature alternatives in the lazy runtime registry', () => {
+    const metadata = { GET: { requireFeatures: ['sales.orders.view'], legacyRequireFeatures: [['catalog.view']] } }
+    expect(readGenerated('modules.runtime.generated.ts')).toContain(JSON.stringify(metadata))
+  })
+
   it.each(['orders', 'bare'])('main and app variants agree on the shared properties of "%s"', (moduleId) => {
     const main = mainVariant.get(moduleId)
     const app = appVariant.get(moduleId)
@@ -282,28 +295,74 @@ describe('module registry variant parity', () => {
   // The worker wiring reads `getCliModules()` — modules.cli.generated.ts — while the web tier
   // reads the app and bootstrap registries. A convention file that reaches only some of them is a
   // runtime that starts in some processes and not others, with nothing to say so.
-  it('emits the module runtime in every registry a process can read', () => {
+  it('emits the module runtime only in server registries', () => {
     const carriesRuntime = SERVER_REGISTRY_FILES.map((fileName) => {
       const byId = parseModulePropertiesById(readGenerated(fileName), fileName)
       return [fileName, byId.get('orders')?.has('runtime'), byId.get('bare')?.has('runtime')]
     })
 
     expect(carriesRuntime).toEqual(SERVER_REGISTRY_FILES.map((fileName) => [fileName, true, false]))
+    const otherArtifacts = fs.readdirSync(outputDir).filter((name) => name.endsWith('.ts') && !SERVER_REGISTRY_FILES.includes(name))
+    for (const name of otherArtifacts) {
+      expect(readGenerated(name)).not.toContain('modules/orders/runtime')
+    }
   })
 
-  // The IIFE `namespaceFallback` emits narrows `unknown` to `{}`. That satisfies `setup`, whose
-  // every member is optional, but `ModuleRuntime.start` is required — so without a cast the three
-  // namespace-lookup registries fail `tsc` the moment any module ships a runtime.ts. `generate`
-  // stays green either way, which is what let this ship.
-  it('casts the emitted runtime, so its required `start` does not break typecheck', () => {
-    const namespaceLookupRegistries = [
-      'modules.app.generated.ts',
-      'modules.bootstrap.generated.ts',
-      'modules.cli.generated.ts',
-    ]
+  it('typechecks and resolves runtime exports in every generated server registry', async () => {
+    const generatedDir = path.join(path.dirname(outputDir), 'runtime-generated')
+    const named = "export const runtime = { source: 'named', start: async () => {} }"
+    const preferred = "export default { source: 'default', start: async () => {} }"
+    const fixtures = {
+      missing_runtime: null,
+      named_runtime: named,
+      default_runtime: preferred,
+      both_runtimes: [named, preferred].join('\n'),
+      falsy_runtime: [named, 'export default false'].join('\n'),
+    }
+    for (const [id, runtime] of Object.entries(fixtures)) {
+      touchFile(appModulePath(id, 'index.ts'), `export const metadata = { id: '${id}' }\n`)
+      if (runtime !== null) touchFile(appModulePath(id, 'runtime.ts'), runtime)
+    }
+    const resolver = createMockResolver(Object.keys(fixtures).map((id) => ({ id, from: '@app' })), generatedDir)
+    const results = await generateModuleRegistries({ resolver, quiet: true })
+    expect(results.map((result) => result.errors)).toEqual([[], [], []])
 
-    for (const fileName of namespaceLookupRegistries) {
-      expect(readGenerated(fileName)).toContain("as Module['runtime']")
+    const declarations = path.join(tmpDir, 'runtime-consumer.d.ts')
+    touchFile(declarations, `
+      declare module 'react' { export function createElement(): unknown }
+      declare module '@open-mercato/shared/modules/registry' {
+        export interface Module {
+          id: string
+          info?: { id?: string }
+          runtime?: { start(): Promise<void> }
+          customFieldSets?: unknown[]
+          dashboardWidgets?: unknown[]
+        }
+        export function createLazyModuleSubscriber(): void
+        export function createLazyModuleWorker(): void
+      }
+    `)
+    const program = ts.createProgram([declarations, ...SERVER_REGISTRY_FILES.map((name) => path.join(generatedDir, name))], {
+      strict: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.Node16,
+      rootDir: tmpDir,
+      types: [],
+    })
+    const diagnostics = ts.getPreEmitDiagnostics(program)
+    expect(diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))).toEqual([])
+    expect(program.emit().emitSkipped).toBe(false)
+
+    for (const fileName of SERVER_REGISTRY_FILES) {
+      const registryPath = path.join(generatedDir, fileName.replace(/\.ts$/, '.js'))
+      const { modules }: { modules: { id: string; runtime?: { source: string } | false }[] } = require(registryPath)
+      const byId = Object.fromEntries(modules.map((entry) => [entry.id, entry]))
+      expect(byId.missing_runtime).not.toHaveProperty('runtime')
+      expect(byId.named_runtime.runtime).toMatchObject({ source: 'named' })
+      expect(byId.default_runtime.runtime).toMatchObject({ source: 'default' })
+      expect(byId.both_runtimes.runtime).toMatchObject({ source: 'default' })
+      const legacy = fileName === 'modules.generated.ts' || fileName === 'modules.runtime.generated.ts'
+      expect(byId.falsy_runtime).toHaveProperty('runtime', legacy ? undefined : false)
     }
   })
 

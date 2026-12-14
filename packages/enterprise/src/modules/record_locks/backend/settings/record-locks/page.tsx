@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { TagsInput } from '@open-mercato/ui/backend/inputs'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -25,6 +26,8 @@ type RecordLockSettings = {
   allowIncomingOverride: boolean
   notifyOnConflict: boolean
 }
+
+const SETTINGS_MUTATION_CONTEXT = 'record_locks.settings'
 
 const DEFAULT_SETTINGS: RecordLockSettings = {
   ...DEFAULT_RECORD_LOCK_SETTINGS,
@@ -55,6 +58,10 @@ export default function RecordLockingSettingsPage() {
   const [settings, setSettings] = React.useState<RecordLockSettings>(DEFAULT_SETTINGS)
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: SETTINGS_MUTATION_CONTEXT,
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
 
   const normalizeResources = React.useCallback((input: string[]): string[] => {
     const seen = new Set<string>()
@@ -95,28 +102,30 @@ export default function RecordLockingSettingsPage() {
         ...settings,
         enabledResources: normalizeResources(settings.enabledResources ?? []),
       }
-      const call = await apiCallOrThrow<{ settings?: RecordLockSettings }>(
-        '/api/record_locks/settings',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
+      await runMutation({
+        context: { formId: SETTINGS_MUTATION_CONTEXT, retryLastMutation },
+        mutationPayload: payload,
+        operation: async () => {
+          const call = await apiCallOrThrow<{ settings?: RecordLockSettings }>(
+            '/api/record_locks/settings',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            },
+            { errorMessage: t('record_locks.settings.save_error', 'Failed to save settings') },
+          )
+          const next = call.result?.settings ?? payload
+          setSettings({ ...next, enabledResources: normalizeResources(next.enabledResources ?? []) })
         },
-        { errorMessage: t('record_locks.settings.save_error', 'Failed to save settings') },
-      )
-
-      const next = call.result?.settings ?? payload
-      setSettings({
-        ...next,
-        enabledResources: normalizeResources(next.enabledResources ?? []),
+        onSuccess: () => flash(t('record_locks.settings.saved', 'Settings saved'), 'success'),
       })
-      flash(t('record_locks.settings.saved', 'Settings saved'), 'success')
     } catch {
       flash(t('record_locks.settings.save_error', 'Failed to save settings'), 'error')
     } finally {
       setSaving(false)
     }
-  }, [normalizeResources, settings, t])
+  }, [normalizeResources, retryLastMutation, runMutation, settings, t])
 
   if (loading) {
     return (

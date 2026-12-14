@@ -318,6 +318,23 @@ previously polled a failed execution in this configuration should handle
 `workflows_unavailable` on the POST and retry after workflows is enabled. A
 previously accepted request remains replayable with its existing key.
 
+#11418 uses the existing process executions endpoint for Run now. Browser coverage
+submits the dialog against a new manual-trigger fixture and reads the accepted run back.
+Per-definition history bypasses the CRUD list cache because process commands and
+workflow projection updates write outside the CRUD factory.
+
+#11419 marks generated single-agent transitions as automatic and opts their agent step
+into using business fields from the workflow context when there is no explicit input
+mapping. The data migration repairs matching legacy graphs in place, using the
+process owner and scope. Runs already stranded at Start require operator review before
+restart. Unit coverage verifies the generated graph, forwarded input, and preservation
+of explicit mappings.
+
+#11408 requires a provisioned workflow execution grant for event-triggered
+`INVOKE_AGENT` steps. Without one, the step reports a grant error before enqueuing the
+agent. Configure only the permissions the agent and its tools need. The principal
+resolution and dispatch tests cover both the granted and refused paths.
+
 Pre-upgrade rows have no publication intent. Existing queued jobs can drain normally.
 Investigate an unlinked legacy row against the existing queue and workflow audit before
 starting it again. A missing projection link alone cannot show whether a workflow exists.

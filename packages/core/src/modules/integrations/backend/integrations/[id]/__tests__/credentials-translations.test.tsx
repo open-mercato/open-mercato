@@ -87,6 +87,32 @@ import { integration as sync_akeneo } from '../../../../../../../../sync-akeneo/
 import sync_akeneoPl from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/pl.json'
 import sync_akeneoEn from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/en.json'
 
+import { integration as smtp } from '../../../../../../../../channel-smtp/src/modules/channel_smtp/integration'
+import smtpDe from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/de.json'
+import smtpEn from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/en.json'
+import smtpEs from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/es.json'
+import smtpKo from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/ko.json'
+import smtpPl from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/pl.json'
+
+import gateway_tpayDe from '../../../../../../../../gateway-tpay/src/modules/gateway_tpay/i18n/de.json'
+import gateway_tpayEs from '../../../../../../../../gateway-tpay/src/modules/gateway_tpay/i18n/es.json'
+import gateway_tpayKo from '../../../../../../../../gateway-tpay/src/modules/gateway_tpay/i18n/ko.json'
+import gateway_stripeDe from '../../../../../../../../gateway-stripe/src/modules/gateway_stripe/i18n/de.json'
+import gateway_stripeEs from '../../../../../../../../gateway-stripe/src/modules/gateway_stripe/i18n/es.json'
+import gateway_stripeKo from '../../../../../../../../gateway-stripe/src/modules/gateway_stripe/i18n/ko.json'
+import sync_akeneoDe from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/de.json'
+import sync_akeneoEs from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/es.json'
+import sync_akeneoKo from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/ko.json'
+
+import { integration as ChannelApns } from '../../../../../../../../channel-apns/src/modules/channel_apns/integration'
+import ChannelApnsMessages from '../../../../../../../../channel-apns/src/modules/channel_apns/i18n/de.json'
+import { integration as ChannelFcm } from '../../../../../../../../channel-fcm/src/modules/channel_fcm/integration'
+import ChannelFcmMessages from '../../../../../../../../channel-fcm/src/modules/channel_fcm/i18n/ko.json'
+import { integration as ChannelExpo } from '../../../../../../../../channel-expo/src/modules/channel_expo/integration'
+import ChannelExpoMessages from '../../../../../../../../channel-expo/src/modules/channel_expo/i18n/es.json'
+import { integration as CarrierInpost } from '../../../../../../../../carrier-inpost/src/modules/carrier_inpost/integration'
+import CarrierInpostMessages from '../../../../../../../../carrier-inpost/src/modules/carrier_inpost/i18n/pl.json'
+
 const dict = { ...integrationPl, ...gateway_tpayPl, ...gateway_stripePl, ...sync_akeneoPl, 'ui.webhookGuide.showDetails': 'Pokaż szczegóły' }
 const version = '2026-11-19T10:00:00.000Z'
 
@@ -206,4 +232,95 @@ it.each([gateway_tpay, gateway_stripe, sync_akeneo])('preserves $id schema and E
       expect(field.helpDetails.localDevelopment!.publicUrlExample).toBe(original.helpDetails!.localDevelopment!.publicUrlExample)
     }
   }
+})
+
+it('uses explicit keys for secret placeholders and field names throughout the form', async () => {
+  const provider: IntegrationDefinition = {
+    ...gateway_stripe,
+    credentials: {
+      fields: [
+        { key: 'example', type: 'secret', label: 'Example', labelKey: 'example.label', placeholderKey: 'example.placeholder' },
+      ],
+    },
+  }
+  mockProvider(provider)
+  const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: provider.id }} />, {
+    dict: { ...dict, 'example.label': 'Klucz testowy', 'example.placeholder': 'Wpisz klucz' },
+    locale: 'pl',
+  })
+  await waitFor(() => expect(container.querySelector('[data-crud-field-id="example"] input')).toHaveAttribute('placeholder', 'Wpisz klucz'))
+  expect(container.querySelector('[data-crud-field-id="example"]')).toHaveTextContent('Klucz testowy')
+})
+
+const smtpDictionaries = { de: smtpDe, en: smtpEn, es: smtpEs, ko: smtpKo, pl: smtpPl }
+
+it.each(['de', 'en', 'es', 'ko', 'pl'] as const)('renders SMTP credential controls in %s with original option values', async (locale) => {
+  const messages = smtpDictionaries[locale]
+  mockProvider(smtp)
+  const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: smtp.id }} />, { dict: messages, locale })
+  const field = (key: string) => container.querySelector(`[data-crud-field-id="${key}"]`)
+  await waitFor(() => expect(field('host')).toHaveTextContent(messages['channel_smtp.credentials.host.label']))
+  expect(field('host')).toHaveTextContent(messages['channel_smtp.credentials.host.helpText'])
+  expect(field('host')?.querySelector('input')).toHaveAttribute('placeholder', 'smtp.example.com')
+  expect(field('tls')?.querySelector('option[value="starttls"]')).toHaveTextContent(messages['channel_smtp.credentials.tls.options.starttls'])
+  expect(field('password')?.querySelector('input')).toHaveValue('')
+})
+
+const providerLocales = [
+  { provider: gateway_tpay, locales: { de: gateway_tpayDe, es: gateway_tpayEs, ko: gateway_tpayKo } },
+  { provider: gateway_stripe, locales: { de: gateway_stripeDe, es: gateway_stripeEs, ko: gateway_stripeKo } },
+  { provider: sync_akeneo, locales: { de: sync_akeneoDe, es: sync_akeneoEs, ko: sync_akeneoKo } },
+]
+
+describe.each(providerLocales)('$provider.id credential translations', ({ provider, locales }) => {
+  it.each(['de', 'es', 'ko'] as const)('renders localized labels, help and options in %s', async (locale) => {
+    const messages: Record<string, string> = locales[locale]
+    mockProvider(provider)
+    const { container, getByText } = renderWithProviders(<IntegrationDetailPage params={{ id: provider.id }} />, {
+      dict: { ...messages, 'ui.webhookGuide.showDetails': 'Expand' }, locale,
+    })
+    await waitFor(() => expect(container.querySelector('form')).not.toBeNull())
+    for (const field of provider.credentials!.fields) {
+      const element = container.querySelector(`[data-crud-field-id="${field.key}"]`)
+      const prefix = `${provider.id}.credentials.${field.key}`
+      expect(messages[`${prefix}.label`]).not.toBe(field.label)
+      expect(element).toHaveTextContent(messages[`${prefix}.label`])
+      if (field.helpText) {
+        expect(messages[`${prefix}.helpText`]).not.toBe(field.helpText)
+        expect(element).toHaveTextContent(messages[`${prefix}.helpText`])
+      }
+      if (field.type === 'select') {
+        for (const option of field.options) {
+          expect(messages[`${prefix}.options.${option.value}`]).not.toBe(option.label)
+          expect(element?.querySelector(`option[value="${option.value}"]`)).toHaveTextContent(messages[`${prefix}.options.${option.value}`])
+        }
+      }
+      if (field.helpDetails) {
+        fireEvent.click(getByText('Expand'))
+        for (const [index, step] of field.helpDetails.steps.entries()) {
+          const translated = messages[`${prefix}.helpDetails.steps.${index}`]
+          expect(translated).not.toBe(step)
+          expect(container).toHaveTextContent(translated)
+        }
+        expect(container).toHaveTextContent(field.helpDetails.endpointPath)
+      }
+    }
+  })
+})
+
+test.each([
+  { provider: ChannelApns, locale: 'de', messages: ChannelApnsMessages, key: 'p8Key' },
+  { provider: ChannelFcm, locale: 'ko', messages: ChannelFcmMessages, key: 'serviceAccountJson' },
+  { provider: ChannelExpo, locale: 'es', messages: ChannelExpoMessages, key: 'accessToken' },
+  { provider: CarrierInpost, locale: 'pl', messages: CarrierInpostMessages, key: 'webhookSecret' },
+] as const)('renders credential guidance for $provider.id in $locale', async ({ provider, locale, messages, key }) => {
+  mockProvider(provider)
+  const dictionary: Record<string, string> = messages
+  const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: provider.id }} />, { locale, dict: dictionary })
+  const prefix = `${provider.id}.credentials.${key}`
+  await waitFor(() => {
+    const field = container.querySelector(`[data-crud-field-id="${key}"]`)
+    expect(field).toHaveTextContent(dictionary[`${prefix}.label`])
+    expect(field).toHaveTextContent(dictionary[`${prefix}.helpText`])
+  })
 })

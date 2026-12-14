@@ -5,9 +5,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-
-export const integrationMeta = { dependsOnModules: ['customers'] }
+import {
+  deleteGeneralEntityIfExists,
+  expectId,
+  getTokenScope,
+  readJsonSafe,
+} from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { createRoleFixture, deleteRoleIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
+import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -164,51 +169,57 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
    */
   test('makes the restored grant effective for the running app without a cache purge', async ({ request }) => {
     test.setTimeout(150_000)
-    const repairedFeature = 'customers.companies.view'
-    const gatedPath = '/api/customers/companies?pageSize=1'
+    const repairedFeature = 'auth.users.list'
+    const gatedPath = '/api/auth/users?pageSize=1'
     const superadminToken = await getAuthToken(request, 'superadmin')
-    const employeeToken = await getAuthToken(request, 'employee')
-    const { tenantId } = getTokenScope(employeeToken)
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId } = getTokenScope(adminToken)
     expect(tenantId).toBeTruthy()
 
-    const rolesResponse = await apiRequest(request, 'GET', '/api/auth/roles?pageSize=100&search=employee', {
+    const rolesResponse = await apiRequest(request, 'GET', '/api/auth/roles?pageSize=100&search=admin', {
       token: superadminToken,
     })
     expect(rolesResponse.status()).toBe(200)
     const rolesBody = await readJsonSafe<{
       items?: Array<{ id?: string; name?: string; tenantId?: string | null }>
     }>(rolesResponse)
-    const employeeRole = (rolesBody?.items ?? []).find((r) => r.name === 'employee' && r.tenantId === tenantId)
-    expect(employeeRole?.id, 'employee role not found for this tenant').toBeTruthy()
-    const employeeRoleId = employeeRole!.id!
+    const adminRole = (rolesBody?.items ?? []).find((r) => r.name === 'admin' && r.tenantId === tenantId)
+    expect(adminRole?.id, 'admin role not found for this tenant').toBeTruthy()
+    const adminRoleId = adminRole!.id!
 
-    const aclPath = `/api/auth/roles/acl?roleId=${encodeURIComponent(employeeRoleId)}&tenantId=${encodeURIComponent(tenantId)}`
+    const aclPath = `/api/auth/roles/acl?roleId=${encodeURIComponent(adminRoleId)}&tenantId=${encodeURIComponent(tenantId)}`
     const beforeResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
     expect(beforeResponse.status()).toBe(200)
     const beforeBody = await readJsonSafe<RoleAclResponse>(beforeResponse)
     const originalFeatures = Array.isArray(beforeBody?.features) ? beforeBody!.features! : []
     const originalIsSuperAdmin = !!beforeBody?.isSuperAdmin
     const originalOrganizations = beforeBody?.organizations ?? null
-    expect(originalFeatures, `employee defaults must grant ${repairedFeature}`).toContain(repairedFeature)
+    expect(originalIsSuperAdmin, 'the admin ACL must respect feature grants').toBe(false)
+    expect(
+      originalFeatures.some((grant) => matchFeature(repairedFeature, grant)),
+      `admin defaults must grant ${repairedFeature}`,
+    ).toBe(true)
+    const grantedBeforeRevoke = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+    expect(grantedBeforeRevoke.status(), 'admin must have the default grant before revoke').toBe(200)
 
     try {
       const revokeResponse = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
         token: superadminToken,
         data: {
-          roleId: employeeRoleId,
+          roleId: adminRoleId,
           tenantId,
-          features: originalFeatures.filter((feature) => feature !== repairedFeature),
+          features: originalFeatures.filter((grant) => !matchFeature(repairedFeature, grant)),
           isSuperAdmin: originalIsSuperAdmin,
           organizations: originalOrganizations,
         },
       })
-      expect(revokeResponse.status(), 'revoking the employee grant must succeed').toBe(200)
+      expect(revokeResponse.status(), 'revoking the admin grant must succeed').toBe(200)
 
       // Warm the shared cache with the denied ACL: two calls, so the second one
       // is answered from the cached entry.
-      const deniedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
-      expect(deniedResponse.status(), 'employee must be denied after the revoke').toBe(403)
-      const cachedDeniedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
+      const deniedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+      expect(deniedResponse.status(), 'admin must be denied after the revoke').toBe(403)
+      const cachedDeniedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
       expect(cachedDeniedResponse.status()).toBe(403)
 
       const output = runMercato(['auth', 'sync-role-acls', '--tenant', tenantId])
@@ -216,9 +227,12 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
 
       const restoredAclResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
       const restoredAcl = await readJsonSafe<RoleAclResponse>(restoredAclResponse)
-      expect(restoredAcl?.features ?? [], 'sync-role-acls must restore the employee default').toContain(repairedFeature)
+      expect(
+        restoredAcl?.features?.some((grant) => matchFeature(repairedFeature, grant)),
+        'sync-role-acls must restore the admin default',
+      ).toBe(true)
 
-      const grantedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
+      const grantedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
       expect(
         grantedResponse.status(),
         'the running app must see the restored grant right after the CLI sync, without a cache purge',
@@ -227,7 +241,7 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
       await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
         token: superadminToken,
         data: {
-          roleId: employeeRoleId,
+          roleId: adminRoleId,
           tenantId,
           features: originalFeatures,
           isSuperAdmin: originalIsSuperAdmin,
@@ -250,7 +264,8 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
   })
 
   test('fails cleanly with an invalid --tenant value', async () => {
-    const { output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', '   '])
+    const { status, output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', '   '])
+    expect(status).toBe(1)
     expect(output).toContain('Invalid --tenant value')
   })
 
@@ -259,5 +274,94 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
     const { output } = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', missingTenantId])
     expect(output).toContain(`Tenant not found: ${missingTenantId}`)
     expect(output).not.toContain(`Synced role ACLs for tenant ${missingTenantId}`)
+  })
+
+  /**
+   * Creates its own two tenants, so the `--if-changed` run cannot be skipped by a
+   * fingerprint stored earlier: new roles change the provisioning watermark. The
+   * cold run syncs both tenants through the two-worker pool; a targeted retry then
+   * repairs one tenant and leaves the other one untouched.
+   */
+  test('syncs self-created tenants on a cold --if-changed --concurrency 2 run and keeps a --tenant retry scoped', async ({ request }) => {
+    test.setTimeout(300_000)
+    const employeeDefault = 'customers.people.view'
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const stamp = Date.now()
+    const tenantIds: string[] = []
+    const employeeRoleIds: string[] = []
+
+    const readRoleFeatures = async (roleId: string, tenantId: string): Promise<string[]> => {
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/auth/roles/acl?roleId=${encodeURIComponent(roleId)}&tenantId=${encodeURIComponent(tenantId)}`,
+        { token: superadminToken },
+      )
+      expect(response.status()).toBe(200)
+      const body = await readJsonSafe<RoleAclResponse>(response)
+      return Array.isArray(body?.features) ? body!.features! : []
+    }
+
+    const clearRoleFeatures = async (roleId: string, tenantId: string): Promise<void> => {
+      const response = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: { roleId, tenantId, features: [], isSuperAdmin: false },
+      })
+      expect(response.status(), 'clearing the employee ACL must succeed').toBe(200)
+    }
+
+    try {
+      const baseline = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+      expect(baseline.status, `baseline --if-changed failed:\n${baseline.output}`).toBe(0)
+
+      for (const suffix of ['a', 'b']) {
+        const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
+          token: superadminToken,
+          data: { name: `TC-AUTH-033 ${suffix} ${stamp}` },
+        })
+        expect(tenantResponse.status(), 'POST /api/directory/tenants should return 201').toBe(201)
+        const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'tenant id')
+        tenantIds.push(tenantId)
+        employeeRoleIds.push(await createRoleFixture(request, superadminToken, { name: 'employee', tenantId }))
+      }
+      const [tenantA, tenantB] = tenantIds
+      const [roleA, roleB] = employeeRoleIds
+
+      const cold = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed', '--concurrency', '2'])
+      expect(cold.status, `cold --if-changed --concurrency 2 failed:\n${cold.output}`).toBe(0)
+      expect(cold.output).not.toContain('Role ACLs already up to date')
+      expect(cold.output).toContain(`Synced role ACLs for tenant ${tenantA}`)
+      expect(cold.output).toContain(`Synced role ACLs for tenant ${tenantB}`)
+      expect(await readRoleFeatures(roleA, tenantA)).toContain(employeeDefault)
+      expect(await readRoleFeatures(roleB, tenantB)).toContain(employeeDefault)
+
+      const steady = runMercatoCapture(['auth', 'sync-role-acls', '--if-changed'])
+      expect(steady.status, `steady-state --if-changed failed:\n${steady.output}`).toBe(0)
+      expect(steady.output).toContain('Role ACLs already up to date for current module defaults')
+      expect(steady.output).not.toContain(`Synced role ACLs for tenant ${tenantA}`)
+
+      await clearRoleFeatures(roleA, tenantA)
+      await clearRoleFeatures(roleB, tenantB)
+
+      const targeted = runMercatoCapture(['auth', 'sync-role-acls', '--tenant', tenantA, '--if-changed'])
+      expect(targeted.status, `targeted --tenant --if-changed failed:\n${targeted.output}`).toBe(0)
+      expect(targeted.output).toContain(`Synced role ACLs for tenant ${tenantA}`)
+      expect(targeted.output).not.toContain(`Synced role ACLs for tenant ${tenantB}`)
+      expect(await readRoleFeatures(roleA, tenantA)).toContain(employeeDefault)
+      expect(await readRoleFeatures(roleB, tenantB), 'a --tenant retry must not touch another tenant').toEqual([])
+    } finally {
+      for (const roleId of employeeRoleIds) {
+        await deleteRoleIfExists(request, superadminToken, roleId)
+      }
+      for (const tenantId of tenantIds) {
+        await deleteGeneralEntityIfExists(request, superadminToken, '/api/directory/tenants', tenantId)
+      }
+    }
+  })
+
+  test('rejects an invalid --concurrency value cleanly', async () => {
+    const { status, output } = runMercatoCapture(['auth', 'sync-role-acls', '--concurrency', '0'])
+    expect(status).toBe(1)
+    expect(output).toContain('Invalid --concurrency value: 0')
   })
 })
