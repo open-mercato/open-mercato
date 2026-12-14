@@ -4,7 +4,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { AdvancedFilterBuilder } from '../AdvancedFilterBuilder'
-import { createEmptyTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { createEmptyTree, makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 
 const fields = [
   { key: 'name', label: 'Name', type: 'text' as const, group: 'CRM' },
@@ -262,16 +262,7 @@ describe('AdvancedFilterBuilder — tags fields (#7459)', () => {
 
 describe('AdvancedFilterBuilder — multi-value picker', () => {
   it('renders options without nesting a button inside the option button', () => {
-    const tree = {
-      root: {
-        id: 'r',
-        type: 'group' as const,
-        combinator: 'and' as const,
-        children: [
-          { id: 'a', type: 'rule' as const, field: 'status', operator: 'is_any_of' as const, value: ['a'] } as any,
-        ],
-      },
-    }
+    const tree = makeRuleTree({ field: 'status', operator: 'is_any_of', value: ['a'] })
     render(
       <AdvancedFilterBuilder fields={fields} value={tree} onChange={() => {}} onApply={() => {}} onClear={() => {}} />,
     )
