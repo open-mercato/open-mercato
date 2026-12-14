@@ -43,6 +43,7 @@ export type OperationalDashboardKpi = {
 
 export type OperationalDashboardTrendPoint = {
   month: string
+  monthStart?: string
   receive: number
   allocate: number
 }
@@ -120,8 +121,52 @@ export function toOperationalDashboardNumber(value: string | number | null | und
 
 export { addUtcDays, startOfUtcDay } from './expiry'
 
-function formatMonthKey(date: Date): string {
+function formatMonthBucketKey(date: Date): string {
+  const year = date.getUTCFullYear()
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  return `${year}-${month}`
+}
+
+function formatEnglishMonthShort(date: Date): string {
   return date.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
+}
+
+export function buildMonthlyMovementTrends(
+  rows: ReadonlyArray<{ month_start: Date | string; type: string; count: string | number }>,
+  now: Date,
+  months = MONTHLY_TREND_MONTHS,
+): OperationalDashboardTrendPoint[] {
+  const monthlyTrendMap = new Map<
+    string,
+    { month: string; monthStart: string; receive: number; allocate: number }
+  >()
+  for (let index = 0; index < months; index += 1) {
+    const monthDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1 - index), 1),
+    )
+    monthlyTrendMap.set(formatMonthBucketKey(monthDate), {
+      month: formatEnglishMonthShort(monthDate),
+      monthStart: monthDate.toISOString(),
+      receive: 0,
+      allocate: 0,
+    })
+  }
+
+  for (const row of rows) {
+    const monthDate = row.month_start instanceof Date ? row.month_start : new Date(row.month_start)
+    if (Number.isNaN(monthDate.getTime())) continue
+    const key = formatMonthBucketKey(monthDate)
+    const bucket = monthlyTrendMap.get(key)
+    if (!bucket) continue
+    if (row.type === 'receipt' || row.type === 'return_receive') {
+      bucket.receive += toOperationalDashboardNumber(row.count)
+    }
+    if (row.type === 'pick' || row.type === 'pack') {
+      bucket.allocate += toOperationalDashboardNumber(row.count)
+    }
+  }
+
+  return Array.from(monthlyTrendMap.values())
 }
 
 export function buildDailyBuckets(days: number, now: Date): Date[] {
@@ -470,7 +515,7 @@ async function loadMovementDailyCounts(
 ): Promise<DailyCountRow[]> {
   const params: unknown[] = [scope.organizationId, scope.tenantId, start]
   let sql = `
-    select date_trunc('day', performed_at) as day, count(*)::int as count
+    select date_trunc('day', performed_at, 'UTC') as day, count(*)::int as count
     from wms_inventory_movements
     where organization_id = ? and tenant_id = ? and deleted_at is null
       and performed_at >= ?
@@ -495,7 +540,7 @@ async function loadMonthlyMovementTrends(
 ): Promise<OperationalDashboardTrendPoint[]> {
   const params: unknown[] = [scope.organizationId, scope.tenantId, monthlyStart]
   let sql = `
-    select date_trunc('month', performed_at) as month_start, type, count(*)::int as count
+    select date_trunc('month', performed_at, 'UTC') as month_start, type, count(*)::int as count
     from wms_inventory_movements
     where organization_id = ? and tenant_id = ? and deleted_at is null
       and performed_at >= ?
@@ -504,32 +549,7 @@ async function loadMonthlyMovementTrends(
   sql += ' group by 1, 2 order by 1'
 
   const rows = await em.getConnection().execute<MonthlyTrendRow[]>(sql, params)
-  const monthlyTrendMap = new Map<string, { receive: number; allocate: number }>()
-  for (let index = 0; index < MONTHLY_TREND_MONTHS; index += 1) {
-    const monthDate = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (MONTHLY_TREND_MONTHS - 1 - index), 1),
-    )
-    monthlyTrendMap.set(formatMonthKey(monthDate), { receive: 0, allocate: 0 })
-  }
-
-  for (const row of rows) {
-    const monthDate = row.month_start instanceof Date ? row.month_start : new Date(row.month_start)
-    const key = formatMonthKey(monthDate)
-    const bucket = monthlyTrendMap.get(key)
-    if (!bucket) continue
-    if (row.type === 'receipt' || row.type === 'return_receive') {
-      bucket.receive += toOperationalDashboardNumber(row.count)
-    }
-    if (row.type === 'pick' || row.type === 'pack') {
-      bucket.allocate += toOperationalDashboardNumber(row.count)
-    }
-  }
-
-  return Array.from(monthlyTrendMap.entries()).map(([month, values]) => ({
-    month,
-    receive: values.receive,
-    allocate: values.allocate,
-  }))
+  return buildMonthlyMovementTrends(rows, now)
 }
 
 async function loadExpiringSoonDailyCounts(
@@ -549,7 +569,7 @@ async function loadExpiringSoonDailyCounts(
   let sql = `
     select bucket.day as day, count(distinct l.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_lots l
       on l.organization_id = ?
@@ -558,12 +578,14 @@ async function loadExpiringSoonDailyCounts(
      and l.status = 'available'
      and l.expires_at is not null
      and l.expires_at >= bucket.day
-     and l.expires_at <= bucket.day + interval '${EXPIRING_SOON_DAYS} days'
+     and l.expires_at <= bucket.day + interval '${EXPIRING_SOON_DAYS * 24} hours'
   `
   if (scope.warehouseId) {
     sql += `
      join wms_inventory_balances b
        on b.lot_id = l.id
+      and b.organization_id = l.organization_id
+      and b.tenant_id = l.tenant_id
       and b.deleted_at is null
       and b.warehouse_id = ?
     `
@@ -584,6 +606,8 @@ async function loadPastDueLotCount(
     from wms_inventory_lots l
     join wms_inventory_balances b
       on b.lot_id = l.id
+     and b.organization_id = l.organization_id
+     and b.tenant_id = l.tenant_id
      and b.deleted_at is null
      and (
        coalesce(b.quantity_on_hand, 0)
@@ -641,6 +665,53 @@ async function loadExpiringSoonLotCount(
   return toOperationalDashboardNumber(rows[0]?.count)
 }
 
+function deriveExpiryCardLots(
+  balances: InventoryBalance[],
+  category: OperationalDashboardExpiryLotRow['category'],
+  todayStart: Date,
+  expiringCutoff: Date,
+  warehouseId: string | null | undefined,
+  limit = EXPIRY_CARD_LIMIT,
+): InventoryLot[] {
+  const lotsById = new Map<string, InventoryLot>()
+  const balancesByLotId = new Map<string, InventoryBalance[]>()
+  for (const balance of balances) {
+    const lot = balance.lot
+    if (!lot) continue
+    if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
+    const lotBalances = balancesByLotId.get(lot.id)
+    if (lotBalances) lotBalances.push(balance)
+    else balancesByLotId.set(lot.id, [balance])
+  }
+
+  const todayStartMs = todayStart.getTime()
+  const expiringCutoffMs = expiringCutoff.getTime()
+  const candidates = Array.from(lotsById.values()).filter((lot) => {
+    if (lot.deletedAt) return false
+    if (lot.status !== 'available') return false
+    if (!lot.expiresAt) return false
+    const expiresAtMs = lot.expiresAt.getTime()
+    return category === 'expiringSoon'
+      ? expiresAtMs >= todayStartMs && expiresAtMs <= expiringCutoffMs
+      : expiresAtMs < todayStartMs
+  })
+
+  return candidates
+    .map((lot) => ({
+      lot,
+      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], warehouseId),
+    }))
+    .filter(({ availableQuantity }) => availableQuantity > 0)
+    .sort((left, right) => {
+      const leftTime = left.lot.expiresAt!.getTime()
+      const rightTime = right.lot.expiresAt!.getTime()
+      if (leftTime !== rightTime) return leftTime - rightTime
+      return left.lot.id < right.lot.id ? -1 : left.lot.id > right.lot.id ? 1 : 0
+    })
+    .slice(0, limit)
+    .map(({ lot }) => lot)
+}
+
 async function loadPastDueDailyCounts(
   em: EntityManager,
   scope: OperationalDashboardScope,
@@ -656,7 +727,7 @@ async function loadPastDueDailyCounts(
   let sql = `
     select bucket.day as day, count(distinct l.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_lots l
       on l.organization_id = ?
@@ -667,6 +738,8 @@ async function loadPastDueDailyCounts(
      and l.expires_at < bucket.day
      join wms_inventory_balances b
        on b.lot_id = l.id
+      and b.organization_id = l.organization_id
+      and b.tenant_id = l.tenant_id
       and b.deleted_at is null
       and (
         coalesce(b.quantity_on_hand, 0)
@@ -698,14 +771,14 @@ async function loadAgingReservationsDailyCounts(
   let sql = `
     select bucket.day as day, count(r.id)::int as count
     from (
-      select generate_series(?::timestamptz, ?::timestamptz, interval '1 day') as day
+      select generate_series(?::timestamptz, ?::timestamptz, interval '24 hours') as day
     ) bucket
     join wms_inventory_reservations r
       on r.organization_id = ?
      and r.tenant_id = ?
      and r.deleted_at is null
      and r.status = 'active'
-     and r.created_at <= bucket.day - (?::int * interval '1 day')
+     and r.created_at <= bucket.day - (?::int * interval '24 hours')
   `
   sql = appendWarehouseFilter(sql, params, scope.warehouseId)
   sql += ' group by bucket.day order by bucket.day'
@@ -747,35 +820,13 @@ export async function loadOperationalDashboard(
 
   const warehouseFilter = scope.warehouseId ? { warehouse: scope.warehouseId } : {}
 
-  const [profiles, balances, expiringSoonLots, pastDueLots, reservations, activityMovements] = await Promise.all([
+  const [profiles, balances, reservations, activityMovements] = await Promise.all([
     findWithDecryption(em, ProductInventoryProfile, baseScope, undefined, decryptionScope),
     findWithDecryption(
       em,
       InventoryBalance,
       { ...baseScope, ...warehouseFilter },
       { populate: ['warehouse', 'location', 'lot'] },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $gte: todayStart, $lte: expiringCutoff },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $lt: todayStart },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
       decryptionScope,
     ),
     findWithDecryption(
@@ -843,6 +894,15 @@ export async function loadOperationalDashboard(
       now,
     ),
   ])
+
+  const expiringSoonLots = deriveExpiryCardLots(
+    balances,
+    'expiringSoon',
+    todayStart,
+    expiringCutoff,
+    scope.warehouseId,
+  )
+  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope.warehouseId)
 
   const kpis: OperationalDashboardKpi[] = [
     {

@@ -598,9 +598,12 @@ describe('sanitizeSqlStatement', () => {
 })
 
 describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
-  function runHook(text: unknown) {
+  function runHook(text: unknown, recording = true) {
     const attributes: Record<string, unknown> = {}
-    const span = { setAttribute: (key: string, value: unknown) => { attributes[key] = value } }
+    const span = {
+      isRecording: () => recording,
+      setAttribute: (key: string, value: unknown) => { attributes[key] = value },
+    }
     const hook = PG_INSTRUMENTATION_OPTIONS.requestHook as (span: unknown, info: unknown) => void
     hook(span, { connection: {}, query: { text } })
     return attributes
@@ -621,6 +624,10 @@ describe('PG_INSTRUMENTATION_OPTIONS.requestHook', () => {
 
   it('leaves the span alone when there is no statement text', () => {
     expect(runHook(undefined)).toEqual({})
+  })
+
+  it('skips sanitizing spans the sampler did not record', () => {
+    expect(runHook(`select * from "users" where "id" = '${SENTINEL}'`, false)).toEqual({})
   })
 
   it('collapses IN, ARRAY, and multi-row VALUES statements through requestHook', () => {

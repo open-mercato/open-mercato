@@ -131,7 +131,7 @@ export function verifySubjectPreviewToken(token: string, nowMs: number = Date.no
   return payload
 }
 
-function assertActorScope(actor: DataExitSubjectActor, scope: DataExitSubjectScope): void {
+export function assertActorScope(actor: DataExitSubjectActor, scope: DataExitSubjectScope): void {
   if (actor.isSuperAdmin && !actor.isApiKey) return
   if (!actor.tenantId || actor.tenantId !== scope.tenantId) {
     throw new DataExitSubjectError('scope_forbidden', 'Caller is not authorized for the target tenant.')
@@ -619,7 +619,7 @@ export function createDataExitSubjectService(deps: {
         if (delegated) return delegated
       }
       const run = await findRunByOriginKey(deps.em, scope.tenantId, originKey)
-      if (!run) return null
+      if (!run || run.kind !== 'subject') return null
       if ((run.organizationId ?? null) !== (scope.organizationId ?? null)) return null
       return summarizeRun(run)
     },
@@ -632,7 +632,7 @@ export function createDataExitSubjectService(deps: {
         if (delegated) return delegated
       }
       const run = await findRun(deps.em, runId)
-      if (!run) return null
+      if (!run || run.kind !== 'subject') return null
       if (run.tenantId !== scope.tenantId || (run.organizationId ?? null) !== (scope.organizationId ?? null)) {
         return null
       }

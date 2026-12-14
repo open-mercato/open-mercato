@@ -15,6 +15,10 @@
       "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./transport": {
+      "types": "./src/transport.ts",
+      "default": "./dist/transport.js"
+    },
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
@@ -36,7 +40,8 @@
   "dependencies": {
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/shared": "workspace:*",
-    "pg": "8.23.0"
+    "pg": "8.23.0",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",

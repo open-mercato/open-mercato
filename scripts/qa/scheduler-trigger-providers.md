@@ -1,6 +1,6 @@
 # Scheduler Trigger Providers QA
 
-Verify all three recurring-trigger provider modes (`default`, `open-mercato/bullmq`, and `open-mercato/postgres`), the superadmin-only health API and UI panel, two-controller PostgreSQL concurrency/crash recovery, and CLI status output.
+Verify all scheduler trigger provider profiles (`default`, `open-mercato/local`, `open-mercato/bullmq`, and `open-mercato/postgres`), the superadmin-only health API and UI panel, two-controller PostgreSQL concurrency/crash recovery, and CLI status output.
 
 ## Prerequisites
 
@@ -23,8 +23,9 @@ yarn tsx scripts/qa/scheduler-trigger-providers.ts --artifacts .ai/qa/test-resul
 | Profile | `OM_SCHEDULER_TRIGGER_PROVIDER` | `QUEUE_STRATEGY` | What is verified |
 | --- | --- | --- | --- |
 | `default` | *(unset)* | *(unset / local)* | Stock local/BullMQ compatibility, `GET /api/scheduler/trigger-status` RBAC/sanitization, CLI `mercato scheduler status`, UI panel states & `403` hiding |
-| `bullmq` | `open-mercato/bullmq` | `async` | BullMQ trigger provider contract, Redis-backed browser app, superadmin status panel & table continuity |
-| `postgres` | `open-mercato/postgres` | `async` | PostgreSQL active-clock provider contract, two-controller real PostgreSQL `SKIP LOCKED` + crash-after-claim + stale-claim `attention_required` + batched pruning, `AUTO_SPAWN_SCHEDULER=true` under `async`, browser UI states |
+| `local` | `open-mercato/local` | `local` | Local trigger provider package (`@open-mercato/scheduler-provider-local`) contract, settings validation, health check, and browser UI panel |
+| `bullmq` | `open-mercato/bullmq` | `async` | BullMQ trigger provider package (`@open-mercato/scheduler-provider-bullmq`) contract, Redis-backed browser app, superadmin status panel & table continuity |
+| `postgres` | `open-mercato/postgres` | `async` | PostgreSQL active-clock provider package (`@open-mercato/scheduler-provider-postgres`) contract, two-controller real PostgreSQL `SKIP LOCKED` + crash-after-claim + stale-claim `attention_required` + batched pruning, `AUTO_SPAWN_SCHEDULER=true` under `async`, browser UI states |
 
 ## Focused Commands
 
@@ -38,6 +39,7 @@ Run browser QA and screenshot capture for one provider profile:
 
 ```bash
 yarn tsx scripts/qa/scheduler-trigger-providers.ts --provider default --browser-only --artifacts .ai/qa/test-results/scheduler-trigger-providers
+yarn tsx scripts/qa/scheduler-trigger-providers.ts --provider local --browser-only --artifacts .ai/qa/test-results/scheduler-trigger-providers
 yarn tsx scripts/qa/scheduler-trigger-providers.ts --provider bullmq --browser-only --artifacts .ai/qa/test-results/scheduler-trigger-providers
 yarn tsx scripts/qa/scheduler-trigger-providers.ts --provider postgres --browser-only --artifacts .ai/qa/test-results/scheduler-trigger-providers
 ```

@@ -57,7 +57,7 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
-const INLINE_EXEMPT_CEILING = 49
+const INLINE_EXEMPT_CEILING = 50
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/

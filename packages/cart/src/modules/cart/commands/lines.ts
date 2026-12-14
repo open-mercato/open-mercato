@@ -75,7 +75,7 @@ import { emitCartEvent } from '../events'
 // module-load cycle. See `dispatchCartRepriceForUndo` below for how the undo handlers call
 // `cart.reprice` without importing its handler object.
 import type { CartRepriceInput, CartRepriceResult } from './cart'
-import { resolveCartCurrencyDecimalPlaces, resolvedPriceString, samePrice } from '../lib/exactPricing'
+import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces, resolvedPriceString, samePrice } from '../lib/exactPricing'
 import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 
 // Step 4.6 — `cart.lines.add`, `.update`, `.remove`, `.bulkAdd`. Builds directly on Step
@@ -528,30 +528,13 @@ function resolveLineActor(
  * collapse protects something real (whether a cart with this id/token even exists for this
  * tenant) and stays a 404.
  *
- * Step 7.5 — ONE exception to that collapse, applied unconditionally regardless of
- * `requireActive`: a `locked` cart gets the distinguishable `423 cart_locked`
- * (`assertCartNotLocked`, `lib/lockGuard.ts`) BEFORE falling through to the generic
- * `requireActive` check below. §9's own text states the mutation-while-locked rejection as a
- * blanket rule with no stated carve-out for any particular caller, which is why this runs
- * for EVERY caller of this function.
- *
- * Step 8.5 (QA F15) — `requireActive`'s own branch is no longer part of the no-oracle
- * collapse: it now throws a distinguishable `409 cart_not_active` (carrying the cart's real
- * `status`) instead of folding into the generic 404. `GET /current` already discloses a
- * non-active cart's `status` with a `200` (`cartService.resolveBasketByToken` / §8.3 do not
- * gate on `status` at all), so collapsing a WRITE's "exists, right tenant, wrong status" into
- * the SAME 404 as "does not exist"/"wrong tenant" no longer hides anything a client could not
- * already learn from the read side — it only contradicted `cart.mdx`'s documented `409`
- * contract for a non-active-cart write. The owner ruled explicitly: fix the code to match the
- * docs, not the other way around. "Exists, wrong tenant" vs "exists, right tenant, not
- * active" remain genuinely different concerns (identity-hiding vs. state-disclosure), so only
- * the latter is relaxed here.
+ * The status check preserves 423 for locked carts and 409 for other unavailable states.
+ * An abandoned basket may be reactivated after the locked authorization check.
  */
 async function loadMutableCart(
   em: EntityManager,
   scope: CartLineScope,
   cartId: string,
-  options: { requireActive: boolean },
 ): Promise<Cart> {
   const cart = await findOneWithDecryption(
     em,
@@ -562,17 +545,23 @@ async function loadMutableCart(
   )
   if (!cart) throw notFound('[internal] cart not found')
   assertCartNotLocked(cart)
-  await recordBasketMutationActivity(em, cart)
-  if (options.requireActive && cart.status !== 'active') {
+  if (cart.status !== 'active' && cart.status !== 'abandoned') {
     throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
   }
   return cart
 }
 
-async function assertCartActiveUnderLock(em: EntityManager, cart: Cart, expectedTokenHash: string | undefined): Promise<void> {
-  await em.refresh(cart)
+async function recordAuthorizedCartActivity(
+  em: EntityManager,
+  cart: Cart,
+  expectedTokenHash: string | undefined,
+  expectedCurrencyCode: string,
+): Promise<void> {
+  if (!await em.refresh(cart)) throw notFound('[internal] cart not found')
   assertCartTokenHashUnchanged(cart, expectedTokenHash)
   assertCartNotLocked(cart)
+  assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
+  await recordBasketMutationActivity(em, cart)
   if (cart.status !== 'active') {
     throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
   }
@@ -583,10 +572,11 @@ function buildCartLineMutationGuardPhases(
   cart: Cart,
   line: CartLine,
   expectedTokenHash: string | undefined,
+  expectedCurrencyCode: string,
 ): Array<() => Promise<void>> {
   return [
     async () => {
-      await assertCartActiveUnderLock(em, cart, expectedTokenHash)
+      await recordAuthorizedCartActivity(em, cart, expectedTokenHash, expectedCurrencyCode)
       const current = await em.refresh(line)
       if (!current || line.deletedAt) throw notFound('[internal] cart line not found')
     },
@@ -934,8 +924,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     const scope: CartLineScope = { tenantId, organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId)
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     assertStorefrontHasRouteContext(cart, input)
     const assortmentScope = resolveEnforcedScope(cart, rawScope)
@@ -990,7 +981,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     // `TC-CART-CONC-05` reproduced (a silently lost update, and a raw 500 off
     // `cart_lines_unique_line_key`).
     await withCartLineMutationLock(em, cart.id, [
-      () => assertCartActiveUnderLock(em, cart, input.cartTokenHash),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
       async () => {
         const existing = await findExistingCustomerLine(em, scope, cart.id, input.productId, variantId, input.configuration ?? null)
         const pricingContext = buildCartPricingRowFilterContext(cart)
@@ -1225,8 +1216,9 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
     const scope: CartLineScope = { tenantId, organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId)
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     assertStorefrontHasRouteContext(cart, input)
     const assortmentScope = resolveEnforcedScope(cart, rawScope)
@@ -1322,7 +1314,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
 
     try {
       await withCartLineMutationLock(em, cart.id, [
-        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash),
+        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
         repriceLinePhase,
         async () => {
           line.quantity = storedQuantity
@@ -1394,8 +1386,9 @@ const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveRes
     // resolves a token regardless of status, so without this a stale token could remove a
     // line from a `merged`/`expired`/`converted` cart and the promotions/totals recompute
     // below would persist new `Cart.totals` on a cart whose order has already been finalized.
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId)
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     const assortmentScope = resolveEnforcedScope(cart, rawScope)
 
@@ -1415,7 +1408,7 @@ const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveRes
     const promotionWarnings: CartPromotionWarning[] = []
 
     await withCartLineMutationLock(em, cart.id, [
-      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash),
+      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
       async () => {
         line.deletedAt = now
       },
@@ -1527,8 +1520,9 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     const scope: CartLineScope = { tenantId, organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId)
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     assertStorefrontHasRouteContext(cart, input)
     const assortmentScope = resolveEnforcedScope(cart, rawScope)
@@ -1732,7 +1726,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // `bulkAdd`/`add` calls on this cart must serialize, not just this call's own entries
     // against each other.
     await withCartLineMutationLock(em, cart.id, [
-      () => assertCartActiveUnderLock(em, cart, input.cartTokenHash),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
       async () => {
         const existingLines = await findWithDecryption(
           em,

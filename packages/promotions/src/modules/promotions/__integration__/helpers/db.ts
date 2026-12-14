@@ -107,3 +107,13 @@ export async function codeReservationExistsInDb(input: { codeId: string; cartId:
     return Number(result.rows[0]?.count ?? '0') > 0;
   });
 }
+
+export async function readCodeUsageRevertedAtForOrder(input: { codeId: string; orderId: string }): Promise<Array<string | null>> {
+  return withClient(async (client) => {
+    const result = await client.query<{ reverted_at: string | null }>(
+      'select reverted_at from promotion_code_usages where code_id = $1 and order_id = $2 order by id',
+      [input.codeId, input.orderId],
+    );
+    return result.rows.map((row) => row.reverted_at);
+  });
+}

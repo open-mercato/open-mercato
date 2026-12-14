@@ -10,6 +10,8 @@
  */
 
 import { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
@@ -57,6 +59,7 @@ import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
+import { emitInstanceParkTransition } from './instance-lifecycle-events'
 
 const logger = createLogger('workflows')
 const MAX_SUB_WORKFLOW_DEPTH = 16
@@ -200,28 +203,32 @@ export async function enterStep(
  */
 async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance): Promise<void> {
   try {
-    const instance = await em.findOne(WorkflowInstance, { id: stepInstance.workflowInstanceId })
+    const instance = await em.findOne(WorkflowInstance, {
+      id: stepInstance.workflowInstanceId,
+      tenantId: stepInstance.tenantId,
+      organizationId: stepInstance.organizationId,
+    })
     if (!instance) return
     const definition = await findDefinitionForInstance(em, instance)
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)
     const milestoneKey = typeof stepDef?.milestone === 'string' ? stepDef.milestone : null
     if (!milestoneKey) return
-    await emitWorkflowsEvent(
-      'workflows.instance.milestone_reached',
-      {
-        instanceId: instance.id,
-        workflowId: instance.workflowId,
-        milestoneKey,
-        // For the trace only. A consumer matches on `milestoneKey`; matching on
-        // the step is exactly the coupling the milestone model removes.
-        stepId: stepInstance.stepId,
-        occurredAt: new Date().toISOString(),
-        data: stepInstance.outputData ?? null,
-        tenantId: instance.tenantId,
-        organizationId: instance.organizationId,
-      },
-      { persistent: true },
-    )
+    const payload = {
+      instanceId: instance.id,
+      workflowId: instance.workflowId,
+      milestoneKey,
+      stepId: stepInstance.stepId,
+      occurredAt: new Date().toISOString(),
+      data: stepInstance.outputData ?? null,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    }
+    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, { persistent: true })
+    if (em.isInTransaction?.()) {
+      await deferAfterTransactionCommit(em as PostgreSqlEntityManager, publish)
+    } else {
+      await publish()
+    }
   } catch {
     // ignore — announcing a milestone can never fail a step that completed
   }
@@ -738,6 +745,7 @@ async function handleAutomatedStep(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId,
       })
+      const previousInstanceStatus = instance.status
       if (branch) {
         branch.status = 'PAUSED'
         branch.updatedAt = now
@@ -747,6 +755,7 @@ async function handleAutomatedStep(
         instance.updatedAt = now
       }
       await em.flush()
+      await emitInstanceParkTransition(em, instance, previousInstanceStatus)
       return {
         status: 'WAITING',
         waitReason: 'SIGNAL',
@@ -1031,6 +1040,7 @@ async function handleUserTaskStep(
       organizationId: instance.organizationId,
     })
 
+    const previousInstanceStatus = instance.status
     if (branch) {
       branch.status = 'PAUSED'
       branch.updatedAt = now
@@ -1039,6 +1049,7 @@ async function handleUserTaskStep(
       instance.updatedAt = now
     }
     await em.flush()
+    await emitInstanceParkTransition(em, instance, previousInstanceStatus)
 
     return {
       status: 'WAITING',
@@ -1125,6 +1136,7 @@ async function handleUserTaskStep(
 
   // Pause execution - waits for user task completion. For a branch, only the
   // branch pauses; sibling branches keep running.
+  const previousInstanceStatus = instance.status
   if (branch) {
     branch.status = 'PAUSED'
     branch.updatedAt = now
@@ -1133,6 +1145,7 @@ async function handleUserTaskStep(
     instance.updatedAt = now
   }
   await em.flush()
+  await emitInstanceParkTransition(em, instance, previousInstanceStatus)
 
   return {
     status: 'WAITING',
@@ -1330,10 +1343,12 @@ async function handleSubWorkflowStep(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId,
       })
+      const previousInstanceStatus = instance.status
       instance.status = 'PAUSED'
       instance.pausedAt = now
       instance.updatedAt = now
       await em.flush()
+      await emitInstanceParkTransition(em, instance, previousInstanceStatus)
       return {
         status: 'WAITING',
         waitReason: 'SIGNAL',
@@ -1399,6 +1414,7 @@ async function handleWaitForSignalStep(
   })
 
   // Pause execution (branch-scoped when running inside a parallel branch)
+  const previousInstanceStatus = instance.status
   if (branch) {
     branch.status = 'PAUSED'
     branch.updatedAt = now
@@ -1408,6 +1424,7 @@ async function handleWaitForSignalStep(
     instance.updatedAt = now
   }
   await em.flush()
+  await emitInstanceParkTransition(em, instance, previousInstanceStatus)
 
   // Return WAITING status to halt executor
   return {
@@ -1510,6 +1527,7 @@ async function handleWaitForTimerStep(
     organizationId: instance.organizationId,
   })
 
+  const previousInstanceStatus = instance.status
   if (branch) {
     branch.status = 'PAUSED'
     branch.updatedAt = now
@@ -1519,6 +1537,7 @@ async function handleWaitForTimerStep(
     instance.updatedAt = now
   }
   await em.flush()
+  await emitInstanceParkTransition(em, instance, previousInstanceStatus)
 
   return {
     status: 'WAITING',
@@ -1651,6 +1670,7 @@ async function handleWaitForConditionStep(
     organizationId: instance.organizationId,
   })
 
+  const previousInstanceStatus = instance.status
   if (branch) {
     branch.status = 'PAUSED'
     branch.updatedAt = now
@@ -1660,6 +1680,7 @@ async function handleWaitForConditionStep(
     instance.updatedAt = now
   }
   await em.flush()
+  await emitInstanceParkTransition(em, instance, previousInstanceStatus)
 
   return {
     status: 'WAITING',

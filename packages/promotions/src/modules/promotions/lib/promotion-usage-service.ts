@@ -13,6 +13,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Promotion, PromotionUsage } from '../data/entities'
 import { emitPromotionsEvent } from '../events'
+import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
 import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageInput } from './types'
 
 // SPEC-055 §Promotion Usage Lifecycle / §A.2a (Release 4 PLAN.md Step 6.3). This file is
@@ -236,36 +237,48 @@ export class PromotionUsageService {
    * evicts one promotion's counter per call, so an order that used N promotions needs N
    * invalidations, while two rows for the SAME promotion (defensive — the unique
    * constraint should prevent this) would only need one.
+   *
+   * Each matching row is re-read under `PESSIMISTIC_WRITE` (ascending id) and must still be
+   * unreverted, so two concurrent reversals of one order revert, count and emit each row once
+   * and never overwrite the first `reverted_at`.
+   *
+   * A caller running this inside its own transaction passes `options.postCommit` so the
+   * `promotions.usage.reverted` emits run only after that transaction commits (SPEC-055
+   * §Order Lifecycle Usage Subscribers, "Post-commit effects").
    */
   async revertUsage(
     em: EntityManager,
     input: RevertUsageInput,
     scope: PromotionsUsageScope,
+    options: { postCommit?: PostCommitEffects } = {},
   ): Promise<{ ok: true; revertedCount: number }> {
-    const rows = await em.find(PromotionUsage, {
-      orderId: input.orderId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      revertedAt: null,
-    })
-    if (rows.length === 0) return { ok: true, revertedCount: 0 }
-
-    const now = new Date()
+    const lockedRows: PromotionUsage[] = []
     await withAtomicFlush(
       em,
       [
+        async () => {
+          lockedRows.push(
+            ...(await em.find(
+              PromotionUsage,
+              { orderId: input.orderId, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: null },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+            )),
+          )
+        },
         () => {
-          for (const row of rows) row.revertedAt = now
+          const now = new Date()
+          for (const row of lockedRows) row.revertedAt = now
         },
       ],
       { transaction: true, label: 'promotions.usage.revert' },
     )
+    if (lockedRows.length === 0) return { ok: true, revertedCount: 0 }
 
-    const distinctPromotionIds = Array.from(new Set(rows.map((row) => row.promotionId)))
+    const distinctPromotionIds = Array.from(new Set(lockedRows.map((row) => row.promotionId)))
     for (const promotionId of distinctPromotionIds) {
-      await emitRevertedEvent(promotionId, input.orderId, scope)
+      await runOrDefer(options.postCommit, () => emitRevertedEvent(promotionId, input.orderId, scope))
     }
 
-    return { ok: true, revertedCount: rows.length }
+    return { ok: true, revertedCount: lockedRows.length }
   }
 }

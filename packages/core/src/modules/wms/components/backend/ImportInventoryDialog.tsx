@@ -165,6 +165,12 @@ function formatImportIssue(
       { row: duplicateMatch[1] },
     )
   }
+  if (code === 'inactive_location') {
+    return t(
+      'wms.backend.inventory.import.validation.inactive_location',
+      'Location is inactive and cannot receive stock',
+    )
+  }
   return t(`wms.backend.inventory.import.validation.${code}`, code)
 }
 

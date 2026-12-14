@@ -52,6 +52,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   countCompanyPeopleUnion,
   loadCompanyPeopleUnion,
@@ -462,7 +463,10 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const auth = await getAuthFromRequest(_req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const parse = paramsSchema.safeParse({ id: ctx.params?.id })
-  if (!parse.success) return NextResponse.json({ error: 'Invalid company id' }, { status: 400 })
+  if (!parse.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('customers.errors.invalid_company_id', 'Invalid company id') }, { status: 400 })
+  }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: _req })

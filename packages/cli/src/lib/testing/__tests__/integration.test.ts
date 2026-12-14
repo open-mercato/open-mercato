@@ -16,8 +16,11 @@ import {
   resolveBuildCacheTtlSeconds,
   resolveAppReadyTimeoutMs,
   resolveEphemeralPostgresImage,
+  isPreviewDeploymentEnvironment,
+  resolveEphemeralDerivedPassword,
   resolveEphemeralJwtSecret,
   buildEphemeralInitializationEnvironment,
+  resolveEphemeralSecretValue,
   resolveEphemeralSuperadminPassword,
   ephemeralPostgresInitSql,
   shouldReuseBuildArtifacts,
@@ -587,6 +590,69 @@ describe('integration cache and options', () => {
     expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'Operator-Chosen-Pass-42!' })).toBe(
       'Operator-Chosen-Pass-42!',
     )
+  })
+
+  it('refuses published or missing credentials when OM_PREVIEW_DEPLOYMENT=1', () => {
+    const previewEnv = { OM_PREVIEW_DEPLOYMENT: '1' }
+    expect(isPreviewDeploymentEnvironment(previewEnv)).toBe(true)
+    expect(isPreviewDeploymentEnvironment({})).toBe(false)
+
+    expect(() => resolveEphemeralJwtSecret(previewEnv)).toThrow(/JWT_SECRET/)
+    expect(() =>
+      resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'om-ephemeral-integration-jwt-secret' }),
+    ).toThrow(/JWT_SECRET/)
+    expect(() =>
+      resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' }),
+    ).toThrow(/JWT_SECRET/)
+    expect(resolveEphemeralJwtSecret({ ...previewEnv, JWT_SECRET: 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6' })).toBe(
+      'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6',
+    )
+
+    expect(() => resolveEphemeralSuperadminPassword(previewEnv)).toThrow(/OM_INIT_SUPERADMIN_PASSWORD/)
+    expect(() =>
+      resolveEphemeralSuperadminPassword({
+        ...previewEnv,
+        OM_INIT_SUPERADMIN_PASSWORD: 'Om-Ephemeral-Superadmin-2026!',
+      }),
+    ).toThrow(/OM_INIT_SUPERADMIN_PASSWORD/)
+    expect(
+      resolveEphemeralSuperadminPassword({
+        ...previewEnv,
+        OM_INIT_SUPERADMIN_PASSWORD: 'Preview-Super-Unique-94!',
+      }),
+    ).toBe('Preview-Super-Unique-94!')
+
+    expect(() => resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', previewEnv)).toThrow(
+      /OM_INIT_ADMIN_PASSWORD/,
+    )
+    expect(() =>
+      resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {
+        ...previewEnv,
+        OM_INIT_ADMIN_PASSWORD: 'secret',
+      }),
+    ).toThrow(/OM_INIT_ADMIN_PASSWORD/)
+    expect(
+      resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {
+        ...previewEnv,
+        OM_INIT_ADMIN_PASSWORD: 'Preview-Admin-Unique-94!',
+      }),
+    ).toBe('Preview-Admin-Unique-94!')
+    expect(resolveEphemeralDerivedPassword('OM_INIT_ADMIN_PASSWORD', {})).toBe('secret')
+
+    expect(() =>
+      resolveEphemeralSecretValue(
+        'OM_SECURITY_MFA_SETUP_SECRET',
+        'om-ephemeral-integration-mfa-setup-secret',
+        { ...previewEnv, OM_SECURITY_MFA_SETUP_SECRET: 'om-ephemeral-integration-mfa-setup-secret' },
+      ),
+    ).toThrow(/OM_SECURITY_MFA_SETUP_SECRET/)
+    const generated = resolveEphemeralSecretValue(
+      'OM_SECURITY_MFA_SETUP_SECRET',
+      'om-ephemeral-integration-mfa-setup-secret',
+      previewEnv,
+    )
+    expect(generated).toMatch(/^[0-9a-f]{64}$/)
+    expect(generated).not.toBe('om-ephemeral-integration-mfa-setup-secret')
   })
 
   it('creates the vector and pgcrypto extensions in the ephemeral init SQL', () => {

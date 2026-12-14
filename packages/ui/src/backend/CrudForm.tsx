@@ -373,6 +373,7 @@ export type CrudFormSubmitResult = {
 }
 
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
+  injectedFields?: Readonly<Record<string, unknown>>
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
   mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
@@ -411,6 +412,8 @@ export type CrudFormProps<
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
   /** Pass request-local write clients to ordinary submit and delete callbacks. */
   requestLocalMutations?: boolean
+  /** Expose visible widget-only fields separately from the native submit payload. */
+  includeInjectedFieldsInSubmitContext?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -878,6 +881,7 @@ function CrudFormImpl<
   onSubmitSuccess,
   onDelete,
   requestLocalMutations = false,
+  includeInjectedFieldsInSubmitContext = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -1293,6 +1297,12 @@ function CrudFormImpl<
       if (anchor.target === '_blank' || event.metaKey || event.ctrlKey || event.shiftKey) return
       const target = resolveInternalNavigationTarget(href)
       if (!target) return
+      if (anchor.hasAttribute('data-crud-form-cancel')) {
+        if (event.altKey) return
+        clearDirtyState()
+        allowNextNavigation()
+        return
+      }
       if (shouldBypassUnsavedChangesGuardRef.current?.(target)) return
       const baselineSnapshot = dirtyBaselineSnapshotRef.current
       if (baselineSnapshot && createDirtySnapshot(valuesRef.current as Record<string, unknown>) === baselineSnapshot) {
@@ -1652,10 +1662,10 @@ function CrudFormImpl<
   // One step down the DS scale each, never an arbitrary value. `default` returns
   // the exact strings that were inline before this prop existed.
   const isCompactDensity = density === 'compact'
-  const densityStackLg = isCompactDensity ? 'space-y-3' : 'space-y-4'
+  const densityStackLg = 'space-y-field-stack'
   const densityStackMd = isCompactDensity ? 'space-y-2' : 'space-y-3'
-  const densityCardPadding = isCompactDensity ? 'p-3' : 'p-4'
-  const densityGroupCardPadding = isCompactDensity ? 'px-3 py-2' : 'px-4 py-3'
+  const densityCardPadding = 'p-panel'
+  const densityGroupCardPadding = isCompactDensity ? 'px-panel py-2' : 'px-panel py-3'
 
   const buildCustomFieldsManageHref = React.useCallback(
     (targetEntityId: string | null) => {
@@ -3515,7 +3525,7 @@ function CrudFormImpl<
     setPending(true)
 
     const nativeSubmitter = 'nativeEvent' in e ? (e.nativeEvent as SubmitEvent).submitter : null
-    const submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
+    let submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
       nativeSubmitter instanceof HTMLElement
         ? {
             submitter: {
@@ -3535,6 +3545,13 @@ function CrudFormImpl<
           }
         : undefined
     
+    if (includeInjectedFieldsInSubmitContext && !acceptedSectionPolicy) {
+      const entries = Object.entries(submitValues).filter(([id, value]) =>
+        injectedOnlyFieldIdSet.has(id) && !hiddenInjectedFieldIds.has(id) && value !== undefined,
+      )
+      if (entries.length) submitContext = { ...submitContext, injectedFields: Object.fromEntries(entries) }
+    }
+
     // Trigger onSave event for injection widgets
     if (resolvedInjectionSpotId) {
       try {
@@ -3808,10 +3825,10 @@ function CrudFormImpl<
     (field) => field.layout === 'half' || field.layout === 'third'
   )
   const grid = twoColumn
-    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
+    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
     : usesResponsiveLayout
-      ? 'grid grid-cols-1 gap-4 md:grid-cols-6'
-      : 'grid grid-cols-1 gap-4'
+      ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6'
+      : 'grid grid-cols-1 gap-y-field-stack'
 
   // Helper to render a list of field configs
   const resolveLayoutClass = (layout?: CrudFieldBase['layout']) => {
@@ -3833,7 +3850,7 @@ function CrudFormImpl<
     const usesResponsive = visibleFieldList.some(
       (field) => field.layout === 'half' || field.layout === 'third'
     )
-    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-4 md:grid-cols-6' : 'grid grid-cols-1 gap-4'
+    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6' : 'grid grid-cols-1 gap-y-field-stack'
     return (
       <FieldGrid className={cn(gridClass, fieldsReadOnly && 'min-w-0')} disabled={fieldsReadOnly || undefined}>
         {visibleFieldList.map((f) => {
@@ -3946,7 +3963,7 @@ function CrudFormImpl<
           const manageDisabled = !manageHref
           nodes.push(
             <div key={sectionKey} className={`rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`}>
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2">
                   {FieldsetIcon ? (
                     <FieldsetIcon className="size-5 text-muted-foreground" />
@@ -4308,7 +4325,7 @@ function CrudFormImpl<
     const hasSecondaryColumn = col2Content.length > 0
 
     return (
-      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+      <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
         onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
         {!embedded ? (
           <FormHeader
@@ -4356,8 +4373,8 @@ function CrudFormImpl<
             ) : null}
             <div
               className={hasSecondaryColumn
-                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
-                : 'grid grid-cols-1 gap-4'}
+                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
+                : 'grid grid-cols-1 gap-gutter'}
             >
               {sortableGroupsEnabled ? (
                 <DndContext sensors={sortableSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
@@ -4397,7 +4414,7 @@ function CrudFormImpl<
 
   // Default single-card layout (compatible with previous API)
   return (
-    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+    <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
       onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
       {!embedded ? (
         <FormHeader
@@ -5272,7 +5289,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   }, [field, hasLoader, loadFieldOptions, t])
 
   const placeholder = builtin?.placeholder
-  const rootClassName = wrapperClassName ? `min-w-0 space-y-1 ${wrapperClassName}` : 'min-w-0 space-y-1'
+  const rootClassName = wrapperClassName ? `min-w-0 space-y-field-label ${wrapperClassName}` : 'min-w-0 space-y-field-label'
   const validateOnWrapperBlur = supportsWrapperBlurValidation(field)
   const singleSelectValue = Array.isArray(value)
     ? String(value[0] ?? '')

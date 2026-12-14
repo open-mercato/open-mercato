@@ -91,6 +91,8 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (!this.readyPromise) {
       this.readyPromise = this.vectorDriver.ensureReady().then(() => {
         this.ready = true
+      }).finally(() => {
+        this.readyPromise = null
       })
     }
     return this.readyPromise
@@ -212,6 +214,14 @@ export class VectorSearchStrategy implements SearchStrategy {
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
     await this.ensureReady()
     await this.vectorDriver.delete(entityId, recordId, tenantId)
+  }
+
+  async deleteAndWait(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (this.vectorDriver.deleteForPrivacy) {
+      await this.vectorDriver.deleteForPrivacy(entityId, recordId, tenantId)
+      return
+    }
+    await this.delete(entityId, recordId, tenantId)
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {

@@ -20,8 +20,8 @@ const occurrenceEnvelopeSchema = z.object({
   scheduleId: z.guid(),
   triggerRevision: z.number().int().positive().max(2_147_483_647),
   scheduledAt: z.iso.datetime({ offset: true }),
-  triggerType: z.literal('scheduled').optional(),
-  triggeredByUserId: z.null().optional(),
+  triggerType: z.enum(['scheduled', 'manual']).optional(),
+  triggeredByUserId: z.string().uuid().nullable().optional(),
 }).and(z.discriminatedUnion('scopeType', [
   z.object({ scopeType: z.literal('system'), tenantId: z.null(), organizationId: z.null() }),
   z.object({ scopeType: z.literal('tenant'), tenantId: z.uuid(), organizationId: z.null() }),

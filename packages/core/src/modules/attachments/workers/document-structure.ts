@@ -725,7 +725,10 @@ export default async function handle(
   ctx: HandlerContext,
 ): Promise<void> {
   if (isDocumentSectionSearchJob(job.payload)) {
-    await runDocumentSectionSearchSync(job.payload, resolveDocumentSectionSearchSyncDeps(ctx))
+    const outcome = await runDocumentSectionSearchSync(job.payload, resolveDocumentSectionSearchSyncDeps(ctx))
+    if (outcome.kind === 'failed' && 'propagateDeleteFailure' in job.payload && job.payload.propagateDeleteFailure) {
+      throw new Error('[internal] Durable document section search delete failed')
+    }
     return
   }
   await runDocumentStructureExtraction(job.payload, resolveDocumentStructureWorkerDeps(ctx))

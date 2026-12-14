@@ -1,4 +1,5 @@
-import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { resolveScheduleDatabaseContext } from '../lib/databaseContext.js'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
@@ -169,7 +170,7 @@ async function executeSchedule(
 
   const { scheduleId } = payload
   const authority = parseOccurrenceAuthority(payload)
-  execution.skipNextRunSync = authority !== null
+  execution.skipNextRunSync = authority !== null || isExternalQueueSelected('scheduler-execution')
 
   const em = ctx.resolve<EntityManager>('em')
   const rbacService = ctx.resolve<RbacServiceLike>('rbacService')
@@ -409,9 +410,15 @@ async function dispatchScheduleTarget(
       }
     }
 
-    const targetQueue = resolveQueueStrategySetting() === 'async'
-      ? createQueue(schedule.targetQueue, 'async', { connection: getQueueRedisConnectionOptions() })
-      : createQueue(schedule.targetQueue, 'local')
+    const externalTarget = isExternalQueueSelected(schedule.targetQueue)
+    const baselineTargetQueue = externalTarget
+      ? null
+      : (resolveQueueStrategySetting() === 'async'
+        ? createQueue(schedule.targetQueue, 'async', { connection: getQueueRedisConnectionOptions() })
+        : createQueue(schedule.targetQueue, 'local'))
+    const targetProducer = externalTarget
+      ? createRoutedQueueProducer(schedule.targetQueue)
+      : baselineTargetQueue!
 
     let targetJobId: string | undefined
     try {
@@ -423,7 +430,7 @@ async function dispatchScheduleTarget(
       // Rebuild tenant/org authority context and the trusted dispatch origin
       // server-side; author-supplied scope/envelope keys never survive (#5213).
       const sanitizedPayload = sanitizeSchedulerTargetPayload(schedule.targetPayload, schedule)
-      targetJobId = await targetQueue.enqueue({
+      targetJobId = await targetProducer.enqueue({
         ...buildQueueTargetPayload({
           targetPayload: sanitizedPayload,
           tenantId: schedule.tenantId,
@@ -433,8 +440,11 @@ async function dispatchScheduleTarget(
         _jobOrigin: 'scheduler' as const,
       })
     } finally {
-      // Always close the queue instance to free Redis connections
-      await targetQueue.close()
+      // Always close the baseline queue instance to free Redis connections.
+      // External routed producers are owned by the shared driver-runtime host.
+      if (baselineTargetQueue) {
+        await baselineTargetQueue.close()
+      }
     }
     
     // Update schedule's last run time without mutating updated_at (optimistic-lock safe)

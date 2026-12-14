@@ -111,9 +111,10 @@ const tenantUser = {
   organizationId: 'org-1',
 }
 
-function makeResetRequest(url: string, headers: Record<string, string> = {}) {
+function makeResetRequest(url: string, headers: Record<string, string> = {}, tenantId?: string) {
   const body = new URLSearchParams()
   body.set('email', 'staff@example.com')
+  if (tenantId !== undefined) body.set('tenantId', tenantId)
   return new Request(url, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
@@ -215,7 +216,7 @@ describe('POST /api/auth/reset', () => {
     const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(res.status).toBe(200)
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
+    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', undefined)
     expect(mockResetPasswordEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         resetUrl: 'https://app.example.com/reset/reset-token-1',
@@ -247,7 +248,7 @@ describe('POST /api/auth/reset', () => {
     const res = await runReset(makeResetRequest('http://127.0.0.1:5001/api/auth/reset'))
 
     expect(res.status).toBe(200)
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
+    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', undefined)
     expect(mockResetPasswordEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         resetUrl: 'http://localhost:3000/reset/reset-token-1',
@@ -269,7 +270,7 @@ describe('POST /api/auth/reset', () => {
     }))
 
     expect(res.status).toBe(200)
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
+    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', undefined)
     expect(mockResetPasswordEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         resetUrl: 'http://127.0.0.1:3000/reset/reset-token-1',
@@ -358,7 +359,7 @@ describe('POST /api/auth/reset', () => {
 
     expect(res.status).toBe(200)
     expect(body).toEqual({ ok: true })
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com')
+    expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', undefined)
   })
 
   test('keeps the generic reset response and skips delivery when the privilege check fails', async () => {
@@ -438,6 +439,8 @@ describe('POST /api/auth/reset', () => {
   })
 
   describe('tenant continuity in the reset link', () => {
+    const selectedTenantId = '2b8a4f16-0d5e-4a2a-9f7c-1c0f0f2a7e11'
+
     function resolveTenantBoundUser(tenantId: unknown) {
       mockRequestPasswordReset.mockResolvedValueOnce({
         user: { id: 'user-1', email: 'staff@example.com', tenantId, organizationId: 'org-1' },
@@ -455,6 +458,27 @@ describe('POST /api/auth/reset', () => {
           resetUrl: 'https://app.example.com/reset/reset-token-1?tenant=tenant-1',
         }),
       )
+    })
+
+    test('passes the submitted tenant to the background account lookup', async () => {
+      resolveTenantBoundUser(selectedTenantId)
+
+      const response = await runReset(makeResetRequest('https://app.example.com/api/auth/reset', {}, selectedTenantId))
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ ok: true })
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', selectedTenantId)
+      expect(mockResetPasswordEmail).toHaveBeenCalledWith(expect.objectContaining({
+        resetUrl: `https://app.example.com/reset/reset-token-1?tenant=${selectedTenantId}`,
+      }))
+    })
+
+    test('rejects a malformed tenant before scheduling a lookup', async () => {
+      const response = await POST(makeResetRequest('https://app.example.com/api/auth/reset', {}, 'invalid'))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ fieldErrors: { tenantId: expect.any(Array) } })
+      expect(mockAfter).not.toHaveBeenCalled()
     })
 
     test('leaves a tenantless user on the generic reset link', async () => {
@@ -496,14 +520,16 @@ describe('POST /api/auth/reset', () => {
       expect(resetUrl).not.toContain('forged-tenant')
     })
 
-    test('keeps the generic response for an unknown account without sending mail', async () => {
+    test.each([undefined, selectedTenantId])('responds generically when lookup yields no account (tenant=%s)', async (tenantId) => {
       mockRequestPasswordReset.mockResolvedValueOnce(null)
 
-      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset', {}, tenantId))
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })
       expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockEmitAuthEvent).not.toHaveBeenCalled()
+      expect(mockCreateNotification).not.toHaveBeenCalled()
     })
   })
 })

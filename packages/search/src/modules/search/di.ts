@@ -12,6 +12,8 @@ import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { createFulltextIndexingQueue, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createEmbeddingProviderProbe } from './lib/provider-probe'
+import { createSearchPrivacyHandler, type SearchPrivacyIndexerLike, type SearchPrivacyServiceLike } from './lib/privacy'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { AsyncQueueOptions, Queue } from '@open-mercato/queue'
 
 const EMBEDDING_SERVICE_KEY = '__omSearchEmbeddingService__'
@@ -175,6 +177,12 @@ export function register(container: AppContainer) {
       }),
       vectorIndexQueue: asFunction(() => createVectorIndexingQueue(queueStrategy, queueConnection)).singleton().disposer((queue) => queue.close()),
       fulltextIndexQueue: asFunction(() => createFulltextIndexingQueue(queueStrategy, queueConnection)).singleton().disposer((queue) => queue.close()),
+      searchPrivacyHandler: asScopedService((scope) =>
+        createSearchPrivacyHandler({
+          searchService: tryResolve<SearchPrivacyServiceLike>(scope, 'searchService'),
+          searchIndexer: tryResolve<SearchPrivacyIndexerLike>(scope, 'searchIndexer'),
+        }),
+      ),
     })
     return
   }
@@ -187,6 +195,12 @@ export function register(container: AppContainer) {
     vectorIndexQueue: asValue(vectorIndexQueue),
     fulltextIndexQueue: asValue(fulltextIndexQueue),
     embeddingProviderProbe: asScopedService(createEmbeddingProviderProbe),
+    searchPrivacyHandler: asScopedService((scope) =>
+      createSearchPrivacyHandler({
+        searchService: tryResolve<SearchPrivacyServiceLike>(scope, 'searchService'),
+        searchIndexer: tryResolve<SearchPrivacyIndexerLike>(scope, 'searchIndexer'),
+      }),
+    ),
   })
 }
 

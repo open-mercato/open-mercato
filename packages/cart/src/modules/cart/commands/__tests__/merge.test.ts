@@ -1538,6 +1538,7 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
     expect(isCrudHttpError(captured)).toBe(true)
     expect((captured as { status: number }).status).toBe(404)
     expect((captured as { body?: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(seededMergeLogs).toHaveLength(0)
     expect(seededCarts.find((row) => row.id === 'cart-guest')!.status).toBe('active')
     expect(seededCarts.find((row) => row.id === 'cart-guest')!.tokenHash).toBe(hashCartToken('guest-plain-token'))
@@ -1566,6 +1567,34 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
 
     expect(result.mergeSummary.strategy).toBe('replace')
     expect(seededMergeLogs).toHaveLength(1)
+  })
+
+  it.each([
+    ['currencyCode', 'JPY'],
+    ['storeId', 'other-store'],
+  ] as const)('refuses a merge when the source cart %s changed before locking', async (field, value) => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-guest') row[field] = value
+    })
+
+    await expect(getMergeHandler().execute(
+      {
+        targetCartId: 'cart-target',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        sourceToken: 'guest-plain-token',
+        targetTokenHash: 'target-token-hash',
+        routeContext: makeRouteContext(),
+      },
+      makeCtx({ em }),
+    )).rejects.toMatchObject({ status: 400, body: { code: 'cart_merge_scope_mismatch' } })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(seededMergeLogs).toHaveLength(0)
   })
 
   it('re-prices the survivor inside the merge transaction, before the locks are released', async () => {
@@ -1602,6 +1631,20 @@ describe('cart.merge / cart.mergeUndo advisory locks (§8.1, #9183)', () => {
 
     expect(events).toEqual(['lock', 'lock', 'reprice', 'commit'])
     expect(seededCartLines.find((row) => row.id === 'line-target-1')!.quantity).toBe('2')
+  })
+
+  it('refuses to undo when the survivor currency changed after looking up its precision', async () => {
+    seedMergedPair()
+    const em = makeEm()
+    armLockRace(em, (row) => {
+      if (row.id === 'cart-target') row.currencyCode = 'JPY'
+    })
+
+    await expect(getUndoHandler().execute(
+      { cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() },
+      makeCtx({ em }),
+    )).rejects.toMatchObject({ status: 409, body: { code: 'cart_currency_changed' } })
+    expect(seededMergeLogs[0].undoneAt ?? null).toBeNull()
   })
 
   it('refuses the undo with the no-oracle 404 when the survivor token rotated before the locks granted (§8.3)', async () => {

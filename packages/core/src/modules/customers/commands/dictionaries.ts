@@ -20,6 +20,7 @@ import {
 } from '../data/validators'
 import { CustomerDictionaryEntry } from '../data/entities'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -183,6 +184,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const value = normalizeValue(parsed.value)
     const label = parsed.label?.trim() || value.value
     const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)

@@ -1,7 +1,7 @@
 {
   "name": "@open-mercato/scheduler-trigger-bullmq",
   "version": "0.11.0",
-  "description": "BullMQ scheduler trigger provider for Open Mercato",
+  "description": "Deprecated compatibility entry point for @open-mercato/scheduler-provider-bullmq",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,13 +22,10 @@
   "scripts": {
     "build": "node build.mjs",
     "watch": "node watch.mjs",
-    "test": "jest --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@open-mercato/queue": "workspace:*",
-    "@open-mercato/scheduler": "workspace:*",
-    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/scheduler-provider-bullmq": "workspace:*"
   },
   "peerDependencies": {
     "@mikro-orm/core": "^7.0.14",
@@ -45,10 +42,7 @@
     }
   },
   "devDependencies": {
-    "@types/jest": "^30.0.0",
     "@types/node": "^26.4.0",
-    "jest": "^30.4.2",
-    "ts-jest": "^29.4.12",
     "typescript": "7.0.2"
   },
   "publishConfig": {

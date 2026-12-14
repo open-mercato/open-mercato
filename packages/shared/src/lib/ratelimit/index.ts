@@ -1,5 +1,59 @@
 export { RateLimiterService } from './service'
-export { readRateLimitConfig, readEndpointRateLimitConfig } from './config'
+export type { RateLimiterServiceOptions } from './service'
+export { readRateLimitConfig, readRateLimitEnabled, readEndpointRateLimitConfig } from './config'
 export { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY, RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK, rateLimitErrorSchema } from './helpers'
 export type { CheckRateLimitOptions } from './helpers'
 export type { RateLimitConfig, RateLimitResult, RateLimitStrategy, RateLimitGlobalConfig } from './types'
+export {
+  RATE_LIMIT_PROVIDER_API_VERSION,
+  RATE_LIMIT_PROVIDER_ENV,
+  RATE_LIMIT_NAMESPACE_ENV,
+  RATE_LIMIT_DIGEST_KEY_ENV,
+  RESERVED_RATE_LIMIT_PROVIDER_IDS,
+  RateLimitProviderError,
+  isRateLimitProviderError,
+  toSanitizedRateLimitProviderError,
+  scrubRateLimitSecrets,
+  defineRateLimitProvider,
+  defineRateLimitProviderRegistration,
+  normalizeRateLimitConfig,
+  readSelectedRateLimitProviderId,
+  isValidRateLimitProviderId,
+  formatRateLimitProviderStrategyLabel,
+  readRateLimitNamespace,
+  resolveRateLimitDigestKey,
+  deriveOpaqueRateLimitBucketKey,
+  validateRateLimitProviderRegistrations,
+  readRateLimitProviderManifest,
+  resolveRateLimitProvider,
+  setRateLimitProviderManifestLoader,
+  setRateLimitProviderRegistrations,
+  prepareRateLimitProviderSelection,
+  getPreparedRateLimitProvider,
+  closePreparedRateLimitProvider,
+  resetRateLimitProviderSelection,
+} from './provider'
+export type {
+  NormalizedRateLimit,
+  RateLimitProviderPlacement,
+  RateLimitStoreDecision,
+  RateLimitStoreHealthcheckResult,
+  RateLimitStore,
+  RateLimitProviderSettingsIssue,
+  RateLimitProviderSettingsParseResult,
+  RateLimitProviderSettingsSchema,
+  RateLimitProviderLogMeta,
+  RateLimitProviderLogger,
+  RateLimitProviderHostContext,
+  RateLimitProviderCapability,
+  RateLimitProviderDefinition,
+  RateLimitProviderRegistration,
+  RateLimitProviderManifest,
+  RateLimitProviderManifestLoader,
+  RateLimitProviderEnv,
+  ResolveRateLimitProviderOptions,
+  ResolvedRateLimitProvider,
+  PreparedRateLimitProvider,
+  RateLimitProviderErrorCode,
+  RateLimitProviderErrorOptions,
+} from './provider'

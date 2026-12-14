@@ -3,7 +3,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/core'
@@ -221,15 +221,6 @@ async function syncBullMQAfterUndo(
   }
 }
 
-/**
- * Ensure tenant/org scope for security
- */
-function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string | null | undefined) {
-  if (tenantId && ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId) {
-    throw new Error('Tenant mismatch')
-  }
-}
-
 // Super-admin status is the immutable `isSuperAdmin` flag derived from
 // RoleAcl/UserAcl at session resolution. Never compare role names to a string
 // like 'superadmin' — role names are tenant-mutable and trivially spoofable.
@@ -237,10 +228,7 @@ function isSuperAdminActor(ctx: CommandRuntimeContext): boolean {
   return ctx.auth?.isSuperAdmin === true
 }
 
-// `ensureTenantScope` is a no-op for system-scoped jobs (tenantId === null), so a
-// `scheduler.jobs.manage` holder could otherwise update/delete a system schedule
-// belonging to the whole deployment. System-scoped jobs MUST be super-admin only,
-// mirroring the create route's system-scope gate.
+// System-scoped jobs require a super administrator even without a tenant ID.
 function ensureCanManageSystemScopedJob(
   ctx: CommandRuntimeContext,
   job: { scopeType?: string | null; tenantId?: string | null },
@@ -260,7 +248,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
   id: 'scheduler.jobs.create',
 
   async execute(input, ctx) {
-    ensureTenantScope(ctx, input.tenantId)
+    if (input.tenantId) ensureTenantScope(ctx, input.tenantId)
     if (input.organizationId) ensureOrganizationScope(ctx, input.organizationId)
     ensureCanManageSystemScopedJob(ctx, { scopeType: input.scopeType, tenantId: input.tenantId })
 
@@ -405,7 +393,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 
@@ -651,7 +639,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 

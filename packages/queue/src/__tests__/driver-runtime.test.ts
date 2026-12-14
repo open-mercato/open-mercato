@@ -173,13 +173,84 @@ test('rejects mutually aliased resources before constructing a client', async ()
   expect(runtime.createDriver).not.toHaveBeenCalled()
 })
 
-test('refuses reserved recovery and events queues before evaluating the selected provider', async () => {
+test('refuses reserved recovery queues before evaluating the selected provider', async () => {
   const reserved = 'example-todos-bulk-dispatch'
   select({ [reserved]: { source: 'invalid-recovery' } })
   const runtime = fixture()
   await expect(host.initializeQueueProviders([runtime.registration], { qualifications: { [reserved]: {} } }))
     .rejects.toMatchObject({ code: 'invalid_route' })
   expect(runtime.load).not.toHaveBeenCalled()
+})
+
+test('qualifies events with guaranteed dead-letter requirement and rejects best-effort providers', async () => {
+  select({ events: { source: 'events-work', dlq: 'events-dlq' } })
+  const bestEffort = fixture()
+  await expect(host.initializeQueueProviders([bestEffort.registration])).rejects.toMatchObject({
+    code: 'incompatible_route',
+  })
+  expect(bestEffort.createDriver).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  const guaranteed = fixture({
+    deadLetter: 'guaranteed',
+    deadLetterRetentionMs: 604_800_000,
+    statusMetrics: ['ready', 'deadLetterReady'],
+  })
+  await expect(host.initializeQueueProviders([guaranteed.registration])).resolves.toBeUndefined()
+  await expect(host.resolveExternalQueue('events')).resolves.toMatchObject({
+    queueName: 'events',
+    packageName,
+    capabilities: { deadLetter: 'guaranteed' },
+  })
+  const routing = await host.describeQueueRouting()
+  expect(routing.routes.find((route) => route.queueName === 'events')).toMatchObject({
+    queueName: 'events',
+    transport: packageName,
+  })
+})
+
+test('qualifies scheduler-execution with guaranteed dead-letter while keeping other scheduler-* queues reserved', async () => {
+  select({ 'scheduler-test': { source: 'sched-test', dlq: 'sched-test-dlq' } })
+  const blocked = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blocked.registration], { qualifications: { 'scheduler-test': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blocked.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-custom': { source: 'sched-custom', dlq: 'sched-custom-dlq' } })
+  const blockedPrefix = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blockedPrefix.registration], { qualifications: { 'scheduler-custom': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blockedPrefix.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const bestEffort = fixture()
+  await expect(host.initializeQueueProviders([bestEffort.registration])).rejects.toMatchObject({
+    code: 'incompatible_route',
+  })
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const guaranteed = fixture({
+    deadLetter: 'guaranteed',
+    deadLetterRetentionMs: 604_800_000,
+    statusMetrics: ['ready', 'deadLetterReady'],
+  })
+  await expect(host.initializeQueueProviders([guaranteed.registration])).resolves.toBeUndefined()
+  await expect(host.resolveExternalQueue('scheduler-execution')).resolves.toMatchObject({
+    queueName: 'scheduler-execution',
+    packageName,
+    capabilities: { deadLetter: 'guaranteed' },
+  })
 })
 
 test('requires a matching runtime version and rejects mismatches before startup', async () => {

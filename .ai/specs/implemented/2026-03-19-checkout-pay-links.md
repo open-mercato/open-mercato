@@ -386,14 +386,15 @@ The actual pay link with a unique public URL slug. Shares all template columns p
 |--------|------|-------------|-------|
 | _(all columns from CheckoutLinkTemplate)_ | | | Same structure |
 | `template_id` | uuid | NULL | FK → `checkout_link_templates` (by ID) |
-| `slug` | varchar(255) | NOT NULL | URL-friendly, unique per tenant |
+| `slug` | text | NOT NULL | URL-friendly and globally unique among live links |
 | `completion_count` | integer | DEFAULT `0` | Successful completed uses only |
 | `active_reservation_count` | integer | DEFAULT `0` | In-flight payment attempts currently occupying a usage slot |
 | `is_locked` | boolean | DEFAULT `false` | `true` while the link has in-flight reservations (`active_reservation_count > 0`) |
 
 **Indexes:**
-- Partial unique index: `UNIQUE (organization_id, tenant_id, slug) WHERE deleted_at IS NULL`
+- Partial unique index: `UNIQUE (slug) WHERE deleted_at IS NULL`
 - Index: `(organization_id, tenant_id, status, deleted_at)`
+- `checkout_link_slug_owners` uses a UUID `id` for platform query indexing and a unique `slug` constraint. It reserves each slug for its tenant and organization after deletion or renaming. The owning organization can reuse its retired slug when no live link uses it. Requests from other scopes receive the next available suffix.
 
 ### Entity: CheckoutTransaction
 
@@ -1973,6 +1974,16 @@ Phase A keeps core changes minimal, but it does introduce one **additive** contr
 
 Optional future enhancements to generic payment-source correlation in `payment_gateways` must be specified separately and follow the full deprecation / BC process if they alter existing contracts.
 
+### Checkout slug ownership (#9115, 2026-11-19)
+
+[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md). The Checkout privacy declaration records the reservation table as operational public URL keys and tenant/organization ownership, without payer fields or customer-subject references.
+
+The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
+
+The generated tenant-boundary inventory classifies the reservation table as `mixed` because ambiguous historical ownership has a nullable tenant. This records the table without enrolling it in FORCE RLS; allocation and the database trigger retain their existing ownership checks. Restricted runtime inventory validation must accept both the physical table and its ORM metadata.
+
+Deploy the migration with the updated checkout application. Checkout link writes, including payment reservation and counter updates, wait for the backfill transaction to commit. Reverting the migration drops the reservations, including any history recorded after the upgrade.
+
 ### Transaction PII search and relation labels (#12179, 2026-12-10)
 
 `checkout.viewPii` also governs transaction search matching: callers without it receive an empty page for non-UUID `search` terms, without plaintext PII predicates or token lookup. Exact transaction UUID lookup remains available with the existing masked response. Authorized transaction-list search and the global-search requirement for both `checkout.view` and `checkout.viewPii` stay unchanged.
@@ -2116,8 +2127,14 @@ None identified.
 ### 2026-10-29
 - Recorded @haxiorz’s human approval of the security exception for all 18 administrative fields and acknowledgment of the client/operator migration; independent review and QA remain required.
 
+### 2026-11-19
+- Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
+
 ### 2026-12-10
 - Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
 
 ### 2026-12-11
+- Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.
+- Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
+- Registered nullable slug ownership in the generated tenant-boundary inventory and added a regression for restricted runtime catalog and ORM validation.
 - Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.

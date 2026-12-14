@@ -3984,6 +3984,22 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "anonymized_at": {
+          "name": "anonymized_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
         }
       },
       "indexes": [

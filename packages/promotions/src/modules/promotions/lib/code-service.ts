@@ -8,6 +8,7 @@ import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { Code, CodeReservation, CodeUsage, GeneratedCode, type PromotionCodeType } from '../data/entities'
+import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
 import type {
   CodeReservationResult,
   CodeUseResult,
@@ -585,8 +586,17 @@ export class PromotionCodeService {
    * Like `useCode`, a call that finds only already-reverted rows (a redelivery after a
    * crash or a failed cache call) still invalidates those codes' CRUD cache entries, so
    * the post-commit cache effect is repaired without touching the ledger or counters.
+   *
+   * A caller running this inside its own transaction passes `options.postCommit` so the cache
+   * invalidations run only after that transaction commits (SPEC-055 §Order Lifecycle Usage
+   * Subscribers, "Post-commit effects").
    */
-  async revertCodeUse(em: EntityManager, input: RevertCodeUseInput, scope: PromotionsCodeScope): Promise<RevertCodeUseResult> {
+  async revertCodeUse(
+    em: EntityManager,
+    input: RevertCodeUseInput,
+    scope: PromotionsCodeScope,
+    options: { postCommit?: PostCommitEffects } = {},
+  ): Promise<RevertCodeUseResult> {
     if (!input.cartId && !input.orderId) {
       throw new CrudHttpError(400, { error: '[internal] revertCodeUse requires a cartId or an orderId' })
     }
@@ -688,7 +698,7 @@ export class PromotionCodeService {
 
     const affectedCodeIds = Array.from(new Set(matchedRows.map((row) => row.codeId))).sort(byId)
     for (const codeId of affectedCodeIds) {
-      await this.invalidateCodeCache(codeId, scope, 'promotions.code.use.revert')
+      await runOrDefer(options.postCommit, () => this.invalidateCodeCache(codeId, scope, 'promotions.code.use.revert'))
     }
 
     return { ok: true, revertedCount: lockedUsages.length }

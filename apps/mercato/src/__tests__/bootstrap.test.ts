@@ -103,6 +103,7 @@ function mockBootstrapDependencies({
   }), { virtual: true })
   jest.doMock('@/.mercato/generated/cache-providers.generated', loadCacheProviderManifest, { virtual: true })
   jest.doMock('@/.mercato/generated/search-token-providers.generated', loadSearchTokenProviderManifest, { virtual: true })
+  jest.doMock('@/.mercato/generated/rate-limit-providers.generated', () => ({ rateLimitProviders: [] }), { virtual: true })
   jest.doMock('@/.mercato/generated/bootstrap-registrations.generated', () => ({
     runBootstrapRegistrations: runBootstrapRegistrationsMock,
   }))

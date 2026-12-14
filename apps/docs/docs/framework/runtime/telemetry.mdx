@@ -143,6 +143,26 @@ Key measurement semantics:
 - **Nested commands:** re-entrant `CommandBus` calls nest child spans naturally under the active parent span and emit their own histogram points; the parent command's recorded duration includes its awaited child commands.
 - **Fault isolation:** span-provider setup and finalization failures (reported via `reportTelemetryError`), metric recording errors (with per-command 30 s warning throttling), and span attribute errors are isolated so every resolved command runs once and telemetry never changes command return values or masks command errors.
 
+## Runtime overhead and capacity planning
+
+Enabling `TELEMETRY_BACKEND=otlp` loads the OpenTelemetry SDK and instruments PostgreSQL queries (`@opentelemetry/instrumentation-pg` with `ignoreConnectSpans: true`), outbound HTTP (`UndiciInstrumentation`), and Next.js request tracing alongside Open Mercato's built-in metrics and log exporter.
+
+Measured on an 8-vCPU host running one `app` process (`DB_POOL_MAX=20`) + BullMQ `worker` against a 100k-entity encrypted CRM dataset with production defaults (`TELEMETRY_SAMPLING_RATIO=0.1`, `OTEL_METRIC_EXPORT_INTERVAL=60000`) compared against `TELEMETRY_BACKEND=off`:
+
+| Dimension | Measured delta (`otlp` 0.1 vs `off`) | Notes |
+| --- | --- | --- |
+| Web `app` CPU / request (50 VU open-loop) | **+5% to +8%** (`+6.6%` in V8 CPU profiles) | Driven primarily by upstream `@opentelemetry/instrumentation-pg` per-query hooks, `db.client.*` metric attribute hashing, and span/context lifecycle. |
+| Server-side latency (50 VU open-loop) | **p50 +12%**, **p95 +9%**, **p99 +8%** | Tail latency stays well within SLO under normal load (`311 → 340 ms` p95, `679 → 735 ms` p99). |
+| High-load headroom (100 VU step, ~31.5 req/s) | **+7.5% CPU** (`0.98` vs `0.91` cores), **p95 ~1.1 s** | Plan **5–8% extra CPU headroom** per `app` replica so OTLP does not push a single Node.js event loop over 1 core at peak traffic. |
+| Web process cold start & steady-state RSS | **+3.9 s startup**, **+20–45 MiB idle RSS** | OpenTelemetry SDK packages are loaded once at boot; startup RSS spikes briefly (`~+190 MiB`) during module import before settling. |
+| Multi-tenant scaling (400 active tenants) | **+7.5% CPU / req**, **~834 Prometheus series** (`O(1)`) | Tenant, organization, user, and record IDs are never added to OTel metric labels, so metric cardinality does not grow with tenant count. |
+
+Practical guidance:
+
+- Keep `TELEMETRY_SAMPLING_RATIO=0.1` (the production default) for always-on export; raise to `1.0` only for short diagnostic windows.
+- `pg-pool.connect` spans are omitted by default (`ignoreConnectSpans: true`) to avoid per-checkout span overhead; use the `om.db.pool.wait_time` metric to monitor pool contention instead.
+- High-frequency encryption decryption timing (`om.encryption.decrypt.duration`) is sampled (`1/16`), while DEK cache hit/miss counters (`om.encryption.dek_cache`) remain exact.
+
 ## Optional dependency behavior
 
 The OpenTelemetry SDK packages remain `optionalDependencies` so the disabled path stays unloaded. Standard Open Mercato images include them unless the image build explicitly omits optional dependencies.

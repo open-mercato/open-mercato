@@ -450,7 +450,7 @@ Every `tools/call` on the three servers and every `POST /api/ai_assistant/tools/
 | `resource_id` | the tool name |
 | `access_type` | `call` |
 | actor | the session user, else the API key's session user, else the key's `createdBy` user |
-| `context` | `channel` (`mcp` / `tools-api`), `mcpServer` (`http` / `dev` / `stdio` / `null`), `apiKeyId`, `sessionKeyId`, `principal`, `outcome` (`ok`, `denied`, `invalid_input`, `error`, `mutation_denied`, `pending_approval`, `dispatcher_unavailable`), `errorCode`, `durationMs`, `isMutation`, `agentId`, `aiAgentRunId`, `agentRunId` (agent tools only, otherwise `null`), `pendingActionIds`, `correlationId`, `argKeys` |
+| `context` | `channel` (`mcp` / `tools-api` / `external-runtime`), `mcpServer` (`http` / `dev` / `stdio` / `null`), `apiKeyId`, `sessionKeyId`, `principal`, `outcome` (`ok`, `denied`, `invalid_input`, `error`, `mutation_denied`, `pending_approval`, `dispatcher_unavailable`), `errorCode`, `durationMs`, `isMutation`, `agentId`, `aiAgentRunId`, `agentRunId` (agent tools only, otherwise `null`), `pendingActionIds`, `correlationId`, `argKeys` |
 
 Argument **values** are never stored, only the argument names (`argKeys`, without `_sessionToken`; at most 64 names, each cut to 128 characters).
 
@@ -509,6 +509,87 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Comma-separated extra resource kinds to keep for the core retention window (`ai_assistant.mcp_tool_call` is already included by default when `ai_assistant` is loaded). |
+
+## External agent runtime channel {#external-runtime-channel}
+
+`executeTool` has a fourth channel, `external-runtime`, for tools that a third-party agent runtime (for example a hosted voice agent) calls during a live conversation. Nothing in Open Mercato exposes this channel over HTTP: only server code that has already authenticated the remote runtime and loaded the conversation's stored run calls it. `POST /api/ai_assistant/tools/execute` always runs on `tools-api`; a `channel` field in its body is ignored.
+
+The channel is **closed by default**. A tool is callable only when its definition opts in:
+
+```typescript
+defineAiTool({
+  name: 'customers.get_person_brief',
+  description: 'Read a short profile of a person',
+  inputSchema: z.object({ personId: z.string().uuid() }),
+  requiredFeatures: ['customers.people.view'],
+  external: {
+    expose: true,
+    subjectArg: 'personId',
+    description: 'Look up the caller you are speaking with',
+    timeoutMs: 3000,
+  },
+  async handler(input, ctx) {
+    return { name: '...' }
+  },
+})
+```
+
+| Field | Meaning |
+|-------|---------|
+| `expose` | Must be `true`. |
+| `subjectArg` | Top-level argument that names the record the conversation is about. The executor fills it from `externalScope.subject.id` when absent and refuses a different value. |
+| `subjectFree` | Declares that the tool addresses no specific record (for example "list free slots"). |
+| `allowMutation` | Required in addition to `isMutation` for a write tool. |
+| `description` | Caller-facing description used when the tool is provisioned in the remote runtime (falls back to `description`). |
+| `timeoutMs` | Latency budget hint for the caller. Default `3000`, max `30000`. `executeTool` does not enforce it. |
+
+A tool must declare exactly one of `subjectArg` or `subjectFree`; otherwise it stays hidden and the tool registry logs a warning. Agent tools (`agentRef`) are never exposed on this channel.
+
+### Gate order
+
+| Step | Rule | Error code |
+|------|------|------------|
+| 1 | Tool exists | `NOT_FOUND` |
+| 2 | `external.expose`, exactly one subject declaration, no `agentRef` | `NOT_EXPOSED` |
+| 3 | `requiredFeatures` against the bound principal | `UNAUTHORIZED` |
+| 4 | Subject pin: absent → filled, different or no subject in scope → refused | `SUBJECT_MISMATCH` |
+| 5 | `inputSchema` on the pinned arguments | `VALIDATION_ERROR` |
+| 6 | `isDestructive` refused; `isMutation` needs `external.allowMutation` | `MUTATION_NOT_ALLOWED` |
+| 7 | Writes run only with `mutationMode: 'direct'` **and** `explicitDirectMode: true`; an absent mode means `deny`; `deny` and `approval` refuse and never queue | `MUTATION_REQUIRES_APPROVAL` |
+| 8 | Expensive-tool rate limit (in practice only `search`) | `RATE_LIMITED` / `RATE_LIMIT_UNAVAILABLE` |
+
+Callers pass `mutationMode` and `explicitDirectMode` from `resolveMcpExposureConfig(process.env)`, so writes need an operator to set `OM_MCP_MUTATION_MODE=direct` on purpose; the non-production default is not enough. Per-run call budgets are the caller's job.
+
+### Calling the channel
+
+```typescript
+const result = await executeTool(toolName, args, context, {
+  channel: 'external-runtime',
+  mutationMode: exposure.mutationMode,
+  explicitDirectMode: exposure.explicitDirectMode === true,
+  externalScope: { runId, runtimeKey: 'elevenlabs', subject: { entityType: 'customers:person', id: personId } },
+})
+await recordMcpToolCall(container, {
+  channel: 'external-runtime',
+  principal: 'external_runtime',
+  mcpServer: null,
+  agentRunId: runId,
+  outcome: mapToolResultToAuditOutcome(result),
+  errorCode: result.errorCode ?? null,
+  // ...remaining audit fields
+})
+```
+
+`externalScope` MUST come from server state (the stored run), never from request data. The executor copies it into the handler context as `ctx.externalScope`. Audit rows land in the same access log as MCP calls; `NOT_EXPOSED` and `SUBJECT_MISMATCH` map to `denied`, `MUTATION_NOT_ALLOWED` to `mutation_denied`.
+
+`listExternalRuntimeTools({ userFeatures, isSuperAdmin })` (from `@open-mercato/ai-assistant`) loads the tool registry and returns the exposed tools with their caller description, timeout, mutation opt-in and an input JSON Schema with `subjectArg` removed, filtered by the principal's features (wildcard-aware).
+
+### Handler guidance
+
+- Declare `subjectArg` for the argument that names the conversation's record. A tool that takes any other record id (for example a related order) MUST check it against `ctx.externalScope.subject` itself.
+- Never read tenant, organization or subject from arguments.
+- Return small, speakable results: the remote model reads them aloud.
+- Set `external.allowMutation` only on idempotent writes or writes keyed by the caller's idempotency key.
 
 ## Extending the MCP server
 
