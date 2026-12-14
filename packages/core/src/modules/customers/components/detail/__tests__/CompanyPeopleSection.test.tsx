@@ -36,7 +36,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isReady: true }),
 }))
 
 jest.mock('../../../lib/calendar/timezone', () => {
@@ -126,7 +126,7 @@ describe('CompanyPeopleSection', () => {
     apiCallOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockReset()
     mockScopedHeaders.mockReset()
-    mockGrantedFeatures = []
+    mockGrantedFeatures = ['customers.people.manage']
     mockCompanyPeopleApi()
   })
 
@@ -920,8 +920,9 @@ describe('CompanyPeopleSection', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'End employment' }))
     const dialog = within(screen.getByTestId('dialog-content'))
     expect(dialog.getByText(/last day Ada Lovelace worked/)).toBeInTheDocument()
+    const submit = await dialog.findByRole('button', { name: 'End employment' })
     fireEvent.click(dialog.getByRole('button', { name: 'Departure date' }))
-    fireEvent.click(dialog.getByRole('button', { name: 'End employment' }))
+    fireEvent.click(submit)
 
     const history = within(await screen.findByRole('region', { name: 'Former employees' }))
     expect(history.getByRole('link', { name: person.displayName })).toHaveAttribute('href', '/backend/customers/people-v2/person-1')
@@ -978,6 +979,19 @@ describe('CompanyPeopleSection', () => {
     await openRowActions('Ada Lovelace')
     expect(screen.getByRole('menuitem', { name: 'Open person' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'End employment' })).not.toBeInTheDocument()
+  })
+
+  it('keeps contact navigation available while hiding mutations from users without people manage access', async () => {
+    mockGrantedFeatures = ['customers.people.view', 'customers.companies.manage']
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace', updatedAt: '2025-02-20T12:34:56.000Z' }])
+
+    await openRowActions('Ada Lovelace')
+
+    expect(screen.getByRole('menuitem', { name: 'Open person' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Unlink' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'End employment' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Link existing person' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add person' })).not.toBeInTheDocument()
   })
 
   it('retries the former employee request and omits an empty history', async () => {

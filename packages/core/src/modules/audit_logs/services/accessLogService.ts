@@ -18,6 +18,7 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getDefaultCoreAccessLogResourceKinds } from '@open-mercato/shared/lib/db/accessLogCoreKinds'
 import {
   createBoundedPendingOperationTracker,
   parsePendingOperationCapacity,
@@ -27,14 +28,48 @@ import {
 const logger = createLogger('audit_logs').child({ component: 'access-log-service' })
 
 const DEFAULT_CORE_RESOURCE_KINDS: readonly string[] = Object.freeze(['auth.user', 'auth.role'])
+const VALID_RESOURCE_KIND_PATTERN = /^[A-Za-z0-9._:-]+$/
+
+const ACCESS_LOG_RETENTION_LOG_KEY = Symbol.for('@open-mercato/core.accessLogRetentionLog')
+
+type AccessLogRetentionLogStore = {
+  configLogged: boolean
+  warnedMalformedTokens: Set<string>
+}
+
+function accessLogRetentionLogStore(): AccessLogRetentionLogStore {
+  const globalStore = globalThis as unknown as Record<symbol, AccessLogRetentionLogStore | undefined>
+  globalStore[ACCESS_LOG_RETENTION_LOG_KEY] ??= {
+    configLogged: false,
+    warnedMalformedTokens: new Set<string>(),
+  }
+  return globalStore[ACCESS_LOG_RETENTION_LOG_KEY]
+}
+
+function warnMalformedExtraResourceKind(token: string): void {
+  const logState = accessLogRetentionLogStore()
+  if (logState.warnedMalformedTokens.has(token)) return
+  logState.warnedMalformedTokens.add(token)
+  logger.warn('Malformed token in AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA; keeping entry for backward compatibility', {
+    token,
+  })
+}
 
 export function resolveCoreResourceKinds(env: Record<string, string | undefined> = process.env): Set<string> {
   const kinds = new Set<string>(DEFAULT_CORE_RESOURCE_KINDS)
+  for (const registered of getDefaultCoreAccessLogResourceKinds()) {
+    const kind = registered.trim()
+    if (kind) kinds.add(kind)
+  }
   const extra = env.AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA
   if (!extra) return kinds
   for (const entry of extra.split(',')) {
     const kind = entry.trim()
-    if (kind) kinds.add(kind)
+    if (!kind) continue
+    if (!VALID_RESOURCE_KIND_PATTERN.test(kind)) {
+      warnMalformedExtraResourceKind(kind)
+    }
+    kinds.add(kind)
   }
   return kinds
 }
@@ -71,16 +106,18 @@ export function resolveAccessLogRetentionConfig(
   }
 }
 
-const INITIAL_RETENTION_CONFIG = resolveAccessLogRetentionConfig(process.env)
-const CORE_RESOURCE_KINDS = new Set(INITIAL_RETENTION_CONFIG.coreResourceKinds)
-const CORE_RETENTION_DAYS = INITIAL_RETENTION_CONFIG.coreRetentionDays
-const NON_CORE_RETENTION_HOURS = INITIAL_RETENTION_CONFIG.nonCoreRetentionHours
-const CORE_RETENTION_MS = CORE_RETENTION_DAYS * 24 * 60 * 60 * 1000
-const NON_CORE_RETENTION_MS = NON_CORE_RETENTION_HOURS * 60 * 60 * 1000
-// Rotation runs after every successful write; without a gate that means two
-// DELETE statements per CRUD GET. Amortize to one rotation per interval per
-// process — `0` opts back into rotate-on-every-write (test harnesses).
-const ROTATE_INTERVAL_MS = INITIAL_RETENTION_CONFIG.rotateIntervalMs
+function logRetentionConfigOnce(env: Record<string, string | undefined> = process.env): void {
+  const logState = accessLogRetentionLogStore()
+  if (logState.configLogged) return
+  logState.configLogged = true
+  const config = resolveAccessLogRetentionConfig(env)
+  logger.info('Initialized access log retention configuration', {
+    coreResourceKinds: config.coreResourceKinds,
+    coreRetentionDays: config.coreRetentionDays,
+    nonCoreRetentionHours: config.nonCoreRetentionHours,
+    rotateIntervalMs: config.rotateIntervalMs,
+  })
+}
 
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
 // Postgres has a hard limit of 65k bind parameters per statement. Each access
@@ -158,6 +195,9 @@ export function resetAccessLogRuntimeStateForTests(): void {
   const rotationState = accessLogRotationStore()
   rotationState.inFlight = null
   rotationState.lastRotatedAt = null
+  const logState = accessLogRetentionLogStore()
+  logState.configLogged = false
+  logState.warnedMalformedTokens.clear()
 }
 
 const isZodRuntimeMissing = (err: unknown) => err instanceof TypeError && typeof err.message === 'string' && err.message.includes('_zod')
@@ -188,7 +228,9 @@ function serializeJsonColumn(value: unknown): string | null {
 }
 
 export class AccessLogService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager) {
+    logRetentionConfigOnce()
+  }
 
   async log(input: AccessLogCreateInput): Promise<AccessLog | null> {
     const admission = getAccessLogWriteTracker().tryStart(() => this.logInternal(input), [this.admissionScope(input)])
@@ -524,35 +566,45 @@ export class AccessLogService {
     return { items, total, page, pageSize, totalPages }
   }
 
+  // Rotation runs after every successful write; without a gate that means two
+  // DELETE statements per CRUD GET. Amortize to one rotation per interval per
+  // process — `0` opts back into rotate-on-every-write (test harnesses).
   private async rotate(fork: EntityManager): Promise<void> {
     const rotationState = accessLogRotationStore()
     if (rotationState.inFlight) return
+    const config = resolveAccessLogRetentionConfig(process.env)
     const now = Date.now()
     if (
-      ROTATE_INTERVAL_MS > 0
+      config.rotateIntervalMs > 0
       && rotationState.lastRotatedAt !== null
-      && now - rotationState.lastRotatedAt < ROTATE_INTERVAL_MS
+      && now - rotationState.lastRotatedAt < config.rotateIntervalMs
     ) return
     rotationState.lastRotatedAt = now
-    const rotation = this.performRotation(fork, now).finally(() => {
+    const rotation = this.performRotation(fork, now, config).finally(() => {
       if (rotationState.inFlight === rotation) rotationState.inFlight = null
     })
     rotationState.inFlight = rotation
     return rotation
   }
 
-  private async performRotation(fork: EntityManager, now: number): Promise<void> {
-    const coreCutoff = new Date(now - CORE_RETENTION_MS)
-    const nonCoreCutoff = new Date(now - NON_CORE_RETENTION_MS)
+  private async performRotation(
+    fork: EntityManager,
+    now: number,
+    config: AccessLogRetentionConfig,
+  ): Promise<void> {
+    const coreRetentionMs = config.coreRetentionDays * 24 * 60 * 60 * 1000
+    const nonCoreRetentionMs = config.nonCoreRetentionHours * 60 * 60 * 1000
+    const coreCutoff = new Date(now - coreRetentionMs)
+    const nonCoreCutoff = new Date(now - nonCoreRetentionMs)
     try {
-      if (CORE_RESOURCE_KINDS.size > 0) {
+      if (config.coreResourceKinds.length > 0) {
         await fork.nativeDelete(AccessLog, {
-          resourceKind: { $in: Array.from(CORE_RESOURCE_KINDS) },
+          resourceKind: { $in: config.coreResourceKinds },
           createdAt: { $lt: coreCutoff },
         })
       }
       await fork.nativeDelete(AccessLog, {
-        resourceKind: { $nin: Array.from(CORE_RESOURCE_KINDS) },
+        resourceKind: { $nin: config.coreResourceKinds },
         createdAt: { $lt: nonCoreCutoff },
       })
     } catch (err) {

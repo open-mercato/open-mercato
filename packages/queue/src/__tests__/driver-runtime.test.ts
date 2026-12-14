@@ -97,6 +97,28 @@ afterAll(() => {
   Reflect.deleteProperty(globalThis, hostKey)
 })
 
+test('attributes the envelope to its tenant and lets jobs enqueued by the handler inherit it', async () => {
+  select()
+  const runtime = fixture()
+  await host.initializeQueueProviders([runtime.registration])
+  const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const queue = host.createExternalQueueProducer<Record<string, unknown>>(queueName)
+  await queue.enqueue({ tenantId }, { jobId: 'parent' })
+  const parentRaw = runtime.publish.mock.calls[0][1]
+  expect(JSON.parse(parentRaw).metadata).toEqual({ _tenant: tenantId })
+  const handler = jest.fn(async () => { await queue.enqueue({ followUp: true }, { jobId: 'child' }) })
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  try {
+    await expect(runtime.dispatch.options.deliver(parentRaw, 1)).resolves.toBe('ack')
+    expect(JSON.parse(runtime.publish.mock.calls[1][1])).toMatchObject({ id: 'child', metadata: { _tenant: tenantId } })
+    await queue.enqueue({ runId: 'outside' }, { jobId: 'detached' })
+    expect(JSON.parse(runtime.publish.mock.calls[2][1]).metadata).toBeUndefined()
+  } finally {
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
 test('retains defaults and treats npms and their route map as explicit opt-ins', () => {
   expect(host.resolveQueueSelection({})).toEqual({ mode: 'baseline', baseline: 'local' })
   expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'baseline', baseline: 'local' })
@@ -151,13 +173,84 @@ test('rejects mutually aliased resources before constructing a client', async ()
   expect(runtime.createDriver).not.toHaveBeenCalled()
 })
 
-test('refuses reserved recovery and events queues before evaluating the selected provider', async () => {
+test('refuses reserved recovery queues before evaluating the selected provider', async () => {
   const reserved = 'example-todos-bulk-dispatch'
   select({ [reserved]: { source: 'invalid-recovery' } })
   const runtime = fixture()
   await expect(host.initializeQueueProviders([runtime.registration], { qualifications: { [reserved]: {} } }))
     .rejects.toMatchObject({ code: 'invalid_route' })
   expect(runtime.load).not.toHaveBeenCalled()
+})
+
+test('qualifies events with guaranteed dead-letter requirement and rejects best-effort providers', async () => {
+  select({ events: { source: 'events-work', dlq: 'events-dlq' } })
+  const bestEffort = fixture()
+  await expect(host.initializeQueueProviders([bestEffort.registration])).rejects.toMatchObject({
+    code: 'incompatible_route',
+  })
+  expect(bestEffort.createDriver).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  const guaranteed = fixture({
+    deadLetter: 'guaranteed',
+    deadLetterRetentionMs: 604_800_000,
+    statusMetrics: ['ready', 'deadLetterReady'],
+  })
+  await expect(host.initializeQueueProviders([guaranteed.registration])).resolves.toBeUndefined()
+  await expect(host.resolveExternalQueue('events')).resolves.toMatchObject({
+    queueName: 'events',
+    packageName,
+    capabilities: { deadLetter: 'guaranteed' },
+  })
+  const routing = await host.describeQueueRouting()
+  expect(routing.routes.find((route) => route.queueName === 'events')).toMatchObject({
+    queueName: 'events',
+    transport: packageName,
+  })
+})
+
+test('qualifies scheduler-execution with guaranteed dead-letter while keeping other scheduler-* queues reserved', async () => {
+  select({ 'scheduler-test': { source: 'sched-test', dlq: 'sched-test-dlq' } })
+  const blocked = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blocked.registration], { qualifications: { 'scheduler-test': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blocked.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-custom': { source: 'sched-custom', dlq: 'sched-custom-dlq' } })
+  const blockedPrefix = fixture({ deadLetter: 'guaranteed', deadLetterRetentionMs: 604_800_000 })
+  await expect(host.initializeQueueProviders([blockedPrefix.registration], { qualifications: { 'scheduler-custom': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(blockedPrefix.load).not.toHaveBeenCalled()
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const bestEffort = fixture()
+  await expect(host.initializeQueueProviders([bestEffort.registration])).rejects.toMatchObject({
+    code: 'incompatible_route',
+  })
+
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  host = await import('../driver-runtime')
+  select({ 'scheduler-execution': { source: 'sched-exec-work', dlq: 'sched-exec-dlt' } })
+  const guaranteed = fixture({
+    deadLetter: 'guaranteed',
+    deadLetterRetentionMs: 604_800_000,
+    statusMetrics: ['ready', 'deadLetterReady'],
+  })
+  await expect(host.initializeQueueProviders([guaranteed.registration])).resolves.toBeUndefined()
+  await expect(host.resolveExternalQueue('scheduler-execution')).resolves.toMatchObject({
+    queueName: 'scheduler-execution',
+    packageName,
+    capabilities: { deadLetter: 'guaranteed' },
+  })
 })
 
 test('requires a matching runtime version and rejects mismatches before startup', async () => {
@@ -325,6 +418,29 @@ test('rejects over-limit enqueue before publishing and redacts provider-controll
   await expect(queue.enqueue('short', { jobId: 'test-id' })).rejects.toMatchObject({
     code: 'publish_uncertain', message: expect.not.stringContaining(secret),
   })
+})
+
+test('preserves enqueue and delay metadata when tenant attribution exceeds the byte limit', async () => {
+  select()
+  const jobId = 'test-id'
+  const payload = { tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', text: 'ż' }
+  const maxPayloadBytes = Buffer.byteLength(JSON.stringify({
+    version: 1,
+    queueName,
+    id: jobId,
+    createdAt: new Date().toISOString(),
+    payload,
+    availableAt: new Date().toISOString(),
+  }))
+  const runtime = fixture({ maxPayloadBytes, maxDelayMs: 1000 })
+  await host.initializeQueueProviders([runtime.registration])
+
+  await expect(host.createExternalQueueProducer(queueName).enqueue(payload, { jobId, delayMs: 100 })).resolves.toBe(jobId)
+
+  const published = runtime.publish.mock.calls[0][1]
+  expect(Buffer.byteLength(published)).toBe(maxPayloadBytes)
+  expect(JSON.parse(published)).toMatchObject({ payload, availableAt: expect.any(String) })
+  expect(JSON.parse(published).metadata).toBeUndefined()
 })
 
 it('reports baseline mode while retaining the preview routing fingerprint', async () => {

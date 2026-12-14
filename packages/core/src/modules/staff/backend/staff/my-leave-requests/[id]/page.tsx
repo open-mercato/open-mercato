@@ -36,7 +36,7 @@ export default function StaffMyLeaveRequestDetailPage({ params }: { params?: { i
       setError(null)
       setIsNotFound(false)
       try {
-        const params = new URLSearchParams({ page: '1', pageSize: '1', ids: requestId })
+        const params = new URLSearchParams({ page: '1', pageSize: '1', ids: requestId, mine: 'true' })
         const payload = await readApiResultOrThrow<LeaveRequestsResponse>(
           `/api/staff/leave-requests?${params.toString()}`,
           undefined,
@@ -88,10 +88,10 @@ export default function StaffMyLeaveRequestDetailPage({ params }: { params?: { i
     updatedAt: record?.updatedAt ?? null,
   }), [record, memberLabel])
   const dateSummary = formatDateRange(record?.startDate, record?.endDate)
-const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) => {
+  const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) => {
     if (!record?.id) return
     const payload = buildLeaveRequestPayload(values, { id: record.id })
-    await updateCrud('staff/leave-requests', payload, {
+    await updateCrud('staff/leave-requests?mine=true', payload, {
       errorMessage: t('staff.leaveRequests.form.errors.update', 'Failed to update leave request.'),
     })
     flash(t('staff.leaveRequests.form.flash.updated', 'Leave request updated.'), 'success')

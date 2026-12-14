@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { agentMetricRollupMetricsSchema, agentMetricsBatchQuerySchema } from '../../../data/validators'
 import {
   ROLLUP_WINDOW_MS,
@@ -47,7 +48,7 @@ export type AgentBatchMetricsItem = {
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -76,8 +77,12 @@ export async function GET(req: Request) {
   const since = new Date(Date.now() - windowSpanMs)
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope: MetricScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const scope: MetricScope = { tenantId: auth.tenantId, organizationId }
   const currency = resolveCostCurrency()
 
   const freshByAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs, ids)

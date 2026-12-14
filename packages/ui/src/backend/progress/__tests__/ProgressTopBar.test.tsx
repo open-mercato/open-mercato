@@ -85,10 +85,11 @@ describe('ProgressTopBar progress.view gating', () => {
     const name = 'Reassign selected deals to a new owner with a long operation description'
     mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
     mockUseProgress.mockReturnValue(progressResult({ activeJobs: [{ ...activeJob, name }] }))
-    const { getByRole, getByText } = render(<ProgressTopBar t={translate} />)
+    const { getByRole, getByText, getByTestId } = render(<ProgressTopBar t={translate} />)
     const summary = getByRole('button', { name: new RegExp(name) })
     fireEvent.click(summary)
     expect(getByText(name)).toBeVisible()
+    expect(getByTestId('progress-top-bar-panel')).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
     fireEvent.click(summary)
     expect(getByRole('button', { name: new RegExp(name) })).toBeVisible()
   })

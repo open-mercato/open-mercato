@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
-import type { CalendarEventTypePanelProps } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypePanelProps } from '../lib/calendarEventTypeContract'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import {
   OverrideShowcaseReplacement,
