@@ -382,9 +382,11 @@ organization and principal; they MUST NOT read tenant, organization or subject f
 **Mutation mode.** The gateway passes `mutationMode` and `explicitDirectMode` from `resolveMcpExposureConfig`.
 Writes run only when an operator set `OM_MCP_MUTATION_MODE=direct` explicitly; `deny`, `approval` and the unset
 default refuse them (a live call cannot wait for a human), and the binding UI warns that write tools are
-inactive. `isDestructive` tools are never callable. The per-conversation tool rate limit (see the tool
-route in API contracts) is enforced by the gateway, because the executor's shared limiter covers only `search`
-(D4).
+inactive. `isDestructive` tools are never callable. The per-run (one run = one conversation) tool rate limit is
+enforced by the gateway for every external runtime, because the executor's shared limiter covers only `search`
+(D4): default 30 calls/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService` with a
+tenant-scoped key per run, checked after the allow-list and before execution; idempotent replays do not count;
+refusal code `RATE_LIMITED` (`RATE_LIMIT_UNAVAILABLE` when the limiter fails).
 
 ## Data models
 
@@ -502,8 +504,8 @@ conversation - never from request arguments.
 
 Tool route response contract: always HTTP 200 with `{ ok: true, result }` or `{ ok: false, error: 'not_allowed' |
 'expired' | 'invalid_arguments' | 'conflict' | 'unavailable' }` so the agent can speak a graceful answer; 401 only
-for a bad tool secret. Rate limit per conversation (default 30 calls/min) through the shared rate limiter with
-tenant-scoped keys.
+for a bad tool secret. The per-conversation rate limit (default 30 calls/min) is enforced by the AO gateway, not by
+the route; the route maps `RATE_LIMITED` / `RATE_LIMIT_UNAVAILABLE` to `unavailable`.
 
 ### Events (`elevenlabs` module, `createModuleEvents`)
 
@@ -562,7 +564,8 @@ Env preset (managed deployments), applied from `setup.ts` and `mercato elevenlab
 `OM_ELEVENLABS_API_KEY`, `OM_ELEVENLABS_REGION`, `OM_ELEVENLABS_POST_CALL_WEBHOOK_SECRET`,
 `OM_ELEVENLABS_TOOL_SECRET`, `OM_ELEVENLABS_PUBLIC_BASE_URL` (public URL used when provisioning tools and
 showing the webhook URL). Mirror into `apps/mercato/.env.example` and the create-app template.
-Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5), tool rate limit.
+Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5); the tool rate limit is AO's
+`OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE` (default 30).
 
 ## Migration & backward compatibility
 
@@ -716,7 +719,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 
 | Phase / step | Status | Notes |
 |---|---|---|
-| Phase 1 step 5 - `agentExternalToolGateway` | Done (2026-12-14) | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no AO DDL. Callable only in `waiting_external` (`lib/runtime/externalToolRunAccess.ts`). Per-conversation rate limit left to the provider tool route. |
+| Phase 1 step 5 - `agentExternalToolGateway` | Done (2026-12-14) | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no AO DDL. Callable only in `waiting_external` (`lib/runtime/externalToolRunAccess.ts`). Per-run tool rate limit (default 30/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService`; replays not counted). Gap: write tools run as the agent principal with audit correlation; not under the no-bypass guard. |
 
 ## Changelog
 
@@ -744,3 +747,5 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   repo rule for separate enterprise packages.
 - 2026-12-14 - Phase 1 step 5: `agentExternalToolGateway` (allow-list, run scope, agent principal, executor
   pass-through, idempotent replay from the run's tool span, per-tool time budget, audit + tool span + progress).
+- 2026-12-14 - The per-conversation tool rate limit lives in the AO gateway for every external runtime
+  (`OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, default 30); the provider route only maps the refusal.

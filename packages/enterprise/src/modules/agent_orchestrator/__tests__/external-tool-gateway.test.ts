@@ -7,8 +7,11 @@ import type {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import type { ExecuteToolOptions } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-executor'
 import {
+  buildExternalToolRateLimitKey,
+  consumeExternalToolRunRateLimit,
   createAgentExternalToolGateway,
   externalToolSpanId,
+  resolveExternalToolRateLimitPerMinute,
   hashExternalToolIdempotencyKey,
   writeExternalToolCallRecord,
   type AgentExternalToolGatewayDeps,
@@ -343,6 +346,100 @@ describe('agentExternalToolGateway', () => {
     })
     await makeGateway(writeHarness).execute(makeRequest({ idempotencyKey: 'write' }))
     expect(seen).toEqual(['agent-user-1', undefined])
+  })
+})
+
+function makeRateLimiter(options: { degraded?: boolean } = {}) {
+  const consumed = new Map<string, number>()
+  const service = {
+    consume: jest.fn(async (key: string, config: { points: number; keyPrefix?: string }) => {
+      const bucket = `${config.keyPrefix}:${key}`
+      const used = (consumed.get(bucket) ?? 0) + 1
+      consumed.set(bucket, used)
+      return {
+        allowed: used <= config.points,
+        remainingPoints: Math.max(0, config.points - used),
+        msBeforeNext: 60000,
+        consumedPoints: used,
+        ...(options.degraded ? { degraded: true } : {}),
+      }
+    }),
+  }
+  const container = {
+    hasRegistration: (name: string) => name === 'rateLimiterService',
+    resolve: (name: string) => (name === 'rateLimiterService' ? service : undefined),
+  }
+  return { service, container }
+}
+
+describe('agentExternalToolGateway run rate limit', () => {
+  function gatewayWithLimiter(harness: Harness, container: object) {
+    return createAgentExternalToolGateway(container as never, harness.deps)
+  }
+
+  it('refuses calls over the per-run budget with RATE_LIMITED without executing them', async () => {
+    const harness = makeHarness({ env: { OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: '2' } })
+    const { container, service } = makeRateLimiter()
+    const gateway = gatewayWithLimiter(harness, container)
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'rl-1' }))).toMatchObject({ ok: true })
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'rl-2' }))).toMatchObject({ ok: true })
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'rl-3' }))).toEqual({ ok: false, error: 'RATE_LIMITED' })
+    expect(harness.executeTool).toHaveBeenCalledTimes(2)
+    expect(service.consume).toHaveBeenLastCalledWith(buildExternalToolRateLimitKey(RUN), {
+      points: 2,
+      duration: 60,
+      keyPrefix: 'agent_external_tool',
+    })
+    expect(harness.records.at(-1)).toMatchObject({ status: 'error', errorCode: 'RATE_LIMITED' })
+    expect(harness.audits.at(-1)).toMatchObject({ outcome: 'denied', errorCode: 'RATE_LIMITED' })
+  })
+
+  it('does not count replays of an idempotent key', async () => {
+    const harness = makeHarness({ env: { OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: '2' } })
+    const { container, service } = makeRateLimiter()
+    const gateway = gatewayWithLimiter(harness, container)
+    await gateway.execute(makeRequest({ idempotencyKey: 'replay-1' }))
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'replay-1' }))).toMatchObject({ replayed: true })
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'replay-2' }))).toMatchObject({ ok: true })
+    expect(service.consume).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks the allow-list before consuming the budget', async () => {
+    const harness = makeHarness({ env: { OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: '1' } })
+    const { container, service } = makeRateLimiter()
+    const gateway = gatewayWithLimiter(harness, container)
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'deny', allowedTools: [] }))).toEqual({
+      ok: false,
+      error: 'tool_not_allowed',
+    })
+    expect(service.consume).not.toHaveBeenCalled()
+    expect(await gateway.execute(makeRequest({ idempotencyKey: 'allow' }))).toMatchObject({ ok: true })
+  })
+
+  it('fails closed with RATE_LIMIT_UNAVAILABLE when the limiter degrades', async () => {
+    const harness = makeHarness()
+    const { container } = makeRateLimiter({ degraded: true })
+    expect(await gatewayWithLimiter(harness, container).execute(makeRequest({ idempotencyKey: 'degraded' }))).toEqual({
+      ok: false,
+      error: 'RATE_LIMIT_UNAVAILABLE',
+    })
+    expect(harness.executeTool).not.toHaveBeenCalled()
+  })
+
+  it('allows calls when no rate limiter is registered', async () => {
+    const decision = await consumeExternalToolRunRateLimit(
+      { hasRegistration: () => false, resolve: jest.fn() },
+      RUN,
+      {},
+    )
+    expect(decision).toEqual({ allowed: true })
+  })
+
+  it('reads the per-minute budget from the environment with a default of 30', () => {
+    expect(resolveExternalToolRateLimitPerMinute({})).toBe(30)
+    expect(resolveExternalToolRateLimitPerMinute({ OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: '45' })).toBe(45)
+    expect(resolveExternalToolRateLimitPerMinute({ OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: '0' })).toBe(30)
+    expect(resolveExternalToolRateLimitPerMinute({ OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE: 'abc' })).toBe(30)
   })
 })
 

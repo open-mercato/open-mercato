@@ -25,6 +25,8 @@ import type {
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AgentSpan, AgentToolCall } from '../../data/entities'
 import { emitAgentOrchestratorEvent } from '../../events'
@@ -56,6 +58,9 @@ function resolveInFlightCalls(): Map<string, Promise<AgentExternalToolResult>> {
 export const AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY = 'agentExternalToolGateway'
 export const EXTERNAL_TOOL_SPAN_ID_PREFIX = 'external-tool:'
 export const EXTERNAL_TOOL_CHANNEL = 'external-runtime'
+export const EXTERNAL_TOOL_RATE_LIMIT_ENV = 'OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE'
+export const EXTERNAL_TOOL_RATE_LIMIT_DEFAULT_PER_MINUTE = 30
+export const EXTERNAL_TOOL_RATE_LIMIT_KEY_PREFIX = 'agent_external_tool'
 
 const REPLAYABLE_ATTRIBUTE = 'om.external_tool.replayable'
 const ERROR_CODE_ATTRIBUTE = 'om.external_tool.error_code'
@@ -136,6 +141,59 @@ export type ExternalToolProgressEvent = {
 
 type ExecuteToolFn = typeof executeRegisteredTool
 
+export type ExternalToolRateLimitDecision =
+  | { allowed: true }
+  | { allowed: false; reason: 'rate_limited' | 'unavailable' }
+
+type RateLimiterContainer = {
+  resolve<T>(name: string): T
+  hasRegistration?: (name: string) => boolean
+}
+
+export function resolveExternalToolRateLimitPerMinute(env: Record<string, string | undefined>): number {
+  return parseNumberWithDefault(env[EXTERNAL_TOOL_RATE_LIMIT_ENV], EXTERNAL_TOOL_RATE_LIMIT_DEFAULT_PER_MINUTE, {
+    min: 1,
+    integer: true,
+  })
+}
+
+export function buildExternalToolRateLimitKey(run: Pick<ExternalToolRun, 'id' | 'tenantId'>): string {
+  return `${run.tenantId}:run:${run.id}`
+}
+
+/**
+ * Consumes one point of the run's per-minute tool budget through the shared
+ * `rateLimiterService`. Without a registered limiter the call is allowed (the
+ * deployment runs without rate limiting); a limiter that is registered but
+ * fails or degrades refuses the call (fail closed).
+ */
+export async function consumeExternalToolRunRateLimit(
+  container: RateLimiterContainer,
+  run: Pick<ExternalToolRun, 'id' | 'tenantId'>,
+  env: Record<string, string | undefined>,
+): Promise<ExternalToolRateLimitDecision> {
+  const canCheckRegistration = typeof container.hasRegistration === 'function'
+  if (canCheckRegistration && container.hasRegistration?.('rateLimiterService') !== true) return { allowed: true }
+  let service: RateLimiterService | null | undefined
+  try {
+    service = container.resolve<RateLimiterService | null | undefined>('rateLimiterService')
+  } catch {
+    return canCheckRegistration ? { allowed: false, reason: 'unavailable' } : { allowed: true }
+  }
+  if (!service) return { allowed: true }
+  try {
+    const result = await service.consume(buildExternalToolRateLimitKey(run), {
+      points: resolveExternalToolRateLimitPerMinute(env),
+      duration: 60,
+      keyPrefix: EXTERNAL_TOOL_RATE_LIMIT_KEY_PREFIX,
+    })
+    if (result.degraded) return { allowed: false, reason: 'unavailable' }
+    return result.allowed ? { allowed: true } : { allowed: false, reason: 'rate_limited' }
+  } catch {
+    return { allowed: false, reason: 'unavailable' }
+  }
+}
+
 export type AgentExternalToolGatewayDeps = {
   loadRun?: (runId: string, scope: ExternalToolRunScope) => Promise<ExternalToolRun | null>
   resolvePrincipal?: (run: ExternalToolRun) => Promise<ExternalToolPrincipal | null>
@@ -146,6 +204,7 @@ export type AgentExternalToolGatewayDeps = {
   recordCall?: (record: ExternalToolCallRecord) => Promise<'written' | 'duplicate'>
   recordAudit?: (entry: McpToolCallAuditEntry) => Promise<void>
   emitProgress?: (event: ExternalToolProgressEvent) => Promise<void>
+  checkRateLimit?: (run: ExternalToolRun) => Promise<ExternalToolRateLimitDecision>
   env?: Record<string, string | undefined>
   now?: () => number
   generateId?: () => string
@@ -420,6 +479,8 @@ export function createAgentExternalToolGateway(
       })
     })
   const env = deps.env ?? process.env
+  const checkRateLimit =
+    deps.checkRateLimit ?? ((run: ExternalToolRun) => consumeExternalToolRunRateLimit(container, run, env))
   const now = deps.now ?? Date.now
   const generateId = deps.generateId ?? randomUUID
 
@@ -460,7 +521,7 @@ export function createAgentExternalToolGateway(
   async function refuse(
     run: ExternalToolRun,
     request: AgentExternalToolRequest,
-    errorCode: AgentExternalToolGatewayErrorCode,
+    errorCode: AgentExternalToolErrorCode,
     idempotencyKeyHash: string,
     principalUserId: string | null,
   ): Promise<AgentExternalToolResult> {
@@ -688,6 +749,22 @@ export function createAgentExternalToolGateway(
         if (stored) {
           if (!stored.replayable) return { ok: false, error: 'duplicate_call' }
           return { ok: true, result: stored.result, replayed: true }
+        }
+        let rateLimit: ExternalToolRateLimitDecision
+        try {
+          rateLimit = await checkRateLimit(activeRun)
+        } catch (error) {
+          reportFailure(error, 'agent_orchestrator.external_tool_rate_limit_failed', { runId: activeRun.id })
+          rateLimit = { allowed: false, reason: 'unavailable' }
+        }
+        if (!rateLimit.allowed) {
+          logger.warn('External tool call refused by the run rate limit', {
+            runId: activeRun.id,
+            toolName: request.toolName,
+            reason: rateLimit.reason,
+          })
+          const code = rateLimit.reason === 'rate_limited' ? 'RATE_LIMITED' : 'RATE_LIMIT_UNAVAILABLE'
+          return refuse(activeRun, request, code, idempotencyKeyHash, null)
         }
         const principal = await resolvePrincipal(activeRun)
         if (!principal) return refuse(activeRun, request, 'agent_principal_missing', idempotencyKeyHash, null)
