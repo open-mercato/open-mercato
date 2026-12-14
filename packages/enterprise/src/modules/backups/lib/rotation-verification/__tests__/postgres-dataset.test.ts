@@ -60,6 +60,7 @@ native('native PostgreSQL persisted verification', () => {
       onboarding: { onboarding_request: 'onboarding:onboarding_request' },
       integrations: { integration_credentials: 'integrations:integration_credentials' },
       customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
+      audit_logs: { access_log: 'audit_logs:access_log' },
     })
   })
   afterEach(async () => {
@@ -92,6 +93,7 @@ native('native PostgreSQL persisted verification', () => {
         { className: 'IntegrationCredentials', tableName: 'integration_credentials', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, credentials: { name: 'credentials', fieldNames: ['credentials'] } } },
         { className: 'OnboardingRequest', tableName: 'onboarding_requests', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, firstName: { name: 'firstName', fieldNames: ['first_name'] } } },
         { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
+        { className: 'AccessLog', tableName: 'access_logs', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, resourceId: { name: 'resourceId', fieldNames: ['resource_id'] }, contextJson: { name: 'contextJson', fieldNames: ['context_json'] } } },
       ] }),
       getConnection: () => ({ close: async () => { await connection.end() }, execute: async (query: string, parameters: unknown[]) => {
         let parameter = 0
@@ -112,6 +114,30 @@ native('native PostgreSQL persisted verification', () => {
   const store = () => new RotationArtifactStore(join(directory, 'baseline'), {
     seal: async (bytes) => Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), encryption).raw),
     open: async (bytes) => Buffer.from(decryptWithAesGcm(Buffer.from(bytes).toString(), encryption)!, 'base64'),
+  })
+
+  test('independently verifies organization-less audit ciphertext with active same-tenant organization maps', async () => {
+    await client.query(`DELETE FROM fixture_records;
+      CREATE TABLE access_logs(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, resource_id text, context_json jsonb);`)
+    const id = randomUUID()
+    const organization = randomUUID()
+    const context = '{"exact":9007199254740993}'
+    const resource = 'synthetic audit resource'
+    const sealed = (key: string) => [encryptWithAesGcm(resource, key).raw, JSON.stringify(encryptWithAesGcm(context, key).raw)]
+    await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,$4,$5,true,NULL)', [
+      randomUUID(), 'audit_logs:access_log', tenantId, organization, JSON.stringify([{ field: 'resource_id' }, { field: 'contextJson' }]),
+    ])
+    await client.query('INSERT INTO access_logs VALUES($1,$2,NULL,$3,$4),($5,$2,NULL,$6,$7)', [
+      id, tenantId, ...sealed(source), randomUUID(), 'legacy plaintext', '{"legacy":true}',
+    ])
+    const reader = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow()
+    await client.query('UPDATE access_logs SET resource_id=$2,context_json=$3 WHERE id=$1', [id, ...sealed(target)])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '2' })
+    await client.query('UPDATE access_logs SET resource_id=$2,context_json=$3 WHERE id=$1', [id, resource, context])
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
   })
   test('rotates standalone values with scoped writes and verifies the target key independently', async () => {
     await client.query(`

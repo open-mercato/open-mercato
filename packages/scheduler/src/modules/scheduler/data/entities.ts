@@ -161,6 +161,12 @@ export class ScheduledJobOccurrence {
   @Property({ name: 'queue_job_id', type: 'text', nullable: true })
   queueJobId?: string | null
 
+  @Property({ name: 'trigger_source', type: 'text', default: 'scheduled' })
+  triggerSource: 'scheduled' | 'manual' = 'scheduled'
+
+  @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
+  triggeredByUserId?: string | null
+
   @Property({ name: 'created_at', type: Date, defaultRaw: 'now()' })
   createdAt!: Date
 

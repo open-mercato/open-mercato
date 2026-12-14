@@ -245,8 +245,7 @@ export async function POST(req: Request) {
       try {
         await sendEmail({ to: request.email, subject, react: emailReact })
       } catch (err) {
-        request.lastEmailSentAt = null
-        await em.flush()
+        await service.clearLastEmailSent(request)
         logger.error('Verification email failed', { err })
         return emailSendFailedResponse()
       }
