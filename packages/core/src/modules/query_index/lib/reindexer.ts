@@ -29,6 +29,7 @@ import type { VectorIndexService } from '@open-mercato/search/vector'
 import { isSearchDebugEnabled, resolveCiphertextGuard } from './search-tokens'
 import { isTenantGlobalEntityType } from './tenant-global'
 import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
+import { skipExcludedQueryIndexEntity } from './entity-exclusions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -74,6 +75,7 @@ export type ReindexRefusalReason =
   | 'declared-global-but-org-scoped'
   /** The entity type is declared with `registerQueryIndexExcludedEntityTypes()` and is never projected. */
   | 'excluded-entity-type'
+  | 'configured-entity-exclusion'
 
 export type ReindexJobResult = {
   processed: number
@@ -283,6 +285,10 @@ export async function reindexEntity(
   const resetCoverage = options?.resetCoverage ?? (!usingPartitions || partitionIndex === 0)
   if (isQueryIndexExcludedEntityType(entityType)) {
     return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'excluded-entity-type' }
+  }
+
+  if (skipExcludedQueryIndexEntity(entityType)) {
+    return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'configured-entity-exclusion' }
   }
 
   const db = (em as any).getKysely() as Kysely<any>

@@ -8,6 +8,7 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { createTokenDocDecryptor } from './lib/decrypt-for-tokens'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { skipExcludedQueryIndexEntity } from './lib/entity-exclusions'
 
 type ProgressBarHandle = {
   update(completed: number): void
@@ -33,6 +34,7 @@ import type { ReindexJobResult } from './lib/reindexer'
  */
 function warnIfReindexRefused(entityType: string, result: ReindexJobResult): void {
   if (!result.refused) return
+  if (result.refused === 'configured-entity-exclusion') return
   const detail = result.refused === 'no-tenant-column'
     ? 'the source table has no tenant_id column and the entity type is not declared tenant-global'
     : result.refused === 'declared-global-but-org-scoped'
@@ -623,6 +625,8 @@ const rebuild: ModuleCli = {
       return
     }
 
+    if (skipExcludedQueryIndexEntity(entity)) return
+
     const globalFlag = flagEnabled(args, 'global')
     const includeDeleted = flagEnabled(args, 'withDeleted')
     const orgId = stringOption(args, 'org', 'organizationId')
@@ -753,6 +757,7 @@ const rebuildAll: ModuleCli = {
       let totalKeyUnavailable = 0
       for (let idx = 0; idx < entityIds.length; idx += 1) {
         const entity = entityIds[idx]!
+        if (skipExcludedQueryIndexEntity(entity)) continue
         const tableName = resolveEntityTableName(em, entity)
         const columns = await getColumnSet(db, tableName)
         const supportsOrg = columns.has('organization_id')
@@ -842,6 +847,7 @@ const reindex: ModuleCli = {
     const resetCoverageFlag = flagEnabled(args, 'resetCoverage')
     const skipResetCoverageFlag = flagEnabled(args, 'skipResetCoverage', 'noResetCoverage')
     const skipPurge = flagEnabled(args, 'skipPurge', 'noPurge')
+    if (entity && skipExcludedQueryIndexEntity(entity)) return
 
     const container = await createRequestContainer()
     const baseEm = (container.resolve('em') as EntityManager)
@@ -1026,6 +1032,7 @@ const reindex: ModuleCli = {
       }
       for (let idx = 0; idx < entityIds.length; idx += 1) {
         const id = entityIds[idx]!
+        if (skipExcludedQueryIndexEntity(id)) continue
         await recordIndexerLog(
           { em: baseEm },
           {

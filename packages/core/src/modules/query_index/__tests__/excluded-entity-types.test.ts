@@ -1,4 +1,5 @@
 import { isQueryIndexExcludedEntityType, registerQueryIndexExcludedEntityTypes } from '../lib/excluded-entity-types'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { reindexEntity } from '../lib/reindexer'
 import { upsertIndexBatch } from '../lib/batch'
 import handleUpsertOne from '../subscribers/upsert_one'
@@ -48,6 +49,28 @@ describe('query-index excluded entity types', () => {
     const result = await reindexEntity(em as never, { entityType: EXCLUDED_TYPE, tenantId: 't1', organizationId: 'o1', force: true })
     expect(result).toEqual({ processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'excluded-entity-type' })
     expect(touched).toEqual([])
+  })
+
+  it('keeps registered exclusions when the operator changes the blocklist', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: `${EXCLUDED_TYPE},example:configured`,
+    })
+    try {
+      const { db, touched } = untouchableDb()
+      const em = { getKysely: () => db }
+      await expect(reindexEntity(em as never, { entityType: EXCLUDED_TYPE, force: true }))
+        .resolves.toMatchObject({ refused: 'excluded-entity-type' })
+      await expect(reindexEntity(em as never, { entityType: 'example:configured', force: true }))
+        .resolves.toMatchObject({ refused: 'configured-entity-exclusion' })
+      expect(touched).toEqual([])
+
+      delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+      expect(isQueryIndexEntityExcluded(EXCLUDED_TYPE)).toBe(true)
+      expect(isQueryIndexEntityExcluded('example:configured')).toBe(false)
+    } finally {
+      environment.restore()
+    }
   })
 
   it('writes no batch rows or tokens for an excluded entity type', async () => {
