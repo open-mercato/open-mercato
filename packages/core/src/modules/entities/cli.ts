@@ -45,7 +45,7 @@ import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
 import { rehashLookupColumns } from './lib/rehash-lookup-columns'
 import { Organization } from '../directory/data/entities'
-import type { FilterQuery } from '@mikro-orm/core'
+import type { EntityMetadata, FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import crypto from 'node:crypto'
 import { z } from 'zod'
@@ -1075,7 +1075,12 @@ const rotateEncryptionKey: ModuleCli = {
       return updated
     }
 
-    const tenantTables = new Map<string, { entityId: string; meta: any; tenantId: string; fields: Map<string, EncryptionMapMeta['fields'][number]> }>()
+    const tenantTables = new Map<string, {
+      entityId: string
+      meta: EntityMetadata
+      tenantId: string
+      fields: Map<string, EncryptedFieldRule>
+    }>()
     const deferredAccessLogFields = new Map<string, Map<string, EncryptedFieldRule>>()
     const printScopeProgress = (updated: number, entityId: string, organizationId: string | null) => {
       if (updated <= 0) return
@@ -1091,7 +1096,7 @@ const rotateEncryptionKey: ModuleCli = {
       if (resolveProperty(meta, 'tenant_id').columnName && !resolveProperty(meta, 'organization_id').columnName) {
         if (organizationIdArg || map.isActive === false) continue
         const key = JSON.stringify([meta.schema ?? 'public', meta.tableName, tenantId])
-        const tenantTable = tenantTables.get(key) ?? { entityId, meta, tenantId, fields: new Map() }
+        const tenantTable = tenantTables.get(key) ?? { entityId, meta, tenantId, fields: new Map<string, EncryptedFieldRule>() }
         for (const rule of fields) {
           const column = resolveProperty(meta, rule.field).columnName ?? rule.field
           const existing = tenantTable.fields.get(column)
