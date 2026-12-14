@@ -87,6 +87,7 @@
     "@open-mercato/search": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@open-mercato/shared": "workspace:*",
+    "@open-mercato/storage-provider-local": "workspace:*",
     "@open-mercato/sync-akeneo": "workspace:*",
     "@open-mercato/sync-shopify": "workspace:*",
     "@open-mercato/telemetry": "workspace:*",

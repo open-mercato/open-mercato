@@ -164,6 +164,7 @@ services:
       - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
       - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
       - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
+      - pkg_storage_provider_local_dist:/app/packages/storage-provider-local/dist
       - pkg_rate_limit_provider_memory_dist:/app/packages/rate-limit-provider-memory/dist
       - pkg_rate_limit_provider_redis_dist:/app/packages/rate-limit-provider-redis/dist
       - pkg_search_dist:/app/packages/search/dist
@@ -328,6 +329,7 @@ services:
       - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
       - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
       - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
+      - pkg_storage_provider_local_dist:/app/packages/storage-provider-local/dist
       - pkg_rate_limit_provider_memory_dist:/app/packages/rate-limit-provider-memory/dist
       - pkg_rate_limit_provider_redis_dist:/app/packages/rate-limit-provider-redis/dist
       - pkg_search_dist:/app/packages/search/dist
@@ -710,6 +712,8 @@ volumes:
     name: mercato-pkg-queue-provider-kit-dist-${DEPLOY_ENV:-local}
   pkg_queue_provider_local_dist:
     name: mercato-pkg-queue-provider-local-dist-${DEPLOY_ENV:-local}
+  pkg_storage_provider_local_dist:
+    name: mercato-pkg-storage-provider-local-dist-${DEPLOY_ENV:-local}
   pkg_rate_limit_provider_memory_dist:
     name: mercato-pkg-rate-limit-provider-memory-dist-${DEPLOY_ENV:-local}
   pkg_rate_limit_provider_redis_dist:
