@@ -24,6 +24,7 @@
 | 2 | 2.2 | TC-CART-BIND-01-06 Playwright suite | inline | done | 76a7394767 |
 | 2 | 2.3 | Upgrade note, security-exception record and spec rev 10.11 | inline | done | 9acec0515b |
 | 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | todo | — |
+| 4 | 4.1-review-fix | Review fixes: identity re-checks on every row cart.get reads, buyer before status in reprice, merge target and undo survivor under the locks | inline | done | 838d8edb0b |
 
 `Exec` is `inline` for every Step: Steps 1.2–1.4 share one design (the session read of 1.1, the uniform `404`), and this run is itself a delegated session. Step 3.1 waits for the owner (RL-17): it stays `todo` until a core-team member is named, so the PR stays a draft (see Risks).
 
@@ -108,6 +109,21 @@ Open PRs, not taken over: #9582 (`customerAuth.ts` lines 1–5, `getCustomerAuth
 ### Phase 3 — Owner sign-off
 
 - **3.1 Name the core-team waiver signer in the security-exception record (RL-17).** `waiver_by: <login>` once a core-team member acknowledges the waiver on the PR (BACKWARD_COMPATIBILITY.md "Emergency Security Exception", condition 5). Owner action; the PR stays a draft until then.
+
+### Phase 4 — Review fixes
+
+- **4.1-review-fix Review fixes: identity re-checks on every row cart.get reads, buyer before status in reprice, merge target and undo survivor under the locks.** From the independent `om-code-review` pass (finding 3): `cart.get` answers `found: false` for an identified basket whose owner differs from the presented buyer, on its first read and on the stored row it returns when a read-triggered reprice yields; `assertBuyerIdentityChangeAllowed` runs before `assertCartActiveUnderLock`; `cart.merge` re-checks the session cart's owner under the locks; `cart.mergeUndo` re-checks the survivor's against the route context. Unit cases for each; spec rev 10.11 bullets.
+
+## Review disposition (independent `om-code-review` pass, 2026-12-14)
+
+| # | Finding | Severity | Disposition |
+|---|---|---|---|
+| 1 | Security-exception record has `waiver_by: pending` | blocker | Owner action (RL-17): Step 3.1; the PR stays a draft until a core-team member acknowledges the waiver |
+| 2 | Second session read; compare with `routeContext.customerUserId` instead, drop `optionalRequires` and `next/server.js` | major | Declined: spec §8.4 and the CA2 brief ("Must keep") require the identity from `getCustomerAuthFromRequest` with its live session check, never the cached buyer context. The extra read runs only for identified carts (and once per login-time merge). The race guards inside the commands compare with the route context resolved from the same session |
+| 3 | Race half closed: `cart.get` yield path returns the stored cart; merge target and undo survivor not re-checked under the locks | minor | Fixed in 4.1-review-fix |
+| 4 | `next/server.js` edit is unrelated core change | nit | Declined: on the card's Must keep list (ff33a680e4); CH1a's checkout command import needs it |
+
+Also found while running `TC-CART-BIND-03`: trigger 2 fires only on a `buyer_digest` change, and the digest carries no customer user id, so a buyer whose digest equals an anonymous request's leaves a guest basket a guest basket on `GET /current` (pre-existing, unchanged here). The suite uses a grouped buyer; recorded in spec rev 10.11 and as a follow-up.
 
 ## Risks
 

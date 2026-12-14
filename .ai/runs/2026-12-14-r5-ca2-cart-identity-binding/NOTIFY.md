@@ -16,3 +16,11 @@
 - Decision: `cart.merge` resolves the requester's session once before the cart locks, unconditionally, so no session I/O runs under the locks.
 - Decision: the optional real-PG case is added (the CA0b harness forces the race with `holdCartLock` in a few lines); it needed `import '../merge'` to register the command on the harness bus.
 - Size: +105 code / +729 test lines.
+
+## 2026-12-14T16:00:00Z — subagent delegation
+- Independent read-only review (general-purpose subagent applying `om-code-review` + repo checklists) started over the working-tree diff while the ephemeral Playwright environment builds; the main session keeps the PR lock and applies any fixes.
+
+## 2026-12-14T16:45:00Z — review findings and local Playwright run
+- Independent review: 1 blocker (waiver pending, RL-17, owner action), 1 major declined (second session read is mandated by spec §8.4 and the brief), 1 minor fixed in 4.1-review-fix (identity re-checks on the cart.get yield path, merge target and undo survivor under the locks), 1 nit declined (next/server.js is on the card's Must keep list). Disposition table in PLAN.md.
+- Managed ephemeral run (`yarn mercato test:integration`, filter BIND + STORE-01, R1-12, R13-01, ERR-01, CONC-01-05): every named regression suite passed; TC-CART-BIND-01 and 02 passed; BIND-03 failed because trigger 2 fires only on a buyer-digest change and a group-less buyer's digest equals an anonymous one (pre-existing; recorded in spec rev 10.11). The suite now uses a grouped buyer. BIND-05/06 did not run (serial mode after the failure).
+- Environment: Playwright config loading takes ~10 min under the shared machine's load; the kept app stopped when the runner exited, so the fixed BIND spec is re-run in a fresh ephemeral run on the final head.

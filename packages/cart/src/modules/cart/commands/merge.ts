@@ -436,6 +436,17 @@ function assertSourceCartOwnedByRequester(guestCart: Cart, requesterCustomerUser
   }
 }
 
+/**
+ * §8.4 (D-R5-21): the route edge bound the session cart to the requester before the command
+ * ran. Re-checked on the row re-read under the cart locks, so a basket another buyer's login
+ * identified meanwhile is not merged into, restored or re-tokened for this request.
+ */
+function assertSessionCartOwnedByRequester(sessionCart: Cart, requesterCustomerUserId: string | null): void {
+  if (sessionCart.customerUserId && sessionCart.customerUserId !== requesterCustomerUserId) {
+    throw notFound('[internal] cart not found')
+  }
+}
+
 function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
   assertCartNotLocked(sessionCart)
   if (
@@ -618,6 +629,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
           // §8.3: a concurrent merge or adoption that rotated the TARGET's token leaves the
           // target active, so its status alone cannot prove the route's token still holds.
           assertCartTokenHashUnchanged(sessionCart, input.targetTokenHash)
+          assertSessionCartOwnedByRequester(sessionCart, requesterCustomerUserId)
           assertMergeableCartStates(sessionCart, guestCart)
           // §8.3: a concurrent merge or adoption of this guest cart rotated its token, so the
           // token this request presented no longer proves possession of the cart.
@@ -945,6 +957,7 @@ async function restoreSelectedCartMerge(
         now = new Date()
         if (!await em.refresh(survivorCart)) throw notFound('[internal] merged cart no longer exists')
         assertCartTokenHashUnchanged(survivorCart, options.expectedTokenHash)
+        if (options.routeContext) assertSessionCartOwnedByRequester(survivorCart, options.routeContext.customerUserId ?? null)
         assertCartNotLocked(survivorCart)
         if (survivorCart.status !== 'active') {
           throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: survivorCart.status })

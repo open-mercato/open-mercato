@@ -639,28 +639,67 @@ describe('cart.get — §5.2 triggers 2-4 (Step 5.1)', () => {
     })
   })
 
-  it('§8.4: surfaces the uniform 404 when an anonymous read would re-identify an identified basket, never the stored cart', async () => {
-    const cart = seedCartWithLine({ customerUserId: 'customer-user-owner', buyerDigest: 'digest-owner' })
-    const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
-    const { em } = makeEm()
-    const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
-
-    let captured: unknown
-    try {
-      await handler!.execute(
-        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-anonymous' }) },
-        ctx,
-      )
-    } catch (err) {
-      captured = err
+  describe('§8.4 identified basket on a storefront read (D-R5-21)', () => {
+    function makeRecordingCommandBus(onExecute: () => void) {
+      const execute = jest.fn(async () => {
+        onExecute()
+        throw new CartLineMutationLockTimeoutError()
+      })
+      return { execute } as unknown as CommandBus & { execute: jest.Mock }
     }
 
-    expect(isCrudHttpError(captured)).toBe(true)
-    expect((captured as { status: number }).status).toBe(404)
-    expect((captured as { body: Record<string, unknown> }).body).toEqual({ error: '[internal] cart not found' })
-    expect(cart.customerUserId).toBe('customer-user-owner')
-    expect(cart.buyerDigest).toBe('digest-owner')
-    expect(seededCartLines[0].unitPriceNet).toBe('10')
+    it('answers found: false to another presented buyer before any reprice is dispatched', async () => {
+      const cart = seedCartWithLine({ customerUserId: 'customer-user-owner', buyerDigest: 'digest-owner' })
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const commandBus = makeRecordingCommandBus(() => undefined)
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus })
+
+      for (const customerUserId of [null, 'customer-user-other']) {
+        const result = await handler!.execute(
+          { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-other', customerUserId }) },
+          ctx,
+        )
+        expect(result).toEqual({ found: false })
+      }
+
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      expect(cart.customerUserId).toBe('customer-user-owner')
+      expect(cart.buyerDigest).toBe('digest-owner')
+      expect(seededCartLines[0].unitPriceNet).toBe('10')
+    })
+
+    it('answers its own buyer as before', async () => {
+      const cart = seedCartWithLine({ customerUserId: 'customer-user-owner' })
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const result = await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ customerUserId: 'customer-user-owner' }) },
+        ctx,
+      )
+
+      expect(result.found).toBe(true)
+    })
+
+    it('answers found: false, not the stored cart, when a login identified the basket while the read-triggered reprice yielded', async () => {
+      const cart = seedCartWithLine({ customerUserId: null })
+      const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+      const { em } = makeEm()
+      const commandBus = makeRecordingCommandBus(() => {
+        cart.customerUserId = 'customer-user-owner'
+      })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine(), commandBus })
+
+      const result = await handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext: makeRouteContext({ buyerDigest: 'digest-2', customerUserId: null }) },
+        ctx,
+      )
+
+      expect(commandBus.execute).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ found: false })
+    })
   })
 
   describe('a read-triggered reprice that cannot take the cart lock (§8.1, slice CA0b)', () => {
@@ -1248,6 +1287,23 @@ describe('cart.reprice', () => {
       expect(cart.buyerDigest).toBe('digest-owner')
       expect(seededCartLines[0].unitPriceNet).toBe('10')
       expect(em.commit).not.toHaveBeenCalled()
+    })
+
+    it('judges the buyer before the cart status: an identified basket that is also locked meanwhile is still the uniform 404', async () => {
+      const cart = seedCartWithLines({ customerUserId: null })
+      const { em } = makeEm()
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        row.customerUserId = 'customer-user-owner'
+        row.status = 'locked'
+        row.checkoutSessionId = 'session-1'
+        return row
+      })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const captured = await captureRepriceError(buyerContextInput(cart.id as string, null), ctx)
+
+      expect(isCrudHttpError(captured)).toBe(true)
+      expect((captured as { status: number }).status).toBe(404)
     })
 
     it('identifies a guest basket to the presenting buyer (null -> X, login)', async () => {

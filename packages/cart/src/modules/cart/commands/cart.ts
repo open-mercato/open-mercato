@@ -490,7 +490,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
       {},
       { tenantId: input.tenantId, organizationId: input.organizationId },
     )
-    if (!cart) return { found: false }
+    if (!cart || isHiddenFromPresentedBuyer(cart, input.freshContext)) return { found: false }
 
     // §5.2 triggers 2-4 — see `lib/triggers.ts`'s own doc comment for the storefront-only
     // caveat on triggers 2/3 and the `totalsComputedAt`-as-staleness-proxy judgment call.
@@ -530,7 +530,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
             {},
             { tenantId: input.tenantId, organizationId: input.organizationId },
           )
-          if (!stored) return { found: false }
+          if (!stored || isHiddenFromPresentedBuyer(stored, input.freshContext)) return { found: false }
           return { found: true, cart: toCartSummary(stored) }
         }
       }
@@ -538,6 +538,17 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
 
     return { found: true, cart: toCartSummary(cart) }
   },
+}
+
+/**
+ * §8.4 (D-R5-21): a storefront read never hands an identified basket to another buyer or to
+ * an anonymous request. The route edge checks the owner before `cart.get` runs; this repeats
+ * the check on every row `cart.get` reads, so a login that identified the basket in between
+ * (including while a read-triggered reprice yielded) still gets the uniform `found: false`.
+ */
+function isHiddenFromPresentedBuyer(cart: Cart, freshContext: ResolvedCartRouteContext | undefined): boolean {
+  if (!freshContext || !cart.customerUserId) return false
+  return cart.customerUserId !== (freshContext.customerUserId ?? null)
 }
 
 /**
@@ -992,8 +1003,8 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       [
         async () => {
           await em.refresh(cart)
-          assertCartActiveUnderLock(cart)
           assertBuyerIdentityChangeAllowed(cart, input)
+          assertCartActiveUnderLock(cart)
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan
