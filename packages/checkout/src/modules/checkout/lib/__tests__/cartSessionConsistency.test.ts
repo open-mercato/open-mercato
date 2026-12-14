@@ -105,6 +105,18 @@ describe('resolveCheckoutStoreContext', () => {
     }))
   })
 
+  it('answers 503 when the store context fails server-side', async () => {
+    const misconfigured = Object.assign(new Error('store_misconfigured'), { status: 503 })
+    await expect(resolveCheckoutStoreContext(
+      containerWith({ storeContextService: storeContextService(misconfigured) }),
+      { storeId: 'store-a', channel: 'storefront', salesChannelId: 'ch-a' },
+      request,
+    )).rejects.toEqual(expect.objectContaining({
+      status: 503,
+      body: expect.objectContaining({ code: 'checkout_sessions_unavailable' }),
+    }))
+  })
+
   it('treats a refused host as no store and rethrows any other failure', async () => {
     const refused = Object.assign(new Error('store_out_of_scope'), { status: 403 })
     const cart = { storeId: 'store-a', channel: 'storefront', salesChannelId: null }

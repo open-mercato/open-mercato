@@ -371,6 +371,7 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
   isUndoable: false,
   async execute(input, ctx) {
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    // A clean identity map: the row is read under its row lock inside this transaction only.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const session = await em.transactional(async (tx) => {
       const row = await findOneWithDecryption(
@@ -422,9 +423,16 @@ const cancelSessionCommand: CommandHandler<CheckoutSessionCancelCommandInput, Ch
   isUndoable: false,
   async execute(input, ctx) {
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    // A clean identity map: the row is read under its row lock inside this transaction only.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const cartId = await em.transactional(async (tx) => {
-      const row = await findOneWithDecryption(tx, CheckoutSession, { id: input.sessionId, ...scope }, undefined, scope)
+      const row = await findOneWithDecryption(
+        tx,
+        CheckoutSession,
+        { id: input.sessionId, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
       if (!row) throw sessionNotFoundError()
       if (!CANCELLABLE_STATUSES.has(row.status)) throw sessionNotOpenError()
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -457,6 +465,7 @@ const cancelSessionCommand: CommandHandler<CheckoutSessionCancelCommandInput, Ch
         payload: { sessionId: input.sessionId, ...scope, cartId, reason: input.reason },
       },
     ])
+    // The transaction's entity predates the conditional write; read the committed row afresh.
     const session = await findOneWithDecryption(em.fork(), CheckoutSession, { id: input.sessionId, ...scope }, undefined, scope)
     if (!session) throw sessionNotFoundError()
     return { session }

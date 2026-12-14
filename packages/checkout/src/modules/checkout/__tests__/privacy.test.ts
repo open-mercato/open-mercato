@@ -372,9 +372,10 @@ describe('createCheckoutSessionPrivacyHandler', () => {
         if (entity !== CheckoutSession) return []
         if (where.id && typeof where.id === 'object' && '$in' in where.id) {
           const ids = (where.id as { $in: string[] }).$in
-          return rows.filter((row) => ids.includes(row.id as string))
+          const excluded = (where.status as { $nin?: string[] } | undefined)?.$nin ?? []
+          return rows.filter((row) => ids.includes(row.id as string) && !excluded.includes(row.status as string))
         }
-        return rows
+        return rows.map((row) => ({ ...row }))
       }),
       nativeUpdate: jest.fn(),
       flush,
@@ -445,7 +446,12 @@ describe('createCheckoutSessionPrivacyHandler', () => {
     expect(findWithDecryption).toHaveBeenCalledWith(
       em,
       CheckoutSession,
-      { tenantId: TENANT_ID, organizationId: ORG_ID, id: { $in: ['session-1'] } },
+      {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        id: { $in: ['session-1'] },
+        status: { $nin: ['submitting', 'awaiting_payment'] },
+      },
       undefined,
       scope,
     )
@@ -491,6 +497,28 @@ describe('createCheckoutSessionPrivacyHandler', () => {
     ])
     expect(row.email).toBe('jan@example.com')
     expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('leaves a session that started submitting after the scan untouched', async () => {
+    const row = session({ id: 'session-late', status: 'open', email: 'jan@example.com', phone: '+48123' })
+    const { em, flush } = createSessionEm([row])
+    const handler = createCheckoutSessionPrivacyHandler({ em: em as never })
+    const scanFind = em.find as jest.Mock
+    scanFind.mockImplementationOnce(async () => {
+      const snapshot = [{ ...row }]
+      row.status = 'submitting'
+      return snapshot
+    })
+
+    const result = await handler.eraseSubject!(
+      { scope, lookup: { emails: ['jan@example.com'] } },
+      { dryRun: false, mode: 'anonymize' },
+    )
+
+    expect(result.blockers).toEqual([])
+    expect(row.email).toBe('jan@example.com')
+    expect(row.phone).toBe('+48123')
+    expect(flush).toHaveBeenCalledTimes(1)
   })
 
   it('fails closed on an e-mail it cannot decrypt', async () => {

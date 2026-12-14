@@ -16,3 +16,8 @@
 - Decision: `token_hash` uniqueness is a `@Unique` constraint; MikroORM 7 ignores `@Index({ options: { unique: true } })` (the reference's form would have generated a plain index).
 - Decision: the session privacy handler has its own DI key `checkoutSessionPrivacyHandler` (D12): data_exit calls a handler once per data class without the class id.
 - UI pass skipped: no UI in this step.
+
+## 2026-12-14T17:55:19Z — final gate started; review delegated
+- All Tasks rows done (1.1–2.5). Real-Postgres suites (schema, backfill, concurrent create) pass locally; the race suite passed 4 consecutive runs.
+- Delegation: one read-only reviewer subagent runs the `om-auto-review-pr` / `om-code-review` analysis of the diff while the main session runs the `validation.commands` gate; the main session posts the review and lands any fixes as review-fix Steps.
+- CI does not run on draft PRs here (the `test` job fails fast on drafts), so validation evidence is local until the PR is marked ready.

@@ -531,6 +531,29 @@ describe('checkout.session.cancel', () => {
     expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
   })
 
+  it('answers 404 for a session of another tenant or organization', async () => {
+    const otherTenant = seedSession({ status: 'open', tenantId: 'tenant-2' })
+    const otherOrganization = seedSession({ status: 'open', organizationId: 'org-2' })
+
+    for (const row of [otherTenant, otherOrganization]) {
+      await expect(cancelSessionCommand.execute({ sessionId: row.id, ...scope, reason: 'buyer' }, makeCtx(makeEm())))
+        .rejects.toEqual(httpError(404))
+      expect(row.status).toBe('open')
+    }
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('cancels nothing when the optimistic lock refuses a stale token', async () => {
+    const row = seedSession({ status: 'open' })
+    mockEnforceOptimisticLock.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+
+    await expect(cancelSessionCommand.execute({ sessionId: row.id, ...scope, reason: 'buyer' }, makeCtx(makeEm())))
+      .rejects.toEqual(expect.objectContaining({ status: 409 }))
+    expect(row.status).toBe('open')
+    expect(events).toEqual([])
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
   it('records the merchant as the actor of a merchant cancel', async () => {
     const row = seedSession({ status: 'open' })
     await cancelSessionCommand.execute({ sessionId: row.id, ...scope, reason: 'merchant' }, makeCtx(makeEm()))

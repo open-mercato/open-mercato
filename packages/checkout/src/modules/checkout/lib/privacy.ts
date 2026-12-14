@@ -19,14 +19,14 @@ import {
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
-import { CheckoutSession, CheckoutTransaction } from '../data/entities'
+import { CheckoutSession, CheckoutTransaction, type CheckoutSessionStatus } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
 const DEFAULT_SCAN_BUDGET_MS = 30_000
 const DAY_MS = 86_400_000
 const OPEN_STATUSES = new Set(['pending', 'processing'])
-const SESSION_IN_FLIGHT_STATUSES = new Set(['submitting', 'awaiting_payment'])
+const SESSION_IN_FLIGHT_STATUSES = new Set<CheckoutSessionStatus>(['submitting', 'awaiting_payment'])
 
 export type PaymentGatewayPrivacyServiceLike = {
   clearPersonalData(
@@ -822,7 +822,7 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
           const managed = await findWithDecryption(
             txEm,
             CheckoutSession,
-            { ...base, id: { $in: sessionIds } },
+            { ...base, id: { $in: sessionIds }, status: { $nin: [...SESSION_IN_FLIGHT_STATUSES] } },
             undefined,
             decryptScope,
           )

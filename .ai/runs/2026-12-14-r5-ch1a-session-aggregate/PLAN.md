@@ -24,7 +24,9 @@
 | 2 | 2.2 | Cart checkout-view reader, buyer identity, consistency and sales-channel checks | inline | done | d1d13dd634 |
 | 2 | 2.3 | Session create, update and cancel commands | inline | done | 83717b5065 |
 | 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | done | 147ea935e3 |
-| 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | done | pending |
+| 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | done | 50d0fba315 |
+| 3 | 3.1-review-fix | Review fixes: cancel row lock, 5xx store context answers 503, fork reasons, erase re-checks in-flight status | inline | done | pending |
+| 3 | 3.2-review-fix | Real-Postgres proof of cancel against a concurrent supersede | inline | todo | — |
 
 ## Goal
 
@@ -38,7 +40,7 @@ Paths under `packages/checkout/src/modules/checkout/` unless stated.
 - `migrations/`: schema migration from `yarn db:generate` (two tables, `down()` drops both), backfill migration (`checkout:checkout_session`, empty `down()`) and its unit test, snapshot = main + two tables.
 - `encryption.ts`: `checkout:checkout_session` (`email`, `phone`, `shipping_address`, `billing_address`).
 - `privacy.ts`, `lib/privacy.ts`, `di.ts`: data class `checkout.sessions` (export + erase), `checkout_session_events` exemption.
-- `lib/session-status-machine.ts` (reference table + `failed → completed`), `lib/sessionToken.ts` (no `hashCartTokenForLookup`), `lib/sessionEvents.ts` (allowlist redaction, `session_created`, `session_canceled`).
+- `lib/session-status-machine.ts` (reference table + `failed → completed`), `lib/sessionToken.ts` (no `hashCartTokenForLookup`), `lib/sessionEvents.ts` (key-name redaction as in the reference, `session_created`, `session_canceled`; a per-kind key allowlist is due before CH4 writes `failure` / `payment_result` payloads).
 - `events.ts`: the whole §10 table; `acl.ts`, `setup.ts`, auth i18n labels (5 locales).
 - `data/validators.ts`: strict create (cart member only), update (typed `Address`), empty cancel schemas.
 - `lib/cartCheckoutView.ts` (new): local §3.1a view type, `tryResolve('cartService')`, `503` without the service or `getCheckoutView`; buyer identity via `getCustomerAuthFromRequest` (dynamic import behind `isModuleEnabled('customer_accounts')`).
@@ -133,3 +135,14 @@ Port the three libs (D8, D18); exhaustive transition-table test, token test, red
 
 #### Step 2.5 — Spec changelog line and upgrade-notes fragment
 Dated "CH1a implemented" changelog line (cart read ahead of CA3, concurrent-create answer, two §4.2 kinds, privacy data class); upgrade fragment (tables, events, ACL + `yarn mercato auth sync-role-acls`, backfill).
+
+### Phase 3 — review fixes (review 6337424922)
+
+#### Step 3.1-review-fix — Review fixes: cancel row lock, 5xx store context answers 503, fork reasons, erase re-checks in-flight status
+Cancel reads its row with `PESSIMISTIC_WRITE` (the optimistic-lock check is no longer check-then-act); a store-context failure with a 5xx status answers `503 checkout_sessions_unavailable` instead of `409`/`422`; one-line reasons on the `em.fork()` sites; the privacy erase re-reads with the in-flight statuses excluded. Unit tests: cancel cross-tenant 404 and optimistic-lock refusal, the 503 store case, the late in-flight session.
+
+#### Step 3.2-review-fix — Real-Postgres proof of cancel against a concurrent supersede
+`session.race.integration.test.ts`: a buyer cancel and a create's supersede race on one `open` session; exactly one `session_canceled` row and one `checkout.session.cancelled` emit; the loser of the cancel answers `409 session_not_open`. The first race test is renamed to what it proves.
+
+Deferred from the review to CH1b (it owns the routes): refusal bodies mapped to §9.2's `{ error: <code>, message, details? }`, and request limits (length caps, e-mail format) on the session schemas.
+

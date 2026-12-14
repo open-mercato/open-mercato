@@ -63,15 +63,18 @@ export function assertCartMatchesCheckoutScope(input: {
   if (cart.storeId != null && cart.storeId !== resolvedStoreId) throw cartStoreMismatchError('store')
 }
 
-function isStoreResolutionRefusal(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && typeof (error as { status?: unknown }).status === 'number'
+function storeResolutionStatus(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null) return null
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' ? status : null
 }
 
 /**
  * Resolves the request's store context once, fresh (D-R4-22), when either check needs it: the
  * store comparison of a cart with a store, or the default sales channel of a storefront cart that
  * carries none. A storefront cart without `storeContextService` (or without a request) answers
- * `503 checkout_sessions_unavailable` (§3.4). A host the service refuses resolves to no store.
+ * `503 checkout_sessions_unavailable` (§3.4), as does a store context that fails server-side. A
+ * host the service refuses (4xx) resolves to no store.
  */
 export async function resolveCheckoutStoreContext(
   container: SoftResolver,
@@ -88,8 +91,10 @@ export async function resolveCheckoutStoreContext(
   try {
     return await storeContextService.resolve(request, { fresh: true })
   } catch (error) {
-    if (isStoreResolutionRefusal(error)) return null
-    throw error
+    const status = storeResolutionStatus(error)
+    if (status === null) throw error
+    if (status >= 500) throw checkoutSessionsUnavailableError('the store context could not be resolved')
+    return null
   }
 }
 
