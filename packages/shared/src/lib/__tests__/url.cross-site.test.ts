@@ -1,4 +1,4 @@
-import { isCrossSiteBrowserRequest } from '../url'
+import { isCrossOriginSessionMutation, isCrossSiteBrowserRequest } from '../url'
 
 function req(headers: Record<string, string>, url = 'https://app.example.com/api/auth/login') {
   return new Request(url, { method: 'POST', headers })
@@ -136,5 +136,24 @@ describe('isCrossSiteBrowserRequest', () => {
     test('the Sec-Fetch-Site value is compared case- and whitespace-insensitively', () => {
       expect(isCrossSiteBrowserRequest(req({ host: 'app.example.com', origin: 'https://app.example.com', 'sec-fetch-site': ' Cross-Site ' }), configured)).toBe(true)
     })
+  })
+})
+
+
+describe('isCrossOriginSessionMutation', () => {
+  test.each(['auth_token', 'customer_auth_token', 'session_token', 'customer_session_token'])('rejects sibling origins for the %s cookie', (cookie) => {
+    expect(isCrossOriginSessionMutation(req({ cookie: `${cookie}=session`, 'sec-fetch-site': 'same-site' }))).toBe(true)
+  })
+
+  test('allows same-origin mutations and requests without session cookies', () => {
+    expect(isCrossOriginSessionMutation(req({ cookie: 'auth_token=session', 'sec-fetch-site': 'same-origin' }))).toBe(false)
+    expect(isCrossOriginSessionMutation(req({ authorization: 'Bearer credential', 'sec-fetch-site': 'cross-site' }))).toBe(false)
+  })
+
+  test('allows safe methods with session cookies', () => {
+    const safeRequest = new Request('https://app.example.com/api/example', {
+      headers: { cookie: 'auth_token=session', 'sec-fetch-site': 'same-site' },
+    })
+    expect(isCrossOriginSessionMutation(safeRequest)).toBe(false)
   })
 })

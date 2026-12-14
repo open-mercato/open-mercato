@@ -1,9 +1,15 @@
 import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
 
 export const analyticsConfig: AnalyticsModuleConfig = {
+  exampleData: {
+    id: 'dashboards.analytics',
+    seed: async (...args) => (await import('./seed/analytics')).seedSalesAnalyticsData(...args),
+    debug: async (...args) => (await import('./seed/analytics-debug')).debugSalesAnalyticsData(...args),
+  },
   entities: [
     {
       entityId: 'sales:orders',
+      recordEntityId: 'sales:sales_order',
       requiredFeatures: ['sales.orders.view'],
       entityConfig: {
         tableName: 'sales_orders',
@@ -36,6 +42,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
     },
     {
       entityId: 'sales:order_lines',
+      recordEntityId: 'sales:sales_order_line',
       requiredFeatures: ['sales.orders.view'],
       entityConfig: {
         tableName: 'sales_order_lines',
@@ -62,6 +69,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
     },
     {
       entityId: 'sales:quotes',
+      recordEntityId: 'sales:sales_quote',
       requiredFeatures: ['sales.quotes.view'],
       entityConfig: {
         tableName: 'sales_quotes',

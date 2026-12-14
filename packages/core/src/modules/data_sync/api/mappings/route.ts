@@ -1,15 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const listMappingsQuerySchema = z.object({
   integrationId: z.string().min(1).optional(),
@@ -39,7 +37,8 @@ export async function GET(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -56,7 +55,6 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -95,23 +93,25 @@ export async function GET(req: Request) {
   })
 }
 
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 422 })
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
 
   const payload = await req.json().catch(() => null)
   const parsed = createMappingSchema.safeParse(payload)
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 422 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -128,38 +128,40 @@ export async function POST(req: Request) {
     scope,
   )
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    userId: auth.sub,
-    resourceKind: 'data_sync.mapping',
-    resourceId: existing?.id ?? scope.organizationId,
-    operation: existing ? 'update' : 'create',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'data_sync.mapping',
+      resourceId: existing?.id ?? scope.organizationId,
+      operation: existing ? 'update' : 'create',
+      mutationPayload: parsed.data,
+    },
+    legacyOperation: existing ? 'update' : 'create',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = createMappingSchema.safeParse({
+      ...guardResult.modifiedPayload,
+      integrationId: parsed.data.integrationId,
+      entityType: parsed.data.entityType,
+    })
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   if (existing) {
     existing.mapping = parsed.data.mapping
     await em.flush()
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        userId: auth.sub,
-        resourceKind: 'data_sync.mapping',
-        resourceId: existing.id,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(existing.id)
 
     return NextResponse.json({
       id: existing.id,
@@ -178,19 +180,7 @@ export async function POST(req: Request) {
   })
   await em.persist(created).flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      userId: auth.sub,
-      resourceKind: 'data_sync.mapping',
-      resourceId: created.id,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess(created.id)
 
   return NextResponse.json({
     id: created.id,

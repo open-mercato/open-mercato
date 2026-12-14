@@ -13,6 +13,9 @@ const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? ke
 let mockForm: { initialValues: VariantFormValues; isLoading: boolean; onSubmit: (values: VariantFormValues) => Promise<void> } | null = null
 
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ error: jest.fn() }) }))
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ taxRatesPath: '/api/sales/tax-rates', loading: false, error: null }),
+}))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({ ErrorMessage: () => null, RecordNotFoundState: () => null }))
@@ -85,7 +88,7 @@ describe('CreateVariantPage media transfer failures', () => {
       })
       expect(transferCalls).toBe(2)
       expect(createCrudMock).toHaveBeenCalledWith('catalog/variants', expect.objectContaining({ productId: 'product-1', name: 'Variant' }))
-      expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ variantId: 'variant-1', unitPriceGross: 12 }))
+      expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ variantId: 'variant-1', unitPriceGross: '12' }))
       expect(mockTranslate).toHaveBeenCalledWith(
         'catalog.variants.form.mediaTransferIncomplete',
         expect.any(String),

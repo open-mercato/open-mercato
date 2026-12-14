@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -36,7 +37,10 @@ const putSchema = z.object({
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['auth.acl.manage'] },
-  PUT: { requireAuth: true, requireFeatures: ['auth.acl.manage'] },
+  // `honorsBodyTenantId`: the body's `tenantId` can target a tenant other than the actor's own
+  // (superadmin-gated below) — the dispatcher's tenant-selection gate must fail closed on this
+  // route when it cannot peek the body (issue #7877).
+  PUT: { requireAuth: true, requireFeatures: ['auth.acl.manage'], honorsBodyTenantId: true },
 }
 
 const roleAclResponseSchema = z.object({
@@ -61,7 +65,10 @@ export async function GET(req: Request) {
     roleId: url.searchParams.get('roleId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const em = container.resolve('em') as EntityManager
@@ -131,7 +138,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })

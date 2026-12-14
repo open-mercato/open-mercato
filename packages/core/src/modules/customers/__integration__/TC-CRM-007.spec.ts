@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createCompanyFixture, createPipelineFixture, createPipelineStageFixture, deleteEntityIfExists, deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
 function findStringByKeys(value: unknown, keys: readonly string[]): string | null {
@@ -53,6 +53,13 @@ test.describe('TC-CRM-007: Create Deal', () => {
       await login(page, 'admin');
       await page.goto('/backend/customers/deals/create');
 
+      // Status and probability sit under the collapsed "More details" disclosure (#5109);
+      // open it first so the fields below are visible and interactable.
+      const moreDetailsToggle = page.getByRole('button', { name: 'More details', exact: true });
+      await expect(moreDetailsToggle).toBeVisible({ timeout: 30_000 });
+      if ((await moreDetailsToggle.getAttribute('aria-expanded')) !== 'true') await moreDetailsToggle.click();
+      await expect(moreDetailsToggle).toHaveAttribute('aria-expanded', 'true');
+
       // Wait for all dictionary-driven dropdowns to finish loading before any
       // user input. Radix Select renders the trigger as `disabled` while the
       // options promise is pending (DictionaryEntrySelect.loading), and a late
@@ -70,18 +77,17 @@ test.describe('TC-CRM-007: Create Deal', () => {
       const selectByFieldId = async (fieldId: string, label: string | RegExp, exact = true) => {
         const trigger = page.locator(`[data-crud-field-id="${fieldId}"] [role="combobox"]`).first();
         await expect(trigger).toBeEnabled({ timeout: 30_000 });
-        await trigger.click();
-        const opt = typeof label === 'string'
-          ? page.getByRole('option', { name: label, exact })
-          : page.getByRole('option', { name: label });
-        await expect(opt.first()).toBeVisible({ timeout: 10_000 });
-        await opt.first().click();
+        await trigger.press('Enter');
+        const listbox = page.getByRole('listbox');
+        const option = listbox.getByRole('option', { name: label, exact }).first();
+        await expect(option).toBeVisible({ timeout: 10_000 });
+        await option.press('Enter');
+        await expect(trigger).toContainText(label);
       }
       await selectByFieldId('status', 'Open')
       await selectByFieldId('pipelineId', pipelineName)
-      // Stage options render "<label> · stage N of M", so match by substring (not exact) —
-      // same pattern as the currency option below.
-      await selectByFieldId('pipelineStageId', stageName, false)
+      // Stages are picked on the pipeline strip (#5109): each stage is a button named by its label.
+      await page.locator('[data-crud-field-id="pipelineStageId"]').getByRole('button', { name: stageName, exact: true }).click();
       // Deal value + probability are sanitized text inputs (SuffixInput with a currency-code / %
       // adornment), not native number spinbuttons — target them by their stable field id.
       await page.locator('[data-crud-field-id="valueAmount"]').getByRole('textbox').fill('25000');
@@ -138,8 +144,23 @@ test.describe('TC-CRM-007: Create Deal', () => {
       await expect(page.getByText(dealTitle, { exact: true }).first()).toBeVisible();
 
       const idMatch = page.url().match(/\/backend\/customers\/deals\/([0-9a-f-]{36})(?:\?|$)/i);
-      dealId = idMatch?.[1] ?? null;
-      expect(dealId, 'Expected created deal id in detail URL').toBeTruthy();
+      expect(idMatch?.[1], 'Expected created deal id in detail URL').toBe(dealId);
+
+      const persistedDeal = await apiRequest(request, 'GET', `/api/customers/deals/${dealId}`, { token });
+      expect(persistedDeal.ok()).toBeTruthy();
+      expect(await persistedDeal.json()).toMatchObject({
+        deal: {
+          id: dealId,
+          title: dealTitle,
+          status: 'open',
+          pipelineId,
+          pipelineStageId: stageId,
+          valueAmount: expect.stringMatching(/^25000(?:\.0+)?$/),
+          valueCurrency: 'USD',
+          probability: 60,
+        },
+        linkedCompanyIds: [companyId],
+      });
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/deals', dealId);
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId);

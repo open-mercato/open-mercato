@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import type { ShippingCarrierService } from '../../../lib/shipping-service'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCarrierShipmentNotFoundError, type ShippingCarrierService } from '../../../lib/shipping-service'
 import { shippingCarrierUpstreamErrorResponse } from '../../../lib/upstream-error-response'
 import { trackingRefreshSchema } from '../../../data/validators'
 import { shippingCarriersTag } from '../../openapi'
@@ -23,15 +25,24 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 422 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const service = container.resolve('shippingCarrierService') as ShippingCarrierService
   try {
     const tracking = await service.refreshTracking({
       ...parsed.data,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
     return NextResponse.json(tracking)
   } catch (error: unknown) {
+    if (isCarrierShipmentNotFoundError(error)) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('shipping_carriers.errors.shipmentNotFound', 'Shipment not found') }, { status: 404 })
+    }
     return shippingCarrierUpstreamErrorResponse('tracking.refresh', error)
   }
 }
@@ -45,6 +56,7 @@ export const openApi = {
       tags: [shippingCarriersTag],
       responses: [
         { status: 200, description: 'Tracking refreshed and shipment status persisted' },
+        { status: 404, description: 'Shipment not found' },
         { status: 422, description: 'Validation failed' },
         { status: 502, description: 'Provider upstream error' },
       ],

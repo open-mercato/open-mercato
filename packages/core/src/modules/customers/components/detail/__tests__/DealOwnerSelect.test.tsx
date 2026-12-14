@@ -8,6 +8,11 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useCurrentOrganization: () => ({ id: 'org-1' }),
 }))
 
+const useModuleEnabled = jest.fn()
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: (moduleId: string) => useModuleEnabled(moduleId),
+}))
+
 const fetchAssignableStaffMembers = jest.fn()
 jest.mock('../../../lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: (...args: unknown[]) => fetchAssignableStaffMembers(...args),
@@ -24,6 +29,7 @@ function getInput(container: HTMLElement): HTMLInputElement {
 }
 
 beforeEach(() => {
+  useModuleEnabled.mockReset().mockReturnValue(true)
   fetchAssignableStaffMembers.mockReset()
   fetchAssignableStaffMembers.mockResolvedValue([])
 })
@@ -41,14 +47,17 @@ describe('DealOwnerSelect', () => {
     expect(screen.getByText('Ada Lovelace')).toBeTruthy()
   })
 
-  it('falls back to the email, then the raw id, when no display name is known', () => {
-    const { rerender } = render(
+  it('falls back to the email and never shows a raw id when no display name is known', () => {
+    const { rerender, container } = render(
       <DealOwnerSelect value="user-1" onChange={() => {}} initialOption={{ id: 'user-1', email: 'ada@example.com' }} />,
     )
     expect(screen.getByText('ada@example.com')).toBeTruthy()
 
+    // A preset owner starts on the collapsed summary (#5109); with nothing but the id to
+    // show, the summary stays away rather than putting the id on screen.
     rerender(<DealOwnerSelect value="user-2" onChange={() => {}} initialOption={{ id: 'user-2' }} />)
-    expect(screen.getByText('user-2')).toBeTruthy()
+    expect(screen.queryByText('user-2')).toBeNull()
+    expect(container.textContent ?? '').not.toContain('user-2')
   })
 
   it('maps roster members to lookup items using the shared staff helper', async () => {
@@ -62,8 +71,24 @@ describe('DealOwnerSelect', () => {
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
     // activeOrgId scopes the staff-module-absent fallback; without it the roster spans
     // every organization.
-    expect(fetchAssignableStaffMembers.mock.calls[0][1]).toMatchObject({ pageSize: 20, activeOrgId: 'org-1' })
+    expect(fetchAssignableStaffMembers.mock.calls[0][1]).toMatchObject({
+      pageSize: 20,
+      activeOrgId: 'org-1',
+      staffEnabled: true,
+    })
     await waitFor(() => expect(screen.getByText('Grace Hopper')).toBeTruthy())
+  })
+
+  it.each([null, false])('uses the organization fallback while Staff availability is %s', async (enabled) => {
+    useModuleEnabled.mockReturnValue(enabled)
+    const { container } = render(<DealOwnerSelect value={null} onChange={() => {}} />)
+    fireEvent.change(getInput(container), { target: { value: 'grace' } })
+
+    await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalledWith('grace', {
+      pageSize: 20,
+      activeOrgId: 'org-1',
+      staffEnabled: false,
+    }))
   })
 
   // Spec D5: clearing an owner is supported, so the picker must offer the clear control and
@@ -130,6 +155,7 @@ describe('DealOwnerSelect seed survives the roster fetch', () => {
       />,
     )
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     fireEvent.change(getInput(container), { target: { value: 'gra' } })
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
 
@@ -150,6 +176,7 @@ describe('DealOwnerSelect seed survives the roster fetch', () => {
       />,
     )
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     fireEvent.change(getInput(container), { target: { value: 'ada' } })
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
 
@@ -211,6 +238,8 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
       />,
     )
 
+    // A preset owner starts on the collapsed summary (#5109); the search box comes back on Change.
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     fireEvent.change(getInput(container), { target: { value: 'ale' } })
     await waitFor(() => expect(screen.getByText('Alex Chen')).toBeTruthy())
 
@@ -241,7 +270,9 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
     )
 
     // With a value set, LookupSelect searches immediately with an empty query — the unfiltered
-    // fetch that teaches the picker the roster, exactly as on page load.
+    // fetch that teaches the picker the roster, exactly as on page load. A preset owner starts
+    // on its collapsed summary (#5109), so the list is opened through Change.
+    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     await waitFor(() => expect(screen.getByText('Priya Nair')).toBeTruthy())
 
     // Reproduce the reset: LookupSelect stops searching when there is no value and no query,
@@ -255,7 +286,10 @@ describe('DealOwnerSelect identity reporting (#6857)', () => {
       <DealOwnerSelect value="user-1" onChange={() => {}} initialOption={{ id: 'user-1', name: 'Alex Chen' }} />,
     )
 
-    // The whole roster must still be offered, not just the seeded owner.
+    // The whole roster must still be offered, not just the seeded owner. The re-adopted
+    // value lands on the collapsed summary again, so the list is reopened through Change.
+    const change = await screen.findByRole('button', { name: 'Change' })
+    fireEvent.click(change)
     await waitFor(() => expect(screen.getByText('Alex Chen')).toBeTruthy())
     expect(screen.getByText('Priya Nair')).toBeTruthy()
   })
