@@ -18,7 +18,7 @@
 | 1 | 1.1 | Optional customer_accounts dependency: customer-session helper, capability label, next/server.js | inline | done | 0ffbab3adb |
 | 1 | 1.2 | Identity binding at the top of resolveCurrentCart | inline | done | 050b88b6d7 |
 | 1 | 1.3 | Merge sourceToken identity check before and under the cart locks | inline | done | 1f9f39af8f |
-| 1 | 1.4 | One-direction guard in cart.reprice under the cart lock | inline | todo | — |
+| 1 | 1.4 | One-direction guard in cart.reprice under the cart lock | inline | done | 28f082de39 |
 | 1 | 1.5 | Real-PostgreSQL merge identity race on the CA0b harness | inline | todo | — |
 | 2 | 2.1 | OpenAPI 404 descriptions and the storefront cart API docs | inline | todo | — |
 | 2 | 2.2 | TC-CART-BIND-01-06 Playwright suite | inline | todo | — |

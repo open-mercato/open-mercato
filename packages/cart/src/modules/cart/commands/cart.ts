@@ -644,6 +644,21 @@ export type CartRepriceResult = {
   warnings?: CartPromotionWarning[]
 }
 
+/**
+ * §8.4 (D-R5-21): trigger 2 re-identifies in one direction only. A guest basket becomes the
+ * presenting buyer's; an identified basket is never re-identified to another buyer or to
+ * anonymous. Checked on the row re-read under the cart lock, so a request that resolved a
+ * guest basket before a concurrent login identified it cannot turn it back. The answer is the
+ * uniform unknown-cart `404`, and nothing is written.
+ */
+function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): void {
+  if (input.trigger !== 'buyer_context_changed') return
+  const storedCustomerUserId = cart.customerUserId ?? null
+  if (storedCustomerUserId !== null && storedCustomerUserId !== (input.customerUserId ?? null)) {
+    throw notFound('[internal] cart not found')
+  }
+}
+
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
   if (input.trigger === 'buyer_context_changed') {
     if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
@@ -978,6 +993,7 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
         async () => {
           await em.refresh(cart)
           assertCartActiveUnderLock(cart)
+          assertBuyerIdentityChangeAllowed(cart, input)
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan
