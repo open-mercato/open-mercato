@@ -22,6 +22,14 @@ function resolveTenantSegment(tenantId: string | null | undefined): string {
   return 'tenant_shared'
 }
 
+/**
+ * Compatibility bridge for the extracted local filesystem storage driver.
+ *
+ * @deprecated Import `LocalStorageDriver` (or the default driver definition) from
+ * `@open-mercato/storage-provider-local`, or resolve `storageProviderService` from DI
+ * (`@open-mercato/shared/lib/storage/storage-service`) instead.
+ * earliest-removal=0.13.0
+ */
 export class LocalStorageDriver implements StorageDriver {
   readonly key = 'local'
 
