@@ -117,7 +117,7 @@ export async function GET(req: Request) {
     }
 
     const fulltextConfigured = Boolean(
-      process.env.MEILISEARCH_HOST && process.env.MEILISEARCH_HOST.trim().length > 0
+      strategies.some((strategy) => strategy.id === 'fulltext') || process.env.MEILISEARCH_HOST?.trim()
     )
 
     const vectorConfigured = Boolean(

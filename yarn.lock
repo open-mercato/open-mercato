@@ -10533,6 +10533,7 @@ __metadata:
     "@open-mercato/enterprise-ocr-provider-openrouter": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-tesseract": "workspace:*"
     "@open-mercato/events": "workspace:*"
+    "@open-mercato/fulltext-meilisearch": "workspace:*"
     "@open-mercato/gateway-autopay": "workspace:*"
     "@open-mercato/gateway-stripe": "workspace:*"
     "@open-mercato/gateway-tpay": "workspace:*"
@@ -12187,6 +12188,21 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-search-kit@workspace:packages/enterprise-search-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-search-kit@workspace:packages/enterprise-search-kit"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/search": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise@workspace:*, @open-mercato/enterprise@workspace:packages/enterprise":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise@workspace:packages/enterprise"
@@ -12259,6 +12275,20 @@ __metadata:
     jest: "npm:^30.4.2"
     pg: "npm:8.23.0"
     ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/fulltext-meilisearch@workspace:*, @open-mercato/fulltext-meilisearch@workspace:packages/fulltext-meilisearch":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/fulltext-meilisearch@workspace:packages/fulltext-meilisearch"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    meilisearch: "npm:^0.60.0"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"
   languageName: unknown
@@ -12772,12 +12802,13 @@ __metadata:
     "@ai-sdk/google": "npm:^4.0.56"
     "@ai-sdk/mistral": "npm:^4.0.16"
     "@ai-sdk/openai": "npm:^4.0.50"
+    "@open-mercato/fulltext-meilisearch": "workspace:*"
     "@types/jest": "npm:^30.0.0"
     ai: "npm:^7.0.83"
     ai-sdk-ollama: "npm:4.1.0"
     jest: "npm:^30.4.2"
-    meilisearch: "npm:^0.60.0"
     pg: "npm:8.23.0"
+    testcontainers: "npm:^12.0.3"
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
     zod: "npm:^4.6.6"

@@ -26,11 +26,14 @@ import {
 } from '../../lib/reindex-progress'
 import { tryResolve } from '../../lib/tryResolve'
 import { FULLTEXT_REINDEX_FEATURES, canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
+import type { FulltextProviderCapabilities } from '../../../../fulltext/provider'
 import { reindexOpenApi } from '../openapi'
 
 /** Strategy with optional stats support */
 type StrategyWithStats = SearchStrategy & {
   getIndexStats?: (tenantId: string) => Promise<Record<string, unknown> | null>
+  capabilities?: FulltextProviderCapabilities
+  canPurge?: () => boolean
   clearIndex?: (tenantId: string) => Promise<void>
   canClearOrganization?: () => boolean
   clearOrganization?: (tenantId: string, organizationId: string, entityId?: EntityId) => Promise<void>
@@ -164,6 +167,33 @@ async function runReindex(container: AwilixContainer, {
     )
   }
 
+  const searchStrategies = (container.resolve('searchStrategies') as StrategyWithStats[] | undefined) ?? []
+  const indexableStrategy = searchStrategies.find((strategy) => strategy.id === 'fulltext')
+  if (!indexableStrategy || !await indexableStrategy.isAvailable()) {
+    return toJson(
+      { error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') },
+      { status: 503 },
+    )
+  }
+  const capabilities = indexableStrategy.capabilities
+  if (capabilities) {
+    const supported = action === 'reindex'
+      ? (entityId || organizationIds !== null
+        ? capabilities.supportsPurge
+        : capabilities.supportsRecreateIndex || capabilities.supportsClearIndex || capabilities.supportsPurge)
+      : organizationIds !== null
+        ? indexableStrategy.canClearOrganization?.() === true
+        : entityId
+          ? capabilities.supportsPurge
+          : action === 'clear' ? capabilities.supportsClearIndex : capabilities.supportsRecreateIndex
+    if (!supported) {
+      return toJson({
+        error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available'),
+        reason: 'unsupported_operation',
+      }, { status: 409 })
+    }
+  }
+
   // Acquire lock before starting the operation
   const { acquired: lockAcquired } = await acquireReindexLock(db, {
     type: 'fulltext',
@@ -180,30 +210,6 @@ async function runReindex(container: AwilixContainer, {
   }
 
   try {
-    // Get all search strategies
-    const searchStrategies = (container.resolve('searchStrategies') as StrategyWithStats[] | undefined) ?? []
-
-    // Find a strategy that supports index management (clear/recreate)
-    const indexableStrategy = searchStrategies.find(
-      (s) => typeof s.clearIndex === 'function' || typeof s.recreateIndex === 'function'
-    )
-
-    if (!indexableStrategy) {
-      return toJson(
-        { error: t('search.api.errors.noIndexableStrategy', 'No indexable search strategy is configured') },
-        { status: 503 }
-      )
-    }
-
-    // Check if strategy is available
-    const isAvailable = await indexableStrategy.isAvailable()
-    if (!isAvailable) {
-      return toJson(
-        { error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') },
-        { status: 503 }
-      )
-    }
-
     // Perform the requested action
     if (action === 'reindex') {
       // Full reindex: recreate index and re-index all data

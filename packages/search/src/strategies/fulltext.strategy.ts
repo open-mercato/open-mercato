@@ -30,10 +30,11 @@ export class FullTextSearchStrategy implements SearchStrategy {
     private readonly driver: FullTextSearchDriver,
     private readonly projection?: FullTextSearchDriverConfig,
     readonly capabilities?: FulltextProviderCapabilities,
+    private readonly probe?: () => Promise<{ status: string }>,
   ) {}
 
   async isAvailable(): Promise<boolean> {
-    return this.driver.isHealthy()
+    return this.probe ? (await this.probe()).status === 'ready' : this.driver.isHealthy()
   }
 
   async ensureReady(): Promise<void> {
@@ -97,17 +98,19 @@ export class FullTextSearchStrategy implements SearchStrategy {
    * them with `driver.listDocumentIds` and deleting them one by one.
    */
   canPurge(): boolean {
+    if (this.capabilities) return this.capabilities.supportsPurge
     return typeof this.driver.purge === 'function' || typeof this.driver.listDocumentIds === 'function'
       || typeof this.driver.listDocumentIdsPage === 'function'
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
+    if (this.capabilities && !this.capabilities.supportsPurge) {
+      throw new FulltextProviderError('unsupported_operation', { retryable: false })
+    }
     if (this.driver.purge) {
       return this.driver.purge(entityId, tenantId, organizationId)
     }
-    if (!this.driver.listDocumentIds) {
-      return
-    }
+    if (!this.driver.listDocumentIds && !this.driver.listDocumentIdsPage) return
     const recordIds = await this.listAllDocumentIds(entityId, tenantId, organizationId ?? null)
     for (const recordId of recordIds) {
       await this.driver.delete(recordId, tenantId)

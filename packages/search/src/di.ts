@@ -268,7 +268,7 @@ function createSearchServices(
     strategies.push(new FullTextSearchStrategy(driver, {
       fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
       encryptionMapResolver,
-    }, definition.capabilities))
+    }, definition.capabilities, options.fulltextProvider.probe))
   } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
     const excludeEncrypted = shouldExcludeEncryptedFields()
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)

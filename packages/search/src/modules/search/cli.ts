@@ -1,3 +1,4 @@
+import { describeActiveFulltextProvider, type ActiveFulltextProvider } from '../../fulltext/provider'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
@@ -260,7 +261,12 @@ async function statusCommand(): Promise<void> {
     // Check environment variables
     console.log('Environment:')
     console.log('------------')
-    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ?? '(not set)'}`)
+    console.log(`  MEILISEARCH_HOST: ${process.env.MEILISEARCH_HOST ? '(set)' : '(not set)'}`)
+    if (container.hasRegistration('activeFulltextProvider')) {
+      const active = container.resolve<ActiveFulltextProvider>('activeFulltextProvider')
+      const { activeDriver, selection } = await describeActiveFulltextProvider(active)
+      console.log(`  Full-text provider: ${activeDriver.id} (${selection.source}, ${activeDriver.reasonCode ?? activeDriver.status})`)
+    }
     console.log(`  MEILISEARCH_API_KEY: ${process.env.MEILISEARCH_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OPENAI_API_KEY: ${process.env.OPENAI_API_KEY ? '(set)' : '(not set)'}`)
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)

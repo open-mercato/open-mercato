@@ -716,3 +716,28 @@ packages/search/
 │   ├── strategies/           # Search strategy implementations
 │   └── vector/               # Vector index service
 ```
+
+## Full-text provider registration
+
+New apps register the stock `@open-mercato/fulltext-meilisearch` package in
+`src/providers/fulltext.ts`. Upgraded apps continue to use Meilisearch when
+`MEILISEARCH_HOST` is set. `MEILISEARCH_API_KEY` is optional for servers that
+permit unauthenticated access. Existing indexes and the synchronous Meilisearch
+factory imports continue to work.
+
+To switch providers, install the provider package in the app and add a registration
+with its exported `package.json`, a literal lazy import, and a settings callback.
+Use `defineFulltextProviderRegistration` from
+`@open-mercato/search/fulltext/provider` or the commercial package's gated
+registration helper. Select the canonical ID with `FULLTEXT_DRIVER`, run
+`yarn generate`, deploy the app and workers with the same configuration, and check
+**Settings → Search → Fulltext Search** or `yarn mercato search status`.
+
+Quiesce queued indexing before a provider switch. Reindex from the application
+after verifying connectivity and resume workers against the new provider.
+The previous backend keeps its indexes, which allows a rollback by restoring
+the previous selection and rebuilding any data changed since the switch.
+
+Enterprise search packages require both `OM_ENABLE_ENTERPRISE_MODULES=true`
+and `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Consult each
+package's runbook for least-privilege access and profile qualification.

@@ -53,3 +53,28 @@ export type FulltextProviderDefinition<Settings = never> = {
 export function defineFulltextProvider<Settings>(definition: FulltextProviderDefinition<Settings>) {
   return definition
 }
+
+export type FulltextProviderRegistration = {
+  packageMetadata: {
+    name?: string
+    version: string
+    openMercato: { fulltextDriver: { contractVersion: number; id: string; edition: string; legacyAliases?: readonly string[] } }
+  }
+  load(): Promise<FulltextProviderDefinition<unknown>>
+  settings(): unknown
+}
+
+export function defineFulltextProviderRegistration(registration: FulltextProviderRegistration) {
+  return registration
+}
+
+export type FulltextProviderManifestLoader = () => Promise<{ fulltextProviders: readonly FulltextProviderRegistration[] }>
+let loadManifest: FulltextProviderManifestLoader | undefined
+
+export function setFulltextProviderManifestLoader(loader: FulltextProviderManifestLoader): void {
+  loadManifest = loader
+}
+
+export function readFulltextProviderManifest() {
+  return loadManifest?.()
+}

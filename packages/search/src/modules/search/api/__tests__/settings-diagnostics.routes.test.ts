@@ -67,6 +67,7 @@ test.each(['en', 'pl', 'de', 'es', 'ko'] as const)('fulltext hints resolve the %
   expect(response.status).toBe(200)
   expect(await response.json()).toEqual({
     driver: 'meilisearch', configured: true,
+    activeDriver: null, selection: { source: 'legacy' }, drivers: [],
     envVars: {
       MEILISEARCH_HOST: { set: true, hint: mockDictionaries[locale]['search.settings.fulltext.hints.host'] },
       MEILISEARCH_API_KEY: { set: true, hint: mockDictionaries[locale]['search.settings.fulltext.hints.apiKey'] },

@@ -238,7 +238,30 @@ export const fulltextOptionalEnvVarStatusSchema = z.object({
 })
 
 export const fulltextSettingsResponseSchema = z.object({
-  driver: z.enum(['meilisearch']).nullable(),
+  driver: z.string().nullable(),
+  activeDriver: z.object({
+    id: z.string(),
+    label: z.string(),
+    status: z.enum(['ready', 'unavailable', 'checking']),
+    reasonCode: z.enum(['unavailable', 'timeout', 'auth_failed']).nullable(),
+    capabilities: z.object({
+      supportsPurge: z.boolean(),
+      supportsClearIndex: z.boolean(),
+      supportsRecreateIndex: z.boolean(),
+      supportsListDocumentIds: z.boolean(),
+      supportsListDocumentIdsPage: z.boolean(),
+      supportsGetDocuments: z.boolean(),
+      supportsIndexStats: z.boolean(),
+      supportsEntityCounts: z.boolean(),
+      tenancyModes: z.array(z.string()),
+    }),
+  }).nullable(),
+  selection: z.object({ source: z.enum(['legacy', 'explicit', 'none']) }),
+  drivers: z.array(z.object({
+    id: z.string(),
+    label: z.string(),
+    settings: z.array(z.object({ name: z.string(), set: z.boolean() })),
+  })),
   configured: z.boolean(),
   envVars: z.object({
     MEILISEARCH_HOST: fulltextEnvVarStatusSchema,

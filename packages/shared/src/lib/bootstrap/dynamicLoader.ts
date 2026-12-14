@@ -1,3 +1,4 @@
+import { FulltextProviderError, setFulltextProviderManifestLoader, type FulltextProviderRegistration } from '../search/fulltext-provider'
 import { asValue } from 'awilix'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
@@ -1297,6 +1298,26 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,
     })
+    const fulltextManifest = path.join(resolved.generatedDir, 'fulltext-providers.generated.ts')
+    const fulltextRegistrations = fs.existsSync(fulltextManifest)
+      ? await (async () => {
+        try {
+          const loaded = await compileAndImport(fulltextManifest, {
+            appRoot: resolved.appDir,
+            outFile: path.join(resolved.generatedDir, 'fulltext-providers.compiled.mjs'),
+            allowRecovery: false,
+            silent: true,
+          })
+          if (!Array.isArray(loaded.fulltextProviders)) {
+            throw new FulltextProviderError('contract_mismatch', { retryable: false })
+          }
+          return loaded.fulltextProviders as FulltextProviderRegistration[]
+        } catch {
+          throw new FulltextProviderError('contract_mismatch', { retryable: false })
+        }
+      })()
+      : []
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: fulltextRegistrations }))
     if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
       await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
         generatedDir: resolved.generatedDir,
