@@ -124,7 +124,12 @@ async function resolveWarehouse(
     const warehouse = await findOneWithDecryption(
       em,
       Warehouse,
-      { id: row.warehouseId, deletedAt: null },
+      {
+        id: row.warehouseId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -136,7 +141,12 @@ async function resolveWarehouse(
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { code, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      code,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -154,7 +164,12 @@ async function resolveLocation(
     const location = await findOneWithDecryption(
       em,
       WarehouseLocation,
-      { id: row.locationId, deletedAt: null },
+      {
+        id: row.locationId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -169,7 +184,13 @@ async function resolveLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { warehouse: warehouseId, code, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      warehouse: warehouseId,
+      code,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -249,7 +270,12 @@ async function resolveLot(
     const lot = await findOneWithDecryption(
       em,
       InventoryLot,
-      { id: row.lotId, deletedAt: null },
+      {
+        id: row.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
       undefined,
       scope,
     )
@@ -261,7 +287,13 @@ async function resolveLot(
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
-    { catalogVariantId, lotNumber, deletedAt: null },
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      catalogVariantId,
+      lotNumber,
+      deletedAt: null,
+    },
     undefined,
     scope,
   )
@@ -284,6 +316,7 @@ async function loadCurrentOnHand(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
