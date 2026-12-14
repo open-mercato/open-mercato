@@ -5,6 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -52,7 +53,7 @@ export async function PUT(req: NextRequest) {
   const badRequest = () => NextResponse.json({ error: translate('scheduler.incidents.invalid_request') }, { status: 400 })
 
   try {
-    const input = occurrenceIncidentResolutionSchema.safeParse(await req.json().catch(() => null))
+    const input = occurrenceIncidentResolutionSchema.safeParse(await readJsonSafe(req, null))
     if (!input.success) return badRequest()
     const occurrence = await findVisibleOccurrence(em, scope, input.data.id)
     if (!occurrence) return notFound()

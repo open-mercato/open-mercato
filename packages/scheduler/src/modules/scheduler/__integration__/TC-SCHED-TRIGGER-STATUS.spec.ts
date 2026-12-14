@@ -216,6 +216,7 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
          from scheduled_jobs where id = $2`,
         [incidentId, scheduleId, foreignId, randomUUID()],
       ))
+      expect((await apiRequest(request, 'PUT', INCIDENTS_PATH, { token, data: '{"id":' })).status()).toBe(400)
       const requestBody = { id: incidentId, outcome: 'confirmed_no_effect' }
       expect((await apiRequest(request, 'GET', INCIDENTS_PATH, { token: adminToken })).status()).toBe(403)
       expect((await apiRequest(request, 'PUT', INCIDENTS_PATH, { token: adminToken, data: requestBody })).status()).toBe(403)

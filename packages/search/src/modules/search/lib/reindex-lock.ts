@@ -347,22 +347,26 @@ export async function setReindexLockTotal(
   tenantId: string,
   type: ReindexLockType,
   totalCount: number,
-  organizationId: string | null,
-  generation: string,
+  organizationId?: string | null,
+  generation?: string,
 ): Promise<ReindexLockCounts | null> {
   try {
-    const rows = await db
+    const update = db
       .updateTable('entity_index_jobs' as any)
       .set({
         total_count: Math.max(0, totalCount),
-        heartbeat_at: sql`clock_timestamp()`,
+        heartbeat_at: generation === undefined ? sql`now()` : sql`clock_timestamp()`,
       } as any)
       .where('entity_type' as any, '=', LOCK_ENTITY_TYPES[type])
       .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
       .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
       .where('finished_at' as any, 'is', null)
-      .where(sql<boolean>`partition_index is null and partition_count is null`)
-      .where(fulltextGenerationMatches(generation))
+    const scopedUpdate = generation === undefined
+      ? update
+      : update
+        .where(sql<boolean>`partition_index is null and partition_count is null`)
+        .where(fulltextGenerationMatches(generation))
+    const rows = await scopedUpdate
       .returning(['processed_count' as any, 'total_count' as any])
       .execute() as LockCountRow[]
     return rows.length > 0 ? toLockCounts(rows[0]) : null
