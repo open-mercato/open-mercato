@@ -1,24 +1,24 @@
 # Handoff — 2026-12-14-r5-sa2b-payment-operation-key
 
-**Last updated:** 2026-12-14T17:20:00Z
+**Last updated:** 2026-12-14T17:41:22Z
 **Branch:** feat/r5-sa2b-payment-operation-key
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12584 (draft)
+**Current phase/step:** Phase 2 Step 2.2
+**Last commit:** ea044f33cd — test(sales): prove the payment operation key on real PostgreSQL
 
 ## What just happened
-- Plan drafted from the wave-3 prompt pack §4 and the checkout spec v2.4.15.
+- Steps 1.1–2.1 landed: schema + migration + ledger, helpers, keyed create path, ledger upkeep on undo/redo/delete/order graph, real-PG proof. Checkpoint 1 green.
 
 ## Next concrete action
-- Step 1.1: schema (validators, entities, migration, privacy).
+- Step 2.2: Playwright API spec `TC-SALES-R5-SA2b-payment-operation-key.spec.ts`.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: skipped — the step adds no UI
-- Database/migration state: clean (never `yarn db:migrate` on a shared database)
+- Dev runtime runnable: unknown (Playwright needs an app; the integration-tests skill decides)
+- Browser / UI checks: skipped — no UI change
+- Database/migration state: clean; a throwaway container `sa2b-dbgen-pg` served `yarn db:generate`
 
 ## Worktree
 - Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-sa2b-payment-operation-key-20261214-181357

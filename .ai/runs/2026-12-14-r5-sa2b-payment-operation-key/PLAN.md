@@ -13,11 +13,11 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Schema: operation_key column, partial unique index, ledger entity, migration and privacy entry | inline | done | pending |
-| 1 | 1.2 | Ledger helpers: read, retire and re-link a payment operation key | inline | done | pending |
-| 1 | 1.3 | Keyed sales.payments.create: fast-path read, ledger insert, duplicate and 409 answers | inline | done | pending |
-| 1 | 1.4 | Keep the ledger in step on undo, redo, delete and the order-graph paths | inline | done | pending |
-| 2 | 2.1 | Real-Postgres proof of the operation key (parallel creates, undo, redo, delete) | inline | done | pending |
+| 1 | 1.1 | Schema: operation_key column, partial unique index, ledger entity, migration and privacy entry | inline | done | 57f58aac97 |
+| 1 | 1.2 | Ledger helpers: read, retire and re-link a payment operation key | inline | done | 72f3422f98 |
+| 1 | 1.3 | Keyed sales.payments.create: fast-path read, ledger insert, duplicate and 409 answers | inline | done | 11f3d017f5 |
+| 1 | 1.4 | Keep the ledger in step on undo, redo, delete and the order-graph paths | inline | done | 3050ab712b |
+| 2 | 2.1 | Real-Postgres proof of the operation key (parallel creates, undo, redo, delete) | inline | done | ea044f33cd |
 | 2 | 2.2 | Playwright API spec TC-SALES-R5-SA2b | inline | todo | — |
 | 2 | 2.3 | Upgrade note fragment and spec changelog line | inline | todo | — |
 
