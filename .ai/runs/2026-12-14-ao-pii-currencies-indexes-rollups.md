@@ -84,8 +84,8 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 4: Atomic Milestone Recording & Encrypted-Safe Demo Cleanup
 
-- [ ] 4.1 Make recordMilestoneReached atomic and guard recomputeProcessInstance with concurrency tests
-- [ ] 4.2 Stamp demo runs with plaintext externalRunId and fix seed-demo --clean with unit tests
+- [x] 4.1 Make recordMilestoneReached atomic and guard recomputeProcessInstance with concurrency tests — 6924af66b68
+- [x] 4.2 Stamp demo runs with plaintext externalRunId and fix seed-demo --clean with unit tests — 4d493947196
 
 ### Phase 5: SQL-Aggregated Metric Rollups & Per-Currency Totals
 
