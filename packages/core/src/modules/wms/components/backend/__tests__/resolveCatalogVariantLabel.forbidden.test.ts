@@ -39,13 +39,11 @@ function readRequestHeader(fetchMock: FetchMock, name: string): string | null {
 describe('resolveCatalogVariantLabel', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     window.history.pushState({}, '', '/backend/wms/putaway')
   })
 
   afterEach(() => {
     ;(window as unknown as Record<string, unknown>).__omOriginalFetch = undefined
-    jest.restoreAllMocks()
   })
 
   it('opts out of the global access-denied notice because the lookup is optional', async () => {
