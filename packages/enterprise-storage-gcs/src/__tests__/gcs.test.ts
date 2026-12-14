@@ -546,26 +546,79 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
       expect(factorySpy).not.toHaveBeenCalled()
     })
 
-    it('enforces superadmin / allowlist policy and missing env var rejection for credentialsEnvPrefix', async () => {
+    it('enforces superadmin / allowlist policy, fail-closed undefined isSuperAdmin, Enterprise gate, and missing env var rejection for credentialsEnvPrefix', async () => {
       const validKey = join(workDir, 'admin-sa.json')
       await fs.writeFile(validKey, '{}', { mode: 0o600 })
       await fs.chmod(validKey, 0o600)
+      const enterpriseEnv = { [ENTERPRISE_MODULES_ENV]: 'true' }
+
+      // Exported resolveGcsAuth enforces Enterprise edition gate
+      await expect(
+        resolveGcsAuth({
+          settings: { bucket: 'prod-gcs' },
+          env: { [ENTERPRISE_MODULES_ENV]: 'false' },
+        }),
+      ).rejects.toMatchObject({ code: 'edition_unavailable' })
 
       // Non-superadmin without allowlist -> permission_denied
       await expect(
         resolveGcsAuth({
           settings: { bucket: 'prod-gcs' },
           credentialsEnvPrefix: 'TENANT_UNALLOWED',
-          env: { TENANT_UNALLOWED_KEY_FILE: validKey },
+          env: { ...enterpriseEnv, TENANT_UNALLOWED_KEY_FILE: validKey },
           isSuperAdmin: false,
         }),
       ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      // Undefined isSuperAdmin without allowlist -> fails closed with permission_denied
+      await expect(
+        resolveGcsAuth({
+          settings: { bucket: 'prod-gcs' },
+          credentialsEnvPrefix: 'TENANT_UNALLOWED',
+          env: { ...enterpriseEnv, TENANT_UNALLOWED_KEY_FILE: validKey },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      expect(
+        () =>
+          new GcsStorageDriver({
+            settings: { bucket: 'prod-gcs' },
+            config: { credentialsEnvPrefix: 'TENANT_UNALLOWED' },
+            env: { ...enterpriseEnv, TENANT_UNALLOWED_KEY_FILE: validKey },
+          }),
+      ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+
+      // Definition create() without host.isSuperAdmin fails closed for non-allowlisted prefix
+      const factorySpy = jest.fn()
+      const def = createGcsStorageDriverDefinition({ storageFactory: factorySpy })
+      await expect(
+        def.create(
+          {
+            settings: { bucket: 'prod-gcs' },
+            config: { credentialsEnvPrefix: 'TENANT_UNALLOWED' },
+            rawConfig: { credentialsEnvPrefix: 'TENANT_UNALLOWED' },
+          },
+          {
+            logger: SILENT_LOGGER,
+            env: { ...enterpriseEnv, TENANT_UNALLOWED_KEY_FILE: validKey },
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+      expect(factorySpy).not.toHaveBeenCalled()
+
+      // Undefined isSuperAdmin WITH allowlisted prefix succeeds
+      const allowlistedAuth = await resolveGcsAuth({
+        settings: { bucket: 'prod-gcs', allowedCredentialPrefixes: ['TENANT_ALLOWED'] },
+        credentialsEnvPrefix: 'TENANT_ALLOWED',
+        env: { ...enterpriseEnv, TENANT_ALLOWED_KEY_FILE: validKey },
+      })
+      expect(allowlistedAuth).toEqual({ authMode: 'key_file', keyFilename: validKey })
 
       // Superadmin without allowlist succeeds
       const superAuth = await resolveGcsAuth({
         settings: { bucket: 'prod-gcs' },
         credentialsEnvPrefix: 'ADMIN_GCS',
-        env: { ADMIN_GCS_KEY_FILE: validKey },
+        env: { ...enterpriseEnv, ADMIN_GCS_KEY_FILE: validKey },
         isSuperAdmin: true,
       })
       expect(superAuth).toEqual({ authMode: 'key_file', keyFilename: validKey })
@@ -575,13 +628,76 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
         resolveGcsAuth({
           settings: { bucket: 'prod-gcs', allowedCredentialPrefixes: ['MISSING_PREFIX'] },
           credentialsEnvPrefix: 'MISSING_PREFIX',
-          env: {},
+          env: enterpriseEnv,
           isSuperAdmin: false,
         }),
       ).rejects.toMatchObject({
         code: 'invalid_config',
         missing: ['MISSING_PREFIX_KEY_FILE'],
       })
+    })
+
+    it('validates GOOGLE_APPLICATION_CREDENTIALS custody (0600 non-symlink) BEFORE instantiating Storage on ADC fallback', async () => {
+      const strictKey = join(workDir, 'adc-strict.json')
+      await fs.writeFile(strictKey, '{"type":"service_account"}', { mode: 0o600 })
+      await fs.chmod(strictKey, 0o600)
+
+      const looseKey = join(workDir, 'adc-loose.json')
+      await fs.writeFile(looseKey, '{"type":"service_account"}', { mode: 0o644 })
+      await fs.chmod(looseKey, 0o644)
+
+      const symlinkKey = join(workDir, 'adc-symlink.json')
+      await fs.symlink(strictKey, symlinkKey)
+
+      const prevAdc = process.env.GOOGLE_APPLICATION_CREDENTIALS
+      try {
+        // 1. Unsafe process.env.GOOGLE_APPLICATION_CREDENTIALS (0644 and symlink) rejected BEFORE Storage factory
+        for (const badPath of [looseKey, symlinkKey]) {
+          process.env.GOOGLE_APPLICATION_CREDENTIALS = badPath
+          const factorySpy = jest.fn()
+          await expect(
+            GcsStorageDriver.create({
+              settings: { bucket: 'prod-gcs' },
+              env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+              storageFactory: factorySpy,
+            }),
+          ).rejects.toMatchObject({ code: 'custody_permissions_unsafe' })
+          expect(factorySpy).not.toHaveBeenCalled()
+        }
+
+        // 2. Unsafe options.env.GOOGLE_APPLICATION_CREDENTIALS rejected before Storage factory
+        delete process.env.GOOGLE_APPLICATION_CREDENTIALS
+        const envFactorySpy = jest.fn()
+        await expect(
+          GcsStorageDriver.create({
+            settings: { bucket: 'prod-gcs' },
+            env: {
+              [ENTERPRISE_MODULES_ENV]: 'true',
+              GOOGLE_APPLICATION_CREDENTIALS: looseKey,
+            },
+            storageFactory: envFactorySpy,
+          }),
+        ).rejects.toMatchObject({ code: 'custody_permissions_unsafe' })
+        expect(envFactorySpy).not.toHaveBeenCalled()
+
+        // 3. Valid 0600 non-symlink process.env.GOOGLE_APPLICATION_CREDENTIALS succeeds in ADC mode
+        process.env.GOOGLE_APPLICATION_CREDENTIALS = strictKey
+        const harness = createMockGcsHarness('prod-gcs')
+        const driver = await GcsStorageDriver.create({
+          settings: { bucket: 'prod-gcs' },
+          env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+          storageFactory: harness.factory,
+        })
+        expect(driver.getAuthMode()).toBe('workload_identity')
+        expect(driver.getKeyFilename()).toBeUndefined()
+        expect(harness.createdConfigs).toHaveLength(1)
+      } finally {
+        if (prevAdc === undefined) {
+          delete process.env.GOOGLE_APPLICATION_CREDENTIALS
+        } else {
+          process.env.GOOGLE_APPLICATION_CREDENTIALS = prevAdc
+        }
+      }
     })
   })
 
@@ -733,6 +849,231 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
           buffer: Buffer.from('blocked'),
         }),
       ).rejects.toMatchObject({ code: 'unsafe_endpoint' })
+    })
+
+    it('requires https:// on custom endpoints unless allowInternalEndpoints is true, and rejects query/fragment', async () => {
+      const harness = createMockGcsHarness('prod-gcs')
+      const registration = defineStorageProviderRegistration({
+        packageMetadata: packageJson,
+        load: async () => createGcsStorageDriverDefinition({ storageFactory: harness.factory }),
+        settings: readGcsSettingsFromEnv,
+      })
+      registerStorageProviderManifest([registration])
+
+      // Plaintext http:// public endpoint fails closed with unsafe_endpoint
+      const factorySpy = jest.fn()
+      await expect(
+        GcsStorageDriver.create({
+          settings: {
+            bucket: 'prod-gcs',
+            endpoint: 'http://gcs-custom.example.com',
+          },
+          env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+          lookupHost: async () => [{ address: '34.120.10.20', family: 4 }],
+          storageFactory: factorySpy,
+        }),
+      ).rejects.toMatchObject({ code: 'unsafe_endpoint' })
+      expect(factorySpy).not.toHaveBeenCalled()
+
+      await expect(
+        resolveStorageProvider(GCS_DRIVER_KEY, {
+          env: {
+            [ENTERPRISE_MODULES_ENV]: 'true',
+            OM_STORAGE_GCS_BUCKET: 'prod-gcs',
+            OM_STORAGE_GCS_ENDPOINT: 'http://gcs-custom.example.com',
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'unsafe_endpoint' })
+
+      // validateConfig stays pure (explicit allowInternal: context.settings.allowInternalEndpoints === true)
+      const prevAllowInternal = process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+      process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = 'true'
+      try {
+        expect(() =>
+          gcsStorageDriver.validateConfig({
+            config: {},
+            settings: {
+              bucket: 'prod-gcs',
+              endpoint: 'http://gcs-custom.example.com',
+            },
+            stage: 'resolved',
+          }),
+        ).toThrow(expect.objectContaining({ code: 'unsafe_endpoint' }))
+      } finally {
+        if (prevAllowInternal === undefined) {
+          delete process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+        } else {
+          process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = prevAllowInternal
+        }
+      }
+
+      // Query string and fragment rejected in schema, constructor, and validateConfig even with allowInternalEndpoints: true
+      for (const badEndpoint of [
+        'https://gcs-custom.example.com?foo=bar',
+        'https://gcs-custom.example.com#section',
+        'https://gcs-custom.example.com?',
+        'http://127.0.0.1:4443/storage?v=1',
+      ]) {
+        expect(gcsSettingsSchema.safeParse({ endpoint: badEndpoint }).success).toBe(false)
+        expect(() =>
+          gcsStorageDriver.validateConfig({
+            config: {},
+            settings: {
+              bucket: 'prod-gcs',
+              endpoint: badEndpoint,
+              allowInternalEndpoints: true,
+            },
+            stage: 'resolved',
+          }),
+        ).toThrow(expect.objectContaining({ code: 'unsafe_endpoint' }))
+      }
+
+      // Valid https:// public endpoint succeeds
+      const httpsDriver = await GcsStorageDriver.create({
+        settings: {
+          bucket: 'prod-gcs',
+          endpoint: 'https://gcs-custom.example.com/',
+        },
+        env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+        lookupHost: async () => [{ address: '34.120.10.20', family: 4 }],
+        storageFactory: harness.factory,
+      })
+      expect(httpsDriver.getEndpoint()).toBe('https://gcs-custom.example.com')
+    })
+
+    it('enforces defaultNamespace isolation across all object operations and defaults empty partitionCode', async () => {
+      const harness = createMockGcsHarness('om-gcs-ns')
+      const driver = await GcsStorageDriver.create({
+        settings: { bucket: 'om-gcs-ns' },
+        env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        namespace: 'invoices',
+        storageFactory: harness.factory,
+      })
+
+      const foreignKey = `exports/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_abc_secret.pdf`
+      harness.objects.set(foreignKey, {
+        body: Buffer.from('foreign-namespace-data'),
+        contentType: 'application/pdf',
+        updated: new Date().toISOString(),
+        generation: 1,
+      })
+
+      // Empty partitionCode defaults to defaultNamespace ('invoices')
+      const preparedDefault = driver.prepareStoragePath({
+        partitionCode: '',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'default-ns.txt',
+      })
+      expect(preparedDefault).toMatch(
+        new RegExp(`^invoices/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/`),
+      )
+
+      const storedDefault = await driver.store({
+        partitionCode: '',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'default-ns.txt',
+        buffer: Buffer.from('ok-default-ns'),
+      })
+      expect(storedDefault.storagePath).toMatch(/^invoices\//)
+      expect((await driver.read('', storedDefault.storagePath)).buffer.toString('utf8')).toBe(
+        'ok-default-ns',
+      )
+
+      // Empty partitionCode still blocks foreign-namespace keys
+      await expect(driver.read('', foreignKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.readStream('', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.toLocalPath('', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.delete('', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deleteStrict('', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deletePendingUpload('', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(
+        driver.store({
+          partitionCode: '',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.pdf',
+          storagePath: foreignKey,
+          buffer: Buffer.from('x'),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(
+        driver.storeStream({
+          partitionCode: '',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.pdf',
+          storagePath: foreignKey,
+          stream: Readable.from([Buffer.from('x')]),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+
+      // Foreign partitionCode mismatch throws scope_violation across all methods
+      expect(() =>
+        driver.prepareStoragePath({
+          partitionCode: 'exports',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.pdf',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'scope_violation' }))
+      await expect(
+        driver.store({
+          partitionCode: 'exports',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.pdf',
+          buffer: Buffer.from('x'),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(
+        driver.storeStream({
+          partitionCode: 'exports',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.pdf',
+          stream: Readable.from([Buffer.from('x')]),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.read('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.readStream('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.toLocalPath('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.delete('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deleteStrict('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deletePendingUpload('exports', foreignKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(
+        driver.listObjects({ prefix: `exports/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/` }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(
+        driver.getSignedUrl({ storagePath: foreignKey, operation: 'download' }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+
+      // Foreign object untouched
+      expect(harness.objects.has(foreignKey)).toBe(true)
     })
   })
 
@@ -898,14 +1239,16 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
         action: 'read',
       })
 
-      // Invalid TTL (> 7 days) rejected
-      await expect(
-        driver.getSignedUrl({
-          storagePath: targetPath,
-          operation: 'download',
-          expiresInSeconds: 7 * 24 * 60 * 60 + 1,
-        }),
-      ).rejects.toMatchObject({ code: 'invalid_config' })
+      // Invalid TTL (< 1s, non-finite, or > 7 days) rejected
+      for (const badTtl of [0, 0.5, -10, Number.NaN, Number.POSITIVE_INFINITY, 7 * 24 * 60 * 60 + 1]) {
+        await expect(
+          driver.getSignedUrl({
+            storagePath: targetPath,
+            operation: 'download',
+            expiresInSeconds: badTtl,
+          }),
+        ).rejects.toMatchObject({ code: 'invalid_config' })
+      }
 
       // Workload Identity lacking iam.serviceAccounts.signBlob -> auth_failed
       const signBlobErr = Object.assign(
@@ -1027,6 +1370,74 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
           expect(causeMessage).not.toContain(sentinel)
         }
       }
+
+      // Probe abort reason secrets are scrubbed
+      const secretAbortController = new AbortController()
+      secretAbortController.abort(new Error('Authorization: Bearer SENTINEL_ABORT_BEARER'))
+      const probeResult = await driver.probe(secretAbortController.signal)
+      expect(probeResult.ok).toBe(false)
+      expect(probeResult.code).toBe('timeout')
+      expect(probeResult.detail).not.toContain('SENTINEL_ABORT_BEARER')
+
+      // store / storeStream map bucket-level 404 to upload_failed (treat404AsNotFound: false)
+      harness.nextSaveError = makeGcsError(404, 'Not Found: No such bucket', 'notFound')
+      await expect(
+        driver.store({
+          partitionCode: 'docs',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'bucket-missing.txt',
+          buffer: Buffer.from('data'),
+        }),
+      ).rejects.toMatchObject({ code: 'upload_failed' })
+
+      harness.nextWriteStreamError = makeGcsError(404, 'Not Found: No such bucket', 'notFound')
+      await expect(
+        driver.storeStream({
+          partitionCode: 'docs',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'bucket-missing-stream.txt',
+          stream: Readable.from([Buffer.from('data')]),
+        }),
+      ).rejects.toMatchObject({ code: 'upload_failed' })
+
+      // toLocalPath enforces timeout AbortSignal when readStream stalls
+      const stalledStream = new Readable({
+        read() {
+          // intentionally stall without pushing or ending
+        },
+      })
+      const stallDriver = await GcsStorageDriver.create({
+        settings: { bucket: 'om-gcs-stall', timeoutMs: 40 },
+        env: { [ENTERPRISE_MODULES_ENV]: 'true' },
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        storageClient: {
+          bucket: () => ({
+            exists: async () => [true],
+            getFiles: async () => [[], null],
+            file: (name: string): GcsFileLike => ({
+              name,
+              save: async () => undefined,
+              createWriteStream: () => new PassThrough(),
+              download: async () => [Buffer.alloc(0)],
+              createReadStream: () => stalledStream,
+              delete: async () => [{}],
+              getSignedUrl: async () => ['https://storage.googleapis.com/signed'],
+            }),
+          }),
+        },
+      })
+      const stallKey = stallDriver.prepareStoragePath({
+        partitionCode: 'docs',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'stall.bin',
+      })
+      await expect(stallDriver.toLocalPath('docs', stallKey)).rejects.toMatchObject({
+        code: 'timeout',
+      })
+      expect(stalledStream.destroyed).toBe(true)
     })
 
     it('supports tenant-filtered listObjects pagination, normalizeStorageProviderBinding, and StorageProviderService end-to-end', async () => {
