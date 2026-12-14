@@ -32,9 +32,11 @@ A WMS-only user (no catalog features) must not see the "Access denied: catalog.p
 
 ## Progress
 
+PR: #12577
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Silent optional variant label lookup
 
-- [ ] 1.1 Send the opt-out header and convert a 403 into a silent ForbiddenError in resolveCatalogVariantLabel
-- [ ] 1.2 Unit tests for header, label, silent 403 and non-403 failure
+- [x] 1.1 Send the opt-out header and convert a 403 into a silent ForbiddenError in resolveCatalogVariantLabel — 39f30bf5fdf
+- [x] 1.2 Unit tests for header, label, silent 403 and non-403 failure — 39f30bf5fdf
