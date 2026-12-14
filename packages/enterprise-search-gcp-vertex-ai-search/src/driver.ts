@@ -9,7 +9,6 @@ import {
   FulltextProviderError,
   type FullTextSearchDocument,
   type FullTextSearchDriver,
-  type FullTextSearchDriverId,
   type FullTextSearchHit,
 } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { invalidSettings, type VertexSettings } from './settings'
@@ -214,7 +213,7 @@ export function createDriver(settings: VertexSettings, clients: Clients): FullTe
   }
 
   return {
-    id: providerId as FullTextSearchDriverId,
+    id: providerId,
     ensureReady: health,
     async isHealthy() {
       try {

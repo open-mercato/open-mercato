@@ -37,10 +37,10 @@
     "directory": "packages/enterprise-search-gcp-vertex-ai-search"
   },
   "dependencies": {
-    "@open-mercato/shared": "workspace:*",
-    "zod": "^4.6.6",
     "@google-cloud/discoveryengine": "^3.7.0",
-    "@open-mercato/enterprise-search-kit": "workspace:*"
+    "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
   },
   "private": true,
   "peerDependencies": {

@@ -6819,6 +6819,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@google-cloud/discoveryengine@npm:^3.7.0":
+  version: 3.7.0
+  resolution: "@google-cloud/discoveryengine@npm:3.7.0"
+  dependencies:
+    google-gax: "npm:^6.0.0"
+  checksum: 10/025b035a0c589ae7edcd8e69cfae5fc41dc3425e9f55665f73efe7fff88f061ae5ae9c35736e296f0a5eba41a0bb276c54b2ca02e73799503145ccc1b2ddf259
+  languageName: node
+  linkType: hard
+
 "@google-cloud/firestore@npm:^7.11.0":
   version: 7.11.6
   resolution: "@google-cloud/firestore@npm:7.11.6"
@@ -12400,6 +12409,23 @@ __metadata:
   dependencies:
     "@azure/identity": "npm:^4.14.1"
     "@azure/search-documents": "npm:^12.2.0"
+    "@open-mercato/enterprise-search-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/search": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-search-gcp-vertex-ai-search@workspace:packages/enterprise-search-gcp-vertex-ai-search":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-search-gcp-vertex-ai-search@workspace:packages/enterprise-search-gcp-vertex-ai-search"
+  dependencies:
+    "@google-cloud/discoveryengine": "npm:^3.7.0"
     "@open-mercato/enterprise-search-kit": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@types/jest": "npm:^30.0.0"
