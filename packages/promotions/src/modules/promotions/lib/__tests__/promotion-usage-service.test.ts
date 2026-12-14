@@ -15,6 +15,11 @@ import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageI
 import { PromotionUsageService, type PromotionsUsageScope } from '../promotion-usage-service'
 import { createPostCommitEffects } from '../post-commit-effects'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
 
@@ -35,6 +40,14 @@ function matchesWhere(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, condition]) => {
     const value = row[key]
     if (condition === null) return value === null || value === undefined
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$in' in condition) {
+      return ((condition as { $in: unknown[] }).$in).includes(value)
+    }
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$ne' in condition) {
+      const excluded = (condition as { $ne: unknown }).$ne
+      if (excluded === null) return value !== null && value !== undefined
+      return value !== excluded
+    }
     return value === condition
   })
 }
@@ -172,6 +185,7 @@ function appliedPromotion(promotionId: string, effects: ResolvedEffect[]): Appli
 
 beforeEach(() => {
   emitPromotionsEvent.mockClear()
+  mockReportError.mockClear()
 })
 
 describe('PromotionUsageService.registerUsage', () => {
@@ -204,7 +218,7 @@ describe('PromotionUsageService.registerUsage', () => {
     expect(emitPromotionsEvent).toHaveBeenCalledWith(
       'promotions.usage.registered',
       expect.objectContaining({ promotionId: promotion.id, orderId: 'order-1', tenantId: TENANT, organizationId: ORG }),
-      expect.anything(),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -312,8 +326,8 @@ describe('PromotionUsageService.registerUsage', () => {
     expect(rows).toHaveLength(0)
     expect(emitPromotionsEvent).toHaveBeenCalledWith(
       'promotions.promotion.budget_exhausted',
-      expect.objectContaining({ promotionId: promotion.id, orderId: 'order-2' }),
-      expect.anything(),
+      expect.objectContaining({ promotionId: promotion.id, orderId: 'order-2', origin: 'register' }),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -440,7 +454,7 @@ describe('PromotionUsageService.revertUsage', () => {
     expect(emitPromotionsEvent).toHaveBeenCalledWith(
       'promotions.usage.reverted',
       expect.objectContaining({ promotionId: promotion.id, orderId: 'order-1' }),
-      expect.anything(),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -582,7 +596,7 @@ describe('PromotionUsageService.revertUsage', () => {
     expect(emitPromotionsEvent).toHaveBeenCalledWith(
       'promotions.usage.reverted',
       expect.objectContaining({ promotionId: promotion.id, orderId: 'order-1' }),
-      expect.anything(),
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 })
@@ -675,5 +689,219 @@ describe('PromotionUsageService.getBudgetConsumed', () => {
 
     const consumed = await service.getBudgetConsumed(asEm(em), promotion.id as string, ORG, TENANT, 'USD')
     expect(consumed).toBe('0.000000000000000003')
+  })
+})
+
+describe('PromotionUsageService.reinstateUsage', () => {
+  const REVERTED_AT = new Date('2026-12-01T00:00:00.000Z')
+
+  function seedUsage(tables: Map<Function, Row[]>, overrides: Partial<Row> = {}): Row {
+    const row: Row = {
+      id: randomUUID(),
+      organizationId: ORG,
+      tenantId: TENANT,
+      promotionId: randomUUID(),
+      orderId: 'order-1',
+      orderType: 'order',
+      customerId: null,
+      currency: 'USD',
+      totalDiscountAmount: '10.00',
+      effectsSnapshot: [],
+      revertedAt: REVERTED_AT,
+      ...overrides,
+    }
+    const rows = tables.get(PromotionUsage) ?? []
+    rows.push(row)
+    tables.set(PromotionUsage, rows)
+    return row
+  }
+
+  function emitted(eventId: string): unknown[] {
+    return emitPromotionsEvent.mock.calls.filter(([id]) => id === eventId).map(([, payload]) => payload)
+  }
+
+  it.each([
+    { maxBudget: '5.00', code: 'promotions.budget_exhausted_emit_failed', blockedCount: 1 },
+    { maxBudget: null, code: 'promotions.usage_registered_emit_failed', blockedCount: 0 },
+  ])('reports a failed post-commit event without changing the ledger outcome ($code)', async ({ maxBudget, code, blockedCount }) => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables, { maxBudget, budgetCurrency: 'USD' })
+    const row = seedUsage(tables, { promotionId: promotion.id })
+    const failure = new Error('[internal] event transport unavailable')
+    emitPromotionsEvent.mockRejectedValueOnce(failure)
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result.blockedCount).toBe(blockedCount)
+    expect(row.revertedAt !== null).toBe(blockedCount === 1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'promotions',
+      code,
+      attributes: { promotionId: promotion.id, orderId: 'order-1', tenantId: TENANT, organizationId: ORG },
+    })
+  })
+
+  it('clears revertedAt on the reverted rows of the order and emits usage.registered per promotion', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const row = seedUsage(tables, { promotionId: promotion.id })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(row.revertedAt).toBeNull()
+    expect(emitted('promotions.usage.registered')).toEqual([
+      { promotionId: promotion.id, orderId: 'order-1', tenantId: TENANT, organizationId: ORG },
+    ])
+  })
+
+  it('refuses a row that would push the consumed budget past max_budget and emits budget_exhausted with origin reinstate', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables, { maxBudget: '15.00', budgetCurrency: 'USD' })
+    seedUsage(tables, { promotionId: promotion.id, orderId: 'order-2', revertedAt: null })
+    const row = seedUsage(tables, { promotionId: promotion.id })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 1 })
+    expect(row.revertedAt).toBe(REVERTED_AT)
+    expect(emitted('promotions.usage.registered')).toEqual([])
+    expect(emitted('promotions.promotion.budget_exhausted')).toEqual([
+      { promotionId: promotion.id, orderId: 'order-1', tenantId: TENANT, organizationId: ORG, origin: 'reinstate' },
+    ])
+  })
+
+  it('reinstates a row that brings the consumed budget exactly to max_budget', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables, { maxBudget: '20.00', budgetCurrency: 'USD' })
+    seedUsage(tables, { promotionId: promotion.id, orderId: 'order-2', revertedAt: null })
+    const row = seedUsage(tables, { promotionId: promotion.id })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(row.revertedAt).toBeNull()
+  })
+
+  it('counts a refused and a reinstated promotion of one order separately', async () => {
+    const { em, tables } = createFakeEm()
+    const capped = seedPromotion(tables, { maxBudget: '5.00', budgetCurrency: 'USD' })
+    const open = seedPromotion(tables)
+    const cappedRow = seedUsage(tables, { promotionId: capped.id })
+    const openRow = seedUsage(tables, { promotionId: open.id })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 1 })
+    expect(cappedRow.revertedAt).toBe(REVERTED_AT)
+    expect(openRow.revertedAt).toBeNull()
+  })
+
+  it.each([
+    ['no parent promotion', (tables: Map<Function, Row[]>) => seedPromotion(tables, { maxBudget: '1.00', budgetCurrency: 'USD', deletedAt: new Date() })],
+    ['no budget', (tables: Map<Function, Row[]>) => seedPromotion(tables)],
+    ['a row currency other than budget_currency', (tables: Map<Function, Row[]>) => seedPromotion(tables, { maxBudget: '1.00', budgetCurrency: 'EUR' })],
+  ])('reinstates without a budget check when there is %s', async (_label, seed) => {
+    const { em, tables } = createFakeEm()
+    const promotion = seed(tables)
+    const row = seedUsage(tables, { promotionId: promotion.id })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(row.revertedAt).toBeNull()
+  })
+
+  it('skips a row another caller reinstated between the lookup and the row lock, without counting a refusal', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const row = seedUsage(tables, { promotionId: promotion.id })
+    const originalFind = em.find.bind(em)
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === Promotion) row.revertedAt = null
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('locks the Promotions, then re-reads the usage rows, each in one ordered PESSIMISTIC_WRITE query', async () => {
+    const { em, tables } = createFakeEm()
+    seedUsage(tables, { promotionId: 'promotion-b', id: 'usage-b' })
+    seedUsage(tables, { promotionId: 'promotion-a', id: 'usage-a' })
+    const lockedReads: Array<{ entity: string; where: Row; options: unknown }> = []
+    const originalFind = em.find.bind(em)
+    const individualReads = jest.spyOn(em, 'findOne')
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if ((options as { lockMode?: unknown } | undefined)?.lockMode) lockedReads.push({ entity: entity.name, where, options })
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+
+    await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(lockedReads).toEqual([
+      {
+        entity: 'Promotion',
+        where: { id: { $in: ['promotion-b', 'promotion-a'] }, tenantId: TENANT, organizationId: ORG, deletedAt: null },
+        options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+      },
+      {
+        entity: 'PromotionUsage',
+        where: { id: { $in: ['usage-b', 'usage-a'] }, organizationId: ORG, tenantId: TENANT, revertedAt: { $ne: null } },
+        options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+      },
+    ])
+    expect(individualReads).not.toHaveBeenCalled()
+  })
+
+  it("never reinstates another tenant's or organization's reverted row on the same order id", async () => {
+    const { em, tables } = createFakeEm()
+    const otherTenant = seedUsage(tables, { tenantId: 'tenant-2', organizationId: 'org-2' })
+    const otherOrganization = seedUsage(tables, { organizationId: 'org-2' })
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(otherTenant.revertedAt).toBe(REVERTED_AT)
+    expect(otherOrganization.revertedAt).toBe(REVERTED_AT)
+  })
+
+  it('is a no-op on redelivery once the row is live again', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    seedUsage(tables, { promotionId: promotion.id })
+    const service = new PromotionUsageService()
+
+    await service.reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+    emitPromotionsEvent.mockClear()
+    const second = await service.reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(second).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('with a postCommit collector both the registered and the budget_exhausted emits wait for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const capped = seedPromotion(tables, { maxBudget: '5.00', budgetCurrency: 'USD' })
+    const open = seedPromotion(tables)
+    seedUsage(tables, { promotionId: capped.id })
+    const openRow = seedUsage(tables, { promotionId: open.id })
+    const postCommit = createPostCommitEffects()
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE, {
+      postCommit: postCommit.effects,
+    })
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 1 })
+    expect(openRow.revertedAt).toBeNull()
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+
+    await postCommit.flush()
+
+    expect(emitted('promotions.promotion.budget_exhausted')).toEqual([expect.objectContaining({ promotionId: capped.id, origin: 'reinstate' })])
+    expect(emitted('promotions.usage.registered')).toEqual([expect.objectContaining({ promotionId: open.id })])
   })
 })

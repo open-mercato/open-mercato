@@ -1,23 +1,33 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Code, CodeReservation, CodeUsage, GeneratedCode, type PromotionCodeType } from '../data/entities'
+import { emitPromotionsEvent } from '../events'
 import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
 import type {
+  CodeExhaustedPayload,
   CodeReservationResult,
   CodeUseResult,
   CodeValidationResult,
+  ReinstateCodeUseInput,
+  ReinstateCodeUseResult,
   RevertCodeUseInput,
   RevertCodeUseResult,
   ReserveCodeInput,
   UseCodeInput,
 } from './types'
+
+const logger = createLogger('promotions').child({ component: 'code-service' })
 
 // SPEC-055 §Code Lifecycle / §Amendment A.2a (Release 4 PLAN.md Step 6.2). This file is
 // `promotions`' own `lib/code-service.ts` named by the spec's Implementation Plan
@@ -111,11 +121,30 @@ export async function resolveCodeByString(
   return { code: parentCode, type: 'dynamic', generatedCode }
 }
 
+function hasGlobalUseHeadroom(code: Code, used: number): boolean {
+  if (code.usage === 'unlimited') return true
+  if (code.usage === 'single') return used < 1
+  return code.usageAmount == null || used < code.usageAmount
+}
+
 /** Static-code global-use headroom. Dynamic codes track their own use via `GeneratedCode.active`. */
 export function hasRemainingGlobalUses(code: Code): boolean {
-  if (code.usage === 'unlimited') return true
-  if (code.usage === 'single') return code.used < 1
-  return code.usageAmount == null || code.used < code.usageAmount
+  return hasGlobalUseHeadroom(code, code.used)
+}
+
+type CodeReinstateRefusalReason = Extract<CodeExhaustedPayload['reason'], 'generated_code_claimed' | 'code_cap_exceeded'>
+
+async function emitCodeExhaustedEvent(payload: CodeExhaustedPayload, scope: PromotionsCodeScope): Promise<void> {
+  try {
+    await emitPromotionsEvent('promotions.code.exhausted', { ...payload }, { persistent: true, ...organizationEventScope(scope) })
+  } catch (err) {
+    logger.warn('[internal] promotions.code.exhausted emit failed', { codeId: payload.codeId, orderId: payload.orderId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'promotions',
+      code: 'promotions.code_exhausted_emit_failed',
+      attributes: { codeId: payload.codeId, orderId: payload.orderId, tenantId: payload.tenantId },
+    })
+  }
 }
 
 function isCodeActiveForUse(resolved: ResolvedCode): boolean {
@@ -702,5 +731,154 @@ export class PromotionCodeService {
     }
 
     return { ok: true, revertedCount: lockedUsages.length }
+  }
+
+  /**
+   * The inverse of `revertCodeUse` for a revived order (SPEC-055 §Order Lifecycle Usage
+   * Subscribers): re-applies `useCode`'s flip on this order's reverted `CodeUsage` rows and clears
+   * `revertedAt`. Locks in `revertCodeUse`'s order, one query per table ordered by id: the parent
+   * `Code` rows, then the usage rows re-read with `revertedAt` still set, then their
+   * `GeneratedCode`s. A row another caller reinstated meanwhile is skipped, not refused.
+   *
+   * Eligibility is not re-run: a per-customer limit, an admin deactivation or a deleted code since
+   * the original use does not block it (D-R5-PR9). A voucher another live use holds
+   * (`generated_code_claimed`) or a code with no global use left (`code_cap_exceeded`, counting the
+   * uses this call already reinstated) refuses the row: it stays reverted, counts in `blockedCount`,
+   * and `promotions.code.exhausted` is emitted with that `reason`.
+   *
+   * Like `revertCodeUse`, every call invalidates the CRUD cache of the order's codes, so a
+   * redelivery after a failed post-commit invalidation repairs it without touching the ledger.
+   */
+  async reinstateCodeUse(
+    em: EntityManager,
+    input: ReinstateCodeUseInput,
+    scope: PromotionsCodeScope,
+    options: { postCommit?: PostCommitEffects } = {},
+  ): Promise<ReinstateCodeUseResult> {
+    const matchedRows = await findWithDecryption(em, CodeUsage, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      orderId: input.orderId,
+    }, undefined, scope)
+    if (matchedRows.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
+
+    const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
+    const pendingRows = matchedRows.filter((row) => row.revertedAt != null)
+    const lockedCodes = new Map<string, Code>()
+    const accepted: CodeUsage[] = []
+    const refusals: Array<{ usage: CodeUsage; reason: CodeReinstateRefusalReason }> = []
+    const addedUses = new Map<string, number>()
+    const claimedGeneratedCodes = new Map<string, GeneratedCode>()
+
+    if (pendingRows.length > 0) {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            const codes = await findWithDecryption(
+              em,
+              Code,
+              { id: { $in: Array.from(new Set(pendingRows.map((row) => row.codeId))) }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+              scope,
+            )
+            for (const code of codes) lockedCodes.set(code.id, code)
+            const lockedUsages = await findWithDecryption(
+              em,
+              CodeUsage,
+              {
+                id: { $in: pendingRows.map((row) => row.id) },
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                revertedAt: { $ne: null },
+              },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+              scope,
+            )
+            const generatedCodeIds = Array.from(
+              new Set(lockedUsages.flatMap((usage) => (usage.generatedCodeId ? [usage.generatedCodeId] : []))),
+            )
+            const lockedGeneratedCodes = new Map<string, GeneratedCode>()
+            const heldGeneratedCodeIds = new Set<string>()
+            if (generatedCodeIds.length > 0) {
+              const generatedCodes = await findWithDecryption(
+                em,
+                GeneratedCode,
+                { id: { $in: generatedCodeIds }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+                { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+                scope,
+              )
+              for (const generatedCode of generatedCodes) lockedGeneratedCodes.set(generatedCode.id, generatedCode)
+              const liveUses = await findWithDecryption(em, CodeUsage, {
+                generatedCodeId: { $in: generatedCodeIds },
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                revertedAt: null,
+              }, undefined, scope)
+              for (const use of liveUses) if (use.generatedCodeId) heldGeneratedCodeIds.add(use.generatedCodeId)
+            }
+            for (const lockedUsage of [...lockedUsages].sort((left, right) => byId(left.id, right.id))) {
+              const generatedCodeId = lockedUsage.generatedCodeId
+              if (generatedCodeId) {
+                if (heldGeneratedCodeIds.has(generatedCodeId) || claimedGeneratedCodes.has(generatedCodeId)) {
+                  refusals.push({ usage: lockedUsage, reason: 'generated_code_claimed' })
+                  continue
+                }
+                const lockedGeneratedCode = lockedGeneratedCodes.get(generatedCodeId)
+                if (lockedGeneratedCode) claimedGeneratedCodes.set(generatedCodeId, lockedGeneratedCode)
+              } else {
+                const lockedCode = lockedCodes.get(lockedUsage.codeId)
+                if (lockedCode) {
+                  const added = addedUses.get(lockedCode.id) ?? 0
+                  if (!hasGlobalUseHeadroom(lockedCode, lockedCode.used + added)) {
+                    refusals.push({ usage: lockedUsage, reason: 'code_cap_exceeded' })
+                    continue
+                  }
+                  addedUses.set(lockedCode.id, added + 1)
+                }
+              }
+              accepted.push(lockedUsage)
+            }
+          },
+          () => {
+            for (const generatedCode of claimedGeneratedCodes.values()) generatedCode.active = false
+            for (const [codeId, added] of addedUses) {
+              const lockedCode = lockedCodes.get(codeId)
+              if (!lockedCode) continue
+              lockedCode.used += added
+              if (!hasRemainingGlobalUses(lockedCode)) lockedCode.active = false
+            }
+            for (const usage of accepted) usage.revertedAt = null
+          },
+        ],
+        { transaction: true, label: 'promotions.code.use.reinstate' },
+      )
+    }
+
+    for (const { usage, reason } of refusals) {
+      const attributes = { orderId: input.orderId, codeId: usage.codeId, generatedCodeId: usage.generatedCodeId ?? undefined, reason }
+      logger.warn('[internal] promotions code usage reinstatement refused', attributes)
+      getTelemetryRuntime()?.reportError(new Error(`[internal] code usage reinstatement refused: ${reason}`), {
+        module: 'promotions',
+        code: 'promotions.reinstate_code_use_refused',
+        attributes,
+      })
+      const payload: CodeExhaustedPayload = {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        codeId: usage.codeId,
+        codeName: lockedCodes.get(usage.codeId)?.name,
+        orderId: input.orderId,
+        generatedCodeId: usage.generatedCodeId ?? null,
+        reason,
+      }
+      await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload, scope))
+    }
+    const affectedCodeIds = Array.from(new Set(matchedRows.map((usage) => usage.codeId))).sort(byId)
+    for (const codeId of affectedCodeIds) {
+      await runOrDefer(options.postCommit, () => this.invalidateCodeCache(codeId, scope, 'promotions.code.use.reinstate'))
+    }
+
+    return { ok: true, reinstatedCount: accepted.length, blockedCount: refusals.length }
   }
 }
