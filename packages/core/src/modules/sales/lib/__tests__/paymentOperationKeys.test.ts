@@ -12,6 +12,11 @@ import {
   retirePaymentOperationKeys,
 } from '../paymentOperationKeys'
 
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.findOne(...args.slice(0, 3)),
+  findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args.slice(0, 3)),
+}))
+
 const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 const ORG_ID = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
 const ORDER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
@@ -51,7 +56,7 @@ describe('payment operation key helpers', () => {
       organizationId: ORG_ID,
       orderId: ORDER_ID,
       operationKey: 'checkout:t1:payment',
-    })
+    }, {})
   })
 
   describe('replay answer', () => {
@@ -101,51 +106,21 @@ describe('payment operation key helpers', () => {
     expect(unkeyed.nativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('re-links only a retired row of the same order and key', async () => {
+  it('re-links only the retired ledger that originally recorded the payment', async () => {
     const em = buildEm()
     await relinkPaymentOperationKey(em as never, { ...scope, orderId: ORDER_ID, operationKey: 'checkout:t1:payment', paymentId: PAYMENT_ID })
     expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
-    expect(em.count).not.toHaveBeenCalled()
     const [entity, where, values] = em.nativeUpdate.mock.calls[0]
     expect(entity).toBe(SalesPaymentOperationKey)
     expect(where).toEqual({
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
-      orderId: ORDER_ID,
+      originalPaymentId: PAYMENT_ID,
       operationKey: 'checkout:t1:payment',
       paymentId: null,
     })
     expect(values).toMatchObject({ paymentId: PAYMENT_ID })
-  })
-
-  describe('re-link of a payment that sales.payments.update moved to another order', () => {
-    const link = { ...scope, orderId: ORDER_ID, operationKey: 'checkout:t1:payment', paymentId: PAYMENT_ID }
-
-    it('re-links the one retired row with the key, which belongs to the creating order', async () => {
-      const em = buildEm([{ id: 'ledger-row' }], { updated: [0, 1] })
-      await relinkPaymentOperationKey(em as never, link)
-      expect(em.count).toHaveBeenCalledWith(SalesPaymentOperationKey, { ...scope, paymentId: PAYMENT_ID })
-      expect(em.find).toHaveBeenCalledWith(
-        SalesPaymentOperationKey,
-        { ...scope, operationKey: 'checkout:t1:payment', paymentId: null },
-        { fields: ['id'], limit: 2, disableIdentityMap: true },
-      )
-      expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
-      expect(em.nativeUpdate.mock.calls[1][1]).toEqual({ ...scope, id: 'ledger-row', paymentId: null })
-      expect(em.nativeUpdate.mock.calls[1][2]).toMatchObject({ paymentId: PAYMENT_ID })
-    })
-
-    it('does nothing when a row already points at the payment', async () => {
-      const em = buildEm([{ id: 'ledger-row' }], { updated: [0], linked: 1 })
-      await relinkPaymentOperationKey(em as never, link)
-      expect(em.find).not.toHaveBeenCalled()
-      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
-    })
-
-    it('does nothing when the retired rows with the key are ambiguous', async () => {
-      const em = buildEm([{ id: 'ledger-a' }, { id: 'ledger-b' }], { updated: [0] })
-      await relinkPaymentOperationKey(em as never, link)
-      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
-    })
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.count).not.toHaveBeenCalled()
   })
 })

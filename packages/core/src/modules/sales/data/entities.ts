@@ -1867,6 +1867,7 @@ export class SalesPayment {
 @Entity({ tableName: 'sales_payment_operation_keys' })
 @Index({ name: 'sales_payment_operation_keys_scope_idx', properties: ['tenantId', 'organizationId', 'orderId'] })
 @Unique({ name: 'sales_payment_operation_keys_order_key_unique', properties: ['orderId', 'operationKey'] })
+@Unique({ name: 'sales_payment_operation_keys_original_payment_unique', properties: ['originalPaymentId'] })
 export class SalesPaymentOperationKey {
   [OptionalProps]?: 'paymentId' | 'createdAt' | 'updatedAt'
 
@@ -1887,6 +1888,9 @@ export class SalesPaymentOperationKey {
 
   @Property({ name: 'payment_id', type: 'uuid', nullable: true })
   paymentId?: string | null
+
+  @Property({ name: 'original_payment_id', type: 'uuid' })
+  originalPaymentId!: string
 
   @Embedded(() => MoneyColumns, { prefix: 'amount_' })
   amount!: MoneyColumns

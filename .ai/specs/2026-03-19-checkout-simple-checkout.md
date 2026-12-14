@@ -1852,6 +1852,12 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 
 ## 21) Changelog
 
+### 2026-12-14 — SA2b review: restore ledger provenance
+
+- The payment-key ledger additionally retains an immutable, unique `original_payment_id` UUID. Retirement still clears `payment_id`; restoration reconnects only the row whose original payment ID matches, regardless of the payment’s current order. Reusing the same key on different orders remains supported.
+- Migration & Backward Compatibility: the new table’s migration and schema snapshot include the additive provenance column and unique constraint. No existing public input or response changes. The upgrade note records the field.
+- Integration coverage: the real-Postgres payment-command suite creates the same key on two orders, retires the target key, moves/deletes/restores the source payment and verifies the target key stays retired while the source key replays its own payment.
+
 ### 2026-12-14 — SA2b implemented: the payment operation key in `sales` (#12584)
 
 - §7.2 "Payment operation key", §14a row 6: implemented as specified, opt-in (owner decision RL-6). Without `operationKey`, `sales.payments.create` is unchanged and `paymentReference` stays repeatable. The partial unique index is `sales_payments_order_operation_key_unique`; the ledger's unique pair is `sales_payment_operation_keys_order_key_unique`. A 23505 on either is recognised by shape and constraint name, and the command re-reads the ledger on a fresh fork.

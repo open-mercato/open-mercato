@@ -37,7 +37,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 type FindOptions = { lockMode?: LockMode; refresh?: boolean }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: Record<string, unknown>) => em.find(entity, where)),
   findOneWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: unknown, options?: FindOptions) =>
     em.findOne(entity, where, options),
   ),

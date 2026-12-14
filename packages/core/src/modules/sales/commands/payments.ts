@@ -906,6 +906,7 @@ const createPaymentCommand: CommandHandler<
             orderId: order.id,
             operationKey: operationKeyRequest.operationKey,
             paymentId: payment.id,
+            originalPaymentId: payment.id,
             amount: moneyToColumns(createMoney(operationKeyRequest.amount, ledgerCurrency)),
           }),
         )

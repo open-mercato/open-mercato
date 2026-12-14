@@ -82,9 +82,9 @@ describeWithPostgres('SA2b payment operation key migration against PostgreSQL', 
 
   async function insertLedgerRow(orderId: string, operationKey: string): Promise<void> {
     await database().query(
-      `insert into ${LEDGER_TABLE} (tenant_id, organization_id, order_id, operation_key, payment_id, amount_amount, amount_currency_code, amount_currency_decimal_places, created_at, updated_at)
-       values ($1, $2, $3, $4, null, '10.00', 'USD', 2, now(), now())`,
-      [randomUUID(), randomUUID(), orderId, operationKey],
+      `insert into ${LEDGER_TABLE} (tenant_id, organization_id, order_id, operation_key, payment_id, original_payment_id, amount_amount, amount_currency_code, amount_currency_decimal_places, created_at, updated_at)
+       values ($1, $2, $3, $4, null, $5, '10.00', 'USD', 2, now(), now())`,
+      [randomUUID(), randomUUID(), orderId, operationKey, randomUUID()],
     )
   }
 

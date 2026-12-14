@@ -347,6 +347,43 @@ describeWithPostgres('sales.payments.create operation key against PostgreSQL', (
     expect(await ledger(source.orderId)).toEqual([expect.objectContaining({ paymentId: result.paymentId })])
   }, 60_000)
 
+  it('restores a moved payment without reviving another order’s retired copy of the key', async () => {
+    const source = await seedOrder()
+    const target = await seedOrder(source.scope)
+    const { scope } = source
+    const bus = new CommandBus()
+    const operationKey = `shared:${randomUUID()}`
+    const sourcePayment = await createPayment(bus, scope, source.orderId, { operationKey })
+    const targetPayment = await createPayment(bus, scope, target.orderId, { operationKey })
+
+    await bus.execute('sales.payments.delete', {
+      input: { id: targetPayment.result.paymentId, ...scope },
+      ctx: buildCtx(scope),
+    })
+    await bus.execute('sales.payments.update', {
+      input: { id: sourcePayment.result.paymentId, orderId: target.orderId, ...scope },
+      ctx: buildCtx(scope),
+    })
+    const removal = await bus.execute('sales.payments.delete', {
+      input: { id: sourcePayment.result.paymentId, ...scope },
+      ctx: buildCtx(scope),
+    })
+    await bus.undo(removal.logEntry!.undoToken!, buildCtx(scope))
+
+    expect(await ledger(source.orderId)).toEqual([
+      expect.objectContaining({ paymentId: sourcePayment.result.paymentId }),
+    ])
+    expect(await ledger(target.orderId)).toEqual([
+      expect.objectContaining({ paymentId: null }),
+    ])
+    const replay = await createPayment(bus, scope, source.orderId, { operationKey })
+    expect(replay.result).toMatchObject({ paymentId: sourcePayment.result.paymentId, duplicate: true })
+    await expect(createPayment(bus, scope, target.orderId, { operationKey })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_operation_key_retired' },
+    })
+  }, 60_000)
+
   it('leaves unkeyed payments as before: a repeated reference makes two rows, no ledger rows, and undo, redo and delete work', async () => {
     const { scope, orderId } = await seedOrder()
     const bus = new CommandBus()

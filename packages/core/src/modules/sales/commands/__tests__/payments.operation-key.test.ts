@@ -187,8 +187,8 @@ describe('sales.payments.create with an operation key', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) =>
-      entity === SalesOrder ? makeOrder() : null,
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown, options: unknown) =>
+      entity === SalesOrder ? makeOrder() : entity === SalesPaymentOperationKey ? _em.findOne(entity, where, options) : null,
     )
   })
 
@@ -222,6 +222,7 @@ describe('sales.payments.create with an operation key', () => {
       orderId: ORDER_ID,
       operationKey: KEY,
       paymentId: result.paymentId,
+      originalPaymentId: result.paymentId,
       amount: { amount: '10.5', currencyCode: 'USD', currencyDecimalPlaces: 2 },
     })
     expect(ledgerReads(tx)[0][1]).toEqual({ tenantId: TENANT_ID, organizationId: ORG_ID, orderId: ORDER_ID, operationKey: KEY })
@@ -394,7 +395,7 @@ function ledgerUpdates(target: { nativeUpdate: jest.Mock }) {
 }
 
 const RETIRE_WHERE = { tenantId: TENANT_ID, organizationId: ORG_ID, paymentId: { $in: [PAYMENT_ID] } }
-const RELINK_WHERE = { tenantId: TENANT_ID, organizationId: ORG_ID, orderId: ORDER_ID, operationKey: KEY, paymentId: null }
+const RELINK_WHERE = { tenantId: TENANT_ID, organizationId: ORG_ID, originalPaymentId: PAYMENT_ID, operationKey: KEY, paymentId: null }
 
 describe('the payment operation key ledger follows the payment row', () => {
   beforeAll(async () => {

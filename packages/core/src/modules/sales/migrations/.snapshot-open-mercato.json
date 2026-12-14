@@ -7773,6 +7773,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "original_payment_id": {
+          "name": "original_payment_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "payment_id": {
           "name": "payment_id",
           "type": "uuid",
@@ -7834,6 +7851,16 @@
           "composite": true,
           "constraint": true,
           "keyName": "sales_payment_operation_keys_order_key_unique",
+          "primary": false,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "original_payment_id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "sales_payment_operation_keys_original_payment_unique",
           "primary": false,
           "unique": true
         },
