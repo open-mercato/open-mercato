@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import test, { after } from 'node:test'
+import test, { after, before } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
 import {
@@ -200,6 +200,10 @@ async function runFixture(
   })
   await assertModulesUnregistered(appDir, DISABLED_BY_DEFAULT_MODULE_IDS)
 }
+
+before(async () => {
+  await prepareFixtureApp()
+})
 
 after(() => {
   if (!fixtureApp) return
