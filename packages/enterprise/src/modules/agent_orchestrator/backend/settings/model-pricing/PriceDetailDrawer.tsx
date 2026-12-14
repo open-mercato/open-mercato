@@ -145,7 +145,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
   })
 
   const historySeq = React.useRef(0)
-  const loadHistory = React.useCallback(async (target: CatalogItemView) => {
+  const loadHistory = React.useCallback(async (target: Pick<CatalogItemView, 'provider' | 'model'>) => {
     const seq = ++historySeq.current
     setVersions(null)
     setLoadFailed(false)
@@ -156,11 +156,13 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
     else setLoadFailed(true)
   }, [])
 
+  const itemProvider = item?.provider ?? null
+  const itemModel = item?.model ?? null
   React.useEffect(() => {
-    if (item) void loadHistory(item)
-  }, [item, loadHistory])
+    if (itemProvider && itemModel) void loadHistory({ provider: itemProvider, model: itemModel })
+  }, [itemProvider, itemModel, loadHistory])
 
-  const current = versions?.find((version) => version.id === item?.pricingVersionId) ?? null
+  const current = versions?.find((version) => version.id === item?.pricingVersionId && !version.retiredAt) ?? null
 
   const retire = React.useCallback(async (version: PriceVersionView) => {
     if (!item) return
@@ -213,7 +215,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
                 {versions.map((version) => {
                   const input = version.rules.find((rule) => rule.meter === 'input' && !rule.when)
                   const output = version.rules.find((rule) => rule.meter === 'output' && !rule.when)
-                  const inForce = version.id === item?.pricingVersionId
+                  const inForce = version.id === current?.id
                   return (
                     <li key={version.id} className="flex items-center gap-3 rounded-md border border-border px-3 py-2 text-sm">
                       <History className="size-4 shrink-0 text-muted-foreground" />

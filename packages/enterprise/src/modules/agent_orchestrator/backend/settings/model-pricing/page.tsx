@@ -93,6 +93,11 @@ export default function ModelPricingPage() {
 
   React.useEffect(() => { void load() }, [load])
   React.useEffect(() => { void loadDiscrepancyCount() }, [loadDiscrepancyCount])
+  React.useEffect(() => {
+    const refreshed = data?.items
+    if (!refreshed) return
+    setSelected((current) => (current ? refreshed.find((entry) => entry.key === current.key) ?? current : current))
+  }, [data])
 
   const syncNow = React.useCallback(async () => {
     setSyncing(true)
