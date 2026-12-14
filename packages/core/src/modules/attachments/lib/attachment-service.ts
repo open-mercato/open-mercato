@@ -382,6 +382,20 @@ function partitionMatchesScope(
   return partitionTenantId === tenantId && partitionOrganizationId === organizationId
 }
 
+function resolveDriverForRecord(
+  factory: StorageDriverFactory,
+  record: { partitionCode: string; storageDriver?: string | null },
+  scope?: { tenantId: string; organizationId: string },
+) {
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: record.partitionCode, storageDriver: record.storageDriver ?? null },
+      scope,
+    )
+  }
+  return factory.resolveForPartition(record.partitionCode, scope)
+}
+
 export class DefaultAttachmentService implements AttachmentService {
   /**
    * The scoped upload service is supplied as a *resolver*, not an instance:
@@ -515,7 +529,7 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult> {
     const attachment = await this.findReadableScoped(input)
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, {
       tenantId: attachment.tenantId ?? '',
       organizationId: attachment.organizationId ?? '',
     })
@@ -558,7 +572,7 @@ export class DefaultAttachmentService implements AttachmentService {
 
     const driver = legacyLocal
       ? this.storageDriverFactory.resolveForAttachment('local')
-      : await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+      : await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     if (!legacyLocal && driver.key !== (attachment.storageDriver || 'local')) {
       throw new CrudHttpError(503, { error: await translateAttachmentError(UPLOAD_SERVICE_UNAVAILABLE_MESSAGE) })
     }
@@ -826,7 +840,7 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(409, { error: 'Attachment is still referenced by another record' })
     }
 
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, scope)
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
       const referenceIds = deferredOutsideTransaction
@@ -945,8 +959,9 @@ export class DefaultAttachmentService implements AttachmentService {
       tenantId: row.tenantId ?? null,
       openStream: async (): Promise<Readable> => {
         const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
-        const driver = await this.storageDriverFactory.resolveForPartition(
-          row.partitionCode,
+        const driver = await resolveDriverForRecord(
+          this.storageDriverFactory,
+          row,
           resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
         )
         if (typeof driver.readStream === 'function') {
@@ -1067,8 +1082,10 @@ export class DefaultAttachmentService implements AttachmentService {
           }
           await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
           if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
-            const driver = await this.storageDriverFactory.resolveForPartition(
-              partitionCode, organizationId ? { tenantId, organizationId } : undefined,
+            const driver = await resolveDriverForRecord(
+              this.storageDriverFactory,
+              { partitionCode, storageDriver: row?.storageDriver ?? null },
+              organizationId ? { tenantId, organizationId } : undefined,
             )
             if (driver.deleteStrict) await driver.deleteStrict(partitionCode, storagePath)
             else await driver.delete(partitionCode, storagePath)

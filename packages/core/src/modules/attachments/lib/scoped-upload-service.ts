@@ -5,6 +5,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { Attachment } from '../data/entities'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import type { StorageDriverFactory } from './drivers'
@@ -33,6 +34,24 @@ import { resolveAttachmentMaxBytes } from './upload-limits'
 import type { AttachmentQuotaService } from './quota-service'
 
 const logger = createLogger('attachments')
+
+function isStorageObjectAlreadyExistsError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_already_exists') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  return [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].some(
+    (value) =>
+      value === 'EEXIST' ||
+      value === 'PreconditionFailed' ||
+      value === 'BlobAlreadyExists' ||
+      value === 'object_already_exists',
+  )
+}
 
 export type ScopedAttachmentUploadErrorCode =
   | 'dangerous_executable'
@@ -204,6 +223,10 @@ export class ScopedAttachmentUploadService {
       storedPath = stored.storagePath
       await attachmentQuotaService.markStored(reservation.id, reservation.leaseToken)
     } catch (error) {
+      if (isStorageObjectAlreadyExistsError(error)) {
+        await attachmentQuotaService.release(reservation.id, reservation.leaseToken).catch(() => undefined)
+        throw new ScopedAttachmentUploadError('quota_target_exists', 409)
+      }
       await this.compensateStorage(driver, partition.code, storedPath, reservation)
       logger.error('Scoped attachment storage failed', { err: error })
       throw new ScopedAttachmentUploadError('storage_failed', 500)
@@ -247,7 +270,7 @@ export class ScopedAttachmentUploadService {
           mimeType,
           fileSize: input.buffer.length,
           partitionCode: partition.code,
-          storageDriver: partition.storageDriver || 'local',
+          storageDriver: driver.key || partition.storageDriver || 'local',
           storagePath: storedPath,
           url: buildAttachmentFileUrl(attachmentId),
           content: extractedContent,
@@ -302,7 +325,10 @@ export class ScopedAttachmentUploadService {
     reservation: { id: string; leaseToken: string },
   ): Promise<void> {
     try {
-      await (driver.deleteStrict?.(partitionCode, storagePath) ?? driver.delete(partitionCode, storagePath))
+      const deletePending = (driver as { deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void> }).deletePendingUpload
+      await (deletePending?.(partitionCode, storagePath)
+        ?? driver.deleteStrict?.(partitionCode, storagePath)
+        ?? driver.delete(partitionCode, storagePath))
       await this.deps.attachmentQuotaService.release(reservation.id, reservation.leaseToken)
     } catch (error) {
       logger.error('Scoped attachment compensation failed', { err: error })
