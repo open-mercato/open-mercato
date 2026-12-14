@@ -12,6 +12,14 @@
  * Safety-stock contract (R1): `sellable = max(0, aggregate_available -
  * safety_stock)`, with `safety_stock` subtracted ONCE per variant, after
  * aggregating every in-scope location — never once per balance row.
+ *
+ * One sellable computation (A2): `computeSellableQuantities` is the pure
+ * arithmetic shared by every caller, with a STRICT variant-level safety-stock
+ * lookup and the product-level pool subtracted exactly once, at the rollup.
+ * `loadBalanceAggregates` is the read path's input to it. The reservation gate
+ * feeds the same function from the balance rows it has locked through its own
+ * transaction; it never calls `loadBalanceAggregates`, which runs lock-free on
+ * a separate pooled connection.
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -71,7 +79,17 @@ type ProfileRow = {
 }
 type VariantRow = { id: string; product_id: string }
 
-async function loadBalanceAggregates(
+/**
+ * The read path's input to the §4.2 sellable computation: available quantity
+ * per variant, summed over every eligible balance in scope. A balance whose lot
+ * is not `available` or has expired is dropped before aggregation, the
+ * eligibility `wms.inventory.reserve` applies (`isLotEligible`); a balance
+ * without a lot is eligible. `locationIds` are wms location ids (D-R5-31).
+ *
+ * Lock-free and outside any caller transaction: it runs on
+ * `em.getConnection()`.
+ */
+export async function loadBalanceAggregates(
   em: EntityManager,
   tenantId: string,
   organizationId: string,
@@ -92,9 +110,12 @@ async function loadBalanceAggregates(
 
   const sql = `
     select b.catalog_variant_id,
-           sum(coalesce(b.quantity_on_hand, 0) - coalesce(b.quantity_reserved, 0) - coalesce(b.quantity_allocated, 0)) as aggregate_available
+           sum(coalesce(b.quantity_available, 0)) as aggregate_available
     from wms_inventory_balances b
+    left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null
+      and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id
     where b.organization_id = ? and b.tenant_id = ? and ${variantClause.sql} and b.deleted_at is null
+      and (b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))
       ${locationClause}
     group by b.catalog_variant_id
   `
@@ -145,12 +166,95 @@ async function loadActiveVariantsForProducts(
   return em.getConnection().execute<VariantRow[]>(sql, [organizationId, tenantId, ...productClause.params])
 }
 
+/**
+ * Any profile covering the item: the variant-level row, or the product-level
+ * pool row when the variant has none. Only for tracking presence
+ * (`openPolicyDefaultFor`) and the `reorder_point` low-stock threshold, where
+ * the product's shared configuration is the right default.
+ *
+ * Never for safety stock: falling back to the pool row there would subtract the
+ * shared buffer once per variant instead of once per product (A2). Use
+ * `findVariantProfile` / `findProductPoolProfile`.
+ */
 function findProfile(profiles: ProfileRow[], productId: string, variantId: string | null): ProfileRow | null {
   if (variantId) {
     const variantRow = profiles.find((p) => p.catalog_variant_id === variantId)
     if (variantRow) return variantRow
   }
   return profiles.find((p) => p.catalog_product_id === productId && !p.catalog_variant_id) ?? null
+}
+
+/** The variant's own profile row, with no product-pool fallback: the only source of a per-variant safety stock. */
+function findVariantProfile(profiles: ProfileRow[], variantId: string): ProfileRow | null {
+  return profiles.find((p) => p.catalog_variant_id === variantId) ?? null
+}
+
+/** The product-level pool row (`catalog_variant_id IS NULL`), or null when the product has none. */
+function findProductPoolProfile(profiles: ProfileRow[], productId: string): ProfileRow | null {
+  return profiles.find((p) => p.catalog_product_id === productId && !p.catalog_variant_id) ?? null
+}
+
+export type SellableQuantityRequest = {
+  /** Variants that need their own per-variant sellable. */
+  variantIds: string[]
+  /**
+   * Products that need a rollup sellable: the listed variants' per-variant
+   * sellable summed, minus the product-level pool once. Used for a
+   * product-level `AvailabilityItemQuery` (`catalogVariantId: null`).
+   */
+  productRollups: Array<{ productId: string; variantIds: string[] }>
+}
+
+export type SellableQuantityAggregates = {
+  /** Eligible available quantity per variant id, aggregated over every in-scope balance. */
+  balances: Map<string, number>
+  /** Every profile row covering the variants and products in scope: variant rows and pool rows alike. */
+  profiles: ProfileRow[]
+}
+
+/**
+ * The one §4.2 sellable computation (A2). Pure, no I/O: the read path supplies
+ * `balances` from `loadBalanceAggregates`, and the reservation gate supplies the
+ * same shapes from its locked balance rows, so the two paths cannot drift.
+ *
+ *   sellable(variant) = max(0, aggregate_available(variant) - safety_stock(variant))
+ *
+ * `safety_stock` comes from the variant's own profile row, never the product pool.
+ *
+ *   sellable(product rollup) = max(0, sum of sellable(variant) over the listed
+ *     variants - safety_stock(product pool))
+ *
+ * The pool is subtracted exactly once, at the rollup, never per variant.
+ */
+export function computeSellableQuantities(
+  aggregates: SellableQuantityAggregates,
+  request: SellableQuantityRequest,
+): { perVariant: Map<string, number>; perProductRollup: Map<string, number> } {
+  const variantIdsNeeded = new Set<string>([
+    ...request.variantIds,
+    ...request.productRollups.flatMap((rollup) => rollup.variantIds),
+  ])
+
+  const perVariant = new Map<string, number>()
+  for (const variantId of variantIdsNeeded) {
+    const aggregate = aggregates.balances.get(variantId) ?? 0
+    const profile = findVariantProfile(aggregates.profiles, variantId)
+    const safetyStock = profile ? Number(profile.safety_stock ?? 0) : 0
+    perVariant.set(variantId, Math.max(0, aggregate - safetyStock))
+  }
+
+  const perProductRollup = new Map<string, number>()
+  for (const rollup of request.productRollups) {
+    const sumVariantSellable = rollup.variantIds.reduce(
+      (sum, variantId) => sum + (perVariant.get(variantId) ?? 0),
+      0,
+    )
+    const poolProfile = findProductPoolProfile(aggregates.profiles, rollup.productId)
+    const poolSafetyStock = poolProfile ? Number(poolProfile.safety_stock ?? 0) : 0
+    perProductRollup.set(rollup.productId, Math.max(0, sumVariantSellable - poolSafetyStock))
+  }
+
+  return { perVariant, perProductRollup }
 }
 
 /**
@@ -272,7 +376,7 @@ export async function computeAvailability(
   )
   const allProductIds = Array.from(new Set(query.items.map((item) => item.catalogProductId)))
 
-  // One balance aggregation and one profile lookup for the whole batch (R4).
+  // One balance aggregation (eligible lots only) and one profile lookup for the whole batch (R4).
   const [balances, profiles] = await Promise.all([
     loadBalanceAggregates(em, query.tenantId, query.organizationId, allVariantIds, query.locationIds),
     loadProfiles(em, query.tenantId, query.organizationId, allVariantIds, allProductIds),
@@ -291,12 +395,16 @@ export async function computeAvailability(
     ? await policyService.resolveMany(em, policyScopes)
     : query.items.map((item) => openPolicyDefaultFor(profiles, item.catalogProductId, item.catalogVariantId ?? null))
 
-  function sellableFor(variantId: string, productId: string): number {
-    const aggregate = balances.get(variantId) ?? 0
-    const profile = findProfile(profiles, productId, variantId)
-    const safetyStock = profile ? Number(profile.safety_stock ?? 0) : 0
-    return Math.max(0, aggregate - safetyStock)
-  }
+  const sellableQuantities = computeSellableQuantities(
+    { balances, profiles },
+    {
+      variantIds: variantItems.map((item) => item.catalogVariantId as string),
+      productRollups: productItemIds.map((productId) => ({
+        productId,
+        variantIds: variantsByProduct.get(productId) ?? [],
+      })),
+    },
+  )
 
   query.items.forEach((item, index) => {
     const policy =
@@ -314,12 +422,11 @@ export async function computeAvailability(
     let sellable: number
     let reorderPoint: number | null = null
     if (item.catalogVariantId) {
-      sellable = sellableFor(item.catalogVariantId, item.catalogProductId)
+      sellable = sellableQuantities.perVariant.get(item.catalogVariantId) ?? 0
       const profile = findProfile(profiles, item.catalogProductId, item.catalogVariantId)
       reorderPoint = profile && profile.reorder_point != null ? Number(profile.reorder_point) : null
     } else {
-      const variantIds = variantsByProduct.get(item.catalogProductId) ?? []
-      sellable = variantIds.reduce((sum, variantId) => sum + sellableFor(variantId, item.catalogProductId), 0)
+      sellable = sellableQuantities.perProductRollup.get(item.catalogProductId) ?? 0
       const profile = findProfile(profiles, item.catalogProductId, null)
       reorderPoint = profile && profile.reorder_point != null ? Number(profile.reorder_point) : null
     }
