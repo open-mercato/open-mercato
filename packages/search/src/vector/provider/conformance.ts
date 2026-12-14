@@ -236,6 +236,33 @@ export function buildVectorStoreConformanceCases(
       },
     },
     {
+      name: 'preserves creation order and advances update time when replacing an older record',
+      run: async () => {
+        const activeDriver = requireDriver()
+        const scope = { tenantId: tenantA, entityId: 'demo:timestamps', organizationId: org1 }
+        const older = doc({ ...scope, recordId: randomUUID(), embedding: makeUnitVector(dimension, 0) })
+        const newer = doc({ ...scope, recordId: randomUUID(), embedding: makeUnitVector(dimension, 1) })
+        try {
+          await activeDriver.upsert(older)
+          const [original] = await activeDriver.list!({ ...scope, orderBy: 'created' })
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          await activeDriver.upsert(newer)
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          await activeDriver.upsert({ ...older, checksum: 'replacement' })
+          const created = await activeDriver.list!({ ...scope, orderBy: 'created' })
+          assert.deepEqual(created.map((entry) => entry.recordId), [newer.recordId, older.recordId])
+          assert.equal(created[1].createdAt, original.createdAt)
+          assert.equal(created[1].checksum, 'replacement')
+          assert.ok(Date.parse(created[1].updatedAt) > Date.parse(original.updatedAt))
+          const updated = await activeDriver.list!({ ...scope, orderBy: 'updated' })
+          assert.deepEqual(updated.map((entry) => entry.recordId), [older.recordId, newer.recordId])
+        } finally {
+          await activeDriver.delete(scope.entityId, older.recordId, tenantA)
+          await activeDriver.delete(scope.entityId, newer.recordId, tenantA)
+        }
+      },
+    },
+    {
       name: 'supports scoped counts, deterministic paged list with entityAccess, and explicit null-org access',
       run: async () => {
         const activeDriver = requireDriver()

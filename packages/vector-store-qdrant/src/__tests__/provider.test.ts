@@ -12,6 +12,56 @@ import {
 } from '../index'
 
 describe('@open-mercato/vector-store-qdrant', () => {
+  it('serializes concurrent first writes and retains the winning creation timestamp', async () => {
+    const createdAt = '2025-01-01T00:00:00.000Z'
+    const writes: Record<string, unknown>[] = []
+    let stored: Record<string, unknown> | null = null
+    const fetchImpl: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/points')) {
+        await Promise.resolve()
+        return Response.json({ result: stored ? [stored] : [] })
+      }
+      if (String(url).includes('/points?')) {
+        const { points, update_filter: filter } = JSON.parse(String(init?.body))
+        const [point] = points
+        writes.push(point.payload)
+        if (writes.length === 1) {
+          expect(filter).toEqual({ must_not: [{ has_id: [point.id] }] })
+          stored = {
+            ...point,
+            payload: { ...point.payload, created_at: createdAt, created_at_ms: Date.parse(createdAt), checksum: 'winner' },
+          }
+        } else {
+          expect(filter).toBeUndefined()
+          stored = point
+        }
+      }
+      return Response.json({})
+    }
+    const driver = createQdrantVectorDriver({
+      url: 'https://example.test', collection: 'vectors', dimension: 2,
+      distance: 'Cosine', timeoutMs: 2000, fetchImpl,
+    })
+    const document = {
+      tenantId: 'tenant-a', entityId: 'customers:person', recordId: 'rec-1',
+      driverId: driver.id, resultTitle: 'Person', embedding: [1, 0],
+    }
+    try {
+      await Promise.all([
+        driver.upsert({ ...document, checksum: 'first' }),
+        driver.upsert({ ...document, checksum: 'second' }),
+      ])
+      expect(writes.map((payload) => payload.checksum)).toEqual(['first', 'first', 'second'])
+      for (const payload of writes.slice(1)) {
+        expect(payload.created_at).toBe(createdAt)
+        expect(payload.created_at_ms).toBe(Date.parse(createdAt))
+      }
+      expect(writes[2].updated_at_ms).toBeGreaterThan(writes[1].updated_at_ms)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('keeps scoped, ordered pages across the 10,000 row boundary and timestamp ties', async () => {
     const points = Array.from({ length: 10_002 }, (_, index) => ({
       id: String(index),

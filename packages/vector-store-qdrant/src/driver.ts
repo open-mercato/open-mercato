@@ -313,12 +313,23 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
 
   const isHealthy = async (): Promise<boolean> => (await getStatus()).available
 
-  const upsert = async (doc: QdrantDriverDocument): Promise<void> => {
-    await ensureReady()
+  const pendingWrites = new Map<string, Promise<void>>()
+
+  const writePoint = async (pointId: string, doc: QdrantDriverDocument): Promise<void> => {
+    const readExisting = async () => {
+      const point = await client.getPoint(collection, pointId)
+      if (!point) return null
+      const payload = point.payload
+      if (!payload || payload.tenant_id !== doc.tenantId || payload.entity_id !== doc.entityId || payload.record_id !== doc.recordId) {
+        throw new QdrantClientError('invalid_response')
+      }
+      return payload
+    }
+
+    let previous = await readExisting()
     const nowMs = Date.now()
     const nowIso = new Date(nowMs).toISOString()
-    const pointId = computeQdrantPointId(doc.tenantId, doc.entityId, doc.recordId)
-    await client.upsertPoint(collection, {
+    const point = {
       id: pointId,
       vector: sanitizeVector(doc.embedding),
       payload: {
@@ -344,7 +355,35 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
         created_at_ms: nowMs,
         updated_at_ms: nowMs,
       },
-    })
+    }
+    if (!previous) {
+      await client.upsertPoint(collection, point, true)
+      previous = await readExisting()
+      if (!previous || (previous.created_at_ms === nowMs && previous.checksum === doc.checksum)) return
+    }
+
+    const createdMs = readNumber(previous.created_at_ms, Date.parse(readStringOrNull(previous.created_at) ?? ''))
+    if (!Number.isFinite(new Date(createdMs).getTime())) throw new QdrantClientError('invalid_response')
+    const updatedMs = Math.max(Date.now(), readNumber(previous.updated_at_ms, createdMs) + 1)
+    point.payload.created_at_ms = createdMs
+    point.payload.created_at = new Date(createdMs).toISOString()
+    point.payload.updated_at_ms = updatedMs
+    point.payload.updated_at = new Date(updatedMs).toISOString()
+    await client.upsertPoint(collection, point)
+  }
+
+  const upsert = async (doc: QdrantDriverDocument): Promise<void> => {
+    await ensureReady()
+    const pointId = computeQdrantPointId(doc.tenantId, doc.entityId, doc.recordId)
+    const previous = pendingWrites.get(pointId)
+    const write = () => writePoint(pointId, doc)
+    const pending = previous ? previous.then(write, write) : write()
+    pendingWrites.set(pointId, pending)
+    try {
+      await pending
+    } finally {
+      if (pendingWrites.get(pointId) === pending) pendingWrites.delete(pointId)
+    }
   }
 
   const remove = async (entityId: string, recordId: string, tenantId: string): Promise<void> => {

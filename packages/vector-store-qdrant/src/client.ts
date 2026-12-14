@@ -221,10 +221,12 @@ export class QdrantRestClient {
   async upsertPoint(
     collection: string,
     point: { id: string; vector: number[]; payload: Record<string, unknown> },
+    insertIfAbsent = false,
   ): Promise<void> {
     const encoded = encodeURIComponent(collection)
-    await this.request('PUT', `/collections/${encoded}/points?wait=true`, {
+    await this.request('PUT', `/collections/${encoded}/points?wait=true&ordering=strong`, {
       points: [point],
+      ...(insertIfAbsent ? { update_filter: { must_not: [{ has_id: [point.id] }] } } : {}),
     })
   }
 
@@ -242,8 +244,10 @@ export class QdrantRestClient {
     )
     if (res.status === 404) return null
     const points = res.data?.result
-    if (!Array.isArray(points) || points.length === 0) return null
-    return points[0] ?? null
+    if (!Array.isArray(points)) throw new QdrantClientError('invalid_response')
+    if (points.length === 0) return null
+    if (points.length !== 1 || points[0]?.id !== pointId) throw new QdrantClientError('invalid_response')
+    return points[0]
   }
 
   async searchPoints(

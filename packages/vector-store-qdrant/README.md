@@ -25,5 +25,6 @@ QDRANT_COLLECTION=open_mercato_vectors
 ## Notes
 
 - Uses deterministic RFC 4122 UUIDv5 point IDs derived from `(tenantId, entityId, recordId)`.
+- Replacing a record preserves its creation time. The driver serializes writes to the same point within an instance. Qdrant 1.16 and later also enforce a conditional insert across workers. On older servers, route writes for each point to a single driver instance to avoid concurrent first inserts resetting creation time.
 - Creates keyword payload indexes on `tenant_id` (`is_tenant: true`), `organization_id`, `entity_id`, and integer indexes on `updated_at_ms` and `created_at_ms`.
 - Declares `indexDocFilter: false` and `accessTerms: false`; SQL-table-coupled filter hooks remain opt-in and fail closed when unsupported.
