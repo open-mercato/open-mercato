@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  POSTGRES_EVENT_TRANSPORT_ID,
+  POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME,
+  createPostgresEventTransport,
+} from '@open-mercato/event-transport-provider-postgres'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -45,6 +50,16 @@ export type BrowserEventTransportStateListener = (
   diagnostics: BrowserEventTransportDiagnostics,
 ) => void
 
+export const DEFAULT_POSTGRES_EVENT_TRANSPORT_ID = POSTGRES_EVENT_TRANSPORT_ID
+export const DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME = POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME
+
+export function isDefaultPostgresEventTransportSelector(selector: string | undefined): boolean {
+  const trimmed = selector?.trim()
+  if (!trimmed) return true
+  return trimmed === DEFAULT_POSTGRES_EVENT_TRANSPORT_ID
+    || trimmed === DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME
+}
+
 type RegisteredEventTransport = {
   registration: EventTransportRegistration
   metadata: EventTransportPackageMetadata
@@ -67,6 +82,8 @@ type EventTransportHostState = {
     promise: Promise<InitializedEventTransportRuntime>
   }
   resolved: InitializedEventTransportRuntime | null
+  postgresRuntime: EventTransportRuntime | null
+  postgresInitPromise: Promise<EventTransportRuntime> | null
   initFailed: {
     key: string
     providerId: string
@@ -88,6 +105,8 @@ function getHost(): EventTransportHostState {
     registrationsById: new Map(),
     registrationsByPackage: new Map(),
     resolved: null,
+    postgresRuntime: null,
+    postgresInitPromise: null,
     initFailed: null,
     subscriptionState: 'unavailable',
     subscriptionActive: false,
@@ -154,10 +173,10 @@ export function resolveBrowserEventTransportSelection(
   env: EventTransportEnv = process.env,
 ): BrowserEventTransportSelection {
   const raw = env.OM_BROWSER_EVENT_TRANSPORT?.trim()
-  if (!raw) {
+  if (!raw || isDefaultPostgresEventTransportSelector(raw)) {
     return {
       mode: 'default',
-      providerId: 'open-mercato/postgres',
+      providerId: DEFAULT_POSTGRES_EVENT_TRANSPORT_ID,
     }
   }
   const parsed = providerIdSchema.safeParse(raw)
@@ -176,7 +195,9 @@ export function resolveBrowserEventTransportSelection(
 export function isExplicitBrowserEventTransportSelected(
   env: EventTransportEnv = process.env,
 ): boolean {
-  return Boolean(env.OM_BROWSER_EVENT_TRANSPORT?.trim())
+  const raw = env.OM_BROWSER_EVENT_TRANSPORT?.trim()
+  if (!raw) return false
+  return !isDefaultPostgresEventTransportSelector(raw)
 }
 
 export function setEventTransportManifestLoader(
@@ -357,10 +378,44 @@ async function bootstrapEventTransports(
     }
 
     if (selection.mode === 'default') {
+      const postgresEntry = findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_ID)
+        ?? findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME)
+      if (postgresEntry) {
+        const context = {
+          providerId: postgresEntry.providerId,
+          packageName: postgresEntry.metadata.name,
+        }
+        let settings: unknown
+        if (postgresEntry.registration.settings) {
+          try {
+            settings = postgresEntry.registration.settings()
+          } catch (error) {
+            throw new EventTransportError('invalid_configuration', undefined, {
+              ...context,
+              cause: error,
+            })
+          }
+        }
+        const loaded = await withDeadline(
+          () => postgresEntry.registration.load(),
+          timeoutMs,
+          'load_failed',
+          context,
+        )
+        const definition = validateLoadedDefinition(loaded, postgresEntry)
+        const instance = await withDeadline(
+          (signal) => definition.createTransport({ settings, env, signal }),
+          timeoutMs,
+          'unavailable',
+          context,
+        )
+        const runtime = validateTransportRuntime(instance, postgresEntry)
+        host.postgresRuntime = runtime
+      }
       const resolved: InitializedEventTransportRuntime = {
         selection,
-        providerId: 'open-mercato/postgres',
-        packageName: null,
+        providerId: DEFAULT_POSTGRES_EVENT_TRANSPORT_ID,
+        packageName: postgresEntry?.metadata.name ?? DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME,
         runtime: null,
       }
       host.resolved = resolved
@@ -504,6 +559,65 @@ export function getActiveBrowserEventTransport(): EventTransportRuntime | null {
   return getHost().resolved?.runtime ?? null
 }
 
+export function getInitializedPostgresEventTransport(): EventTransportRuntime | null {
+  return getHost().postgresRuntime ?? null
+}
+
+export async function resolvePostgresEventTransport(
+  options: { env?: EventTransportEnv; timeoutMs?: number } = {},
+): Promise<EventTransportRuntime> {
+  const host = getHost()
+  if (host.postgresRuntime) return host.postgresRuntime
+  if (host.postgresInitPromise) return host.postgresInitPromise
+
+  host.postgresInitPromise = (async () => {
+    const env = options.env ?? process.env
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const postgresEntry = findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_ID)
+      ?? findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME)
+    if (postgresEntry) {
+      const context = {
+        providerId: postgresEntry.providerId,
+        packageName: postgresEntry.metadata.name,
+      }
+      let settings: unknown
+      if (postgresEntry.registration.settings) {
+        try {
+          settings = postgresEntry.registration.settings()
+        } catch (error) {
+          throw new EventTransportError('invalid_configuration', undefined, {
+            ...context,
+            cause: error,
+          })
+        }
+      }
+      const loaded = await withDeadline(
+        () => postgresEntry.registration.load(),
+        timeoutMs,
+        'load_failed',
+        context,
+      )
+      const definition = validateLoadedDefinition(loaded, postgresEntry)
+      const instance = await withDeadline(
+        (signal) => definition.createTransport({ settings, env, signal }),
+        timeoutMs,
+        'unavailable',
+        context,
+      )
+      const runtime = validateTransportRuntime(instance, postgresEntry)
+      host.postgresRuntime = runtime
+      return runtime
+    }
+    const fallback = createPostgresEventTransport(undefined, env)
+    host.postgresRuntime = fallback
+    return fallback
+  })().finally(() => {
+    host.postgresInitPromise = null
+  })
+
+  return host.postgresInitPromise
+}
+
 export function getBrowserEventTransportDiagnostics(
   env: EventTransportEnv = process.env,
 ): BrowserEventTransportDiagnostics {
@@ -601,6 +715,7 @@ export function closeEventTransports(): Promise<void> {
       }
     }
     const runtime = host.resolved?.runtime
+    const postgresRuntime = host.postgresRuntime
     if (runtime) {
       try {
         await runtime.close()
@@ -615,7 +730,23 @@ export function closeEventTransports(): Promise<void> {
         reportTelemetryError(new Error(message), { module: 'events', code })
       }
     }
+    if (postgresRuntime && postgresRuntime !== runtime) {
+      try {
+        await postgresRuntime.close()
+      } catch {
+        const message = 'Failed to close PostgreSQL event transport'
+        const code = 'events.postgres_transport_close_failed'
+        logger.warn(message, {
+          providerId: DEFAULT_POSTGRES_EVENT_TRANSPORT_ID,
+          lane: 'private',
+          code,
+        })
+        reportTelemetryError(new Error(message), { module: 'events', code })
+      }
+    }
     host.resolved = null
+    host.postgresRuntime = null
+    host.postgresInitPromise = null
     host.initialization = undefined
     host.initFailed = null
     host.subscriptionActive = false
