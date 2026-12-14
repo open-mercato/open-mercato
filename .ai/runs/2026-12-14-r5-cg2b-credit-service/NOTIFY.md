@@ -27,3 +27,8 @@
 - Review findings fixed in e8821affa3 (2.3-review-fix): the savepoint now opens with `{ clear: true }`; the reviewer first rated this major and later corrected it to minor, because the leak needs a caller `em` in `FlushMode.COMMIT`. A reserve key held by another account of the same organization now answers `idempotency_key_mismatch`. This reverses the checkpoint-1 decision to keep the reference's cross-account replay, which conflicted with §13 second-company isolation. `hasRelease` and `computeOpenAmount` filter on organization. A spec line records the settle lock order.
 - 14769f0aff (2.4-review-fix): the real-Postgres lost-race case now fails without the fix (verified both ways). Re-review: no actionable findings.
 - Final gate: green except `yarn test`. Its failures are environmental and outside this diff (cli CPU budget under load, pl_PL locale, bwrap sandbox); details are in final-gate-checks.md. Playwright is left to CI.
+
+## 2026-12-14T17:11:24Z — run ended
+- PR https://github.com/open-mercato/open-mercato/pull/12565 is ready for review, with labels review, feature, skip-qa, priority-medium and risk-high. Status: complete.
+- No CI follow-up from this run; CI starts on the ready PR and its required checks gate the merge.
+- The PR lock is released after this commit; the worktree is removed.
