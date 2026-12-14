@@ -13,10 +13,25 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 const logger = createLogger('communication_channels').child({ component: 'inbound-sources-route' })
 
 type RbacServiceLike = {
-  loadAcl: (
+  getGrantedFeatures?: (
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<string[]>
+  loadAcl?: (
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
   ) => Promise<{ isSuperAdmin: boolean; features: string[]; organizations: string[] | null }>
+}
+
+function aclAllowsOrganizationScope(
+  acl: { isSuperAdmin: boolean; organizations: string[] | null } | null | undefined,
+  organizationId: string | null,
+): boolean {
+  if (!acl) return false
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  if (acl.organizations.includes('__all__')) return true
+  if (!organizationId) return acl.organizations.length > 0
+  return acl.organizations.includes(organizationId)
 }
 
 /**
@@ -31,8 +46,14 @@ export async function loadInboundSourcesUserFeatures(
 ): Promise<string[]> {
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
+    if (typeof rbac.getGrantedFeatures === 'function') {
+      const features = await rbac.getGrantedFeatures(userId, { tenantId, organizationId })
+      return Array.isArray(features) ? features : []
+    }
+    if (typeof rbac.loadAcl !== 'function') return []
     const acl = await rbac.loadAcl(userId, { tenantId, organizationId })
     if (acl?.isSuperAdmin) return ['*']
+    if (!aclAllowsOrganizationScope(acl, organizationId)) return []
     return Array.isArray(acl?.features) ? acl.features : []
   } catch (error) {
     logger.warn('could not load the caller ACL for inbound sources; denying shared-channel access', { err: error })

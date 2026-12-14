@@ -377,6 +377,27 @@ it('does not bring a watch back when push was turned off during an automatic re-
   expect(emitCommunicationChannelsEvent).not.toHaveBeenCalled()
 })
 
+it('abandons without retrying when push is turned off and sources also changed during an automatic re-register', async () => {
+  const started = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date(1000) })
+  const turnedOffAndChanged = buildChannel({ channelState: { historyId: '100', pushStatus: 'inactive' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date(2000) })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(started).mockResolvedValue(turnedOffAndChanged)
+  const registerPush = jest.fn().mockResolvedValue({ status: 'active', channelStatePatch: { pushStatus: 'active', watchExpirationMs: 9000 } })
+  const unregisterPush = jest.fn().mockResolvedValue(undefined)
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush, unregisterPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container, flushSpy } = buildContainer()
+  const result = await pushRegister({
+    container,
+    scope: { tenantId: TENANT, organizationId: ORG },
+    input: { channelId: CHANNEL },
+    options: { preserveSyncCursor: true },
+  })
+  expect(registerPush).toHaveBeenCalledTimes(1)
+  expect(unregisterPush).toHaveBeenCalledTimes(1)
+  expect(result).toMatchObject({ pushStatus: 'failed', error: { code: 'push_inactive' }, channelState: { pushStatus: 'inactive' } })
+  expect(flushSpy).not.toHaveBeenCalled()
+})
+
 it('marks the channel and schedules reconciliation when a retry after a newer save throws', async () => {
   const started = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date(1000) })
   const newer = buildChannel({ channelState: { historyId: '100', pushStatus: 'active' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date(2000) })

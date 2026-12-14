@@ -268,6 +268,10 @@ export async function pushRegister(params: {
     registration = attemptRegistration
     const isLastAttempt = attempt === PUSH_REGISTER_MAX_SOURCE_ATTEMPTS
     const outcome = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
+      const pushStillWanted = (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active'
+      if (params.options?.preserveSyncCursor === true && !pushStillWanted) {
+        return { abandoned: true as const, state: current.channelState ?? {} }
+      }
       const currentVersion = current.inboundSourcesUpdatedAt?.getTime() ?? null
       if (currentVersion !== sourcesVersion && !isLastAttempt) {
         return {
@@ -277,10 +281,6 @@ export async function pushRegister(params: {
             cursor: structuredClone(syncState(current.channelState)),
           },
         }
-      }
-      const pushStillWanted = (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active'
-      if (params.options?.preserveSyncCursor === true && !pushStillWanted) {
-        return { abandoned: true as const, state: current.channelState ?? {} }
       }
       const patch = { ...attemptRegistration.channelStatePatch }
       if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {

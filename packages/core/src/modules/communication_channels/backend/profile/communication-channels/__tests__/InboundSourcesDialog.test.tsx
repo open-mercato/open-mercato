@@ -207,4 +207,50 @@ describe('InboundSourcesDialog', () => {
     await screen.findByText('The mailbox could not be reached, so the list of sources is unavailable. Try again later.')
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
   })
+
+  it('gives disabled unselectable checkboxes an accessible label', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: view() } as never)
+    await renderDialog()
+    const disabledBox = screen.getByLabelText('Sent — Holds sent or discarded mail')
+    expect(disabledBox).toBeDisabled()
+  })
+
+  it('ignores a stale load response when switching channels quickly', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    apiCallMock
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }) as never)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }) as never)
+
+    const channelA = { id: 'channel-a', providerKey: 'imap', displayName: 'Mailbox A' }
+    const channelB = { id: 'channel-b', providerKey: 'imap', displayName: 'Mailbox B' }
+    const { rerender } = render(<InboundSourcesDialog channel={channelA} onClose={jest.fn()} onSaved={jest.fn()} />)
+
+    rerender(<InboundSourcesDialog channel={channelB} onClose={jest.fn()} onSaved={jest.fn()} />)
+
+    await act(async () => {
+      resolveSecond({
+        ok: true,
+        status: 200,
+        result: view({
+          available: [{ id: 'ChannelBOnly', name: 'ChannelBOnly', selectable: true }],
+          effectiveSources: ['ChannelBOnly'],
+        }),
+      })
+    })
+    await screen.findByLabelText('ChannelBOnly')
+
+    await act(async () => {
+      resolveFirst({
+        ok: true,
+        status: 200,
+        result: view({
+          available: [{ id: 'ChannelAOnly', name: 'ChannelAOnly', selectable: true }],
+          effectiveSources: ['ChannelAOnly'],
+        }),
+      })
+    })
+    expect(screen.getByLabelText('ChannelBOnly')).toBeInTheDocument()
+    expect(screen.queryByLabelText('ChannelAOnly')).not.toBeInTheDocument()
+  })
 })

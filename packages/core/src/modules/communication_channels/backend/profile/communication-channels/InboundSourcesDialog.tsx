@@ -103,7 +103,10 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
   })
   const gmail = channel ? isGmail(channel.providerKey) : false
 
+  const loadSeqRef = React.useRef(0)
+
   const load = React.useCallback(async (channelId: string) => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setLoadError(null)
     setFormError(null)
@@ -115,9 +118,9 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
       )
     } catch {
       response = null
-    } finally {
-      setLoading(false)
     }
+    if (seq !== loadSeqRef.current) return
+    setLoading(false)
     if (!response || !response.ok || !response.result) {
       setView(null)
       setLoadError(t('communication_channels.profile.inboundSources.errors.load', 'Could not load the mailbox sources.'))
@@ -134,6 +137,12 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
       setSelected([])
       setSubmitting(false)
       void load(channelId)
+    } else {
+      loadSeqRef.current += 1
+      setLoading(false)
+    }
+    return () => {
+      loadSeqRef.current += 1
     }
   }, [channelId, load])
 
@@ -295,14 +304,17 @@ export function InboundSourcesDialog({ channel, onClose, onSaved }: InboundSourc
                   </div>
                 )
               })}
-              {unselectableOptions.map((option) => (
-                <div key={option.id} className="flex items-center gap-2">
-                  <Checkbox id={`inbound-source-${encodeURIComponent(option.id)}`} checked={false} disabled />
-                  <span className="text-sm text-muted-foreground">
-                    {option.name} — {reasonLabel(option.unselectableReason)}
-                  </span>
-                </div>
-              ))}
+              {unselectableOptions.map((option) => {
+                const inputId = `inbound-source-${encodeURIComponent(option.id)}`
+                return (
+                  <div key={option.id} className="flex items-center gap-2">
+                    <Checkbox id={inputId} checked={false} disabled />
+                    <label htmlFor={inputId} className="text-sm text-muted-foreground">
+                      {option.name} — {reasonLabel(option.unselectableReason)}
+                    </label>
+                  </div>
+                )
+              })}
             </fieldset>
             <p className="text-xs text-muted-foreground">
               {t('communication_channels.profile.inboundSources.hint', 'Mail already in a newly selected source is not imported automatically; use "Import history" for it. Mail that arrives in a selected source from now on is ingested.')}
