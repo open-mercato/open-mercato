@@ -1297,6 +1297,12 @@ function CrudFormImpl<
       if (anchor.target === '_blank' || event.metaKey || event.ctrlKey || event.shiftKey) return
       const target = resolveInternalNavigationTarget(href)
       if (!target) return
+      if (anchor.hasAttribute('data-crud-form-cancel')) {
+        if (event.altKey) return
+        clearDirtyState()
+        allowNextNavigation()
+        return
+      }
       if (shouldBypassUnsavedChangesGuardRef.current?.(target)) return
       const baselineSnapshot = dirtyBaselineSnapshotRef.current
       if (baselineSnapshot && createDirtySnapshot(valuesRef.current as Record<string, unknown>) === baselineSnapshot) {

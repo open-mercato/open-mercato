@@ -1275,12 +1275,14 @@ function ColumnResizeHandle({
   onCommit,
   onReset,
   ariaLabel,
+  alignInside = false,
 }: {
   columnId: string
   onResize: (columnId: string, width: number) => void
   onCommit: () => void
   onReset: (columnId: string) => void
   ariaLabel: string
+  alignInside?: boolean
 }) {
   const [active, setActive] = React.useState(false)
   // Holds the current drag's teardown so an unmount mid-drag (perspective apply,
@@ -1338,7 +1340,10 @@ function ColumnResizeHandle({
       onPointerDown={handlePointerDown}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
-      className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
+      className={cn(
+        'group/resize absolute right-0 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center',
+        alignInside ? 'justify-end pr-0.5' : 'translate-x-1/2 justify-center',
+      )}
     >
       <span
         aria-hidden
@@ -4315,6 +4320,7 @@ function DataTableImpl<T extends RowData>({
                   const columnId = header.column.id
                   const sizedWidth = enableColumnResize && columnId ? columnSizing[columnId] : undefined
                   const headerWidth = columnId ? resolveHeaderWidth(columnId, sizedWidth) : sizedWidth
+                  const isRightmostColumn = headerIndex === hg.headers.length - 1 && !hasRowActionsColumn
                   const resizeHandle = enableColumnResize && !header.isPlaceholder && columnId ? (
                     <ColumnResizeHandle
                       columnId={columnId}
@@ -4322,6 +4328,7 @@ function DataTableImpl<T extends RowData>({
                       onCommit={commitColumnSizing}
                       onReset={resetColumnSize}
                       ariaLabel={t('ui.dataTable.resizeColumn', 'Resize column')}
+                      alignInside={isRightmostColumn}
                     />
                   ) : null
                   return enableHeaderDnd ? (
