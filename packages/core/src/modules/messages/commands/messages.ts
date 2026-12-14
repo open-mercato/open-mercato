@@ -611,15 +611,17 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const isSending = input.isDraft === false
     const senderChannelId = isSending ? input.senderChannelId : undefined
     const delivery = isSending ? draftDelivery(input, message) : undefined
-    if (
-      delivery &&
-      (delivery.visibility === 'public' || senderChannelId) &&
-      (
-        !(await canUseMessageEmailFeature(ctx, scope)) ||
-        !(await canPostToChannelThread(ctx, scope, delivery.threadId))
-      )
-    ) {
-      throw new Error('Access denied')
+    if (delivery) {
+      const requiresEmailFeature =
+        delivery.visibility === 'public' || Boolean(senderChannelId) || delivery.sendViaEmail
+      const requiresChannelThreadAccess =
+        delivery.visibility === 'public' || Boolean(senderChannelId)
+      if (
+        (requiresEmailFeature && !(await canUseMessageEmailFeature(ctx, scope))) ||
+        (requiresChannelThreadAccess && !(await canPostToChannelThread(ctx, scope, delivery.threadId)))
+      ) {
+        throw new Error('Access denied')
+      }
     }
 
     const nextMessageType = input.type ?? message.type

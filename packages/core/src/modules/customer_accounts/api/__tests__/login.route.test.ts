@@ -490,24 +490,26 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     expect(mockCreateSession).not.toHaveBeenCalled()
   })
 
-  test('localizes the same generic overload refusal without revealing account details', async () => {
+  test('localizes the generic service-unavailable overload refusal without revealing account details', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
-    mockTranslate.mockReturnValueOnce('Nieprawidłowy e-mail lub hasło')
+    mockTranslate.mockReturnValueOnce('Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.')
     const response = await POST(makeRequest(baseBody()))
     expect(response.status).toBe(503)
-    expect(await response.json()).toEqual({ ok: false, error: 'Nieprawidłowy e-mail lub hasło' })
-    expect(mockTranslate).toHaveBeenCalledWith('auth.login.errors.invalidCredentials', 'Invalid email or password')
+    expect(response.headers.get('retry-after')).toBe('1')
+    expect(await response.json()).toEqual({ ok: false, error: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')
+    expect(mockTranslate).not.toHaveBeenCalledWith('auth.login.errors.invalidCredentials', expect.anything())
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
   })
 
-  test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {
+  test('answers a full password-hashing queue with a generic 503, Retry-After and the service-unavailable text', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
     const res = await POST(makeRequest(baseBody()))
     expect(res.status).toBe(503)
     expect(res.headers.get('retry-after')).toBe('1')
-    expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
   })

@@ -1157,6 +1157,8 @@
   "workflows.inputDataPanel.rowHint": "Drag into a field, or click to copy",
   "workflows.inputDataPanel.title": "Input data",
   "workflows.inspector.close": "Close inspector",
+  "workflows.instance.step.externalAgentRunId": "외부 실행 ID",
+  "workflows.instance.step.waitingExternalAgent": "외부 에이전트 대기 중",
   "workflows.instances.actions.backToList": "인스턴스 목록으로 돌아가기",
   "workflows.instances.actions.cancel": "취소",
   "workflows.instances.actions.retry": "재시도",

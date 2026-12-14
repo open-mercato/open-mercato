@@ -52,6 +52,7 @@ jest.mock('../../../../services/widgetDataService', () => ({
 import { POST, openApi } from '../route'
 import { isReadReplicaEligible, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 import {
+  buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
@@ -327,12 +328,46 @@ describe('widget data organization scope', () => {
     expect(response.status).toBe(200)
     expect(createWidgetDataService).toHaveBeenCalledWith(
       em,
-      { tenantId, organizationIds: [] },
+      {
+        tenantId,
+        organizationIds: [],
+        actorUserId: userId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: userId,
+          userFeatures: [],
+          isSuperAdmin: undefined,
+        }),
+      },
       analyticsRegistry,
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
     )
+  })
+
+  test('passes trusted actor identity and policy partition key into WidgetDataService (#10337)', async () => {
+    const { getAuthFromRequest } = jest.requireMock('@open-mercato/shared/lib/auth/server') as {
+      getAuthFromRequest: jest.Mock
+    }
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    const managerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const employeeId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+    getAuthFromRequest.mockResolvedValueOnce({ sub: managerId, tenantId, orgId: organizationId, features: [] })
+    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view', 'staff.time_entries.view_all'])
+    await POST(buildRequest())
+
+    getAuthFromRequest.mockResolvedValueOnce({ sub: employeeId, tenantId, orgId: organizationId, features: [] })
+    rbacService.getGrantedFeatures.mockResolvedValueOnce(['analytics.view'])
+    await POST(buildRequest())
+
+    const managerScope = createWidgetDataService.mock.calls[0][1]
+    const employeeScope = createWidgetDataService.mock.calls[1][1]
+    expect(managerScope.actorUserId).toBe(managerId)
+    expect(employeeScope.actorUserId).toBe(employeeId)
+    expect(managerScope.cachePartitionKey).not.toBe(employeeScope.cachePartitionKey)
   })
 })
 
