@@ -7,9 +7,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
-import { listPostgresScheduleExecutionsInEm } from '../../../../lib/postgresTriggerStore.js'
+import { listScheduleExecutionHistory } from '../../../../lib/executionHistory.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
-import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
 import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -23,13 +22,6 @@ export const metadata = {
   requireFeatures: ['scheduler.jobs.view'],
 }
 
-/**
- * GET /api/scheduler/jobs/[id]/executions
- * Fetch execution history for a schedule from BullMQ
- * 
- * Returns jobs from the scheduler-execution queue filtered by scheduleId.
- * This replaces the old /api/scheduler/runs endpoint that used the database table.
- */
 export async function GET(
   req: NextRequest,
   { params }: { params: { id: string } }
@@ -84,25 +76,15 @@ export async function GET(
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),
         message: translate('scheduler.error.async_strategy_hint', 'Please set QUEUE_STRATEGY=async to view execution history'),
         items: [],
+        code: 'history_unavailable_for_strategy',
       }, { status: 400 })
     }
 
-    // Validate query params with Zod schema
-    const queryResult = executionsQuerySchema.safeParse({
-      pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
-    })
-    const limit = queryResult.success ? queryResult.data.pageSize : 20
+    const page = pageSchema.catch(1).parse(req.nextUrl.searchParams.get('page') ?? undefined)
+    const pageSize = pageSizeSchema.catch(20).parse(req.nextUrl.searchParams.get('pageSize') ?? undefined)
+    const result = await listScheduleExecutionHistory(em, schedule, page, pageSize)
 
-    const jobsWithState = usesPostgresOccurrences
-      ? await listPostgresScheduleExecutionsInEm(em, { scheduleId, limit })
-      : await listScheduleExecutions({ scheduleId, limit })
-
-    return NextResponse.json({
-      items: jobsWithState,
-      total: jobsWithState.length,
-      page: 1,
-      pageSize: limit,
-    })
+    return NextResponse.json({ ...result, page, pageSize })
 
   } catch (error: unknown) {
     logger.error('Error fetching execution history', { err: error })
@@ -120,10 +102,9 @@ export async function GET(
 
 const scheduleIdSchema = z.guid()
 
-// Query schemas
-const executionsQuerySchema = z.object({
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
-})
+const pageSchema = z.coerce.number().int().min(1).max(2_147_483_647).default(1)
+const pageSizeSchema = z.coerce.number().int().min(1).max(100).default(20)
+const executionsQuerySchema = z.object({ page: pageSchema, pageSize: pageSizeSchema })
 
 // Response schemas
 const executionItemSchema = z.object({
@@ -132,6 +113,8 @@ const executionItemSchema = z.object({
   startedAt: z.string(),
   finishedAt: z.string().nullable(),
   status: z.enum(['running', 'completed', 'failed', 'waiting']),
+  outcome: z.enum(['completed', 'dispatched', 'failed', 'skipped', 'attention_required']).nullable().optional(),
+  reasonCode: z.string().nullable().optional(),
   triggerType: z.enum(['scheduled', 'manual']),
   triggeredByUserId: z.string().uuid().nullable(),
   errorMessage: z.string().nullable(),
@@ -153,19 +136,20 @@ const executionsResponseSchema = z.object({
 const errorResponseSchema = z.object({
   error: z.string(),
   message: z.string().optional(),
-  items: z.array(z.any()).optional(),
+  items: z.array(z.unknown()).optional(),
+  code: z.string().optional(),
 })
 
 // OpenAPI specification
 export const openApi: OpenApiRouteDoc = {
   tag: 'Scheduler',
   summary: 'Get execution history',
-  description: 'Fetches recent execution history for a scheduled job from BullMQ.',
+  description: 'Fetches persisted, paginated execution history for a scheduled job.',
   methods: {
     GET: {
       operationId: 'getScheduleExecutions',
       summary: 'Get execution history for a schedule',
-      description: 'Fetch recent executions from BullMQ for a scheduled job. Requires QUEUE_STRATEGY=async.',
+      description: 'Fetch recent runs in descending start order for a schedule using a supported execution route.',
       query: executionsQuerySchema,
       responses: [
         {
@@ -179,6 +163,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: errorResponseSchema },
         { status: 404, description: 'Schedule not found', schema: errorResponseSchema },
+        { status: 500, description: 'Execution history is unavailable', schema: errorResponseSchema },
       ],
     },
   },

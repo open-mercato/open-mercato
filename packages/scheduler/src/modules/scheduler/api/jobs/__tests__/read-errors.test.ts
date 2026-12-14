@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 
 const mockFindOne = jest.fn()
+const mockHistoryQuery = jest.fn()
 const mockGetJob = jest.fn()
 const mockGetJobLogs = jest.fn()
 const mockClose = jest.fn()
@@ -15,7 +16,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({ findOne: mockFindOne }) }),
+  createRequestContainer: async () => ({ resolve: () => ({ findOne: mockFindOne, getConnection: () => ({ execute: mockHistoryQuery }) }) }),
 }))
 
 jest.mock('../../../data/entities.js', () => ({ ScheduledJob: class ScheduledJob {} }))
@@ -63,10 +64,11 @@ const scheduleId = '11111111-1111-4111-8111-111111111111'
 const routes = [
   {
     name: 'execution history',
+    closeCount: 0,
     errorKey: 'scheduler.error.fetch_executions_failed',
     reportCode: 'scheduler.fetch_executions_failed',
-    fail: (error: unknown) => mockFindOne.mockRejectedValue(error),
-    succeed: () => mockFindOne.mockResolvedValue({ id: scheduleId }),
+    fail: (error: unknown) => mockHistoryQuery.mockRejectedValue(error),
+    succeed: () => mockHistoryQuery.mockResolvedValue([{ items: [], total: '0' }]),
     successBody: { items: [], total: 0, page: 1, pageSize: 20 },
     call: () => getExecutions(
       new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions`),
@@ -75,6 +77,7 @@ const routes = [
   },
   {
     name: 'queue job details',
+    closeCount: 1,
     errorKey: 'scheduler.error.fetch_job_failed',
     reportCode: 'scheduler.fetch_job_failed',
     fail: (error: unknown) => mockGetJob.mockRejectedValue(error),
@@ -178,7 +181,7 @@ describe.each(routes)('scheduler $name error responses', (route) => {
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual(expect.objectContaining(route.successBody))
-    expect(mockClose).toHaveBeenCalledTimes(1)
+    expect(mockClose).toHaveBeenCalledTimes(route.closeCount)
     expect(mockReportError).not.toHaveBeenCalled()
   })
 

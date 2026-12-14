@@ -121,6 +121,12 @@ class BullMQSchedulerService {
 - Redis
 - Separate worker processes
 
+#### Execution history
+
+The schedule details page shows runs from the past 30 days, newest first. The scheduler records these runs in PostgreSQL independently of queue cleanup. A **Dispatched** run confirms that the target queue accepted the work. The target queue tracks completion. **Completed** on a new command run means the command returned successfully. The **Next Run** field shows future scheduling separately.
+
+New records are available after the execution-history migration and worker upgrade. Older BullMQ jobs have no durable history to backfill. Existing PostgreSQL occurrence evidence remains visible while retained. Expired execution records are removed in bounded batches as the schedule runs again. Detailed broker logs remain subject to queue retention.
+
 ### Core Services
 
 #### SchedulerService (Public API)

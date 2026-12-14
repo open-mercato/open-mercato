@@ -34,6 +34,8 @@ import {
   type OccurrenceAuthority,
 } from '../lib/occurrenceClaim.js'
 
+import { beginScheduleExecution, finishScheduleExecution, pruneScheduleExecutionHistory } from '../lib/executionHistory.js'
+
 const logger = createLogger('scheduler').child({ component: 'worker' })
 
 // Worker metadata for auto-discovery
@@ -57,7 +59,7 @@ export type ExecuteSchedulePayload = {
 const OCCURRENCE_RENEWAL_MS = 1_000
 
 type ScheduleOutcome =
-  | { state: 'completed'; attentionReason?: never }
+  | { state: 'completed' | 'dispatched'; attentionReason?: never }
   | { state: 'failed' | 'skipped'; attentionReason: string }
 
 function startOccurrenceRenewal(em: EntityManager, authority: OccurrenceAuthority, claimToken: string) {
@@ -119,7 +121,6 @@ type RbacServiceLike = {
  * - Timing (exact cron/interval execution)
  * - Distributed locking (prevents duplicate execution)
  * - Retries (if worker fails)
- * - Execution history (via job state, logs, timestamps)
  * 
  * This worker handles:
  * - Loading fresh schedule config
@@ -132,7 +133,7 @@ export default async function executeScheduleWorker(
   job: QueuedJob<ExecuteSchedulePayload>,
   ctx: JobContext & HandlerContext,
 ): Promise<void> {
-  const execution: ScheduleExecution = { timing: null, skipNextRunSync: false }
+  const execution: ScheduleExecution = { timing: null, skipNextRunSync: false, confirmedEffect: null }
   try {
     await executeSchedule(job, ctx, execution)
   } finally {
@@ -148,7 +149,11 @@ export default async function executeScheduleWorker(
   }
 }
 
-type ScheduleExecution = { timing: ScheduleTimingSnapshot | null; skipNextRunSync: boolean }
+type ScheduleExecution = {
+  timing: ScheduleTimingSnapshot | null
+  skipNextRunSync: boolean
+  confirmedEffect: 'completed' | 'dispatched' | null
+}
 
 async function executeSchedule(
   job: QueuedJob<ExecuteSchedulePayload>,
@@ -240,9 +245,8 @@ async function executeSchedule(
     return
   }
 
-  // Check if schedule is still enabled
-  if (!schedule.isEnabled) {
-    if (authority) await skipObsoleteScheduledJobOccurrence(em, authority, 'schedule_disabled')
+  if (authority && !schedule.isEnabled) {
+    await skipObsoleteScheduledJobOccurrence(em, authority, 'schedule_disabled')
     logger.debug('Schedule is disabled', { scheduleId })
     await emitSchedulerEvent('scheduler.job.skipped', {
       id: schedule.id,
@@ -254,7 +258,7 @@ async function executeSchedule(
   }
 
   if (!authority) {
-    await runSchedule(schedule, payload, ctx, em, rbacService, execution)
+    await runWithHistory(schedule, payload, ctx, em, rbacService, execution)
     return
   }
 
@@ -269,15 +273,63 @@ async function executeSchedule(
   try {
     let outcome: ScheduleOutcome
     try {
-      outcome = await runSchedule(schedule, payload, ctx, em, rbacService, execution)
+      outcome = await runWithHistory(schedule, payload, ctx, em, rbacService, execution)
     } catch (error) {
-      await settleScheduledJobOccurrence(em, authority, 'failed', { claimToken, attentionReason: 'execution_error' })
+      await settleScheduledJobOccurrence(em, authority, execution.confirmedEffect ? 'completed' : 'failed', {
+        claimToken,
+        attentionReason: execution.confirmedEffect ? null : 'execution_error',
+      })
       throw error
     }
-    await settleScheduledJobOccurrence(em, authority, outcome.state, { claimToken, attentionReason: outcome.attentionReason })
+    await settleScheduledJobOccurrence(em, authority, outcome.state === 'dispatched' ? 'completed' : outcome.state, {
+      claimToken,
+      attentionReason: outcome.attentionReason,
+    })
   } finally {
     await stopRenewal()
   }
+}
+
+async function runWithHistory(
+  schedule: ScheduledJob,
+  payload: ExecuteSchedulePayload,
+  ctx: JobContext & HandlerContext,
+  em: EntityManager,
+  rbacService: RbacServiceLike,
+  execution: ScheduleExecution,
+): Promise<ScheduleOutcome> {
+  const write = await beginScheduleExecution(em, schedule, {
+    queueJobId: ctx.jobId,
+    occurrenceId: payload.occurrenceId,
+    triggerType: payload.triggerType,
+    triggeredByUserId: payload.triggeredByUserId,
+    attemptNumber: ctx.attemptNumber || 1,
+  })
+  if (!write) return { state: 'skipped', attentionReason: 'already_recorded' }
+
+  const recordEffect = (state: 'completed' | 'dispatched') => { execution.confirmedEffect = state }
+  let outcome: ScheduleOutcome
+  try {
+    outcome = await runSchedule(schedule, payload, ctx, em, rbacService, execution, recordEffect)
+  } catch (error) {
+    const effect = execution.confirmedEffect
+    await finishScheduleExecution(em, schedule, write, effect ?? 'failed', effect ? {} : {
+      reason: 'execution_error', retryable: !payload.occurrenceId,
+    })
+    throw error
+  }
+  await finishScheduleExecution(em, schedule, write, outcome.state, { reason: outcome.attentionReason })
+  try {
+    await pruneScheduleExecutionHistory(em, schedule)
+  } catch (error) {
+    logger.warn('Failed to prune scheduler execution history', { scheduleId: schedule.id, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.prune_execution_history_failed' })
+    } catch (telemetryError) {
+      logger.debug('Failed to report execution history cleanup error', { err: telemetryError })
+    }
+  }
+  return outcome
 }
 
 async function runSchedule(
@@ -287,8 +339,19 @@ async function runSchedule(
   em: EntityManager,
   rbacService: RbacServiceLike,
   execution: ScheduleExecution,
+  recordEffect: (state: 'completed' | 'dispatched') => void,
 ): Promise<ScheduleOutcome> {
   const { scheduleId } = payload
+  if (!schedule.isEnabled) {
+    await emitSchedulerEvent('scheduler.job.skipped', {
+      id: schedule.id,
+      tenantId: schedule.tenantId,
+      organizationId: schedule.organizationId,
+      reason: 'Schedule is disabled',
+    })
+    return { state: 'skipped', attentionReason: 'schedule_disabled' }
+  }
+
   // Captured before the target runs: the sync that follows the run must compare
   // against the timing this execution loaded, not whatever the entity holds later.
   execution.timing = {
@@ -341,7 +404,7 @@ async function runSchedule(
     }
   }
 
-  return dispatchScheduleTarget(schedule, payload, ctx, em, rbacService)
+  return dispatchScheduleTarget(schedule, payload, ctx, em, rbacService, recordEffect)
 }
 
 async function dispatchScheduleTarget(
@@ -350,6 +413,7 @@ async function dispatchScheduleTarget(
   ctx: JobContext & HandlerContext,
   em: EntityManager,
   rbacService: RbacServiceLike,
+  recordEffect: (state: 'completed' | 'dispatched') => void,
 ): Promise<ScheduleOutcome> {
   const { scheduleId, occurrenceId } = payload
   if (schedule.targetType === 'queue' && schedule.targetQueue) {
@@ -439,6 +503,7 @@ async function dispatchScheduleTarget(
         }),
         _jobOrigin: 'scheduler' as const,
       })
+      recordEffect('dispatched')
     } finally {
       // Always close the baseline queue instance to free Redis connections.
       // External routed producers are owned by the shared driver-runtime host.
@@ -465,6 +530,7 @@ async function dispatchScheduleTarget(
       targetQueue: schedule.targetQueue,
       queueJobId: targetJobId,
     })
+    return { state: 'dispatched' }
 
   } else if (schedule.targetType === 'command' && schedule.targetCommand) {
     const commandBus = new CommandBus()
@@ -532,6 +598,7 @@ async function dispatchScheduleTarget(
       input: commandInput,
       ctx: commandCtx,
     })
+    recordEffect('completed')
     
     // Update schedule's last run time without mutating updated_at (optimistic-lock safe)
     const completedAt = new Date()

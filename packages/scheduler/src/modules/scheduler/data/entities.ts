@@ -234,3 +234,52 @@ export class SchedulerTriggerHeartbeat {
   @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onUpdate: () => new Date() })
   updatedAt!: Date
 }
+
+@Entity({ tableName: 'scheduled_job_executions' })
+@Index({ name: 'scheduled_job_executions_history_idx', properties: ['scheduledJobId', 'startedAt', 'runId'] })
+export class ScheduledJobExecution {
+  @PrimaryKey({ name: 'scheduled_job_id', type: 'uuid' })
+  scheduledJobId!: string
+
+  @PrimaryKey({ name: 'run_id', type: 'text' })
+  runId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'scope_type', type: 'text' })
+  scopeType!: ScheduledJob['scopeType']
+
+  @Property({ name: 'queue_job_id', type: 'text' })
+  queueJobId!: string
+
+  @Property({ name: 'trigger_source', type: 'text' })
+  triggerSource!: 'scheduled' | 'manual'
+
+  @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
+  triggeredByUserId?: string | null
+
+  @Property({ name: 'started_at', type: Date })
+  startedAt!: Date
+
+  @Property({ name: 'finished_at', type: Date, nullable: true })
+  finishedAt?: Date | null
+
+  @Property({ name: 'attempts_made', type: 'int' })
+  attemptsMade!: number
+
+  @Property({ type: 'text', nullable: true })
+  outcome?: 'completed' | 'dispatched' | 'failed' | 'skipped' | null
+
+  @Property({ type: 'text', nullable: true })
+  reason?: string | null
+
+  @Property({ type: 'boolean', default: false })
+  retryable = false
+
+  @Property({ name: 'write_token', type: 'uuid' })
+  writeToken!: string
+}

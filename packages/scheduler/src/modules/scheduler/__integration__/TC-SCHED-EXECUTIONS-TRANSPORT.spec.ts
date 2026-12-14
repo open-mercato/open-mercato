@@ -110,3 +110,53 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
     }
   })
 })
+
+test('shows a history read error, retries the same page, and loads older runs', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const scheduleId = await createScheduleJob(request, token, {
+    name: uniqueScheduleName('Execution History Paging'),
+    scopeType: 'tenant',
+    scheduleType: 'interval',
+    scheduleValue: '30m',
+  })
+  const now = new Date().toISOString()
+  const latest = Array.from({ length: 10 }, (_, index) => ({
+    id: `recent-${index}`,
+    startedAt: now,
+    finishedAt: now,
+    triggerType: 'scheduled',
+    status: 'completed',
+    outcome: 'dispatched',
+  }))
+  const older = { ...latest[0], id: 'older', triggerType: 'manual', status: 'failed', outcome: 'failed' }
+  const requests: string[] = []
+
+  try {
+    await login(page, 'superadmin')
+    await page.route(`**/api/scheduler/jobs/${scheduleId}/executions?**`, async (route) => {
+      const pageNumber = new URL(route.request().url()).searchParams.get('page') ?? ''
+      requests.push(pageNumber)
+      if (requests.length === 1) {
+        await route.fulfill({ status: 500, json: { error: 'History read unavailable' } })
+      } else {
+        await route.fulfill({
+          json: { page: Number(pageNumber), pageSize: 10, total: 11, items: pageNumber === '1' ? latest : [older] },
+        })
+      }
+    })
+    await page.goto(`${SCHEDULED_JOBS_PAGE}/${scheduleId}`)
+
+    const history = page.getByRole('heading', { name: 'Recent Executions' })
+    await expect(history).toBeVisible()
+    await expect(page.getByRole('alert').filter({ hasText: 'Failed to fetch execution history' })).toBeVisible()
+    await expect(page.getByText('No executions yet')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Retry history' }).click()
+    await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(10)
+    await page.getByRole('button', { name: 'Next page' }).click()
+    await expect(page.getByRole('cell', { name: 'Manual', exact: true })).toBeVisible()
+    await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(0)
+    expect(requests).toEqual(['1', '1', '2'])
+  } finally {
+    await deleteScheduleJob(request, token, scheduleId)
+  }
+})
