@@ -51,6 +51,7 @@ export class FakeCreditEntityManager {
   readonly lockedAccountReads: Row[] = []
   readonly executedSql: string[] = []
   savepoints = 0
+  readonly savepointOptions: unknown[] = []
   private pending: Array<{ table: Row[]; row: Row }> = []
   private transactionDepth = 0
 
@@ -113,9 +114,10 @@ export class FakeCreditEntityManager {
     this.transactionDepth -= 1
   }
 
-  async transactional<T>(callback: (em: EntityManager) => Promise<T>): Promise<T> {
+  async transactional<T>(callback: (em: EntityManager) => Promise<T>, options?: unknown): Promise<T> {
     const entriesBefore = this.entries.length
     this.savepoints += 1
+    this.savepointOptions.push(options)
     this.transactionDepth += 1
     try {
       const result = await callback(this.asEntityManager())

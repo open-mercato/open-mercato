@@ -334,6 +334,22 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
       expect(followUp[0].creditAccountId).toBe(second.id)
     }, CASE_TIMEOUT_MS)
 
+    it('a lost key race inside an outer transaction keeps the caller\'s unflushed work', async () => {
+      const first = await seedAccount()
+      const second = await seedAccount()
+      const key = `adjust:client:${randomUUID()}`
+      await adjust(database().em.fork(), first.customerId, '10.00', key)
+      const callerTenantId = randomUUID()
+
+      await database().em.fork().transactional(async (transaction) => {
+        transaction.create(CustomerGroup, { tenantId: callerTenantId, code: 'caller', name: 'Caller work', kind: 'b2b', priority: 0 })
+        await expectMismatch(adjust(transaction, second.customerId, '10.00', key))
+      })
+
+      expect(await database().em.fork().count(CustomerGroup, { tenantId: callerTenantId })).toBe(1)
+      expect(await entriesFor({ idempotencyKey: key })).toHaveLength(1)
+    }, CASE_TIMEOUT_MS)
+
     it('an exact replay returns the original entry', async () => {
       const account = await seedAccount()
       const key = `adjust:client:${randomUUID()}`

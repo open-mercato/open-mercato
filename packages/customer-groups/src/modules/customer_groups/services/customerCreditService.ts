@@ -811,17 +811,17 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
 
   private async replayReservation(
     existing: CustomerCreditLedgerEntry,
-    lockedAccount: CustomerCreditAccount,
+    account: CustomerCreditAccount,
     requested: Money,
     input: ReserveCreditInput,
   ): Promise<ReserveCreditResult> {
-    const sameSource = existing.sourceType === input.sourceType && (existing.sourceId ?? null) === input.sourceId
-    if (existing.entryType !== 'reserve' || !sameSource) throw idempotencyKeyMismatch()
-    const account = existing.creditAccountId === lockedAccount.id
-      ? lockedAccount
-      : await this.findAccountById(input.scope, existing.creditAccountId)
-    if (!account || account.currencyCode !== lockedAccount.currencyCode) throw idempotencyKeyMismatch()
-    if (!moneyEquals(moneyFromColumns(existing.amount), requested)) throw idempotencyKeyMismatch()
+    const matches =
+      existing.creditAccountId === account.id &&
+      existing.entryType === 'reserve' &&
+      existing.sourceType === input.sourceType &&
+      (existing.sourceId ?? null) === input.sourceId &&
+      moneyEquals(moneyFromColumns(existing.amount), requested)
+    if (!matches) throw idempotencyKeyMismatch()
 
     const released = await this.hasRelease(input.scope, existing)
     const exposure = await this.sumExposure(account)
@@ -987,7 +987,7 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
     const release = await findOneWithDecryption(
       this.em,
       CustomerCreditLedgerEntry,
-      { tenantId: scope.tenantId, relatedEntryId: reservation.id, entryType: 'release' },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId, relatedEntryId: reservation.id, entryType: 'release' },
       undefined,
       scope,
     )
@@ -998,7 +998,12 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
     const children = await findWithDecryption(
       this.em,
       CustomerCreditLedgerEntry,
-      { tenantId: scope.tenantId, relatedEntryId: reservation.id, entryType: { $in: ['release', 'settle'] } },
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        relatedEntryId: reservation.id,
+        entryType: { $in: ['release', 'settle'] },
+      },
       undefined,
       scope,
     )
@@ -1008,6 +1013,9 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
     )
   }
 
+  // The savepoint gets its own identity map (`clear: true`): a fork that inherited the
+  // caller's unflushed entities would insert them inside the savepoint, and a lost key race
+  // would roll them back while they still looked persisted to the caller.
   protected insertEntry(write: LedgerEntryWrite): Promise<CustomerCreditLedgerEntry> {
     return this.em.transactional(async (savepoint) => {
       const entry = savepoint.create(CustomerCreditLedgerEntry, {
@@ -1029,7 +1037,7 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
       savepoint.persist(entry)
       await savepoint.flush()
       return entry
-    })
+    }, { clear: true })
   }
 
   protected async sumExposure(account: CustomerCreditAccount): Promise<Money> {

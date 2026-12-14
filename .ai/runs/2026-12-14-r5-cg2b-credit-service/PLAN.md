@@ -21,7 +21,8 @@
 | 1 | 1.4 | Settle and adjust with the savepoint unique-race handling | inline | done | a647172d90 |
 | 1 | 1.5 | Scoped DI keys customerCreditService and customerCreditServiceFactory | inline | done | 90f86aa19e |
 | 2 | 2.1 | Real-Postgres concurrency and Money suite | inline | done | 72cfc1c937 |
-| 2 | 2.2 | Spec changelog: CG2b implemented | inline | done | pending |
+| 2 | 2.2 | Spec changelog: CG2b implemented | inline | done | 2350d927c3 |
+| 2 | 2.3-review-fix | Review fixes: savepoint with its own identity map, strict reserve replay account, organization filter on child reads, settle lock note | inline | done | pending |
 
 ## Goal
 
@@ -110,6 +111,9 @@ The audit's "no-go" verdict covers the spec as it stood on 2026-11-19 before its
 
 #### Step 2.2 — Spec changelog: CG2b implemented
 Dated changelog entry with the logged differences: the factory result type with `drainPendingEvents`, `credit.adjusted` declared here, the factory-path terms read, the savepoint write, `no_account` from `getAccountExposure`.
+
+#### Step 2.3-review-fix — Review fixes: savepoint with its own identity map, strict reserve replay account, organization filter on child reads, settle lock note
+Independent review findings: open the savepoint with `{ clear: true }` so a lost race cannot roll back the caller's unflushed inserts; a reserve key held by another account (also of the same organization and currency) answers `idempotency_key_mismatch`; `hasRelease` and `computeOpenAmount` also filter on `organizationId`; the spec changelog records the settle lock order. Tests: the savepoint option, the same-organization second-company key, and a real-Postgres lost race next to the caller's pending insert.
 
 ## Risks
 

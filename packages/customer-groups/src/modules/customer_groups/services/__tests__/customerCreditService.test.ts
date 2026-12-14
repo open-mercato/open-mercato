@@ -372,6 +372,7 @@ describe('customerCreditService', () => {
       expectMoney(result.check.available, '350')
       expect(em.lockedAccountReads).toEqual([account])
       expect(em.savepoints).toBe(1)
+      expect(em.savepointOptions).toEqual([{ clear: true }])
       const stored = em.entries.find((entry) => entry.idempotencyKey === 'checkout:attempt-1')!
       expect(stored).toMatchObject({
         id: result.entry?.entryId,
@@ -586,6 +587,26 @@ describe('customerCreditService', () => {
 
       await expect(buildService(em).reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
       expect(em.entries).toHaveLength(1)
+    })
+
+    test('a key reserved for another company of the same organization answers idempotency_key_mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const otherCompany = seedAccount(em, { customerId: PERSON_ID })
+      seedEntry(em, otherCompany, {
+        entryType: 'reserve',
+        amount: '100.00',
+        idempotencyKey: 'checkout:attempt-1',
+        sourceType: 'checkout',
+        sourceId: CHECKOUT_SESSION_ID,
+      })
+      const service = buildService(em)
+
+      await expect(service.reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      hideKeyLookupOnce(service)
+      await expect(service.reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
     })
 
     test('rule 3: a released key is not reusable, and the check describes the account now', async () => {
