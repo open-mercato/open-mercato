@@ -77,3 +77,9 @@ PR: #11942
 - [x] 5.1 Merge `origin/main` and harmonize PR #12445 upload-owner-access, PR #12250 customer attachment resolver, and `dompurify@3.5.1` — d93d41df68
 - [x] 5.2 Enforce `.manage` grants in customer attachment resolver (#12327), decouple organization branding logo checker via DI (#12328), batch search/referenceResolver parent reads, report `em` resolution errors, and fix `opencode-runner.test.ts` — 8b26a95b3a
 - [x] 5.3 Add live Playwright integration coverage (`TC-ATT-034`), update `TC-ATT-017` for upload manage guard, and verify both QA fixes in headless Chromium with screenshots — verified against ephemeral production build
+
+### Phase 6: Integration failures in run 49324505784
+
+The CI traces showed both forwarding fixtures uploading to a reply as its recipient (404). In the two-user test the admin PUT succeeded before the superadmin PUT (409). The authorized claim override preserved the QA co-assignment and retest requirement.
+
+- [x] 6.1 Upload each attachment as its message author and verify the first company save commits before the stale save. — 3d339d1caf
