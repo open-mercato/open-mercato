@@ -24,11 +24,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
 import type { AssertionRow } from './EvaluationTab'
-<<<<<<< HEAD
-=======
-import { TargetedRubricLibraryField } from './RubricLibraryField'
 import { findConfigLengthError, mapAssertionConfigError } from './assertionConfigErrors'
->>>>>>> 007efee8ef (fix(agent_orchestrator): bound evaluation regex matching (#9160) (#9581))
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
