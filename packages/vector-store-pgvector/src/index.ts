@@ -49,11 +49,32 @@ export const pgVectorProviderSettingsSchema = z
 
 export type PgVectorProviderSettings = z.infer<typeof pgVectorProviderSettingsSchema>
 
+export type PgVectorHostDriverLike = {
+  readonly id: 'pgvector' | 'qdrant' | 'chromadb'
+  readonly supportsIndexDocFilter?: boolean
+  readonly supportsAccessTerms?: boolean
+  ensureReady(): Promise<void>
+  close?(): Promise<void>
+  isHealthy?(): Promise<boolean>
+  getStatus?(): Promise<{ available: boolean; reason?: string }>
+  upsert(doc: any): Promise<void>
+  delete(entityId: string, recordId: string, tenantId: string): Promise<void>
+  deleteForPrivacy?(entityId: string, recordId: string, tenantId: string): Promise<void>
+  getChecksum(entityId: string, recordId: string, tenantId: string): Promise<string | null>
+  purge?(entityId: string, tenantId: string, organizationId?: string | null): Promise<void>
+  query(input: any): Promise<any[]>
+  list?(params: any): Promise<any[]>
+  count?(params: any): Promise<number>
+  removeOrphans?(params: any): Promise<number | void>
+  getTableDimension?(): Promise<number | null>
+  recreateWithDimension?(newDimension: number): Promise<void>
+}
+
 export type PgVectorProviderHostContext = {
   readonly env?: Record<string, string | undefined>
   readonly createPgVectorHostDriver?: (
-    settings: PgVectorProviderSettings,
-  ) => Promise<PgVectorStoreDriver> | PgVectorStoreDriver
+    settings: Record<string, unknown>,
+  ) => Promise<PgVectorHostDriverLike> | PgVectorHostDriverLike
   readonly logger?: {
     warn?(message: string, meta?: Record<string, unknown>): void
   }
@@ -171,7 +192,7 @@ export const vectorStoreProvider = Object.freeze({
   describeConfigFields: (_settings: unknown, env?: Record<string, string | undefined>) =>
     describePgVectorConfigFields(env),
   async create(settings: PgVectorProviderSettings, host: PgVectorProviderHostContext = {}) {
-    const driver = host.createPgVectorHostDriver
+    const driver: PgVectorHostDriverLike = host.createPgVectorHostDriver
       ? await host.createPgVectorHostDriver(settings)
       : await createStandaloneAdapter(settings, host)
 
@@ -197,13 +218,22 @@ export const vectorStoreProvider = Object.freeze({
       driver,
       async getHealth() {
         try {
-          const status = await driver.getStatus()
-          return status.available
-            ? { status: 'ready' as const, reasonCode: null }
-            : {
-                status: 'unavailable' as const,
-                reasonCode: sanitizePgVectorReasonCode(status.reason),
-              }
+          if (typeof driver.getStatus === 'function') {
+            const status = await driver.getStatus()
+            return status.available
+              ? { status: 'ready' as const, reasonCode: null }
+              : {
+                  status: 'unavailable' as const,
+                  reasonCode: sanitizePgVectorReasonCode(status.reason),
+                }
+          }
+          if (typeof driver.isHealthy === 'function') {
+            const healthy = await driver.isHealthy()
+            return healthy
+              ? { status: 'ready' as const, reasonCode: null }
+              : { status: 'unavailable' as const, reasonCode: 'store_unreachable' }
+          }
+          return { status: 'ready' as const, reasonCode: null }
         } catch (error) {
           return {
             status: 'unavailable' as const,
@@ -216,7 +246,7 @@ export const vectorStoreProvider = Object.freeze({
       describeConfigFields: (env?: Record<string, string | undefined>) =>
         describePgVectorConfigFields(env ?? host.env),
       async close() {
-        await driver.close()
+        await driver.close?.()
       },
     }
   },

@@ -93,7 +93,7 @@ test.describe('TC-SEARCH-vector-store-provider: vector store provider diagnostic
   })
 
   test('enforces authentication and search.view / search.embeddings.manage authorization boundaries', async ({ request }) => {
-    const anonRes = await apiRequest(request, 'GET', '/api/search/settings/vector-store')
+    const anonRes = await request.get('/api/search/settings/vector-store')
     expect(anonRes.status()).toBe(401)
 
     const operator = await getAuthToken(request, 'admin')
