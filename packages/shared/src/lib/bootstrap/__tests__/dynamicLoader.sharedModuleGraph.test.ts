@@ -122,7 +122,7 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     return appRoot
   }
 
-  it.failing('evaluates an app module reached from several registries once and shares its state', () => {
+  it('evaluates an app module reached from several registries once and shares its state', () => {
     const result = probeInNode(createAppRoot())
 
     expect(result).toEqual({
@@ -134,7 +134,7 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     })
   })
 
-  it.failing('keeps one module graph when the bootstrap loads from a warm cache', () => {
+  it('keeps one module graph when the bootstrap loads from a warm cache', () => {
     const appRoot = createAppRoot()
     probeInNode(appRoot)
 

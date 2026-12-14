@@ -14,13 +14,32 @@ const generatedExports: Record<string, string> = {
   'command-loaders.generated.mjs': 'exports.commandLoaderEntries = []\n',
 }
 
-const mockBuild = jest.fn(async ({ outfile }: { outfile: string }) => {
+type MockBuildOptions = {
+  outfile?: string
+  outdir?: string
+  entryPoints?: Array<{ in: string; out: string }>
+}
+
+function writeGeneratedOutput(outfile: string): void {
   const output = generatedExports[path.basename(outfile)]
   if (!output) throw new Error(`Unexpected generated output: ${outfile}`)
   fs.writeFileSync(outfile, output)
+}
+
+const mockBuild = jest.fn(async ({ outfile, outdir, entryPoints }: MockBuildOptions) => {
   // compileAndImport records the bundle's inputs in its cache metadata, so the
   // double has to supply a metafile the way a real esbuild build does.
-  return { metafile: { inputs: {} } }
+  if (outfile) {
+    writeGeneratedOutput(outfile)
+    return { metafile: { inputs: {}, outputs: {} } }
+  }
+  const outputs: Record<string, object> = {}
+  for (const entry of entryPoints ?? []) {
+    const entryOutfile = path.join(outdir!, `${entry.out}.mjs`)
+    writeGeneratedOutput(entryOutfile)
+    outputs[entryOutfile] = {}
+  }
+  return { metafile: { inputs: {}, outputs } }
 })
 const mockStop = jest.fn()
 
@@ -80,10 +99,29 @@ describe('loadBootstrapData esbuild lifecycle', () => {
     expect(container.resolve('webResearchAdapterEntries')).toEqual([])
   })
 
+  it('compiles the generated registries in one shared build', async () => {
+    await loadBootstrapData(appRoot)
+
+    expect(mockBuild).toHaveBeenCalledTimes(1)
+    expect(mockBuild.mock.calls[0]![0].entryPoints).toHaveLength(generatedNames.length)
+  })
+
+  it('compiles each generated registry separately when shared chunks are switched off', async () => {
+    process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS = 'false'
+    try {
+      await loadBootstrapData(appRoot)
+    } finally {
+      delete process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS
+    }
+
+    expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length)
+    expect(mockBuild.mock.calls.every(([options]) => typeof options.outfile === 'string')).toBe(true)
+  })
+
   it('stops esbuild after compilation and starts it again for a later changed load', async () => {
     await loadBootstrapData(appRoot)
 
-    expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length)
+    expect(mockBuild).toHaveBeenCalledTimes(1)
     expect(mockStop).toHaveBeenCalledTimes(1)
 
     // The compile cache keys off source content, not mtime, so the change that
@@ -93,7 +131,7 @@ describe('loadBootstrapData esbuild lifecycle', () => {
 
     await loadBootstrapData(appRoot)
 
-    expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length + 1)
+    expect(mockBuild).toHaveBeenCalledTimes(2)
     expect(mockStop).toHaveBeenCalledTimes(2)
   })
 
@@ -106,7 +144,7 @@ describe('loadBootstrapData esbuild lifecycle', () => {
         loadBootstrapData(secondAppRoot),
       ])
 
-      expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length * 2)
+      expect(mockBuild).toHaveBeenCalledTimes(2)
       expect(mockStop).toHaveBeenCalledTimes(1)
     } finally {
       fs.rmSync(secondAppRoot, { recursive: true, force: true })
@@ -129,10 +167,10 @@ describe('loadBootstrapData esbuild lifecycle', () => {
     const secondLoad = loadBootstrapData(appRoot)
     await new Promise((resolve) => setImmediate(resolve))
 
-    expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length)
+    expect(mockBuild).toHaveBeenCalledTimes(1)
 
     releaseStop()
     await Promise.all([firstLoad, secondLoad])
-    expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length + 1)
+    expect(mockBuild).toHaveBeenCalledTimes(2)
   })
 })
