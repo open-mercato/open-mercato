@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import type { APIRequestContext } from '@playwright/test'
 import { expect } from '@playwright/test'
-import { apiRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createProductFixture, createVariantFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import {
   createFeatureToggleFixture,
   deleteFeatureToggleIfExists,
 } from '@open-mercato/core/helpers/integration/featureTogglesFixtures'
 import {
+  deleteGeneralEntityIfExists,
   expectId,
+  getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -68,6 +72,7 @@ export type InventoryMovementListResponse = {
     type?: string | null
     reference_type?: string | null
     reference_id?: string | null
+    reason?: string | null
   }>
 }
 
@@ -412,5 +417,48 @@ export async function setRoleFeaturesExact(
         organizations: original.organizations,
       },
     }).catch(() => undefined)
+  }
+}
+
+type StockFixture = {
+  token: string
+  scope: ReturnType<typeof getTokenScope>
+  productId: string
+  variantId: string
+  warehouseId: string
+  warehouseName: string
+  receiptId: string
+}
+
+export async function withReceivedStock(
+  request: APIRequestContext,
+  check: (fixture: StockFixture) => Promise<void>,
+) {
+  const token = await getAuthToken(request, 'admin')
+  const scope = getTokenScope(token)
+  const stamp = randomUUID().slice(0, 8)
+  const warehouseName = `Standalone warehouse ${stamp}`
+  let productId: string | null = null
+  let warehouseId: string | null = null
+  let locationId: string | null = null
+  try {
+    productId = await createProductFixture(request, token, { title: `Standalone item ${stamp}`, sku: `WMS-${stamp}` })
+    const variantId = await createVariantFixture(request, token, { productId, name: `Standalone variant ${stamp}`, sku: `WMS-V-${stamp}`, isDefault: true })
+    warehouseId = await createCrudFixture(request, token, '/api/wms/warehouses', {
+      ...scope, name: warehouseName, code: `WMS-${stamp}`, isActive: true, timezone: 'UTC',
+    })
+    locationId = await createCrudFixture(request, token, '/api/wms/locations', {
+      ...scope, warehouseId, code: `BIN-${stamp}`, type: 'bin', isActive: true,
+    })
+    const receiptId = randomUUID()
+    await postAction(request, token, '/api/wms/inventory/receive', {
+      ...scope, warehouseId, locationId, catalogVariantId: variantId, quantity: 7,
+      referenceType: 'manual', referenceId: receiptId, performedBy: scope.userId,
+    })
+    await check({ token, scope, productId, variantId, warehouseId, warehouseName, receiptId })
+  } finally {
+    await deleteGeneralEntityIfExists(request, token, '/api/wms/locations', locationId)
+    await deleteGeneralEntityIfExists(request, token, '/api/wms/warehouses', warehouseId)
+    await deleteCatalogProductIfExists(request, token, productId)
   }
 }

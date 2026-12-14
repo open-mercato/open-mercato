@@ -30,8 +30,10 @@ export const openApi: OpenApiRouteDoc = {
         '(own run, or a run of a conversation the caller owns, participates in, or that is ' +
         'organization-visible; `ai_assistant.runs.view_all` lifts the conversation rule). ' +
         'Out-of-scope runs return 404 so their existence is not revealed. `run.citations` lists ' +
-        'the deduplicated sources tool calls emitted during the run (null when none were emitted ' +
-        'or the run was captured at the `metadata` level).',
+        'the deduplicated sources of the run (null when none were emitted or the run was captured ' +
+        'at the `metadata` level). Entries may carry an optional boolean `cited`: `true` for ' +
+        'sources the answer declared, `false` for records read but not declared; absent on ' +
+        'runs without grounded sources.',
       responses: [
         {
           status: 200,

@@ -6,7 +6,7 @@ import { applyModuleOverridesFromEnabledModules } from '@open-mercato/shared/mod
 import '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-overrides'
 
 import { modules } from '@/.mercato/generated/modules.bootstrap.generated'
-import { entities } from '@/.mercato/generated/entities.generated'
+import { entities, entityOwnershipEntries } from '@/.mercato/generated/entities.generated'
 import { diRegistrars } from '@/.mercato/generated/di.generated'
 import { E } from '@/.mercato/generated/entities.ids.generated'
 import { entityFieldsRegistry } from '@/.mercato/generated/entity-fields-registry'
@@ -16,6 +16,7 @@ import { searchModuleConfigs } from '@/.mercato/generated/search.generated'
 import { eventModuleConfigs } from '@/.mercato/generated/events.generated'
 import { registerEventModuleConfigs } from '@open-mercato/shared/modules/events'
 import { analyticsModuleConfigs } from '@/.mercato/generated/analytics.generated'
+import { crudFormSectionServerModules } from '@/.mercato/generated/crud-form-section-facts.generated'
 import { enricherEntries } from '@/.mercato/generated/enrichers.generated'
 import { interceptorEntries } from '@/.mercato/generated/interceptors.generated'
 import { guardEntries } from '@/.mercato/generated/guards.generated'
@@ -28,15 +29,40 @@ import { registerMessageTypes } from '@open-mercato/core/modules/messages/lib/me
 import { registerMessageObjectTypes } from '@open-mercato/core/modules/messages/lib/message-objects-registry'
 import { registerNotificationTypes } from '@open-mercato/core/modules/notifications/lib/notification-type-registry'
 import { runBootstrapRegistrations } from '@/.mercato/generated/bootstrap-registrations.generated'
-import { allCodeWorkflows } from '@/.mercato/generated/workflows.generated'
-import { registerCodeWorkflows } from '@open-mercato/core/modules/workflows/lib/code-registry'
+import { registerGeneratedCodeWorkflows } from '@/.mercato/generated/workflow-registrations.generated'
+import { setQueueProviderManifestLoader } from '@open-mercato/queue/driver-runtime'
+import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/providers'
+import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { setOcrProviderManifestLoader } from '@open-mercato/shared/lib/ocr/provider'
+import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
+import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
+import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guided-tours/registry-loader'
+import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/scheduler/trigger-provider'
+import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
+import { setEventTransportManifestLoader } from '@open-mercato/events/transport'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
 registerMessageTypes(messageTypes, { replace: true })
 registerMessageObjectTypes(messageObjectTypes, { replace: true })
 registerNotificationTypes(notificationTypes, { replace: true })
-registerCodeWorkflows(allCodeWorkflows)
+registerGeneratedCodeWorkflows()
+setCacheProviderManifestLoader(() => import('@/.mercato/generated/cache-providers.generated'))
+setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.generated'))
+setOcrProviderManifestLoader(() => import('@/.mercato/generated/ocr-providers.generated'))
+setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
+setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
+setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
+registerGuidedTourRegistryLoader(async () => {
+  const [anchors, tours] = await Promise.all([
+    import('@/.mercato/generated/tour-anchors.generated'),
+    import('@/.mercato/generated/guided-tours.generated'),
+  ])
+  return { tourAnchorEntries: anchors.tourAnchorEntries, guidedTourEntries: tours.guidedTourEntries }
+})
+setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/scheduler-providers.generated'))
+setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
+setEventTransportManifestLoader(() => import('@/.mercato/generated/event-transport-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<
@@ -50,12 +76,14 @@ type ServerFoundationBootstrapData = Omit<
 export const serverFoundationBootstrapData: ServerFoundationBootstrapData = {
   modules,
   entities,
+  entityOwnershipEntries,
   diRegistrars,
   entityIds: E,
   entityFieldsRegistry,
   injectionTables,
   searchModuleConfigs,
   analyticsModuleConfigs,
+  crudFormSectionServerModules,
   enricherEntries,
   interceptorEntries,
   guardEntries,

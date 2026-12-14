@@ -4,10 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexPurgeRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['query_index.purge'] },
@@ -28,19 +25,24 @@ export async function POST(req: Request) {
   const bus = container.resolve('eventBus') as any
 
   const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    userId: guardUserId,
-    resourceKind: 'query_index',
-    resourceId: entityType,
-    operation: 'custom',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { entityType },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId,
+      userId: guardUserId,
+    },
+    input: {
+      resourceKind: 'query_index',
+      resourceId: entityType,
+      operation: 'custom',
+      mutationPayload: { entityType },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   await recordIndexerLog(
@@ -58,7 +60,7 @@ export async function POST(req: Request) {
     await bus.emitEvent(
       'query_index.purge',
       { entityType, organizationId: auth.orgId, tenantId: auth.tenantId },
-      { persistent: true, deliverInline: false },
+      { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId: auth.orgId },
     )
     await recordIndexerLog(
       { em: em ?? undefined },
@@ -71,19 +73,7 @@ export async function POST(req: Request) {
         organizationId: auth.orgId ?? null,
       },
     ).catch(() => undefined)
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
-        userId: guardUserId,
-        resourceKind: 'query_index',
-        resourceId: entityType,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
   } catch (error) {
     await recordIndexerLog(
       { em: em ?? undefined },

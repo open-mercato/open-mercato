@@ -55,6 +55,7 @@ const RECORD_LOCKS_DECISIONS: Record<string, RecordLockDecision> = {
   // --- customer_groups ---
   'customer_groups:CustomerGroup': { status: 'enabled', resourceKind: 'customer.groups.group', reason: 'enabled — CRUD decorator (floor + record_locks); resourceKind derived from the route events config (`customer_groups.group`). Terms sub-resource is a hand-written route (see optimistic-lock-command-coverage); memberships are a junction table.' },
   'customer_groups:CustomerGroupTerms': { status: 'exempt', resourceKind: '', reason: 'OSS-floor-only — terms are written by the hand-written `customer-groups/[id]/terms` PUT route (no makeCrudRoute decorator surface), which enforces the synchronous OSS `enforceCommandOptimisticLock` updated_at floor and surfaces the conflict on the shared banner; allowlisted in optimistic-lock-command-coverage. Enterprise record_locks migration deferred.' },
+  'customer_groups:CustomerCreditAccount': { status: 'exempt', resourceKind: '', reason: 'OSS-floor-only — no write route yet; limit and hold changes go through the `customer_groups.credit_account.update` command (CG3a), which enforces the synchronous OSS `enforceCommandOptimisticLock` updated_at floor like CustomerGroupTerms. The append-only CustomerCreditLedgerEntry is not editable and not audited. Enterprise record_locks decision revisited with the CG3a route.' },
 
   // --- catalog ---
   'catalog:CatalogProduct': { status: 'enabled', resourceKind: 'catalog.product', reason: 'enabled — presence mount + CRUD decorator (floor + record_locks).' },
@@ -64,6 +65,7 @@ const RECORD_LOCKS_DECISIONS: Record<string, RecordLockDecision> = {
   'catalog:CatalogOffer': { status: 'enabled', resourceKind: 'catalog.offer', reason: 'enabled — CRUD decorator; presence inherited from the product screen.' },
   'catalog:CatalogPriceKind': { status: 'enabled', resourceKind: 'catalog.price_kind', reason: 'enabled — CRUD decorator; custom PriceKindSettings dialog sends the lock header + surfaces the conflict.' },
   'catalog:CatalogOptionSchemaTemplate': { status: 'enabled', resourceKind: 'catalog.option_schema_template', reason: 'enabled — CRUD decorator; presence inherited from the product/variant forms.' },
+  'catalog:CatalogService': { status: 'enabled', resourceKind: 'catalog.service', reason: 'enabled — CRUD decorator; ServiceForm and ServicesDataTable send the lock header.' },
 
   // --- customers ---
   'customers:CustomerEntity': { status: 'enabled', resourceKind: 'customers.person', reason: 'enabled — Phase 1; presence (person/company) + unified guard. Company shares the same entity via `customers.company`.' },

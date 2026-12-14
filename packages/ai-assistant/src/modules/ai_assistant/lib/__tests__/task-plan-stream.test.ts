@@ -373,3 +373,57 @@ describe('injectTaskPlanIntoStream', () => {
     ])
   })
 })
+
+describe('injectTaskPlanIntoStream citations', () => {
+  const payload = { citations: [], read: [{ kind: 'record', ref: 'customers:customer_deal:a' }], readTotal: 1 }
+
+  function streamOf(blocks: string[], options: { error?: boolean } = {}): Response {
+    const encoder = new TextEncoder()
+    const queue = [...blocks]
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = queue.shift()
+        if (next !== undefined) controller.enqueue(encoder.encode(next))
+        else if (options.error) controller.error(new Error('upstream failed'))
+        else controller.close()
+      },
+    })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  }
+
+  function dataTypes(text: string): string[] {
+    return text
+      .split('\n\n')
+      .map((block) => block.replace(/^data: /, ''))
+      .filter((block) => block.length > 0)
+      .map((block) => (block === '[DONE]' ? '[DONE]' : String((JSON.parse(block) as { type?: unknown }).type)))
+  }
+
+  it('writes one citations chunk before finish', async () => {
+    const wrapped = injectTaskPlanIntoStream(
+      streamOf(['data: {"type":"text-delta","delta":"hi"}\n\n', 'data: {"type":"finish"}\n\n', 'data: [DONE]\n\n']),
+      'turn_1',
+      { citationLedger: { snapshot: () => payload } },
+    )
+    const text = await wrapped.text()
+    expect(dataTypes(text)).toEqual(['text-delta', 'data-ai-citations', 'finish', '[DONE]'])
+    expect(text).toContain(JSON.stringify({ type: 'data-ai-citations', data: payload }))
+  })
+
+  it('writes the chunk when the upstream ends without finish', async () => {
+    const wrapped = injectTaskPlanIntoStream(
+      streamOf(['data: {"type":"text-delta","delta":"hi"}\n\n'], { error: true }),
+      'turn_1',
+      { citationLedger: { snapshot: () => payload } },
+    )
+    expect(dataTypes(await wrapped.text())).toEqual(['text-delta', 'data-ai-citations'])
+  })
+
+  it('writes nothing when the ledger is empty or absent', async () => {
+    const blocks = ['data: {"type":"finish"}\n\n']
+    const empty = injectTaskPlanIntoStream(streamOf(blocks), 'turn_1', { citationLedger: { snapshot: () => null } })
+    expect(dataTypes(await empty.text())).toEqual(['finish'])
+    const absent = injectTaskPlanIntoStream(streamOf(blocks), 'turn_1')
+    expect(dataTypes(await absent.text())).toEqual(['finish'])
+  })
+})

@@ -24,7 +24,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   registerAppDictionaryLoader: jest.fn(),
   detectLocale: jest.fn(async () => 'en'),
   loadDictionary: jest.fn(async () => ({ common: 'value' })),
-  resolveSupportedLocalesForRequest: jest.fn(async () => ['en', 'pl', 'es', 'de', 'ko']),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
+  resolveSupportedLocalesForServerRender: jest.fn(async () => ['en', 'pl', 'es', 'de', 'ko']),
 }))
 
 jest.mock('@/components/AppProviders', () => ({
@@ -57,7 +60,6 @@ function findElementByType(node: ReactNode, targetType: unknown): ReactElement |
 }
 
 describe('RootLayout', () => {
-  const originalDemoMode = process.env.DEMO_MODE
   const originalIntegrationFlag = process.env.OM_INTEGRATION_TEST
 
   it('passes the trusted request nonce to the theme script and client provider', async () => {
@@ -73,11 +75,6 @@ describe('RootLayout', () => {
   })
 
   afterEach(() => {
-    if (originalDemoMode === undefined) {
-      delete process.env.DEMO_MODE
-    } else {
-      process.env.DEMO_MODE = originalDemoMode
-    }
 
     if (originalIntegrationFlag === undefined) {
       delete process.env.OM_INTEGRATION_TEST
@@ -89,7 +86,6 @@ describe('RootLayout', () => {
   })
 
   it('disables notice bars when OM_INTEGRATION_TEST is true', async () => {
-    process.env.DEMO_MODE = 'true'
     process.env.OM_INTEGRATION_TEST = 'true'
 
     const { default: RootLayout } = await import('../layout')
@@ -98,7 +94,6 @@ describe('RootLayout', () => {
     const appProviders = findElementByType(tree, AppProviders)
 
     expect(appProviders).not.toBeNull()
-    expect(appProviders?.props.demoModeEnabled).toBe(true)
     expect(appProviders?.props.noticeBarsEnabled).toBe(false)
   })
 
@@ -118,7 +113,6 @@ describe('RootLayout', () => {
   })
 
   it('keeps notice bars enabled outside integration mode', async () => {
-    process.env.DEMO_MODE = 'false'
     delete process.env.OM_INTEGRATION_TEST
 
     const { default: RootLayout } = await import('../layout')
@@ -127,7 +121,6 @@ describe('RootLayout', () => {
     const appProviders = findElementByType(tree, AppProviders)
 
     expect(appProviders).not.toBeNull()
-    expect(appProviders?.props.demoModeEnabled).toBe(false)
     expect(appProviders?.props.noticeBarsEnabled).toBe(true)
   })
 })

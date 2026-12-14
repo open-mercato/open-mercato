@@ -1,3 +1,4 @@
+import { AI_ASSISTANT_VIEW_FEATURE } from '@open-mercato/shared/lib/ai/availability'
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import AiDealDetailTriggerWidget from './widget.client'
 
@@ -27,7 +28,7 @@ const widget: InjectionWidgetModule<Record<string, unknown>, Record<string, unkn
     title: 'Customers AI Deal Detail Trigger',
     description:
       'Renders an "Ask AI" button in the deal detail header action cluster that opens a sheet embedding the customers account assistant with deal-scoped page context.',
-    features: ['customers.deals.view', 'ai_assistant.view'],
+    features: ['customers.deals.view', AI_ASSISTANT_VIEW_FEATURE],
     requiredModules: ['ai_assistant'],
     priority: 100,
     enabled: true,

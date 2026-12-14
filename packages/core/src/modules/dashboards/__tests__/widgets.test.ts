@@ -65,6 +65,26 @@ describe('dashboard widget discovery', () => {
     expect(fetched?.metadata.title).toBe('Notes')
   })
 
+  it('keeps an app widget at the legacy key ahead of a relocated package widget', async () => {
+    const key = 'dashboards:revenue-kpi:widget'
+    const appLoader = jest.fn(async () => ({
+      metadata: { id: 'dashboards.analytics.revenueKpi', title: 'Customer revenue' },
+      Widget: () => null,
+    }))
+    const packageLoader = jest.fn()
+    const { registerModules } = await import('@open-mercato/shared/lib/i18n/server')
+    registerModules([
+      { id: 'sales', dashboardWidgets: [{ key, moduleId: 'sales', source: 'package', loader: packageLoader }] },
+      { id: 'dashboards', dashboardWidgets: [{ key, moduleId: 'dashboards', source: 'app', loader: appLoader }] },
+    ] as Parameters<typeof registerModules>[0])
+
+    const { loadAllWidgets } = await import('../lib/widgets')
+    await expect(loadAllWidgets()).resolves.toEqual([
+      expect.objectContaining({ key, metadata: { id: 'dashboards.analytics.revenueKpi', title: 'Customer revenue' } }),
+    ])
+    expect(packageLoader).not.toHaveBeenCalled()
+  })
+
   it('honors overrides.widgets.dashboard on the server-side catalog (#4377)', async () => {
     const keptLoader = jest.fn(async () => ({
       default: {

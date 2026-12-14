@@ -127,6 +127,8 @@ let renderReferenceModuleFactsJson
 let discoverLocalReferenceModuleSource
 let discoverPackageModuleSources
 let createResolver
+let buildModuleIndex
+let buildPresetInventory
 try {
   ;({
     assertPackageModuleFactsOnly,
@@ -145,6 +147,8 @@ try {
     )
   ))
   ;({ createResolver } = await import(resolveCliBuildImport('resolver.js', '@open-mercato/cli/lib/resolver')))
+  ;({ buildModuleIndex } = await import(resolveCliBuildImport('module-index.js', '@open-mercato/cli/lib/module-index')))
+  ;({ buildPresetInventory } = await import('./scripts/preset-inventory.mjs'))
 } catch (error) {
   throw describeMissingSiblingBuild(error) ?? error
 }
@@ -155,7 +159,8 @@ try {
 // from the generated app's own `src/modules/example`.
 const REFERENCE_MODULE_IDS = ['example']
 
-const sources = discoverPackageModuleSources(createResolver(resolve(packagesDir, '..')))
+const resolver = createResolver(repositoryRoot)
+const sources = discoverPackageModuleSources(resolver)
 if (sources.length > 0) {
   const registryPath = join(packagesDir, '..', 'apps', 'mercato', '.mercato', 'generated', 'modules.runtime.generated.ts')
   let coreVersion = null
@@ -246,5 +251,8 @@ if (existsSync(agenticDist)) renameSync(agenticDist, agenticPrevious)
 renameSync(agenticStaging, agenticDist)
 rmSync(agenticPrevious, { recursive: true, force: true })
 console.log('Published agentic/ → dist/agentic/')
+
+const presetInventory = buildPresetInventory(buildModuleIndex(resolver))
+writeFileSync(join('dist', 'preset-inventory.json'), `${JSON.stringify(presetInventory, null, 2)}\n`)
 
 console.log('Build complete: dist/index.js')

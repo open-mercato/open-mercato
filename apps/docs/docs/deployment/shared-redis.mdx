@@ -1,0 +1,69 @@
+---
+title: Sharing Redis between environments
+description: Namespace every Open Mercato Redis key with REDIS_KEY_PREFIX so several environments or apps can safely share one Redis.
+---
+
+# Sharing Redis between environments
+
+Several environments (dev, staging, preview apps) or several Open Mercato apps sometimes talk to the same Redis database, for example one AWS ElastiCache cluster. Without isolation they collide: a staging worker can take a production job and run it against the staging database, one environment's cache invalidation wipes the other's cache, rate limits are shared, and one environment's maintenance mode can block the other.
+
+Set `REDIS_KEY_PREFIX` to a value that is **unique per deployment** and identical on **every process** of that deployment:
+
+```bash
+REDIS_KEY_PREFIX=om-staging
+```
+
+With the variable unset, every key name stays exactly as before.
+
+## What it covers
+
+| Subsystem | Key without prefix | Key with `REDIS_KEY_PREFIX=om-stg` |
+|---|---|---|
+| Queues and workers (BullMQ), including the event bus and search indexing | `bull:<queue>:…` | `om-stg:bull:<queue>:…` |
+| Scheduler | `bull:scheduler-execution:…` | `om-stg:bull:scheduler-execution:…` |
+| Legacy Redis cache strategy (`CACHE_STRATEGY=redis`) | `cache:…`, `tag:…` | `om-stg:cache:…`, `om-stg:tag:…` |
+| Redis-protocol cache providers (`CACHE_PROVIDER=…`) | `om:{<CACHE_PROVIDER_NAMESPACE>}:…` | unchanged; when `CACHE_PROVIDER_NAMESPACE` is unset it defaults to the prefix (`{}` removed, `:` replaced by `.`) |
+| Rate limiting | `rl:…` (or `RATE_LIMIT_KEY_PREFIX`) | `om-stg:rl:…` |
+| Documents collaboration sidecar | `DOCUMENTS_COLLAB_REDIS_PREFIX` | `om-stg:<DOCUMENTS_COLLAB_REDIS_PREFIX>`; in production the collab prefix is no longer required and defaults to `open-mercato:documents:collab` |
+| Maintenance store (enterprise) | `om:maintenance:…` | `om-stg:om:maintenance:…` |
+
+An explicitly set `CACHE_PROVIDER_NAMESPACE` always wins. The derived namespace maps `:` to `.`, so prefixes such as `om:stg` and `om.stg` share one cache namespace — pick prefixes that stay distinct after that mapping, or set `CACHE_PROVIDER_NAMESPACE` explicitly. Memcached, SQLite and other non-Redis backends, and non-Redis queue providers, are not affected; they isolate through their own configuration.
+
+## Allowed values
+
+1–64 characters of letters, digits, `.`, `_`, `:` and `-`, plus at most one balanced `{…}` hash tag, starting and ending with a letter, digit or brace. One trailing `:` is stripped. The first segment must not be one of the unprefixed key roots `bull`, `cache`, `tag` or `rl`, otherwise the prefixed keys would fall inside another environment's unprefixed key space. An invalid value fails startup with an error naming the variable.
+
+### Redis Cluster and ElastiCache Serverless
+
+BullMQ runs multi-key Lua scripts, so every key of one queue must hash to the same slot. On a cluster, wrap the prefix in hash-tag braces yourself — the value is used verbatim:
+
+```bash
+REDIS_KEY_PREFIX={om-prod}
+```
+
+Without braces the first queue operation fails with `CROSSSLOT`. Cache and rate-limit keys work either way.
+
+A separate Redis DB index per environment (`redis://…/2`) remains a valid alternative on single-node Redis; clusters and ElastiCache Serverless only support DB 0.
+
+## Turning it on for an existing deployment
+
+Changing the prefix renames every key, so jobs queued under the old names are not seen by the new processes. Drain first, then switch:
+
+1. Stop new work from being queued: enable maintenance mode, or stop the web app.
+2. Let the workers drain the queues. `mercato queue status <queueName>` should show 0 waiting and active jobs for each queue (`events`, `scheduler-execution`, vector indexing, module queues).
+3. Set `REDIS_KEY_PREFIX` on **every** process: web, workers, scheduler, collaboration sidecar and CLI.
+4. Restart. The cache starts cold, which is safe; rate-limit counters reset.
+5. Repeatable schedules are re-registered under the new prefix automatically: the app's cold-start scheduler sync and `mercato scheduler start` both rebuild them from the database.
+6. Leave the old keys alone while **any other environment on this Redis still runs without a prefix** — unprefixed keys (`bull:<queue>:*`, `cache:*`, `rl:*`, `om:maintenance:*`) share the same names across all unprefixed environments. Once every environment has its own prefix, leftovers may be removed per named queue (`bull:events:*`, `bull:scheduler-execution:*`, …), never with a blanket `bull:*`. On Redis Cluster, run `SCAN` on every master. Leaving old keys in place is harmless apart from memory.
+
+A worker started with a prefix logs a warning when the unprefixed `bull:<queue>:wait` or `:prioritized` keys still hold jobs. That usually means a process was missed in step 3. The check cannot work the other way round (a worker without a prefix does not know which prefix to look for), so setting the variable everywhere remains the main safeguard.
+
+**Rollback:** unset the variable on every process and restart. Jobs queued under the prefix stay there until it is set again, so drain first.
+
+## Reinstalling
+
+`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHALL`, which wipes **every** environment on a shared Redis — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set it deletes only the `<prefix>:*` keys and leaves everything else in place. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
+
+## Queue dashboards and tools
+
+Tools that read BullMQ keys directly (Bull Board, Taskforce, custom scripts) must be configured with the `<REDIS_KEY_PREFIX>:bull` prefix.

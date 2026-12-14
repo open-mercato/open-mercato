@@ -6,6 +6,17 @@ import { createModuleEvents } from '@open-mercato/shared/modules/events'
  * Declares all events that can be emitted by the workflows module.
  */
 const events = [
+  { id: 'workflows.example.approval_completed', label: 'Example: Approval Completed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.approval_requested', label: 'Example: Approval Requested', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.checkout_started', label: 'Example: Checkout Started', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.fulfillment_ready', label: 'Example: Fulfillment Ready', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.order_approved', label: 'Example: Order Approved', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.order_created', label: 'Example: Order Created', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.oze_install_failed', label: 'Example: Oze Install Failed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.oze_quote_sent', label: 'Example: Oze Quote Sent', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.example.sales_pipeline_completed', label: 'Example: Sales Pipeline Completed', category: 'lifecycle', workflowEmittable: true, excludeFromTriggers: true },
+  { id: 'workflows.task.escalated', label: 'Workflows Task Escalated', category: 'lifecycle', workflowEmittable: true },
+
   // Workflow Definitions
   { id: 'workflows.definition.created', label: 'Workflow Definition Created', entity: 'definition', category: 'crud' },
   { id: 'workflows.definition.updated', label: 'Workflow Definition Updated', entity: 'definition', category: 'crud' },
@@ -29,10 +40,10 @@ const events = [
    * name and no run context. It is also already tenant + organization scoped by
    * the bridge, which refuses to deliver a payload with no `tenantId` at all.
    *
-   * `paused` and `resumed` are declared but have never had an emit site (see
-   * `InstanceLifecycleEventId` in `lib/workflow-executor.ts`); the flag is
-   * declared on them anyway so that whoever wires the emit does not have to
-   * revisit the contract.
+   * `paused` and `resumed` are published by `emitInstanceParkTransition`
+   * (`lib/instance-lifecycle-events.ts`) once per actual instance-level
+   * `→ PAUSED` / `PAUSED → RUNNING` transition; a branch park or a re-park of
+   * an already-parked instance publishes nothing.
    */
   { id: 'workflows.instance.started', label: 'Workflow Started', category: 'lifecycle', clientBroadcast: true },
   { id: 'workflows.instance.completed', label: 'Workflow Completed', category: 'lifecycle', clientBroadcast: true },
@@ -49,7 +60,13 @@ const events = [
    * business narrative must never have to know which. `milestoneKey` is the
    * business vocabulary; `stepId` rides along for the trace, not for matching.
    */
-  { id: 'workflows.instance.milestone_reached', label: 'Workflow Milestone Reached', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'workflows.instance.milestone_reached',
+    label: 'Workflow Milestone Reached',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: ['instanceId', 'workflowId', 'milestoneKey', 'stepId', 'occurredAt', 'tenantId', 'organizationId'],
+  },
 
   // User Task Events
   { id: 'workflows.task.assigned', label: 'Task Assigned', entity: 'task', category: 'lifecycle' },

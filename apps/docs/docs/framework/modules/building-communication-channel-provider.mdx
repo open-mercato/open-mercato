@@ -295,6 +295,11 @@ If your credentials carry no email-shaped `username`, `email` or `fromAddress`, 
 `discord:<applicationId>`). The hub keys heal-on-reconnect on that identifier: without it, every
 reconnect inserts a new channel row next to the old one instead of updating it.
 
+A polled provider whose first poll starts from the mailbox state at poll time should also return
+`initialChannelState` (its resumption cursor) from a successful `validateCredentials`, so nothing
+received between the connect and that poll is skipped. An OAuth provider returns it from
+`exchangeOAuthCode` instead. The hub stores it only when the channel has no cursor; push registration keys in `channelState` do not count as one.
+
 ### 3. Write the capability contract — and be honest in it
 
 `capabilities` is not documentation. The hub **routes work on these flags**: a `true` that nothing
@@ -589,6 +594,32 @@ every write, **filter by `tenant_id` / `organization_id` and never by id alone**
 `em.fork()` so the flush does not ride on a stale request context, merge only the keys you own so a
 concurrent edit elsewhere in the blob is not clobbered, and drop a patch that would rewind a cursor —
 a late callback from a superseded connection must not overwrite fresher state.
+
+#### Checkpoint host-managed folder sync
+
+Resolve `channelFolderCursorStore` from the worker's container when the host
+syncs folders independently of the channel poller. A checkpoint is scoped to
+one channel and a provider folder ID. Use a stable, case-sensitive ID and take
+the channel, tenant, and exact organization from the authorized job context.
+Pass `null` when the channel has no organization.
+
+```ts
+import type { ChannelFolderCursorStore } from '@open-mercato/core/modules/communication_channels/lib/channel-folder-cursor-store'
+
+const store = ctx.resolve<ChannelFolderCursorStore>('channelFolderCursorStore')
+const key = { channelId, tenantId, organizationId, folderId }
+const checkpoint = await store.read(key)
+const page = await fetchFolderPage(folderId, checkpoint?.cursor)
+
+await ingestFolderPage(page)
+const advanced = await store.advance(key, checkpoint?.version ?? null, page.nextCursor)
+```
+
+Advance after durable, idempotent ingestion. If `advance` returns `false`,
+reload the checkpoint before retrying. A competing worker may have moved it,
+or the channel may have become unavailable. Use only provider continuation
+state in the cursor and omit credentials and message content. Folder discovery,
+scheduling and provider calls remain the host worker's responsibility.
 
 ### 8. Integration manifest, health check and DI
 
