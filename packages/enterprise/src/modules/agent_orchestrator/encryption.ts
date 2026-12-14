@@ -3,12 +3,14 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
   {
     // Agent run input/output carry the operator prompt and the model's full
-    // response — both PII-bearing. Encrypted at rest; the query engine
-    // auto-decrypts on indexed reads, raw em.find reads use findWithDecryption.
+    // response, and error_message can quote model output or prompt context —
+    // all PII-bearing. Encrypted at rest; the query engine auto-decrypts on
+    // indexed reads, raw em.find reads use findWithDecryption.
     entityId: 'agent_orchestrator:agent_run',
     fields: [
       { field: 'input' },
       { field: 'output' },
+      { field: 'error_message' },
     ],
   },
   {
@@ -17,6 +19,24 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_proposal',
     fields: [
       { field: 'payload' },
+    ],
+  },
+  {
+    // Human corrections copy the agent's proposed value, the operator's edited
+    // value, and free-text oversight reasoning — all carry customer/operator PII.
+    entityId: 'agent_orchestrator:agent_correction',
+    fields: [
+      { field: 'proposed_value' },
+      { field: 'corrected_value' },
+      { field: 'reason' },
+    ],
+  },
+  {
+    // Cross-process run session holds the validated outcome submitted by the
+    // model before the runner collects it — same PII boundary as agent_run.output.
+    entityId: 'agent_orchestrator:agent_run_session',
+    fields: [
+      { field: 'outcome' },
     ],
   },
   {
@@ -49,12 +69,13 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [{ field: 'summary' }],
   },
   {
-    // Tool-call request/response summaries are redacted but still echo
-    // tool arguments and results that can contain customer data.
+    // Tool-call request/response summaries are redacted but still echo tool
+    // arguments and results, and error_message can quote failed tool payloads.
     entityId: 'agent_orchestrator:agent_tool_call',
     fields: [
       { field: 'request_summary' },
       { field: 'response_summary' },
+      { field: 'error_message' },
     ],
   },
   {
