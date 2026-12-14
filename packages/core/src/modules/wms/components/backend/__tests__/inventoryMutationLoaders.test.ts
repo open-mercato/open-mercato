@@ -7,7 +7,10 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
+  loadLocationOptions,
   loadLotOptionsForBalanceLocation,
+  loadPutawayTargetLocationOptions,
+  loadStagingLocationOptions,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -247,5 +250,168 @@ describe('loadLotOptionsForBalanceLocation', () => {
 
     expect(options).toEqual([])
     expect(mockApiCall).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadPutawayTargetLocationOptions', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('suggests every location type the server accepts as a putaway target, not just bins', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-bin', code: 'B1', type: 'bin' },
+          { id: 'loc-rack', code: 'R2', type: 'rack' },
+          { id: 'loc-aisle', code: 'A1', type: 'aisle' },
+          { id: 'loc-staging', code: 'STAGING-1', type: 'staging' },
+          { id: 'loc-dock', code: 'DOCK-01', type: 'dock' },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadPutawayTargetLocationOptions('wh-1', 'R2')
+
+    expect(options).toEqual([
+      { value: 'loc-bin', label: 'B1' },
+      { value: 'loc-rack', label: 'R2' },
+      { value: 'loc-aisle', label: 'A1' },
+    ])
+    const [url] = mockApiCall.mock.calls[0]
+    expect(String(url)).not.toContain('type=')
+  })
+
+  it('returns no options when the warehouse id is missing', async () => {
+    const options = await loadPutawayTargetLocationOptions('', 'R2')
+
+    expect(options).toEqual([])
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('rejects when the API call fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, status: 500, result: null, response: new Response(), cacheStatus: null })
+
+    await expect(loadPutawayTargetLocationOptions('wh-1', 'R2')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
+  it('propagates transport failures rather than returning an empty warehouse', async () => {
+    const failure = new Error('network unavailable')
+    mockApiCall.mockRejectedValue(failure)
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBe(failure)
+  })
+
+  it('keeps a successful empty result distinct from a failed lookup', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: { items: [] }, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).resolves.toEqual([])
+  })
+
+  it('rejects a malformed successful response instead of reporting an empty warehouse', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: null, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
+  it('excludes inactive locations from putaway targets (#12066)', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'B1', type: 'bin', is_active: true },
+          { id: 'loc-inactive', code: 'B2', type: 'bin', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadPutawayTargetLocationOptions('wh-1')
+    expect(options).toEqual([{ value: 'loc-active', label: 'B1' }])
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+  })
+})
+
+describe('loadLocationOptions and loadStagingLocationOptions inactive handling (#12066)', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('requests isActive=true and excludes inactive locations when activeOnly is true', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'BIN-A', is_active: true },
+          { id: 'loc-inactive', code: 'BIN-OLD', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadLocationOptions('wh-1', 'BIN', { activeOnly: true })
+
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+    expect(options).toEqual([{ value: 'loc-active', label: 'BIN-A' }])
+  })
+
+  it('keeps inactive locations available for source/bidirectional pickers and marks them when inactiveLabel is given', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'loc-active', code: 'BIN-A', is_active: true },
+          { id: 'loc-inactive', code: 'BIN-OLD', is_active: false },
+        ],
+      },
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
+
+    const options = await loadLocationOptions('wh-1', undefined, { inactiveLabel: 'Inactive' })
+
+    expect(String(mockApiCall.mock.calls[0][0])).not.toContain('isActive=')
+    expect(options).toEqual([
+      { value: 'loc-active', label: 'BIN-A' },
+      { value: 'loc-inactive', label: 'BIN-OLD (Inactive)' },
+    ])
+  })
+
+  it('filters staging/dock options to active locations only', async () => {
+    mockApiCall
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          items: [
+            { id: 'stg-1', code: 'STG-1', type: 'staging', is_active: true },
+            { id: 'stg-old', code: 'STG-OLD', type: 'staging', is_active: false },
+          ],
+        },
+        status: 200,
+        response: new Response(),
+        cacheStatus: null,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { items: [{ id: 'dock-1', code: 'DOCK-1', type: 'dock', is_active: true }] },
+        status: 200,
+        response: new Response(),
+        cacheStatus: null,
+      })
+
+    const options = await loadStagingLocationOptions('wh-1')
+
+    expect(String(mockApiCall.mock.calls[0][0])).toContain('isActive=true')
+    expect(String(mockApiCall.mock.calls[1][0])).toContain('isActive=true')
+    expect(options).toEqual([
+      { value: 'stg-1', label: 'STG-1' },
+      { value: 'dock-1', label: 'DOCK-1' },
+    ])
   })
 })

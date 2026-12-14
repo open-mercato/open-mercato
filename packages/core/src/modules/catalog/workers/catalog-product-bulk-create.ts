@@ -6,6 +6,7 @@ import {
   createCatalogProductsWithProgress,
   type CatalogProductBulkCreateJobPayload,
 } from '../lib/bulkCreateProducts'
+import { skipJobWithoutProgress } from '../lib/bulkProgress'
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
@@ -22,6 +23,7 @@ export default async function handle(
   _ctx: HandlerContext,
 ): Promise<void> {
   const container = await createRequestContainer()
+  if (skipJobWithoutProgress(container, { worker: metadata.id, progressJobId: job.payload.progressJobId })) return
 
   try {
     await createCatalogProductsWithProgress({

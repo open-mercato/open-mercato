@@ -1,3 +1,4 @@
+import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning } from '../../../lib/tenant-continuation'
 import { after, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -18,10 +19,19 @@ import {
   runDeferredProvisioning,
 } from '@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning'
 import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
-import { UserConsent } from '@open-mercato/core/modules/auth/data/entities'
-import { computeConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
+import {
+  createConsentLogService,
+  type ConsentLogService,
+} from '@open-mercato/core/modules/auth/lib/consentLogService'
+import { tryResolveOptional } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { resolveConsentClientIp } from '@open-mercato/onboarding/modules/onboarding/lib/consentClientIp'
 import { runBestEffortProvisioningStep } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning'
+import {
+  ProvisioningLeaseLostError,
+  isProvisioningLeaseActive,
+  startProvisioningLeaseHeartbeat,
+  type ProvisioningLease,
+} from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -36,31 +46,28 @@ export const metadata = {
   },
 }
 
-const SEED_DEFAULTS_TIMEOUT_MS = 15_000
-
-function createTimeoutPromise(label: string, timeoutMs: number): Promise<never> {
-  return new Promise((_, reject) => {
-    setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
-  })
-}
+const SEED_DEFAULTS_SLOW_AFTER_MS = 15_000
 
 async function runModuleSetupHook(args: {
   moduleId: string
   phase: 'seedDefaults' | 'seedExamples'
-  timeoutMs: number
+  slowAfterMs: number
   run: () => Promise<void>
 }) {
   const startedAt = Date.now()
   logger.info('Module hook started', {
     moduleId: args.moduleId,
     phase: args.phase,
-    timeoutMs: args.timeoutMs,
+    slowAfterMs: args.slowAfterMs,
   })
   try {
-    await Promise.race([
-      args.run(),
-      createTimeoutPromise(`module ${args.moduleId} ${args.phase}`, args.timeoutMs),
-    ])
+    await withOnboardingSlowStepWarning(args.slowAfterMs, args.run, () => {
+      logger.warn('Module hook still running', {
+        moduleId: args.moduleId,
+        phase: args.phase,
+        slowAfterMs: args.slowAfterMs,
+      })
+    })
     logger.info('Module hook completed', {
       moduleId: args.moduleId,
       phase: args.phase,
@@ -82,7 +89,6 @@ async function runModuleSetupHook(args: {
         moduleId: args.moduleId,
         phase: args.phase,
         durationMs: Math.max(0, Date.now() - startedAt),
-        timeoutMs: args.timeoutMs,
         err: error,
       })
     }
@@ -90,24 +96,34 @@ async function runModuleSetupHook(args: {
   }
 }
 
-async function completeProvisionedRequest(args: {
-  service: OnboardingService
-  request: OnboardingRequest
-}) {
-  const ids = resolveProvisioningIds(args.request)
-  if (!ids) return null
-  await args.service.markCompleted(args.request, ids)
-  after(async () => {
-    await runDeferredProvisioning({
-      requestId: args.request.id,
-      tenantId: ids.tenantId,
-      organizationId: ids.organizationId,
+async function completeProvisionedRequest(request: OnboardingRequest) {
+  const ids = resolveProvisioningIds(request)
+  if (!ids || isProvisioningLeaseActive(request.processingStartedAt)) return null
+  const identityContainer = await createRequestContainer()
+  try {
+    if (!await hasPersistedWorkspace(identityContainer.resolve('em') as EntityManager, request)) return null
+  } finally {
+    await identityContainer.dispose()
+  }
+  return runOnboardingTenant(ids.tenantId, async (container) => {
+    const em = container.resolve('em') as EntityManager
+    const service = new OnboardingService(em)
+    const current = await service.findById(request.id)
+    if (!current || current.tokenHash !== request.tokenHash || current.status !== 'processing'
+      || current.deletedAt || isProvisioningLeaseActive(current.processingStartedAt) || current.tenantId !== ids.tenantId || current.organizationId !== ids.organizationId) return null
+    if (!await service.markCompleted(current, ids)) return null
+    after(async () => {
+      await runDeferredProvisioning({ requestId: current.id, tenantId: ids.tenantId, organizationId: ids.organizationId })
     })
+    return ids
   })
-  return ids
 }
 
-export async function GET(req: Request) {
+export function GET(req: Request) {
+  return runOnboardingIdentity(() => handleGet(req))
+}
+
+async function handleGet(req: Request) {
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? '') !== true) {
     return NextResponse.json({ ok: false, error: 'Self-service onboarding is disabled.' }, { status: 404 })
   }
@@ -139,9 +155,10 @@ export async function GET(req: Request) {
   if (request.expiresAt <= new Date() && request.status !== 'completed') {
     return redirectWithStatus(baseUrl, 'invalid')
   }
+  if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -164,13 +181,13 @@ export async function GET(req: Request) {
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
   const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
   if (processingFresh) {
-    const recovered = await completeProvisionedRequest({ service, request })
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    const recovered = await completeProvisionedRequest(request)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
-    const recovered = await completeProvisionedRequest({ service, request })
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    const recovered = await completeProvisionedRequest(request)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -187,14 +204,19 @@ export async function GET(req: Request) {
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
-      const recovered = await completeProvisionedRequest({ service: currentService, request: current })
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      const recovered = await completeProvisionedRequest(current)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
+  // From here on the request row is written only through lease-guarded native updates.
+  // Detach it from the request EM so a flush issued by provisioning code sharing that EM
+  // (setup hooks resolve services from the request container) cannot write its stale
+  // in-memory processing_started_at over a renewed lease and lose the claim.
+  em.getUnitOfWork().unsetIdentity(request)
   if (!request.passwordHash) {
     logger.error('Missing password hash for request', { requestId: request.id })
     await service.resetProcessing(request)
@@ -204,9 +226,11 @@ export async function GET(req: Request) {
   let tenantId: string | null = null
   let organizationId: string | null = null
   let userId: string | null = null
+  let lease: ProvisioningLease | null = null
 
   try {
     const setupResult = await setupInitialTenant(em, {
+      container,
       orgName: request.organizationName,
       includeDerivedUsers: false,
       failIfUserExists: true,
@@ -233,95 +257,143 @@ export async function GET(req: Request) {
     const user = mainUserSnapshot.user
     const resolvedUserId = String(user.id)
     userId = resolvedUserId
-    await service.updateProvisioningIds(request, {
+    const leaseHeldSince = await service.updateProvisioningIds(request, {
       tenantId: resolvedTenantId,
       organizationId: resolvedOrganizationId,
       userId: resolvedUserId,
     })
+    if (!leaseHeldSince) throw new ProvisioningLeaseLostError()
+    const activeLease = startProvisioningLeaseHeartbeat(new OnboardingService(em.fork()), request.id, leaseHeldSince)
+    lease = activeLease
 
-    if (request.marketingConsent) {
-      const now = new Date()
+    if (!await hasPersistedWorkspace(em, request)) throw new Error('[internal] Invalid onboarding workspace')
+    const verifiedRequestId = request.id
+    const verifiedTokenHash = request.tokenHash
+    return await runOnboardingTenant(resolvedTenantId, async (container) => {
+      const em = container.resolve('em') as EntityManager
+      const service = new OnboardingService(em)
+      const current = await service.findById(verifiedRequestId)
+      if (!current || current.tokenHash !== verifiedTokenHash || current.status !== 'processing' || current.deletedAt || current.tenantId !== resolvedTenantId || current.organizationId !== resolvedOrganizationId) {
+        throw new Error('[internal] Onboarding request changed')
+      }
+      const request = current
+      const consentTimestamp = new Date()
       const clientIp = resolveConsentClientIp(req)
-      const integrityHash = computeConsentIntegrityHash({
-        userId: resolvedUserId,
-        consentType: 'marketing_email',
-        isGranted: true,
-        grantedAt: now,
-        ipAddress: clientIp,
-        source: 'onboarding',
-      })
-      // Persist the marketing consent on an isolated EM fork wrapped in a
-      // transaction so it commits all-or-nothing AND a failure here can neither
-      // abort provisioning nor poison the request EM's unit of work before
-      // markCompleted runs. Recording the consent is best-effort: the workspace
-      // is already provisioned, and a lost consent record fails safe (treated as
-      // not granted) and is logged for follow-up rather than stranding the user.
-      await runBestEffortProvisioningStep('marketing-consent', () =>
-        em.fork().transactional(async (txEm) => {
-          txEm.create(UserConsent, {
+      const consentLogService =
+        tryResolveOptional<ConsentLogService>(container, 'consentLogService')
+        ?? createConsentLogService(em)
+
+      if (request.termsAccepted !== false) {
+        activeLease.assertHeld()
+        const hasTermsSnapshot = Boolean(
+          request.termsDocumentId
+          || typeof request.termsDocumentVersion === 'number'
+          || request.termsDocumentContentHash,
+        )
+        await runBestEffortProvisioningStep('terms-consent', async () => {
+          await consentLogService.record({
+            userId: resolvedUserId,
+            tenantId: resolvedTenantId,
+            organizationId: resolvedOrganizationId,
+            consentType: 'terms',
+            action: 'granted',
+            occurredAt: consentTimestamp,
+            source: 'onboarding',
+            ipAddress: clientIp,
+            document: hasTermsSnapshot
+              ? {
+                  id: request.termsDocumentId ?? null,
+                  kind: 'terms',
+                  version:
+                    typeof request.termsDocumentVersion === 'number'
+                      ? request.termsDocumentVersion
+                      : null,
+                  contentHash: request.termsDocumentContentHash ?? null,
+                }
+              : null,
+            idempotencyKey: `onboarding:${request.id}:terms:granted`,
+          })
+        })
+      }
+
+      if (request.marketingConsent) {
+        activeLease.assertHeld()
+        // Recording consents is best-effort via ConsentLogService (isolated forked EM transaction
+        // with DB-enforced idempotency): a failure here can neither abort provisioning nor poison
+        // the request EM's unit of work before markCompleted runs.
+        await runBestEffortProvisioningStep('marketing-consent', async () => {
+          await consentLogService.record({
             userId: resolvedUserId,
             tenantId: resolvedTenantId,
             organizationId: resolvedOrganizationId,
             consentType: 'marketing_email',
-            isGranted: true,
-            grantedAt: now,
+            action: 'granted',
+            occurredAt: consentTimestamp,
             source: 'onboarding',
             ipAddress: clientIp,
-            integrityHash,
-            createdAt: now,
+            document: null,
+            idempotencyKey: `onboarding:${request.id}:marketing_email:granted`,
           })
-        }),
-      )
-    }
+        })
+      }
 
-    // Call module seedDefaults hooks. Each hook is best-effort and runs on its
-    // own isolated EM fork: a single module's throw or 15s timeout must not
-    // strand the freshly provisioned workspace — the tenant/org/user already
-    // exist and the request must still reach markCompleted so the user can sign
-    // in. A per-module fork also keeps a failed module's unflushed unit of work
-    // from leaking into (or aborting) the next module's flush. Failures are
-    // logged for follow-up (deferred seedExamples is already non-fatal in the
-    // same way).
-    const modules = getModules()
-    for (const mod of modules) {
-      if (!mod.setup?.seedDefaults) continue
-      const seedEm = em.fork()
-      await runBestEffortProvisioningStep(`seedDefaults:${mod.id}`, () =>
-        runModuleSetupHook({
-          moduleId: mod.id,
-          phase: 'seedDefaults',
-          timeoutMs: SEED_DEFAULTS_TIMEOUT_MS,
-          run: () => mod.setup!.seedDefaults!({
-            em: seedEm,
-            tenantId: resolvedTenantId,
-            organizationId: resolvedOrganizationId,
-            container,
-          }),
-        }),
-      )
-    }
-    await service.markCompleted(request, {
-      tenantId: resolvedTenantId,
-      organizationId: resolvedOrganizationId,
-      userId: resolvedUserId,
-    })
-    // TODO: Move deferred provisioning into a durable job keyed by request id so process restarts can resume
-    // seedExamples/index rebuild/email dispatch instead of leaving completed requests stuck on preparing.
-    after(async () => {
-      await runDeferredProvisioning({
-        requestId: request.id,
+      // Call module seedDefaults hooks. Each hook is best-effort and runs on its
+      // own isolated EM fork: a single module's throw must not
+      // strand the freshly provisioned workspace — the tenant/org/user already
+      // exist and the request must still reach markCompleted so the user can sign
+      // in. A per-module fork also keeps a failed module's unflushed unit of work
+      // from leaking into (or aborting) the next module's flush. Failures are
+      // logged for follow-up (deferred seedExamples is already non-fatal in the
+      // same way).
+      const modules = getModules()
+      for (const mod of modules) {
+        if (!mod.setup?.seedDefaults) continue
+        activeLease.assertHeld()
+        await runBestEffortProvisioningStep(`seedDefaults:${mod.id}`, () =>
+          runOnboardingTenant(resolvedTenantId, async (seedContainer) => runModuleSetupHook({
+            moduleId: mod.id,
+            phase: 'seedDefaults',
+            slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
+            run: () => mod.setup!.seedDefaults!({
+              em: seedContainer.resolve('em') as EntityManager,
+              tenantId: resolvedTenantId,
+              organizationId: resolvedOrganizationId,
+              container: seedContainer,
+            }),
+          })),
+        )
+      }
+      const heldSince = await activeLease.release()
+      if (!heldSince) throw new ProvisioningLeaseLostError()
+      const completed = await service.markCompleted(request, {
         tenantId: resolvedTenantId,
         organizationId: resolvedOrganizationId,
+        userId: resolvedUserId,
+      }, heldSince)
+      if (!completed) throw new ProvisioningLeaseLostError()
+      // TODO: Move deferred provisioning into a durable job keyed by request id so process restarts can resume
+      // seedExamples/index rebuild/email dispatch instead of leaving completed requests stuck on preparing.
+      after(async () => {
+        await runDeferredProvisioning({
+          requestId: request.id,
+          tenantId: resolvedTenantId,
+          organizationId: resolvedOrganizationId,
+        })
       })
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
     })
-    return redirectToPreparing(baseUrl, resolvedTenantId)
   } catch (error) {
+    const heldSince = lease ? await lease.release() : request.processingStartedAt ?? null
+    if (error instanceof ProvisioningLeaseLostError || !heldSince) {
+      logger.warn('Verification stopped after losing the provisioning lease', { requestId: request.id, err: error })
+      return redirectWithStatus(baseUrl, 'error')
+    }
     if (error instanceof Error && error.message === 'USER_EXISTS') {
-      await service.resetProcessing(request)
+      await service.resetProcessing(request, heldSince)
       return redirectWithStatus(baseUrl, 'already_exists')
     }
     logger.error('Verification failed', { err: error })
-    await service.resetProcessing(request)
+    await service.resetProcessing(request, heldSince)
     return redirectWithStatus(baseUrl, 'error')
   }
 }

@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { Secret, TOTP } from 'otpauth'
 import QRCode from 'qrcode'
 import { z } from 'zod'
+import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type {
   MfaMethodRecord,
   MfaProviderConfirmResult,
@@ -48,7 +49,7 @@ export class TotpProvider implements MfaProviderInterface {
 
   constructor(
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
-    private readonly setupTokenSecret: string = readSecuritySetupTokenSecret(),
+    private readonly setupTokenSecret?: string,
   ) {}
 
   resolveSetupPayload(user: MfaProviderUser, payload: unknown): unknown {
@@ -101,19 +102,19 @@ export class TotpProvider implements MfaProviderInterface {
     const parsed = confirmPayloadSchema.parse(payload)
     const setup = this.resolveSetup(setupId)
     if (!setup || setup.userId !== userId) {
-      throw new Error('TOTP setup session not found')
+      throw notFound('TOTP setup session not found')
     }
     if (Date.now() - setup.createdAt > this.securityConfig.totp.setupTtlMs) {
       this.pendingSetups.delete(setupId)
-      throw new Error('TOTP setup session expired')
+      throw badRequest('TOTP setup session expired')
     }
     const valid = this.verifyTotpCode(setup.secret, parsed.code)
-    if (!valid) {
-      throw new Error('Invalid TOTP code')
+    if (valid === null) {
+      throw badRequest('Invalid TOTP code')
     }
     this.pendingSetups.delete(setupId)
     return {
-      metadata: {},
+      metadata: { lastAcceptedTimeStep: valid },
       secret: setup.secret,
     }
   }
@@ -132,7 +133,12 @@ export class TotpProvider implements MfaProviderInterface {
     if (method.userId !== userId) return false
     const secretValue = this.readStoredSecret(method)
     if (!secretValue) return false
-    return this.verifyTotpCode(secretValue, parsed.code)
+    const timeStep = this.verifyTotpCode(secretValue, parsed.code)
+    if (timeStep === null) return false
+    const lastAcceptedTimeStep = method.providerMetadata?.lastAcceptedTimeStep
+    if (typeof lastAcceptedTimeStep === 'number' && timeStep <= lastAcceptedTimeStep) return false
+    method.providerMetadata = { ...method.providerMetadata, lastAcceptedTimeStep: timeStep }
+    return true
   }
 
   private generateSecret(): string {
@@ -150,7 +156,7 @@ export class TotpProvider implements MfaProviderInterface {
     }).toString()
   }
 
-  private verifyTotpCode(secret: string, code: string): boolean {
+  private verifyTotpCode(secret: string, code: string): number | null {
     try {
       const totp = new TOTP({
         secret: this.parseSecret(secret),
@@ -158,13 +164,17 @@ export class TotpProvider implements MfaProviderInterface {
         digits: this.securityConfig.totp.digits,
         period: this.securityConfig.totp.periodSeconds,
       })
-      return totp.validate({
+      const timestamp = Date.now()
+      const delta = totp.validate({
         token: code,
-        timestamp: Date.now(),
+        timestamp,
         window: this.securityConfig.totp.window,
-      }) !== null
+      })
+      return delta === null
+        ? null
+        : Math.floor(timestamp / (this.securityConfig.totp.periodSeconds * 1000)) + delta
     } catch {
-      return false
+      return null
     }
   }
 
@@ -264,7 +274,7 @@ export class TotpProvider implements MfaProviderInterface {
   }
 
   private getSetupTokenSecret(): string {
-    return this.setupTokenSecret
+    return this.setupTokenSecret ?? readSecuritySetupTokenSecret()
   }
 }
 

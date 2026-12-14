@@ -33,6 +33,24 @@ test('standalone ds checker accepts semantic-token source', () => {
   }
 })
 
+test('standalone ds checker ignores array spreads and index signatures in UI-free TypeScript', () => {
+  const root = createFixture({
+    // A quote inside a regex literal and nested braces inside a template expression
+    // make the string scanner treat the following code as string content.
+    'src/modules/example/lib/csv.ts': [
+      `export const escapeCell = (value: string) => value.replace(/"/g, '""')`,
+      `export const merge = (a: string[], b: string[]) => [...a, ...b]`,
+      `export type Row = { [key: string]: unknown }`,
+      `export const line = (rows: string[]) => \`\${JSON.stringify({ a: 1 }, [...rows])}\``,
+    ].join('\n'),
+  })
+  try {
+    assert.deepEqual(scanDesignSystem(root).findings, [])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('standalone ds checker keeps the shipped template baseline clean', () => {
   const templateRoot = path.resolve(import.meta.dirname, '../../template')
   const result = scanDesignSystem(templateRoot)
@@ -52,7 +70,7 @@ test('standalone ds checker finds policy literals stored outside a className exp
 
 test('standalone ds checker catches negative utilities and arbitrary variants', () => {
   const root = createFixture({
-    'src/modules/example/frontend/page.tsx': `export const Page = () => <div className="-top-[1px] supports-[display:grid]:grid data-[state=open]:block [&>svg]:size-4 [@supports(display:grid)]:grid [*:nth-child(3)]:p-2" />`,
+    'src/modules/example/frontend/page.tsx': `export const Page = () => <div className="-top-[1px] supports-[display:grid]:grid data-[state=open]:block [&>svg]:size-4 [@supports(display:grid)]:grid [*:nth-child(3)]:p-2 [.dark_&]:block [mask-type:luminance]" />`,
   })
   try {
     const matches = scanDesignSystem(root).findings
@@ -65,6 +83,8 @@ test('standalone ds checker catches negative utilities and arbitrary variants', 
       '[&>svg]',
       '[@supports(display:grid)]',
       '[*:nth-child(3)]',
+      '[.dark_&]',
+      '[mask-type:luminance]',
     ])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

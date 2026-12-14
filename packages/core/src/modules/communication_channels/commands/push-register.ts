@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -7,7 +8,10 @@ import { CommunicationChannel } from '../data/entities'
 import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
+import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
+import { PUSH_STATE_KEYS } from '../lib/push-state'
 import type { PushRegistration } from '../lib/adapter'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 /**
  * Spec C § Phase C5 — Register provider push delivery for a channel.
@@ -128,13 +132,13 @@ export async function pushRegister(params: {
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
   }
   const refreshed = await refreshCredentialsIfNeeded(
-    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
     { credentialsService },
   )
   credentials = refreshed.credentials
@@ -149,6 +153,7 @@ export async function pushRegister(params: {
     notificationUrl = '' // Gmail does not use a per-call URL; Pub/Sub subscription is preconfigured.
   }
 
+  const startingCursor = structuredClone(syncState(channel.channelState))
   let registration: PushRegistration
   try {
     registration = await adapter.registerPush({
@@ -168,12 +173,25 @@ export async function pushRegister(params: {
   }
 
   // Persist results.
-  const previousState = (channel.channelState as Record<string, unknown> | null) ?? {}
-  channel.channelState = { ...previousState, ...registration.channelStatePatch }
-  if (registration.status === 'active' && typeof registration.recommendedPollIntervalSeconds === 'number') {
-    channel.pollIntervalSeconds = registration.recommendedPollIntervalSeconds
+  const persistedState = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
+    const patch = { ...registration.channelStatePatch }
+    if (!sameSyncState(startingCursor, current.channelState)) {
+      for (const key of Object.keys(patch)) {
+        if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
+      }
+    }
+    current.channelState = { ...(current.channelState ?? {}), ...patch }
+    if (registration.status === 'active' && typeof registration.recommendedPollIntervalSeconds === 'number') {
+      current.pollIntervalSeconds = registration.recommendedPollIntervalSeconds
+    }
+    await transaction.flush()
+    return current.channelState
+  })
+
+  if (!persistedState) {
+    const { translate } = await resolveTranslations()
+    throw createCrudFormError(translate('communication_channels.detail.notFound'), undefined, { status: 404 })
   }
-  await em.flush()
 
   if (registration.status === 'active') {
     await emitCommunicationChannelsEvent(
@@ -203,7 +221,7 @@ export async function pushRegister(params: {
   return {
     channelId: channel.id,
     pushStatus: registration.status,
-    channelState: (channel.channelState as Record<string, unknown> | null) ?? {},
+    channelState: persistedState ?? {},
     error: registration.error,
   }
 }

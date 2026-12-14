@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { getEntityIds, registerEntityIds, type EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveLinkedCustomerAuth } from '../lib/portalAuthGuard'
 
 const MAX_UPLOAD_MB = 1
@@ -10,7 +11,7 @@ const ATTACHMENT_ID = '123e4567-e89b-42d3-a456-426614174002'
 const mockLoadPortalOwnedClaim = jest.fn()
 const mockUpload = jest.fn()
 const mockRemoveAttachmentRecord = jest.fn()
-const mockEm = {}
+const mockEm = { findOne: jest.fn(async () => ({ storageDriver: 'local', configJson: null })) }
 const mockConsume = jest.fn()
 
 jest.mock('../lib/portalAuthGuard', () => ({
@@ -115,15 +116,18 @@ function uploadRequest(method: 'POST' | 'PUT', fileBytes: number): Request {
 
 describe('warranty portal attachment upload size limit', () => {
   const originalMaxUpload = process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+  const originalEntityIds: EntityIds = getEntityIds(false)
 
   beforeAll(async () => {
     process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = String(MAX_UPLOAD_MB)
+    registerEntityIds({ attachments: { attachment: 'attachments:attachment' } })
     const routeModule = await import('../api/portal/attachments/route')
     POST = routeModule.POST
     PUT = routeModule.PUT
   })
 
   afterAll(() => {
+    registerEntityIds(originalEntityIds)
     if (originalMaxUpload === undefined) delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
     else process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = originalMaxUpload
   })

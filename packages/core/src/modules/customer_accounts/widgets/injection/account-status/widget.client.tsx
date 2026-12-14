@@ -9,7 +9,9 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -26,6 +28,7 @@ interface AccountStatusData {
 interface PendingInvitationData {
   id: string
   email: string
+  personEntityId: string | null
   expiresAt: string
 }
 
@@ -33,6 +36,8 @@ interface AccountStatusProps {
   context?: {
     entityId?: string
     recordId?: string
+    resourceId?: string
+    personId?: string
   }
 }
 
@@ -54,10 +59,34 @@ interface PersonData {
 
 async function fetchPendingInvitation(filter: string): Promise<PendingInvitationData | null> {
   const result = await apiCall(`/api/customer_accounts/admin/users-invite?${filter}&pageSize=1`)
-  if (!result.ok) return null
+  if (!result.ok) throw new Error('[internal] Portal account status read failed')
   const json = result.result as Record<string, unknown> | null
   const items = json?.items as PendingInvitationData[] | undefined
   return items?.[0] || null
+}
+
+// A failed request and a confirmed-empty account are different outcomes: the
+// caller must not treat "the lookup failed" as "the account is gone" (#9167).
+type AccountStatusLookup =
+  | { ok: true; account: AccountStatusData | null }
+  | { ok: false }
+
+async function fetchAccountStatus(personEntityId: string): Promise<AccountStatusLookup> {
+  let result: Awaited<ReturnType<typeof apiCall>>
+  try {
+    result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${encodeURIComponent(personEntityId)}&pageSize=1`)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.invitation_status_verification_failed',
+    })
+    return { ok: false }
+  }
+  if (!result.ok) return { ok: false }
+  const json = result.result as Record<string, unknown> | null
+  if (!json || !Array.isArray(json.items)) return { ok: false }
+  const items = json.items as AccountStatusData[]
+  return { ok: true, account: items[0] || null }
 }
 
 function InviteForm({
@@ -65,11 +94,13 @@ function InviteForm({
   personData,
   isLoadingPerson,
   onSuccess,
+  readsBlocked,
 }: {
   personEntityId: string
   personData: PersonData | null
   isLoadingPerson: boolean
   onSuccess: () => void
+  readsBlocked: boolean
 }) {
   const t = useT()
   const [email, setEmail] = React.useState('')
@@ -127,6 +158,7 @@ function InviteForm({
   }
 
   async function handleSubmit() {
+    if (readsBlocked) return
     const trimmedEmail = email.trim()
     if (!trimmedEmail) {
       flash(t('customer_accounts.widgets.invite.error.emailRequired', 'Email is required'), 'error')
@@ -197,7 +229,7 @@ function InviteForm({
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           required
-          disabled={isSubmitting}
+          disabled={isSubmitting || readsBlocked}
         />
       </div>
 
@@ -211,7 +243,7 @@ function InviteForm({
           size="sm"
           value={displayName}
           onChange={(event) => setDisplayName(event.target.value)}
-          disabled={isSubmitting}
+          disabled={isSubmitting || readsBlocked}
         />
       </div>
 
@@ -232,7 +264,7 @@ function InviteForm({
                 variant={selectedRoleIds.includes(role.id) ? 'default' : 'outline'}
                 size="sm"
                 onClick={() => toggleRole(role.id)}
-                disabled={isSubmitting}
+                disabled={isSubmitting || readsBlocked}
                 className="text-xs h-7"
               >
                 {role.name}
@@ -247,7 +279,7 @@ function InviteForm({
           type="button"
           size="sm"
           onClick={handleSubmit}
-          disabled={isSubmitting || !email.trim() || selectedRoleIds.length === 0}
+          disabled={isSubmitting || readsBlocked || !email.trim() || selectedRoleIds.length === 0}
         >
           {isSubmitting
             ? t('common.loading', 'Loading...')
@@ -262,8 +294,8 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
   const t = useT()
   const queryClient = useQueryClient()
   const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
-  const canCancelInvitation = chromeReady && hasFeature(chromePayload?.grantedFeatures, 'customer_accounts.invite')
-  const personEntityId = context?.recordId
+  const canInvite = chromeReady && hasFeature(chromePayload?.grantedFeatures, 'customer_accounts.invite')
+  const personEntityId = context?.recordId ?? context?.resourceId ?? context?.personId
   const [showInviteForm, setShowInviteForm] = React.useState(false)
   const [isCancellingInvitation, setIsCancellingInvitation] = React.useState(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -273,12 +305,12 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: 'customer_accounts:account-status-cancel-invitation' })
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError: accountReadFailed } = useQuery({
     queryKey: ['customer-account-status', personEntityId],
     queryFn: async (): Promise<AccountStatusData | null> => {
       if (!personEntityId) return null
       const result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${personEntityId}&pageSize=1`)
-      if (!result.ok) return null
+      if (!result.ok) throw new Error('[internal] Portal account status read failed')
       const json = result.result as Record<string, unknown> | null
       const items = json?.items as AccountStatusData[] | undefined
       return items?.[0] || null
@@ -288,17 +320,17 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
 
   // The person record backs both the pending-invitation email fallback below and
   // the invite form defaults, so it is fetched once here and shared.
-  const { data: personData, isLoading: isLoadingPerson } = useQuery({
+  const { data: personData, isLoading: isLoadingPerson, isError: personReadFailed } = useQuery({
     queryKey: ['customer-account-person', personEntityId],
     queryFn: async (): Promise<PersonData | null> => {
       if (!personEntityId) return null
       const result = await apiCall<PersonData>(
         `/api/customers/people/${encodeURIComponent(personEntityId)}`,
       )
-      if (!result.ok) return null
+      if (!result.ok) throw new Error('[internal] Portal account status read failed')
       return (result.result as PersonData | null) || null
     },
-    enabled: !!personEntityId && !isLoading && !data,
+    enabled: !!personEntityId && !isLoading && !accountReadFailed && !data,
   })
 
   const personEmail = personData?.person?.primaryEmail?.trim() || null
@@ -307,7 +339,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
   // query above stays empty right after a successful invite. Without this the
   // widget renders the identical "no account" state and the invite looks like a
   // no-op (#4950).
-  const { data: pendingInvitation, isLoading: isLoadingInvitation } = useQuery({
+  const { data: pendingInvitation, isLoading: isLoadingInvitation, isError: invitationReadFailed } = useQuery({
     queryKey: ['customer-account-pending-invitation', personEntityId, personEmail],
     queryFn: async (): Promise<PendingInvitationData | null> => {
       if (!personEntityId) return null
@@ -321,9 +353,11 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
       // address is the one identity every invitation carries, so match on it
       // before reporting "no account" for someone who was already invited (#5499).
       if (!personEmail) return null
-      return fetchPendingInvitation(`email=${encodeURIComponent(personEmail)}`)
+      const byEmail = await fetchPendingInvitation(`email=${encodeURIComponent(personEmail)}`)
+      if (byEmail?.personEntityId && byEmail.personEntityId.toLowerCase() !== personEntityId.toLowerCase()) return null
+      return byEmail
     },
-    enabled: !!personEntityId && !isLoading && !data && !isLoadingPerson,
+    enabled: !!personEntityId && !isLoading && !accountReadFailed && !data && !isLoadingPerson && !personReadFailed,
   })
 
   // A disabled React Query reports isLoading === false, so isLoadingInvitation is
@@ -339,7 +373,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
   }
 
   async function handleCancelInvitation() {
-    if (!pendingInvitation || isCancellingInvitation || !canCancelInvitation) return
+    if (!pendingInvitation || isCancellingInvitation || !canInvite) return
     const invitation = pendingInvitation
     setIsCancellingInvitation(true)
     try {
@@ -367,7 +401,23 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
           if (!call.ok) {
             await raiseCrudError(call.response, t('customer_accounts.widgets.invite.cancel.error', 'Failed to cancel invitation'))
           }
-          flash(t('customer_accounts.widgets.invite.cancel.success', 'Invitation cancelled'), 'success')
+          // The DELETE response stays neutral ({ ok: true }) even when the invitation was
+          // already accepted elsewhere, so the cancellation became a safe no-op (#9035).
+          // Re-check the account the caller already has access to before claiming success.
+          const verification: AccountStatusLookup = personEntityId
+            ? await fetchAccountStatus(personEntityId)
+            : { ok: true, account: null }
+          // A failed or unreadable lookup is not a confirmed empty account — asserting
+          // success here would resurrect the original false-cancellation defect (#9167).
+          if (!verification.ok) {
+            flash(t('customer_accounts.widgets.invite.cancel.unknown', 'Invitation cancellation requested — the account status could not be verified'), 'info')
+          } else if (verification.account?.isActive) {
+            flash(t('customer_accounts.widgets.invite.cancel.alreadyAccepted', 'This invitation was already accepted — the account is active'), 'success')
+          } else {
+            flash(t('customer_accounts.widgets.invite.cancel.success', 'Invitation cancelled'), 'success')
+          }
+          // Refresh regardless of verification outcome — the DELETE itself already
+          // completed, so the widget's cached state must not stay stale on a failed check.
           handleInviteSuccess()
         },
       })
@@ -378,18 +428,40 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
     }
   }
 
+  const readFailed = accountReadFailed || personReadFailed || invitationReadFailed
+  const readsBlocked = readFailed || isLoading || isResolvingInvitation
+  const readError = readFailed ? (
+    <ErrorMessage
+      label={t('customer_accounts.widgets.errorLoading', 'Failed to load portal account status.')}
+      action={(
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void queryClient.invalidateQueries({ queryKey: ['customer-account-status', personEntityId] })
+            void queryClient.invalidateQueries({ queryKey: ['customer-account-person', personEntityId] })
+            void queryClient.invalidateQueries({ queryKey: ['customer-account-pending-invitation', personEntityId] })
+          }}
+        >
+          {t('customer_accounts.widgets.retryLoading', 'Retry')}
+        </Button>
+      )}
+    />
+  ) : null
+
   if (!personEntityId) return null
 
-  if (isLoading) {
+  if (isLoading && !showInviteForm) {
     return <div className="text-sm text-muted-foreground">{t('common.loading', 'Loading...')}</div>
   }
 
   if (!data) {
     return (
-      <div className="rounded-md border p-3">
+      <div className="max-w-xl rounded-lg border bg-card p-4">
         {ConfirmDialogElement}
         <div className="text-sm font-medium mb-1">{t('customer_accounts.widgets.accountStatus', 'Portal Account')}</div>
-        {isResolvingInvitation ? (
+        {readFailed ? readError : isLoading || isResolvingInvitation ? (
           <div className="text-sm text-muted-foreground">{t('common.loading', 'Loading...')}</div>
         ) : pendingInvitation ? (
           <div className="space-y-1 text-sm">
@@ -411,7 +483,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
         ) : (
           <div className="text-sm text-muted-foreground">{t('customer_accounts.widgets.noAccount', 'No portal account linked')}</div>
         )}
-        {!showInviteForm && personEntityId && !isResolvingInvitation && (
+        {canInvite && !showInviteForm && personEntityId && !isResolvingInvitation && !readsBlocked && (
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               type="button"
@@ -424,7 +496,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
                 ? t('customer_accounts.widgets.invite.resend', 'Resend invitation')
                 : t('customer_accounts.widgets.invite.button', 'Invite to Portal')}
             </Button>
-            {pendingInvitation && canCancelInvitation && (
+            {pendingInvitation && (
               <Button
                 type="button"
                 variant="destructive"
@@ -437,12 +509,13 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
             )}
           </div>
         )}
-        {showInviteForm && personEntityId && (
+        {canInvite && showInviteForm && personEntityId && (
           <InviteForm
             personEntityId={personEntityId}
             personData={personData ?? null}
             isLoadingPerson={isLoadingPerson}
             onSuccess={handleInviteSuccess}
+            readsBlocked={readsBlocked}
           />
         )}
       </div>
@@ -450,8 +523,9 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
   }
 
   return (
-    <div className="rounded-md border p-3">
+    <div className="max-w-xl rounded-lg border bg-card p-4">
       {ConfirmDialogElement}
+      {readError}
       <div className="text-sm font-medium mb-2">{t('customer_accounts.widgets.accountStatus', 'Portal Account')}</div>
       <div className="space-y-1 text-sm">
         <div className="flex justify-between">

@@ -30,8 +30,11 @@ type KeyboardFixture = {
   expectUnrelatedNotificationUnchanged: () => Promise<void>
 }
 
-export const test = base.extend<{ keyboardFixture: KeyboardFixture }>({
-  keyboardFixture: async ({ request, page, baseURL }, use) => {
+type KeyboardAction = { id: string; label: string; labelKey?: string }
+
+export const test = base.extend<{ keyboardFixture: KeyboardFixture; keyboardActions: KeyboardAction[] }>({
+  keyboardActions: [actionNames.map((label) => ({ id: label.toLowerCase(), label })), { option: true }],
+  keyboardFixture: async ({ request, page, baseURL, keyboardActions }, provide, testInfo) => {
     expect(baseURL, 'the native runner should provide the application URL').toBeTruthy()
     const adminToken = await getAuthToken(request, 'admin')
     const { organizationId, tenantId } = getTokenScope(adminToken)
@@ -73,13 +76,12 @@ export const test = base.extend<{ keyboardFixture: KeyboardFixture }>({
         sourceEntityType: 'keyboard_fixture',
         sourceEntityId: randomUUID(),
         linkHref: parentHref,
-        primaryActionId: 'approve',
+        primaryActionId: keyboardActions[0]?.id,
         data: { marker: stamp },
         channels: ['in_app'],
-        actions: actionNames.map((label) => ({
-          id: label.toLowerCase(),
-          label,
-          ...(label === 'View' ? { href: actionHref } : {}),
+        actions: keyboardActions.map((action) => ({
+          ...action,
+          ...(action.id === 'view' ? { href: actionHref } : {}),
         })),
       })
       const unrelatedId = await createNotificationFixture(request, actorToken, {
@@ -100,7 +102,7 @@ export const test = base.extend<{ keyboardFixture: KeyboardFixture }>({
       const unrelatedBefore = initialNotifications.find((notification) => notification.id === unrelatedId)
       expect(before).toMatchObject({ status: 'unread', readAt: null, actionTaken: null })
       expect(unrelatedBefore, 'the unrelated fixture should be persisted').toBeDefined()
-      await use({
+      await provide({
         id: notificationId,
         title,
         origin: new URL(baseURL!).origin,
@@ -117,15 +119,16 @@ export const test = base.extend<{ keyboardFixture: KeyboardFixture }>({
       if (token) {
         try {
           const { items } = await listNotifications(request, token, { pageSize: 100 })
-          for (const notification of items) {
-            if (typeof notification.id !== 'string') continue
-            try {
-              const response = await apiRequest(request, 'PUT', `/api/notifications/${notification.id}/dismiss`, { token })
-              expect(response.ok(), 'owned notification cleanup should succeed').toBe(true)
-            } catch (error) {
-              cleanupErrors.push(error)
-            }
-          }
+          await Promise.all(items
+            .filter((notification): notification is { id: string } => typeof notification.id === 'string')
+            .map(async (notification) => {
+              try {
+                const response = await apiRequest(request, 'PUT', `/api/notifications/${notification.id}/dismiss`, { token: token! })
+                expect(response.ok(), 'owned notification cleanup should succeed').toBe(true)
+              } catch (error) {
+                cleanupErrors.push(error)
+              }
+            }))
           expect((await listNotifications(request, token, { pageSize: 100 })).items).toEqual([])
         } catch (error) {
           cleanupErrors.push(error)
@@ -140,26 +143,45 @@ export const test = base.extend<{ keyboardFixture: KeyboardFixture }>({
           cleanupErrors.push(error)
         }
       }
-      expect(cleanupErrors, 'all owned API fixtures should be cleaned up').toEqual([])
+      if (testInfo.status === testInfo.expectedStatus) {
+        expect(cleanupErrors, 'all owned API fixtures should be cleaned up').toEqual([])
+      }
     }
   },
 })
+
+export async function openNotificationPanel(
+  page: Page,
+  fixture: KeyboardFixture,
+  locale: keyof typeof notificationMessages = 'en',
+) {
+  const messages = notificationMessages[locale]
+  const unreadLabel = new RegExp(`^${messages['notifications.badge.unread'].replace('{count}', '\\d+')}$`)
+  const trigger = page.getByRole('button', { name: unreadLabel })
+  const panel = page.getByRole('dialog', { name: messages['notifications.title'], exact: true })
+  await expect(trigger).toBeVisible({ timeout: 10_000 })
+  const deadline = Date.now() + 8_000
+  while (Date.now() < deadline) {
+    if (await panel.isVisible().catch(() => false)) break
+    await trigger.click({ timeout: 2_000 }).catch(() => {})
+    if (await expect(panel).toBeVisible({ timeout: 1_500 }).then(() => true).catch(() => false)) break
+  }
+  await expect(panel).toBeVisible({ timeout: 5_000 })
+  const card = panel.getByRole('button').filter({ has: page.getByText(fixture.title, { exact: true }) })
+  await expect(card).toBeVisible({ timeout: 10_000 })
+  return card
+}
 
 export async function openKeyboardNotification(
   page: Page,
   fixture: KeyboardFixture,
   locale: keyof typeof notificationMessages = 'en',
 ) {
-  await acknowledgeGlobalNotices(page)
+  await acknowledgeGlobalNotices(page, fixture.origin)
   await page.context().addCookies([{ name: 'locale', value: locale, url: fixture.origin }])
-  await page.goto('/backend')
-  const messages = notificationMessages[locale]
-  const unreadLabel = new RegExp(`^${messages['notifications.badge.unread'].replace('{count}', '\\d+')}$`)
-  await page.getByRole('button', { name: unreadLabel }).click()
-  const panel = page.getByRole('dialog', { name: messages['notifications.title'], exact: true })
-  const card = panel.getByRole('button').filter({ has: page.getByText(fixture.title, { exact: true }) })
-  await expect(card).toBeVisible()
-  return card
+  await page.goto('/backend', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 10_000 })
+  return openNotificationPanel(page, fixture, locale)
 }
 
 export function actionWrite(fixture: KeyboardFixture, actionId: string) {

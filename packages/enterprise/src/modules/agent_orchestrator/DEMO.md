@@ -112,6 +112,14 @@ start → assess (INVOKE_AGENT deals.health_check, onResult: auto-approve ≥ 0.
 ```
 `assess` runs the agent + inline disposition: **confidence ≥ 0.8 → auto-approve and proceed**; **otherwise → park** for an operator. The approved (or operator-edited) stage flows to the effector via `context.proposalPayload`.
 
+### Enable the effector command (once per tenant)
+`UPDATE_ENTITY` only runs commands a tenant administrator has switched on, and `customers.deals.update` ships **off** — the demo seed deliberately does not enable it for you. Without this step every run that reaches `apply` fails with `UPDATE_ENTITY command is not enabled for this tenant`.
+
+1. As an admin holding `workflows.manage`, open **Settings → Module Configs → Automation Commands** (`/backend/config/workflows`).
+2. Tick **`customers.deals.update`** (in the customers module's group) and save. Leave the already-ticked defaults (e.g. `sales.orders.update`) as they are.
+
+The acting user still needs `customers.deals.manage` at run time; superadmin and admin hold it by default. See `apps/docs/docs/framework/workflows/entity-updates.mdx` for the full gate model.
+
 ### Start an instance
 In **Backend → Workflows → Definitions**, open *Deal Health Check (Agent)* and **Start** an instance with this context (or call `workflowExecutor.startWorkflow(...)`). The `deal` object is passed straight into the agent; set `deal.id` to a **real deal id** if you want the `apply` effector to land a DB write (grab one from **Backend → Customers → Deals**, or use a seeded `[Demo]` deal).
 
@@ -150,8 +158,14 @@ In **Backend → Workflows → Definitions**, open *Deal Health Check (Agent)* a
 ### Dispose as an operator
 Open the proposal in the **Caseload**, then:
 - **Approve** → workflow resumes, `apply` sets the proposed stage.
-- **Edit** → change the stage in the payload (+ reason), then approve → the *edited* stage is applied (proves the payload seam: the effector reads `context.proposalPayload.actions.0.payload.stage`).
+- **Edit** → change the stage in the payload (+ reason), then approve → the *edited* stage is applied (proves the payload seam: the effector reads `context.proposalPayload.options.0.actions.0.payload.stage`).
 - **Reject** (+ reason) → workflow resumes but the guarded `assess → end` transition **skips** the effector; the deal is unchanged.
+
+---
+
+### Update an existing demo definition
+
+If your tenant already had *Deal Health Check (Agent)* before this fix, edit it under **Backend → Workflows → Definitions**. In the `apply` step, change the **Set Deal Stage** activity’s `pipelineStage` input to `{{context.proposalPayload.options.0.actions.0.payload.stage}}`. Save the definition before starting a new instance. Seeding only creates missing example definitions.
 
 ---
 
@@ -170,6 +184,7 @@ Open the proposal in the **Caseload**, then:
 - **"no provider configured" / model error** → set a provider key (§0) and restart `yarn dev`.
 - **Agent not in the Playground dropdown** → run `yarn generate` (discovers `ai-agents.ts`); confirm you have `agent_orchestrator.agents.view`.
 - **Caseload empty after a human-review run** → confirm the instance is `PAUSED` in Workflows → Instances and you have `agent_orchestrator.proposals.view`.
-- **`apply` step fails** → `deal.id` must be a real `customers` deal id for the `UPDATE_ENTITY` write; for pure agent testing use the Playground (no DB).
+- **`apply` fails with `UPDATE_ENTITY command is not enabled for this tenant`** → `customers.deals.update` is not ticked for this tenant; enable it on `/backend/config/workflows` (§B "Enable the effector command").
+- **`apply` step fails otherwise** → `deal.id` must be a real `customers` deal id for the `UPDATE_ENTITY` write; for pure agent testing use the Playground (no DB).
 - **Confidence always high/low** → tune `probability` / `daysInStage` / `recentActivity` in the sample, or change the node's `onResult.autoApproveThreshold` in the workflow.
 - **403 on the run list (`/runs`, `/runs/:id`), metrics, corrections, or eval after a deploy** → those gates require `agent_orchestrator.trace.view`, which existing operator/engineer roles did not hold before the gate tightening. Run `yarn mercato auth sync-role-acls` (§0 step 3) to re-apply `defaultRoleFeatures` and restore access.
