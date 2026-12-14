@@ -137,16 +137,16 @@ const outageLocales = [
     password: 'Password',
     submit: 'Sign in',
     code: 'Verification code',
-    apiError: 'An error occurred. Please try again.',
-    unavailable: 'Service temporarily unavailable. Please try again in a moment.',
+    error: 'An error occurred. Please try again.',
+    alert: 'Service temporarily unavailable. Please try again in a moment.',
   },
   {
     locale: 'pl',
     password: 'Hasło',
     submit: 'Zaloguj się',
     code: 'Kod weryfikacyjny',
-    apiError: 'Wystąpił błąd. Spróbuj ponownie.',
-    unavailable: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
+    error: 'Wystąpił błąd. Spróbuj ponownie.',
+    alert: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
   },
 ]
 
@@ -214,11 +214,12 @@ for (const messages of outageLocales) {
       const submit = page.getByRole('button', { name: messages.submit, exact: true })
       const [denied] = await Promise.all([page.waitForResponse(isLogin), submit.click()])
       expect(denied.status()).toBe(500)
-      expect(await denied.json()).toEqual({ ok: false, error: messages.apiError })
+      expect(await denied.json()).toEqual({ ok: false, error: messages.error })
       expect(await denied.headerValues('set-cookie')).toEqual([])
-      const alert = page.getByRole('alert').and(page.getByTestId('login-service-unavailable'))
-      await expect(alert).toBeVisible()
-      await expect(alert).toHaveText(messages.unavailable)
+      const availabilityAlert = page.getByTestId('login-service-unavailable')
+      await expect(availabilityAlert).toBeVisible()
+      await expect(availabilityAlert).toHaveRole('alert')
+      await expect(availabilityAlert).toHaveText(messages.alert)
       await expect(submit).toBeEnabled()
       await expect(passwordInput).toBeEnabled()
 
@@ -228,6 +229,7 @@ for (const messages of outageLocales) {
       expect(await pending.json()).toMatchObject({ mfa_required: true, challenge_id: expect.any(String) })
       const codeInput = page.getByLabel(messages.code, { exact: true })
       await expect(codeInput).toBeVisible()
+      await expect(availabilityAlert).toBeHidden()
       await codeInput.fill(generateNextTotpCode(secret))
       await codeInput.press('Enter')
       await expect(page).toHaveURL(/\/backend(?:[/?#]|$)/)

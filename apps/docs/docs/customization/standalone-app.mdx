@@ -462,6 +462,12 @@ The scaffolded app ships the Agent Orchestrator wiring switched off. It is a
 commercial module — the package installs from npm without a key, but production
 use requires a licence (see `packages/enterprise/LICENSE.md`).
 
+Agent Orchestrator is pre-GA, although it has shipped since 0.8.0. Until GA is
+announced, its APIs, database schema, events, ACL features and import paths may
+change or be removed without a deprecation period. Read the
+[upgrade notes](https://github.com/open-mercato/open-mercato/tree/main/upgrade-notes)
+before you upgrade.
+
 Turn on the in-process (`native`) runtime with two flags in `.env`:
 
 ```bash

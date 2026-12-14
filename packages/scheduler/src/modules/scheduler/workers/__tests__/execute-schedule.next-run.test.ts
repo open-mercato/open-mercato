@@ -473,4 +473,26 @@ describe('executeScheduleWorker nextRunAt sync (async strategy)', () => {
     expect(mockBullQueueConstructor).not.toHaveBeenCalled()
     expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
   })
+
+  it('does not read BullMQ when scheduler-execution is externally routed even with baseline=async', async () => {
+    const prevRoutes = process.env.QUEUE_ROUTES
+    process.env.QUEUE_STRATEGY = 'npm:@open-mercato/enterprise-queue-kafka'
+    process.env.QUEUE_ROUTES = JSON.stringify({
+      baseline: 'async',
+      queues: { 'scheduler-execution': { topic: 'sched.work', deadLetterTopic: 'sched.dlt' } },
+    })
+    try {
+      const schedule = buildCommandSchedule()
+      const harness = buildWorkerContext(schedule)
+
+      await runWorker(schedule, harness)
+
+      expect(mockCommandExecute).toHaveBeenCalledTimes(1)
+      expect(mockBullQueueConstructor).not.toHaveBeenCalled()
+      expect(harness.execute.mock.calls.filter(([sql]) => /set next_run_at = \?/.test(String(sql)))).toHaveLength(0)
+    } finally {
+      if (prevRoutes === undefined) delete process.env.QUEUE_ROUTES
+      else process.env.QUEUE_ROUTES = prevRoutes
+    }
+  })
 })

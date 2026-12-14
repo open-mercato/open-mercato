@@ -347,6 +347,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/cart',
+    workspaceDir: 'packages/cart',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/cart/__tests__/session-binding-callers.test.ts',
+        scans: 'every packages/* and apps/* source file — `cartService.unlock`/`markConverted` calls and `cart.unlock`/`cart.markConverted` dispatches that omit `checkoutSessionId` (TC-CART-LOCK-03, #12389)',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/enterprise',
     workspaceDir: 'packages/enterprise',
     jestConfig: 'jest.config.cjs',

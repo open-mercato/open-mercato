@@ -21,6 +21,7 @@ export type InteractionCreatePayload = {
   scheduledAt?: string | null
   priority?: number | null
   customValues?: Record<string, unknown>
+  injectedFields?: Record<string, unknown>
   ownerUserId?: string | null
   dealId?: string | null
 }
@@ -34,6 +35,7 @@ export type InteractionUpdatePayload = {
   occurredAt?: string | null
   priority?: number | null
   customValues?: Record<string, unknown>
+  injectedFields?: Record<string, unknown>
   ownerUserId?: string | null
   dealId?: string | null
 }

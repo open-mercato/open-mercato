@@ -309,6 +309,7 @@ describe('pending token authentication', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET', { cookie: null }))
 
     expect(response.status).toBe(401)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await readBody(response)).toEqual({ ok: false, error: 'Your sign-in has expired. Please sign in again.' })
     expect(harness.mfaVerificationService.getChallengeForPrincipal).not.toHaveBeenCalled()
   })
@@ -370,6 +371,7 @@ describe('pending token authentication', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
   })
 
   test('returns a generic 401 when the customer user is no longer active', async () => {
@@ -390,6 +392,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await readBody(response)).toEqual({
       challengeId: CHALLENGE_ID,
       step: 'challenge',
@@ -436,6 +439,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET', { cookie: pendingCookie({ step: 'enroll', flow: 'invitation' }) }))
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     const body = await readBody(response)
     expect(body.step).toBe('enroll')
     expect(body.flow).toBe('invitation')
@@ -454,6 +458,7 @@ describe('GET /portal/mfa/challenge', () => {
     const response = await getChallenge(buildRequest('/challenge', 'GET'))
 
     expect(response.status).toBe(410)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect((await readBody(response)).ok).toBe(false)
   })
 
