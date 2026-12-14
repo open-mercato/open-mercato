@@ -1,3 +1,5 @@
+import type { Queue } from 'bullmq'
+import type { Redis } from 'ioredis'
 import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -66,7 +68,6 @@ export interface CompatBullQueue {
   getWaiting?(start: number, end: number): Promise<CompatBullExecutionJob[]>
   getDelayed?(start: number, end: number): Promise<CompatBullExecutionJob[]>
   getJob?(jobId: string): Promise<CompatBullExecutionJob | undefined>
-  getJobState?(jobId: string): Promise<string>
   getJobLogs?(jobId: string): Promise<{ logs?: string[] }>
   on?(event: 'error', listener: (error: Error) => void): unknown
   close(): Promise<void>
@@ -91,12 +92,18 @@ export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): 
 }
 
 export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Set<string>> {
-  let queue: CompatBullQueue | undefined
+  let connection: Redis | undefined
+  let queue: Queue | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    queue = await openCompatBullmqQueue()
-    queue.on?.('error', () => undefined)
-    if (!queue.getJobState) return new Set()
+    const [{ Queue }, { default: Redis }] = await Promise.all([import('bullmq'), import('ioredis')])
+    connection = new Redis({
+      ...resolveQueueRedisConnection(),
+      lazyConnect: true,
+      retryStrategy: () => null,
+    })
+    queue = new Queue('scheduler-execution', bullMQOptions({ connection, skipMetasUpdate: true }))
+    queue.on('error', () => undefined)
     const getState = queue.getJobState.bind(queue)
     const read = Promise.all(jobIds.map(async (id) => {
       return await getState(id) === 'active' ? id : null
@@ -110,7 +117,8 @@ export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Se
     return new Set()
   } finally {
     clearTimeout(timer)
-    if (queue) await (queue.disconnect?.() ?? queue.close()).catch(() => undefined)
+    connection?.disconnect()
+    void queue?.close().catch(() => undefined)
   }
 }
 
