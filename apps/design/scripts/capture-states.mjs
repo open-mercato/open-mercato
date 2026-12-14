@@ -11,10 +11,7 @@ import {
 import { appRoot, repoRoot } from './workspace-resolve.mjs'
 
 const MANIFEST_FILE = path.join(appRoot, 'src', 'generated', 'registry-manifest.json')
-const PLAYWRIGHT_FALLBACKS = [
-  path.join(repoRoot, 'node_modules', 'playwright', 'index.mjs'),
-  '/Users/merynos/Documents/GitHub/open-mercato/node_modules/playwright/index.mjs',
-]
+const PLAYWRIGHT_FALLBACKS = [path.join(repoRoot, 'node_modules', 'playwright', 'index.mjs')]
 const VIEWPORT_HEIGHT = 900
 const NAVIGATION_TIMEOUT_MS = 90000
 const RENDER_TIMEOUT_MS = 30000
