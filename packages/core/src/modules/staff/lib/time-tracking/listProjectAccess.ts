@@ -29,7 +29,7 @@ async function resolveAssignmentGraceDays(container: ContainerLike, tenantId: st
   }
 }
 
-async function loadProjectAccess(
+export async function resolveStaffProjectAccess(
   container: ContainerLike,
   userId: string | null,
   tenantId: string | null,
@@ -67,7 +67,7 @@ async function loadProjectAccess(
 export async function resolveListProjectAccess(ctx: ListAccessCtx): Promise<ProjectAccess> {
   const tenantId = ctx.auth?.tenantId ?? null
   const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const load = () => loadProjectAccess(ctx.container, ctx.auth?.sub ?? null, tenantId, organizationId)
+  const load = () => resolveStaffProjectAccess(ctx.container, ctx.auth?.sub ?? null, tenantId, organizationId)
   const request = ctx.request
   if (!request) return load()
   const cached = accessByRequest.get(request)

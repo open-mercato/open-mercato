@@ -1,3 +1,4 @@
+import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-section-facts'
 import type { AwilixContainer } from 'awilix'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -5,6 +6,8 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 export interface CommandInterceptor {
   /** Unique interceptor ID (e.g., 'example.log-customer-saves', 'compliance.block-inactive-edits') */
   id: string
+
+  crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
 
   /** Target command ID pattern. Supports exact, module wildcard (customers.*), global wildcard (*) */
   targetCommand: string
@@ -81,6 +84,12 @@ export interface CommandInterceptorBeforeResult {
   body?: Record<string, unknown>
   /** Modified input — shallow-merged into command input if ok:true */
   modifiedInput?: Record<string, unknown>
+  /**
+   * Top-level input keys to delete from the command input when ok:true. Keys are collected
+   * across every matching interceptor and removed after all `modifiedInput` merges, so a later
+   * interceptor's `modifiedInput` cannot re-add a key another interceptor removed.
+   */
+  removeInputKeys?: string[]
   /**
    * Metadata passed to the corresponding after hook.
    *

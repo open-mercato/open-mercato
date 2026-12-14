@@ -1,7 +1,9 @@
 /** @jest-environment node */
 
+import { MetadataStorage } from '@mikro-orm/core'
 import { validatePrices } from '../priceValidator'
 import { selectBestPrice } from '@open-mercato/core/modules/catalog/lib/pricing'
+import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
 
 const mockFindWithDecryption = jest.fn()
 
@@ -430,5 +432,40 @@ describe('validatePrices', () => {
     ], scope, deps)
 
     expect(result).toEqual([])
+  })
+
+  it('filters catalog prices only by properties that CatalogProductPrice declares', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+    ])
+
+    await validatePrices(mockEm, [
+      {
+        actionType: 'create_order',
+        payload: {
+          currencyCode: 'EUR',
+          lineItems: [
+            { productName: 'Widget A', productId: 'prod-1', unitPrice: '100', quantity: '1' },
+          ],
+        },
+        index: 0,
+      },
+    ], scope, { ...deps, catalogProductPriceClass: CatalogProductPrice })
+
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    const [, entityClass, where] = mockFindWithDecryption.mock.calls[0]
+    expect(entityClass).toBe(CatalogProductPrice)
+
+    // MikroORM throws "Trying to query by not existing property" for unknown keys,
+    // and lookupCatalogPrice swallows that error, which silently disables the check.
+    const meta = (Object.values(MetadataStorage.getMetadata()) as Array<{
+      className?: string
+      properties?: Record<string, unknown>
+    }>).find((entry) => entry.className === 'CatalogProductPrice')
+    expect(meta?.properties).toBeDefined()
+    const declared = new Set(Object.keys(meta?.properties ?? {}))
+    for (const key of Object.keys(where)) {
+      expect({ key, declared: declared.has(key) }).toEqual({ key, declared: true })
+    }
   })
 })
