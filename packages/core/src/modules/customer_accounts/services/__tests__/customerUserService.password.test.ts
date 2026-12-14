@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { hash as bcryptHash } from 'bcryptjs'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerUser, CustomerUserPasswordReset } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import {
   createPasswordHasher,
   setPasswordHasher,
@@ -86,5 +86,54 @@ describe('CustomerUserService password hashing', () => {
     const { svc } = makeService(jest.fn(async () => { throw new Error('db down') }))
     const user = Object.assign(new CustomerUser(), { id: 'u1', ...scope, passwordHash: await bcryptHash('Secret#1', 4) })
     await expect(svc.rehashPasswordIfNeeded(user, 'Secret#1')).resolves.toBe(false)
+  })
+})
+
+describe('CustomerUserService.updatePassword reset link retirement', () => {
+  afterEach(() => setPasswordHasher(null))
+
+  function makeTransaction() {
+    const calls: string[] = []
+    const tx = {
+      nativeDelete: jest.fn(async () => { calls.push('delete'); return 1 }),
+      nativeUpdate: jest.fn(async () => { calls.push('update'); return 1 }),
+    }
+    return { tx, calls }
+  }
+
+  it('retires only the user\'s unused reset links in the caller transaction before writing the user row', async () => {
+    useHasher('bcrypt')
+    const { svc, em } = makeService()
+    const { tx, calls } = makeTransaction()
+    const user = Object.assign(new CustomerUser(), { id: 'u1', ...scope, passwordHash: 'old' })
+
+    await svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)
+
+    expect(calls).toEqual(['delete', 'update'])
+    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'u1', usedAt: null })
+    expect(tx.nativeUpdate).toHaveBeenCalledWith(
+      CustomerUser,
+      { id: 'u1', tenantId: 't1', organizationId: 'o1' },
+      { passwordHash: expect.any(String) },
+    )
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    await expect(svc.verifyPassword(user, 'Secret#2')).resolves.toBe(true)
+  })
+
+  it('writes nothing when the new password cannot be hashed', async () => {
+    setPasswordHasher({
+      hash: jest.fn(async () => { throw new Error('hasher down') }),
+      verify: jest.fn(),
+      needsRehash: jest.fn(),
+    } as unknown as Parameters<typeof setPasswordHasher>[0])
+    const { svc } = makeService()
+    const { tx } = makeTransaction()
+    const user = Object.assign(new CustomerUser(), { id: 'u1', ...scope, passwordHash: 'old' })
+
+    await expect(svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)).rejects.toThrow('hasher down')
+
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.nativeUpdate).not.toHaveBeenCalled()
+    expect(user.passwordHash).toBe('old')
   })
 })
