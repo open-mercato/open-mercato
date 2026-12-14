@@ -105,4 +105,5 @@ PR: #12513
 
 - [x] 6.1 Add example module storage providers API route, backend demo UI, 5-locale i18n, unit & integration tests, and create-app template sync — 31c774fa78
 - [x] 6.2 Add official storage providers developer docs, sidebar entry, and cross-links — ad88d8bc8b
-- [ ] 6.3 Document and verify the live flow with om-auto-qa-pr browser QA and screenshot evidence on PR #12513
+- [x] 6.3 Document and verify the live flow with om-auto-qa-pr browser QA and screenshot evidence on PR #12513 — issuecomment-7704826839
+- [x] Post-review fix: decouple example storage-demo ACLs, add optimistic-lock delete header, use registered database icon, and add explicit sort comparator in storage-host.ts — 0563927af6
