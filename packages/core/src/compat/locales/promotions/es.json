@@ -1,5 +1,6 @@
 {
   "auth.acl.modules.promotions": "Promociones",
+  "notifications.categories.promotions": "Promociones",
   "promotions.audit.code.create": "Create promotional code",
   "promotions.audit.code.delete": "Delete promotional code",
   "promotions.audit.code.update": "Update promotional code",
@@ -268,6 +269,9 @@
   "promotions.list.searchPlaceholder": "Buscar promociones...",
   "promotions.list.title": "Promociones",
   "promotions.nav.group": "Promociones",
+  "promotions.notifications.usageReinstateBlocked.bodyCancelled": "El pedido {orderId} se reactivó, pero el uso de su promoción o código no se pudo restablecer sin superar un límite. El pedido se ha vuelto a cancelar.",
+  "promotions.notifications.usageReinstateBlocked.bodyNotCancelled": "El pedido {orderId} se reactivó, pero el uso de su promoción o código no se pudo restablecer sin superar un límite. No se pudo cancelar el pedido, por lo que sigue activo con un descuento que ningún uso respalda. Revísalo.",
+  "promotions.notifications.usageReinstateBlocked.title": "No se pudo restablecer el uso de la promoción",
   "promotions.operators.eq": "Igual a",
   "promotions.operators.gt": "Mayor que",
   "promotions.operators.gte": "Mayor o igual que",
