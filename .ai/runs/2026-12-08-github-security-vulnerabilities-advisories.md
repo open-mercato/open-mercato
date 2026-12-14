@@ -71,3 +71,9 @@ PR: #11942
 
 - [x] 4.1 Add unit tests for attachment parent-entity authorization, `sync_excel` resolver, AI tools, and REST routes — 213f8fd3dc
 - [x] 4.2 Run full validation gate and self-review — verified via local build/generate/i18n/typecheck/unit tests + CI fixes
+
+### Phase 5: Human QA (#12327, #12328), Review & CI Remediation
+
+- [x] 5.1 Merge `origin/main` and harmonize PR #12445 upload-owner-access, PR #12250 customer attachment resolver, and `dompurify@3.5.1` — d93d41df68
+- [x] 5.2 Enforce `.manage` grants in customer attachment resolver (#12327), decouple organization branding logo checker via DI (#12328), batch search/referenceResolver parent reads, report `em` resolution errors, and fix `opencode-runner.test.ts` — 8b26a95b3a
+- [x] 5.3 Add live Playwright integration coverage (`TC-ATT-034`), update `TC-ATT-017` for upload manage guard, and verify both QA fixes in headless Chromium with screenshots — verified against ephemeral production build
