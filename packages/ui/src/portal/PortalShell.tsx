@@ -28,6 +28,12 @@ export type ShellLogo = {
   alt?: string
 }
 
+export type PortalBranding = {
+  productName?: string
+  logo?: ShellLogo | null
+  darkLogo?: ShellLogo | null
+}
+
 export type PortalShellProps = {
   children: ReactNode
   /** Override orgSlug (used on public pages without context) */
@@ -36,6 +42,8 @@ export type PortalShellProps = {
   organizationName?: string
   /** Override the brand logo rendered in the header, footer, and sidebar. */
   logo?: ShellLogo
+  /** Optional server-resolved tenant branding identity (light/dark logos + product name). */
+  branding?: PortalBranding | null
   /** Whether to show authenticated layout. Auto-detected from context when omitted. */
   authenticated?: boolean
   /** Logout handler. Auto-provided from context when omitted. */
@@ -45,6 +53,58 @@ export type PortalShellProps = {
   userName?: string
   /** Override user email. Auto-read from context when omitted. */
   userEmail?: string
+}
+
+function PortalBrandLogo({
+  logo,
+  darkLogo,
+  size,
+  priority,
+  unoptimized,
+}: {
+  logo?: ShellLogo
+  darkLogo?: ShellLogo
+  size: number
+  priority?: boolean
+  unoptimized?: boolean
+}) {
+  const src = logo?.src ?? '/open-mercato.svg'
+  const alt = logo?.alt ?? ''
+  if (darkLogo?.src) {
+    return (
+      <>
+        <Image
+          src={src}
+          alt={alt}
+          width={size}
+          height={size}
+          className="dark:hidden object-contain"
+          priority={priority}
+          unoptimized={unoptimized ? true : undefined}
+        />
+        <Image
+          src={darkLogo.src}
+          alt={darkLogo.alt ?? alt}
+          width={size}
+          height={size}
+          className="hidden dark:block object-contain"
+          priority={priority}
+          unoptimized={unoptimized ? true : undefined}
+        />
+      </>
+    )
+  }
+  return (
+    <Image
+      src={src}
+      alt={alt}
+      width={size}
+      height={size}
+      className={logo?.src ? 'object-contain' : ''}
+      priority={priority}
+      unoptimized={unoptimized ? true : undefined}
+    />
+  )
 }
 
 function PortalEventBridgeMount() {
@@ -168,6 +228,7 @@ export function PortalShell({
   orgSlug: orgSlugProp,
   organizationName: orgNameProp,
   logo,
+  branding,
   authenticated: authenticatedProp,
   onLogout: onLogoutProp,
   enableEventBridge = false,
@@ -201,9 +262,19 @@ export function PortalShell({
   const portalHome = orgSlug ? `/${orgSlug}/portal` : '/portal'
   const loginHref = orgSlug ? `/${orgSlug}/portal/login` : '/portal/login'
   const signupHref = orgSlug ? `/${orgSlug}/portal/signup` : '/portal/signup'
-  // Always use the resolved organization name from the database.
+  // Always use the resolved tenant product name or organization name from the database.
   // Fall back to the generic portal title — never display the raw slug.
-  const headerTitle = orgName || t('portal.title', 'Customer Portal')
+  const headerTitle = branding?.productName || orgName || t('portal.title', 'Customer Portal')
+  const resolvedLogo: ShellLogo | undefined = branding?.logo?.src
+    ? {
+        ...branding.logo,
+        alt: branding.logo.alt ?? t('appShell.brandLogoAlt', headerTitle, { productName: headerTitle }),
+      }
+    : logo
+  const resolvedDarkLogo: ShellLogo | undefined = branding?.logo?.src && branding?.darkLogo?.src
+    ? branding.darkLogo
+    : undefined
+  const logoUnoptimized = Boolean(branding?.logo?.src || branding?.darkLogo?.src)
 
   const closeMobile = useCallback(() => setMobileOpen(false), [])
 
@@ -274,7 +345,7 @@ export function PortalShell({
                 auth route the root is across the public/authenticated boundary, and only a
                 full page load re-runs the layout that hands the session back (#6362). */}
             <a href={portalHome} className="flex items-center gap-2.5 text-foreground transition hover:opacity-80" aria-label={headerTitle}>
-              <Image src={logo?.src ?? "/open-mercato.svg"} alt={logo?.alt ?? ""} width={28} height={28} className="" priority />
+              <PortalBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} size={28} priority unoptimized={logoUnoptimized} />
               <span className="text-base font-semibold tracking-tight">{headerTitle}</span>
             </a>
             <nav aria-label="Primary" className="flex items-center gap-1">
@@ -297,7 +368,7 @@ export function PortalShell({
         <footer className="border-t" data-portal-handle={PORTAL_FOOTER_HANDLE}>
           <div className="mx-auto flex w-full max-w-screen-lg items-center justify-between px-6 py-6">
             <a href={portalHome} className="flex items-center gap-2 text-muted-foreground transition hover:text-foreground">
-              <Image src={logo?.src ?? "/open-mercato.svg"} alt={logo?.alt ?? ""} width={20} height={20} className="" />
+              <PortalBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} size={20} unoptimized={logoUnoptimized} />
               <span className="text-sm font-medium text-foreground">{headerTitle}</span>
             </a>
             <p className="text-xs text-muted-foreground">
@@ -315,7 +386,7 @@ export function PortalShell({
     <div className="flex h-full flex-col" data-portal-handle={PORTAL_SIDEBAR_HANDLE}>
       <div className="flex h-16 items-center gap-2.5 border-b px-5">
         <Link href={portalHome} className="flex items-center gap-2.5 text-foreground transition hover:opacity-80" aria-label={headerTitle}>
-          <Image src={logo?.src ?? "/open-mercato.svg"} alt={logo?.alt ?? ""} width={22} height={22} className="" />
+          <PortalBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} size={22} unoptimized={logoUnoptimized} />
           <span className="text-sm font-semibold tracking-tight truncate">{headerTitle}</span>
         </Link>
       </div>

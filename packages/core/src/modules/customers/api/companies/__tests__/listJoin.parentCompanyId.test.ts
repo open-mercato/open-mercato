@@ -59,16 +59,16 @@ describe('company list hierarchy', () => {
 
   it('decorates rows with the parent entity ID, null for roots', async () => {
     const missingId = 'e5555555-5555-4555-8555-555555555555'
-    jest.mocked(findWithDecryption).mockResolvedValue([
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([
       { id: 'child-profile', entity: { id: childId }, parentCompanyId: parentId },
       { id: 'root-profile', entity: { id: parentId } },
-    ])
+    ]).mockResolvedValue([])
     const payload = { items: [{ id: childId }, { id: parentId }, { id: missingId }] }
     await options.hooks!.afterList!(payload, { ...ctx, query: {} })
     expect(payload.items).toEqual([
       expect.objectContaining({ id: childId, parent_company_id: parentId }),
       expect.objectContaining({ id: parentId, parent_company_id: null }),
-      { id: missingId, created_by_user_id: null, parent_company_id: null },
+      { id: missingId, created_by_user_id: null, parent_company_id: null, relationship_type: [] },
     ])
   })
 

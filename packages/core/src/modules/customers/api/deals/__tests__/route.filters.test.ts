@@ -378,6 +378,23 @@ describe('customers deals list filters', () => {
     expect(values).toEqual([tenantId, organizationId, pipelineId, ownerUserId, expect.any(String)])
   })
 
+  it('resolves attention within all visible organizations without a selected organization', async () => {
+    const otherOrganizationId = '33333333-3333-4333-8333-333333333333'
+    const firstOverdueDeal = '66666666-6666-4666-8666-666666666666'
+    const otherOverdueDeal = '77777777-7777-4777-8777-777777777777'
+    const { ctx, execute } = createDealFilterContext([])
+    ctx.auth = { ...ctx.auth!, orgId: null }
+    ctx.organizationIds = [organizationId, otherOrganizationId]
+    execute.mockResolvedValueOnce([{ id: firstOverdueDeal }, { id: otherOverdueDeal }])
+
+    const filters = await buildDealListFilters(dealListQuerySchema.parse({ needsAttention: true }), ctx)
+
+    expect(filters.id).toEqual({ $in: [firstOverdueDeal, otherOverdueDeal] })
+    expect(execute).toHaveBeenCalledWith(expect.stringContaining('organization_id IN (?,?)'), [
+      tenantId, organizationId, otherOrganizationId, expect.any(String),
+    ])
+  })
+
   it('narrows canonical personId/companyId filters before pagination', async () => {
     const personA = '33333333-3333-4333-8333-333333333333'
     const personB = '44444444-4444-4444-8444-444444444444'

@@ -1,11 +1,18 @@
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
 
+export type ProgressListViewer = {
+  userId: string
+  managedOrganizationIds: string[] | null
+  canManageWithoutOrganization: boolean
+}
+
 export interface ProgressServiceContext {
   tenantId: string
   organizationId?: string | null
   organizationIds?: string[] | null
   userId?: string | null
+  listViewer?: ProgressListViewer
 }
 
 export interface ProgressService {

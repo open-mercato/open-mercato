@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { resolveDockerHostFromContext } from '../../packages/cli/src/lib/testing/runtime-utils'
 import { generateModulesTs } from '../../packages/create-app/src/lib/apply-starter-preset'
-import { PACKED_KERNEL_MODULE_IDS, PACKED_KERNEL_MODULES, assertKernelPackages, assertKernelRegistration, probePackedKernelApp } from './packed-kernel-boot'
+import { PACKED_KERNEL_MODULE_IDS, PACKED_KERNEL_MODULES, assertKernelPackages, assertPackedModuleRegistration, probePackedKernelApp } from './packed-kernel-boot'
 import { VALID_PRESET_IDS } from '../../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, runCommand, VERDACCIO_URL } from './verdaccio'
 
@@ -14,12 +14,13 @@ type PresetInitializationOptions = {
   kernelOnly?: boolean
   registryUrl?: string
   preset?: string
+  afterScaffold?: (appDir: string) => void
   afterInitialization?: (appDir: string, env: NodeJS.ProcessEnv) => Promise<void>
 }
 
 export async function runStandalonePresetInitialization(
   rootDir: string,
-  { kernelOnly = false, registryUrl = VERDACCIO_URL, preset, afterInitialization }: PresetInitializationOptions = {},
+  { kernelOnly = false, registryUrl = VERDACCIO_URL, preset, afterScaffold, afterInitialization }: PresetInitializationOptions = {},
 ): Promise<void> {
   const dockerConfig = await resolveDockerHostFromContext('preset-init')
   if (dockerConfig) {
@@ -56,6 +57,7 @@ export async function runStandalonePresetInitialization(
         if (kernelOnly) {
           fs.writeFileSync(path.join(appDir, 'src', 'modules.ts'), generateModulesTs([...PACKED_KERNEL_MODULES]))
         }
+        afterScaffold?.(appDir)
 
         const databaseName = `preset_${index}`
         const created = await database.exec(['createdb', '-U', dbUser, databaseName])
@@ -108,7 +110,7 @@ export async function runStandalonePresetInitialization(
         console.log(`Preset ${preset} initialized successfully`)
         if (kernelOnly) {
           assertKernelPackages(appDir)
-          await assertKernelRegistration(appDir, PACKED_KERNEL_MODULE_IDS)
+          await assertPackedModuleRegistration(appDir, PACKED_KERNEL_MODULE_IDS)
           runCommand('yarn', ['typecheck'], { cwd: appDir, env })
           await probePackedKernelApp(appDir, { ...env, NODE_OPTIONS: '--max-old-space-size=8192' })
         }

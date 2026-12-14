@@ -82,6 +82,16 @@ describe('ComboboxInput clearable behavior', () => {
     jest.useRealTimers()
   })
 
+  it('keeps the selected record id when leaving its resolved label unedited', () => {
+    const onChange = jest.fn()
+    render(<Harness initialValue="red" allowCustomValues onChange={onChange} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    blurAndFlush(input)
+    expect(input).toHaveValue('Red')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('reverts to current value on blur with empty input when not clearable and custom values disallowed', () => {
     const onChange = jest.fn()
     render(
@@ -741,6 +751,53 @@ describe('ComboboxInput — eager label resolution', () => {
     } finally {
       jest.useRealTimers()
     }
+  })
+})
+
+describe('ComboboxInput autoFocus click-to-open', () => {
+  it('opens suggestions on click when autoFocus already focused the field', async () => {
+    const loadSuggestions = jest.fn(async (query?: string) =>
+      query ? [{ value: 'a', label: 'Alpha' }] : [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
+    )
+    const { container } = render(
+      <ComboboxInput
+        value=""
+        onChange={() => {}}
+        autoFocus
+        loadSuggestions={loadSuggestions}
+      />,
+    )
+    const input = getInput(container)
+    expect(document.activeElement).toBe(input)
+
+    // The autofocused field does not open on mount (suppressed) and a later click
+    // fires no `focus` event, so the list must open from the click handler.
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    act(() => {
+      fireEvent.click(input)
+    })
+
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeInTheDocument())
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(loadSuggestions).toHaveBeenCalled()
+  })
+
+  it('does not open suggestions on click when the field is disabled', () => {
+    const { container } = render(
+      <ComboboxInput
+        value=""
+        onChange={() => {}}
+        autoFocus
+        disabled
+        suggestions={[{ value: 'a', label: 'Alpha' }]}
+      />,
+    )
+    const input = getInput(container)
+    act(() => {
+      fireEvent.click(input)
+    })
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 })
 
