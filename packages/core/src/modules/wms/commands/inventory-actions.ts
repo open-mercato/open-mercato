@@ -92,7 +92,6 @@ import {
   WMS_INVENTORY_RESERVATION_RESOURCE,
 } from './shared'
 
-<<<<<<< HEAD
 type Scope = { tenantId: string; organizationId: string }
 type AllocationBucket = {
   balanceId: string
@@ -111,9 +110,7 @@ type ReservationMetadata = {
   allocatedAt?: string
   [key: string]: unknown
 }
-=======
 const logger = createLogger('wms').child({ component: 'inventory-actions' })
->>>>>>> 085c29651c (fix(wms): scope inventory lookups to tenant and organization (#12488))
 
 type ReservationCommandResult = {
   reservationId: string
@@ -400,7 +397,7 @@ async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    { catalogVariantId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -515,6 +512,8 @@ async function listCandidateBalances(
   scope: Scope,
 ) {
   const where: Record<string, unknown> = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
     warehouse: input.warehouseId,
     catalogVariantId: input.catalogVariantId,
     deletedAt: null,
@@ -595,7 +594,6 @@ async function emitLowStockEventIfNeeded(
   })
 }
 
-<<<<<<< HEAD
 async function loadReceivedAtByBucket(
   em: EntityManager,
   balances: InventoryBalance[],
@@ -613,6 +611,7 @@ async function loadReceivedAtByBucket(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId,
       deletedAt: null,
@@ -709,6 +708,7 @@ async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -752,7 +752,6 @@ async function findReservationBucketBalance(
   })
 }
 
-=======
 async function emitLowStockEventSafely(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -772,7 +771,6 @@ async function emitLowStockEventSafely(
   }
 }
 
->>>>>>> 085c29651c (fix(wms): scope inventory lookups to tenant and organization (#12488))
 type BalanceBucketInput = {
   warehouseId: string
   locationId: string

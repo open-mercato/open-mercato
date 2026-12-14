@@ -57,3 +57,7 @@ PR: #12488
 ### Phase 3: Tenant-only exact bucket lookups (resume 2026-12-13)
 
 - [x] 3.1 Tenant-only filters on exact bucket lookups and per-bucket movement lookups, with tests — fe29a73c6e9
+
+## Release/v0.10.x adaptation — 2026-12-14
+
+The release keeps reserve/release and their profile/FIFO helpers inside `commands/inventory-actions.ts`. Apply the same scoped predicates there and cover the live registered command. Do not copy the main-only reservation-service extraction or its API/tests into this release. Preserve the release low-stock availability semantics; the unrelated main-only dock/staging low-stock test is outside this backport. The source change’s foreign-scope and error-reporting tests are retained.
