@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import {
+  createOrganizationFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteUserIfExists,
+  setUserAclVisibility,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
@@ -11,6 +18,7 @@ import {
   findGatewayTransactionIdForCheckout,
   readCheckoutTransaction,
   readGatewayTransaction,
+  readLink,
   sendMockGatewayWebhook,
   submitPayLink,
   waitForCheckoutStatus,
@@ -102,7 +110,25 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       )
       expect(notFoundRes.status()).toBe(404)
 
-      // Release unpaid reservations as authorized staff.
+      const admin = await getAuthToken(request, 'superadmin')
+      let foreignOrg: string | null = null
+      let editor: string | null = null
+      try {
+        const email = `checkout-${randomUUID()}@example.test`
+        const password = `Test-${randomUUID()}!`
+        foreignOrg = await createOrganizationFixture(request, admin, { tenantId, name: `checkout-${randomUUID()}` })
+        editor = await createUserFixture(request, admin, { email, password, organizationId: foreignOrg, roles: [] })
+        await setUserAclVisibility(request, admin, { userId: editor, organizations: [foreignOrg], features: ['checkout.edit'] })
+        const foreignToken = await getAuthToken(request, email, password)
+        expect(getTokenScope(foreignToken)).toMatchObject({ tenantId, organizationId: foreignOrg })
+        const denied = await apiRequest(request, 'POST', `/api/checkout/links/${link.id}/release-reservations`, { token: foreignToken })
+        expect(denied.status()).toBe(404)
+        expect(await readLink(request, token, link.id)).toMatchObject({ activeReservationCount: 2, completionCount: 0, isLocked: true })
+      } finally {
+        await deleteUserIfExists(request, admin, editor)
+        await deleteOrganizationIfExists(request, admin, foreignOrg)
+      }
+
       const releaseRes = await apiRequest(
         request,
         'POST',
@@ -147,6 +173,53 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       expect(linkDetail?.isLocked).toBe(false)
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
+    }
+  })
+
+  test('reconciles a cancelled session when the checkout missed its notification', async ({ request }) => {
+    const token = await getAuthToken(request)
+    const { tenantId, organizationId } = getTokenScope(token)
+    const link = await createLinkFixture(request, token, createFixedTemplateInput({
+      status: 'active', collectCustomerDetails: false, gatewayProviderKey: 'mock_processing', maxCompletions: 1,
+    }))
+    try {
+      const submitted = await submitPayLink(request, link.slug, {
+        customerData: {}, acceptedLegalConsents: {}, amount: 49.99,
+      })
+      expect(submitted.status()).toBe(201)
+      const transactionId = (await readJsonSafe<{ transactionId: string }>(submitted))?.transactionId
+      if (!transactionId) throw new Error('Missing checkout transaction')
+      const gatewayId = await findGatewayTransactionIdForCheckout(request, token, transactionId)
+      const gateway = await readGatewayTransaction(request, token, gatewayId)
+      if (!gateway.providerSessionId) throw new Error('Missing mock session')
+      const webhook = await sendMockGatewayWebhook(request, token, gateway.providerSessionId, 'cancelled', 49.99, {
+        providerKey: 'mock_processing',
+      })
+      expect(webhook.ok()).toBe(true)
+      await drainIntegrationQueue('events')
+      expect((await waitForCheckoutStatus(request, token, transactionId, 'cancelled')).status).toBe('cancelled')
+      await withClient(async (client) => {
+        const updated = await client.query(
+          `UPDATE checkout_transactions SET status = 'processing', payment_status = 'pending'
+           WHERE id = $1 AND link_id = $2 AND tenant_id = $3 AND organization_id = $4 AND status = 'cancelled'`,
+          [transactionId, link.id, tenantId, organizationId],
+        )
+        expect(updated.rowCount).toBe(1)
+        await client.query(
+          'UPDATE checkout_links SET active_reservation_count = 1, is_locked = true WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+          [link.id, tenantId, organizationId],
+        )
+      })
+      for (const releasedCount of [1, 0]) {
+        const response = await apiRequest(request, 'POST', `/api/checkout/links/${link.id}/release-reservations`, { token })
+        expect(response.status()).toBe(200)
+        expect(await readJsonSafe(response)).toMatchObject({ releasedCount, activeReservationCount: 0, isLocked: false })
+      }
+      expect((await readCheckoutTransaction(request, token, transactionId)).status).toBe('expired')
+      expect((await readGatewayTransaction(request, token, gatewayId)).unifiedStatus).toBe('cancelled')
+      expect(await readLink(request, token, link.id)).toMatchObject({ activeReservationCount: 0, completionCount: 0, isLocked: false })
+    } finally {
+      await deleteCheckoutEntityIfExists(request, token, 'links', link.id)
     }
   })
 

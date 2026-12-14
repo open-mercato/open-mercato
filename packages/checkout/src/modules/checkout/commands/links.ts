@@ -572,7 +572,10 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
       tenantId: scope.tenantId,
       deletedAt: null,
     }, undefined, scope)
-    if (!link) throw new CrudHttpError(404, { error: 'Link not found' })
+    if (!link) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(404, { error: translate('checkout.errors.links.notFound', 'Payment link not found') })
+    }
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: 'checkout.link',
       resourceId: link.id,

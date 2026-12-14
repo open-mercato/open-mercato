@@ -19,7 +19,7 @@ import {
 } from '../_access'
 import {
   findUnsupportedEnforcementAllowedMethods,
-  formatUnsupportedAllowedMethodsMessage,
+  buildUnsupportedAllowedMethodsError,
   normalizeEnforcementAllowedMethods,
   tryResolveMfaProviderRegistry,
 } from '../../../lib/enforcement-allowed-methods'
@@ -110,7 +110,7 @@ export async function PUT(req: Request, context: { params: Promise<{ id: string 
         tryResolveMfaProviderRegistry(requestContext.container),
       )
       if (unsupportedMethods.length > 0) {
-        return securityApiError(400, formatUnsupportedAllowedMethodsMessage(policyAudience, unsupportedMethods))
+        return securityApiError(400, buildUnsupportedAllowedMethodsError(policyAudience, unsupportedMethods))
       }
     }
 

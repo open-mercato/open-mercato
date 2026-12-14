@@ -18,7 +18,7 @@ import {
 } from './_access'
 import {
   findUnsupportedEnforcementAllowedMethods,
-  formatUnsupportedAllowedMethodsMessage,
+  buildUnsupportedAllowedMethodsError,
   normalizeEnforcementAllowedMethods,
   tryResolveMfaProviderRegistry,
 } from '../../lib/enforcement-allowed-methods'
@@ -128,7 +128,7 @@ export async function POST(req: Request) {
       tryResolveMfaProviderRegistry(context.container),
     )
     if (unsupportedMethods.length > 0) {
-      return securityApiError(400, formatUnsupportedAllowedMethodsMessage(effectiveAudience, unsupportedMethods))
+      return securityApiError(400, buildUnsupportedAllowedMethodsError(effectiveAudience, unsupportedMethods))
     }
     const normalizedInput = parsedBody.data.allowedMethods === undefined
       ? parsedBody.data

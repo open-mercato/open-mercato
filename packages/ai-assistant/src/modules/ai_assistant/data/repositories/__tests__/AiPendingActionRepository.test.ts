@@ -458,7 +458,7 @@ describe('AiPendingActionRepository', () => {
       baseInput({ idempotencyKey: 'idem-stale-confirmed', now: createdAt, ttlSeconds: 900 }),
       ctx,
     )
-    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
+    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne, executionResult: { recordId: first.id } })
 
     const afterExpiry = new Date(first.expiresAt.getTime() + 1)
     const { row: second, reused } = await repo.create(
@@ -784,11 +784,11 @@ describe('AiPendingActionRepository', () => {
   })
 
   it.each<[AiPendingActionStatus[]]>([
-    [['confirmed']],
+    [['confirmed', 'executing', 'confirmed']],
     [['confirmed', 'executing', 'failed']],
     [['cancelled']],
   ])(
-    'raw-tool rows reuse only active rows: a repeat after terminal %j mints a fresh pending row within the TTL',
+    'a repeat of a resolved raw tool after %j mints a fresh pending row within the TTL',
     async (transitions) => {
       const em = mockEm()
       const repo = new AiPendingActionRepository(em)
@@ -801,8 +801,11 @@ describe('AiPendingActionRepository', () => {
       })
 
       const { row: first } = await repo.create(rawInput, ctx)
-      for (const status of transitions) {
-        await repo.setStatus(first.id, status, ctx, { resolvedByUserId: userTwo })
+      for (const [index, status] of transitions.entries()) {
+        await repo.setStatus(first.id, status, ctx, {
+          resolvedByUserId: userTwo,
+          ...(status === 'confirmed' && transitions[index - 1] === 'executing' ? { executionResult: {} } : {}),
+        })
       }
 
       const { row: second, reused } = await repo.create(rawInput, ctx)

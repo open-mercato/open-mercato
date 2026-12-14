@@ -4,8 +4,13 @@ import { EnforcementScope } from '../../../data/entities'
 import { DELETE, PUT } from '../[id]/route'
 import { assertActorOwnsEnforcementScope, resolveEnforcementContext } from '../_shared'
 
-jest.mock('../../i18n', () => ({
-  securityApiError: jest.fn((status: number, message: string) => NextResponse.json({ error: message }, { status })),
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (key: string, fallback: string, params?: Record<string, string>) =>
+      key === 'security.api.errors.unsupportedAllowedMethodsForAudience'
+        ? `Métodos no admitidos (${params?.audience}): ${params?.methods}`
+        : fallback,
+  }),
 }))
 
 jest.mock('../_shared', () => ({
@@ -279,6 +284,9 @@ describe('security enforcement [id] route', () => {
       const response = await PUT(req, params())
 
       expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: `Métodos no admitidos (portal): ${allowedMethods.at(-1)}`,
+      })
       expect(commandExecute).not.toHaveBeenCalled()
     })
 

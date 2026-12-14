@@ -26,7 +26,7 @@ import {
 } from '../lib/enforcement-precedence'
 import {
   findUnsupportedEnforcementAllowedMethods,
-  formatUnsupportedAllowedMethodsMessage,
+  buildUnsupportedAllowedMethodsError,
   normalizeEnforcementAllowedMethods,
 } from '../lib/enforcement-allowed-methods'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
@@ -137,6 +137,7 @@ export class MfaEnforcementServiceError extends Error {
   constructor(
     message: string,
     public readonly statusCode: number,
+    public readonly denial?: ReturnType<typeof buildUnsupportedAllowedMethodsError>,
   ) {
     super(message)
     this.name = 'MfaEnforcementServiceError'
@@ -907,10 +908,8 @@ export class MfaEnforcementService {
       this.mfaProviderRegistry,
     )
     if (unsupported.length > 0) {
-      throw new MfaEnforcementServiceError(
-        formatUnsupportedAllowedMethodsMessage(audience, unsupported),
-        400,
-      )
+      const denial = buildUnsupportedAllowedMethodsError(audience, unsupported)
+      throw new MfaEnforcementServiceError(denial.code, 400, denial)
     }
   }
 

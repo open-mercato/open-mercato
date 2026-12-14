@@ -193,6 +193,7 @@ export class AiPendingActionRepository {
           // `setStatus`, so whoever gets the lock first wins and the other
           // re-reads the resulting state instead of clobbering it.
           lockMode: LockMode.PESSIMISTIC_WRITE,
+          refresh: true,
         },
         {
           tenantId: ctx.tenantId ?? null,
@@ -206,36 +207,13 @@ export class AiPendingActionRepository {
       ) {
         return { row: existing, reused: true }
       }
-      // An unresolved `executing` row represents an in-flight or crashed
-      // mutation whose external/database outcome is unknown. Never supersede
-      // or re-key its idempotency key — even after `expiresAt` and even for
-      // raw tool rows — so a slow handler or post-commit crash cannot be
-      // silently replayed until reconciled against target audit records.
-      if (existing && existing.status === 'executing') {
-        return { row: existing, reused: true }
-      }
-      // A `confirmed` row represents a mutation that already ran. Inserting a
-      // fresh row with the same key would collide with the unique `(tenantId,
-      // organizationId, idempotencyKey)` index — this happens whenever the
-      // model repeats the same tool call with the same arguments after it
-      // already succeeded. Return the existing row instead of inserting; the
-      // caller (`prepareMutation`) uses `reused` to tell the model the
-      // operation already ran rather than re-queuing it.
-      //
-      // This only holds within the row's own dedupe/TTL window
-      // (`now < expiresAt`, per the spec's "within the TTL" dedupe promise).
-      // Outside it, treat a completed `confirmed` row as stale so a
-      // legitimate repeat of the same arguments later on is not refused
-      // forever.
       const isRawToolRow =
         (input.channel ?? 'agent') !== 'agent' && input.agentId === AI_RAW_TOOL_AGENT_ID
-      if (
-        existing &&
-        !isRawToolRow &&
-        existing.status === 'confirmed' &&
-        now.getTime() < existing.expiresAt.getTime()
-      ) {
-        return { row: existing, reused: true }
+      if (existing?.status === 'executing') return { row: existing, reused: true }
+      if (existing?.status === 'confirmed') {
+        const awaitingResult = existing.executionResult == null
+        const withinDedupeWindow = !isRawToolRow && now < existing.expiresAt
+        if (awaitingResult || withinDedupeWindow) return { row: existing, reused: true }
       }
       // A `pending` row that reached this point carries the same key but a
       // DIFFERENT preview, so its approval card showed a diff that would no
@@ -246,7 +224,7 @@ export class AiPendingActionRepository {
       // second approval) while keeping the row readable for card history.
       //
       // A terminal (`failed`/`cancelled`/`expired`) row, or a stale
-      // `confirmed`/`executing` row past its dedupe window, would also
+      // completed row past its dedupe window, would also
       // collide on the same unique index when we insert a fresh one with
       // the same key — which happens whenever the operator clicks "Fix
       // with AI" and the model retries the SAME tool with the SAME args,
@@ -456,7 +434,7 @@ export class AiPendingActionRepository {
         return existing
       }
       const allowed = AI_PENDING_ACTION_ALLOWED_TRANSITIONS[existing.status] ?? []
-      if (!allowed.includes(nextStatus)) {
+      if (!allowed.includes(nextStatus) || (nextStatus === 'executing' && existing.executionResult != null)) {
         throw new AiPendingActionStateError(existing.status, nextStatus)
       }
       const now = extra?.now ?? new Date()
