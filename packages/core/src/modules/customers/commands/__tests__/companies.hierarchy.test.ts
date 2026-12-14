@@ -164,6 +164,34 @@ afterEach(() => {
   jest.clearAllMocks()
 })
 
+describe('company snapshot profile reads', () => {
+  it('captures a populated company profile without a second profile query', async () => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = store.profile
+    const { ctx } = fixture(store)
+
+    const after = await create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)
+
+    expect(after).toMatchObject({
+      entity: { id: companyId, tenantId, organizationId, displayName: 'Current name' },
+      profile: { id: profileId, legalName: 'Current legal name' },
+    })
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
+
+  it.each([
+    { tenantId: '55555555-5555-4555-8555-555555555555' },
+    { organizationId: '66666666-6666-4666-8666-666666666666' },
+  ])('refuses a populated profile outside its company scope: %j', async (foreignScope) => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = { ...store.profile, ...foreignScope }
+    const { ctx } = fixture(store)
+
+    await expect(create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)).resolves.toBeNull()
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
+})
+
 describe('company parent writes', () => {
   it.each([{}, { parentCompanyId: null }])('creates a root without taking the hierarchy lock for %j', async (input) => {
     const { store, ctx } = fixture()

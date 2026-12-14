@@ -12,6 +12,7 @@ import {
   type CustomerKindSettingsUpsertInput,
 } from '../data/validators'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -130,6 +131,7 @@ const upsertKindSettingCommand: CommandHandler<CustomerKindSettingsUpsertInput, 
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     let setting = await findOneWithDecryption(
       em,
       CustomerDictionaryKindSetting,
