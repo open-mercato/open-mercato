@@ -14,7 +14,7 @@ can report different numbers for every tenant that uses `wms`:
 
 - **Lots.** Stock in a lot whose status is `quarantine`, `hold` or `expired`, or
   whose `expires_at` has passed, is no longer sellable. `wms.inventory.reserve`
-  already refused it.
+  already refused it. Stock in a soft-deleted lot is no longer sellable either.
 - **Staging and dock.** Stock on a `staging` or `dock` location is no longer
   sellable. `wms.inventory.reserve` already refused it.
 - **Product-level safety stock pool** (a `ProductInventoryProfile` with no
@@ -29,9 +29,8 @@ can report different numbers for every tenant that uses `wms`:
 - A variant's own safety stock is still subtracted once per variant, after all
   in-scope locations are summed.
 
-Cached browse reads can show the old numbers for up to 60 seconds after
-deployment. A change of a lot's status or a location's type also reaches cached
-reads within that 60-second budget.
+A later change of a lot's status or a location's type does not clear cached
+browse reads; it reaches them when the 60-second cache entry expires.
 
 **New optional query field (additive).** `AvailabilityQuery.warehouseIds`
 (`@open-mercato/shared/lib/availability`) narrows the query to wms warehouse ids

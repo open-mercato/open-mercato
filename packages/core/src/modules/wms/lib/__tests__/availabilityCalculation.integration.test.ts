@@ -157,6 +157,7 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
     catalogVariantId: string,
     status: InventoryLotStatus,
     expiresAt: Date | null,
+    deletedAt: Date | null = null,
   ): Promise<string> {
     const em = fork()
     const lot = em.create(InventoryLot, {
@@ -166,6 +167,7 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
       lotNumber: `LOT-${randomUUID()}`,
       status,
       expiresAt,
+      deletedAt,
     })
     await em.flush()
     return lot.id
@@ -272,7 +274,7 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
     })
   }, CASE_TIMEOUT_MS)
 
-  it('excludes quarantined, held and expired lots and counts an available lot', async () => {
+  it('excludes quarantined, held, expired and soft-deleted lots and counts an available lot', async () => {
     const item = await seedVariant(layout, [{ location: layout.binC, onHand: '1' }])
     const past = new Date(Date.now() - 86_400_000)
     const future = new Date(Date.now() + 30 * 86_400_000)
@@ -282,6 +284,7 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
       { location: layout.binA, onHand: '2', lotId: await seedLot(layout, item.catalogVariantId, 'expired', null) },
       { location: layout.binB, onHand: '5', lotId: await seedLot(layout, item.catalogVariantId, 'available', past) },
       { location: layout.binB, onHand: '6', lotId: await seedLot(layout, item.catalogVariantId, 'available', future) },
+      { location: layout.binC, onHand: '8', lotId: await seedLot(layout, item.catalogVariantId, 'available', null, past) },
     ])
 
     const byItem = await check(layout, [{ ...item, quantity: 1 }])
@@ -299,6 +302,7 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
       (await check(layout, [{ ...item, quantity: 1 }], filters))[key].availableQuantity
 
     expect(await sellable({})).toBe(18)
+    expect(await sellable({ warehouseIds: [], locationIds: [] })).toBe(18)
     expect(await sellable({ locationIds: [layout.binA.id] })).toBe(4)
     expect(await sellable({ warehouseIds: [layout.mainWarehouseId] })).toBe(10)
     expect(await sellable({ warehouseIds: [layout.secondWarehouseId] })).toBe(8)
@@ -337,12 +341,14 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
     expect(shared.perProductRollup.get(catalogProductId)).toBe(7)
   }, CASE_TIMEOUT_MS)
 
-  it('does not count a balance of another organization', async () => {
+  it('does not count a balance of another organization, nor a lot row of another organization', async () => {
     const item = await seedVariant(layout, [{ location: layout.binA, onHand: '3' }])
     const otherScope = { tenantId: layout.tenantId, organizationId: randomUUID() }
     const otherLayout = await seedLayout(otherScope)
     await seedProfile(otherScope, item.catalogProductId, item.catalogVariantId)
     await seedBalances(otherScope, item.catalogVariantId, [{ location: otherLayout.binA, onHand: '50' }])
+    const foreignLotId = await seedLot(otherScope, item.catalogVariantId, 'available', null)
+    await seedBalances(layout, item.catalogVariantId, [{ location: layout.binB, onHand: '9', lotId: foreignLotId }])
 
     const key = `${item.catalogProductId}:${item.catalogVariantId}`
     expect((await check(layout, [{ ...item, quantity: 1 }]))[key].availableQuantity).toBe(3)

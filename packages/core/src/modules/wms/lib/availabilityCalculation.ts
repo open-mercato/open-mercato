@@ -17,9 +17,9 @@
  * arithmetic shared by every caller, with a STRICT variant-level safety-stock
  * lookup and the product-level pool subtracted exactly once, at the rollup.
  * `loadBalanceAggregates` is the read path's input to it. The reservation gate
- * feeds the same function from the balance rows it has locked through its own
- * transaction; it never calls `loadBalanceAggregates`, which runs lock-free on
- * a separate pooled connection.
+ * (`reserveLinesForCheckout`, spec §4.1) is to feed the same function from the
+ * balance rows it has locked through its own transaction; it must never call
+ * `loadBalanceAggregates`, which runs lock-free on a separate pooled connection.
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -82,11 +82,11 @@ type VariantRow = { id: string; product_id: string }
 
 /**
  * The read path's input to the §4.2 sellable computation: available quantity
- * per variant, summed over every reservable balance in scope, with the rules
- * `wms.inventory.reserve` applies. A balance whose lot is not `available` or has
- * expired is dropped (`isLotEligible`); a balance without a lot is eligible. A
- * balance on a staging or dock location is dropped (`NON_RESERVABLE_LOCATION_TYPES`,
- * the set behind `isBalanceLocationReservable`). `locationIds` are wms location ids and
+ * per variant, summed over every reservable balance in scope (§4.2). A balance
+ * whose lot is soft-deleted, not `available` or expired is dropped (status and
+ * expiry are the `isLotEligible` rule of `wms.inventory.reserve`); a balance
+ * without a lot is eligible. A balance on a staging or dock location is dropped
+ * (`NON_RESERVABLE_LOCATION_TYPES`, the set behind `isBalanceLocationReservable`). `locationIds` are wms location ids and
  * `warehouseIds` wms warehouse ids (D-R5-31); both are ANDed, and `null`,
  * omitted or an empty list means no filter.
  *
@@ -231,8 +231,8 @@ export type SellableQuantityAggregates = {
 
 /**
  * The one §4.2 sellable computation (A2). Pure, no I/O: the read path supplies
- * `balances` from `loadBalanceAggregates`, and the reservation gate supplies the
- * same shapes from its locked balance rows, so the two paths cannot drift.
+ * `balances` from `loadBalanceAggregates`, and the reservation gate is to supply
+ * the same shapes from its locked balance rows, so the two paths cannot drift.
  *
  *   sellable(variant) = max(0, aggregate_available(variant) - safety_stock(variant))
  *

@@ -481,8 +481,8 @@ LEFT JOIN wms_warehouse_locations loc ON loc.id = b.location_id
        AND loc.organization_id = b.organization_id AND loc.tenant_id = b.tenant_id
 WHERE  b.tenant_id = $1 AND b.organization_id = $2
   AND  b.catalog_variant_id = ANY($3)
-  AND  (b.warehouse_id = ANY($4) OR $4 IS NULL)   -- warehouseIds (additive, D-R5-31)
-  AND  (b.location_id = ANY($5) OR $5 IS NULL)    -- locationIds (location ids, as shipped)
+  AND  (b.warehouse_id = ANY($4) OR coalesce(cardinality($4), 0) = 0)   -- warehouseIds (additive, D-R5-31); null or [] → every warehouse
+  AND  (b.location_id = ANY($5) OR coalesce(cardinality($5), 0) = 0)    -- locationIds (location ids, as shipped); null or [] → every location
   AND  b.deleted_at IS NULL
   AND  (b.lot_id IS NULL OR (l.status = 'available' AND (l.expires_at IS NULL OR l.expires_at > now())))
   AND  (loc.type IS NULL OR loc.type NOT IN ('staging', 'dock'))   -- built from NON_RESERVABLE_LOCATION_TYPES
@@ -1086,7 +1086,7 @@ Ops/support keep abandoned holds from locking up stock.
 
 ### 2026-12-14 (W2: one sellable computation on the read path)
 - §4.1a: `locationIds` names the real table, `wms_warehouse_locations.id`. The read provider applies `warehouseIds`, keys its 60 s cache on it, and treats `[]` like an omitted field; only the reserve input rejects `[]`.
-- §4.2: the lot and location joins are scoped by the balance's tenant and organization, and the staging/dock list comes from `NON_RESERVABLE_LOCATION_TYPES`. New "Aggregation grain" paragraph: the read provider groups by variant (the reference shape kept by W2), the gate groups by `(variant, warehouse)`, and both feed `computeSellableQuantities`. The gate never calls `loadBalanceAggregates`, which runs on a separate pooled connection.
+- §4.2: the lot and location joins are scoped by the balance's tenant and organization, the staging/dock list comes from `NON_RESERVABLE_LOCATION_TYPES`, and the SQL treats an empty `warehouseIds` or `locationIds` like `null`. A soft-deleted lot is not eligible on the read path (the join's `l.deleted_at IS NULL`); `isLotEligible` on the reserve path checks only status and expiry, a gap left to a follow-up outside W2. New "Aggregation grain" paragraph: the read provider groups by variant (the reference shape kept by W2), the gate groups by `(variant, warehouse)`, and both feed `computeSellableQuantities`. The gate never calls `loadBalanceAggregates`, which runs on a separate pooled connection.
 - §13 Phase 2: the alignment is done (W2). The staging/dock exclusion is part of it although the re-landing card deferred it (C1). The real-Postgres proof is `wms/lib/__tests__/availabilityCalculation.integration.test.ts`, selected by core's `test:pg-integration`.
 - §15: the W2 upgrade line, and the `warehouseIds` bullet now says the `wms` read provider applies it.
 - Open upstream fixes for the same statement are superseded by W2: #11041 (staging/dock, #11040) and #11487 (lots, #11451; its lot events and cache subscriber are not part of W2).

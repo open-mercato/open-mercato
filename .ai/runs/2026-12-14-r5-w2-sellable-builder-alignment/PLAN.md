@@ -19,6 +19,7 @@
 | 1 | 1.3 | Staging and dock stock excluded on the read path | inline | done | 8edf7df669 |
 | 1 | 1.4 | Real-Postgres proof on a seeded multi-location warehouse | inline | done | cb7d3ad6fa |
 | 2 | 2.1 | Spec amendment and upgrade-notes fragment | inline | done | 97d70df56a |
+| 2 | 2.1-review-fix | Review fixes: soft-deleted lot and empty filters documented, gate wording, extra PG cases | inline | done | 6fcf0050cc |
 
 ## Goal
 
@@ -94,6 +95,10 @@ All paths under `packages/core/src/modules/wms/lib/` unless noted.
 ### Phase 2 — Docs
 
 - **2.1 Spec amendment and upgrade-notes fragment.** Spec: §13 Phase 2 "still open … done as Phase 3 step W2" becomes done; §4.1a `locationIds` table name; §15 W2 upgrade line; dated changelog (aggregation grain, warehouseIds applied by the read provider, no shared connection with the gate). Fragment `upgrade-notes/unreleased/2026-12-14-availability-sellable-alignment.md`: number changes (variants of a pooled product more sellable, product rollups less, quarantined/held/expired lots and staging/dock stock no longer count), the optional `AvailabilityQuery.warehouseIds` (category 2) providers may honour, the new exports.
+
+### Review fixes
+
+- **2.1-review-fix Review fixes: soft-deleted lot and empty filters documented, gate wording, extra PG cases.** From the `om-auto-review-pr` pass. The read path drops a soft-deleted lot (§4.2 join), which reserve's `isLotEligible` does not check. That is documented in the docstring, spec changelog and upgrade note, and the reserve-path change is left to a follow-up (out of W2 scope). The gate wording becomes "is to feed" (`reserveLinesForCheckout` is AV2a). Spec §4.2 SQL: `[]` means no filter. Upgrade note: the cache sentence is corrected. PG cases: a soft-deleted lot, `warehouseIds: []` / `locationIds: []`, and a lot row of another organization.
 
 ## Gate
 
