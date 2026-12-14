@@ -149,6 +149,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages/ and apps/ — CRUD indexer configuration',
       },
       {
+        path: 'src/modules/dashboards/__tests__/generative-format-boundary.test.ts',
+        scans: 'packages/ and apps/ sources and workspace manifests — the generated-view format stays internal to the dashboards module',
+      },
+      {
         path: 'src/modules/portal/__tests__/boundaryNavigation.test.ts',
         scans: 'every portal source tree under packages/ and apps/ — boundary-crossing portal navigations must be full page loads. The rule exists because the portal (frontend) layout sits above [...slug], so a client-side navigation across the public/authenticated line leaves the previous side\'s chrome painted over the new page (#5678). The guard lives in core while the call sites it protects include packages/ui (the portal shell and hooks) and any module contributing portal pages, so the turbo filter would skip it on exactly the PRs that break it (#5958).',
       },
