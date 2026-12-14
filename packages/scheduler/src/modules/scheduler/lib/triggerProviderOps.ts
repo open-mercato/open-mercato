@@ -66,6 +66,7 @@ export interface CompatBullQueue {
   getWaiting?(start: number, end: number): Promise<CompatBullExecutionJob[]>
   getDelayed?(start: number, end: number): Promise<CompatBullExecutionJob[]>
   getJob?(jobId: string): Promise<CompatBullExecutionJob | undefined>
+  getJobState?(jobId: string): Promise<string>
   getJobLogs?(jobId: string): Promise<{ logs?: string[] }>
   on?(event: 'error', listener: (error: Error) => void): unknown
   close(): Promise<void>
@@ -87,6 +88,30 @@ export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): 
   return new Queue(queueName, bullMQOptions({
     connection: resolveQueueRedisConnection(),
   })) as unknown as CompatBullQueue
+}
+
+export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Set<string>> {
+  let queue: CompatBullQueue | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    queue = await openCompatBullmqQueue()
+    queue.on?.('error', () => undefined)
+    if (!queue.getJobState) return new Set()
+    const getState = queue.getJobState.bind(queue)
+    const read = Promise.all(jobIds.map(async (id) => {
+      return await getState(id) === 'active' ? id : null
+    }))
+    const deadline = new Promise<Array<string | null>>((resolve) => {
+      timer = setTimeout(() => resolve([]), 1_500)
+    })
+    const active = await Promise.race([read, deadline])
+    return new Set(active.filter((id) => id !== null))
+  } catch {
+    return new Set()
+  } finally {
+    clearTimeout(timer)
+    if (queue) await (queue.disconnect?.() ?? queue.close()).catch(() => undefined)
+  }
 }
 
 export async function readTriggerProviderNextRun(

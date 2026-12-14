@@ -29,6 +29,8 @@ type ExecutionsResponse = {
     id?: string
     scheduleId?: string
     status?: string
+    outcome?: string | null
+    reasonCode?: string | null
     triggerType?: string
     queueName?: string
   }>
@@ -74,8 +76,9 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
            select case when series.slot <= 10 then schedule.id else $1::uuid end,
              'queue:qa-history-' || series.slot, schedule.tenant_id, schedule.organization_id,
              schedule.scope_type, 'qa-history-' || series.slot, 'scheduled',
-             now() - series.slot * interval '1 minute', now(), 1,
-             case when series.slot < 11 and series.slot % 2 = 0 then 'dispatched' else 'failed' end,
+             now() - series.slot * interval '1 minute', case when series.slot <> 1 then now() end, 1,
+             case when series.slot = 1 then null
+                  when series.slot < 11 and series.slot % 2 = 0 then 'dispatched' else 'failed' end,
              gen_random_uuid()
            from scheduled_jobs as schedule cross join generate_series(0, 110) as series(slot)
            where schedule.id = $2`,
@@ -89,6 +92,11 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
           expect(history?.items?.map((row) => row.id)).toEqual(page === 1
             ? Array.from({ length: 10 }, (_, index) => `qa-history-${index}`)
             : ['qa-history-10'])
+          if (page === 1) {
+            expect(history?.items?.find((row) => row.id === 'qa-history-1')).toMatchObject({
+              outcome: 'attention_required', reasonCode: 'execution_result_unknown',
+            })
+          }
         }
       } else {
         expect(typeof execBody?.error).toBe('string')
@@ -180,7 +188,7 @@ test('shows a history read error, retries the same page, and loads older runs', 
     })
     await page.goto(`${SCHEDULED_JOBS_PAGE}/${scheduleId}`, { waitUntil: 'domcontentloaded' })
 
-    const history = page.getByRole('heading', { name: 'Recent Executions' })
+    const history = page.getByText('Recent Executions', { exact: true })
     await expect(history).toBeVisible()
     await expect(page.getByText('Loading execution history…')).toBeVisible()
     firstRead.resolve()
@@ -197,7 +205,7 @@ test('shows a history read error, retries the same page, and loads older runs', 
 
     await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByRole('heading', { name: 'Ostatnie wykonania' })).toBeVisible()
+    await expect(page.getByText('Ostatnie wykonania', { exact: true })).toBeVisible()
     await maybeCaptureScreenshot(page, 'schedule-history-polish.png')
   } finally {
     firstRead.resolve()

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/core'
 import type { SchedulerExecutionRecord } from '../../../trigger-provider.js'
 import type { ScheduledJob, ScheduledJobExecution } from '../data/entities.js'
+import { readActiveSchedulerQueueJobs } from './triggerProviderOps.js'
 
 export const SCHEDULER_EXECUTION_HISTORY_DAYS = 30
 
@@ -120,6 +121,11 @@ type HistoryRow = {
   attempts_made: number
   has_started: boolean
   legacy_completed: boolean
+  is_broker_run: boolean
+}
+
+function needsBrokerState(row: HistoryRow): boolean {
+  return row.is_broker_run && row.outcome === null && row.finished_at === null
 }
 
 export async function listScheduleExecutionHistory(
@@ -149,6 +155,7 @@ export async function listScheduleExecutionHistory(
               case when history.outcome is null then greatest(history.attempts_made - 1, 0) else history.attempts_made end as attempts_made,
               true as has_started,
               coalesce(occ.execution_state = 'completed', false) as legacy_completed,
+              history.run_id like 'queue:%' as is_broker_run,
               history.run_id as sort_id
        from scheduled_job_executions as history
        left join occurrences as occ on history.run_id = 'occurrence:' || occ.id::text
@@ -160,7 +167,7 @@ export async function listScheduleExecutionHistory(
                    when occ.execution_state <> 'completed' and occ.delivery_state = 'failed' then 'failed' end,
               occ.attention_reason, coalesce(occ.queue_job_id, 'occ-' || occ.id::text), occ.trigger_source,
               occ.triggered_by_user_id, occ.attempt_count, occ.claimed_at is not null,
-              occ.execution_state = 'completed', 'occurrence:' || occ.id::text
+              occ.execution_state = 'completed', false, 'occurrence:' || occ.id::text
        from occurrences as occ
        where not exists (
          select 1 from scheduled_job_executions as recorded
@@ -180,25 +187,32 @@ export async function listScheduleExecutionHistory(
     [...scopeParams(schedule), ...scopeParams(schedule), historyWindow, pageSize, (page - 1) * pageSize],
   )
 
+  const pendingBrokerIds = result.items.filter(needsBrokerState).map((row) => row.queue_job_id)
+  const activeBrokerIds = pendingBrokerIds.length > 0
+    ? await readActiveSchedulerQueueJobs(pendingBrokerIds)
+    : new Set<string>()
   return {
     total: Number(result.total),
     items: result.items.map((row) => {
       const startedAt = new Date(row.started_at)
       const finishedAt = row.finished_at ? new Date(row.finished_at) : null
-      const status = row.outcome === 'attention_required' || row.outcome === 'failed'
+      const brokerOutcomeUnknown = needsBrokerState(row) && !activeBrokerIds.has(row.queue_job_id)
+      const outcome = brokerOutcomeUnknown ? 'attention_required' : row.outcome
+      const reason = brokerOutcomeUnknown ? 'execution_result_unknown' : row.reason
+      const status = outcome === 'attention_required' || outcome === 'failed'
         ? 'failed'
-        : row.outcome || row.legacy_completed ? 'completed' : 'running'
+        : outcome || row.legacy_completed ? 'completed' : 'running'
       return {
         id: row.id,
         scheduleId: schedule.id,
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt?.toISOString() ?? null,
         status,
-        outcome: row.outcome,
-        reasonCode: row.reason,
+        outcome,
+        reasonCode: reason,
         triggerType: row.trigger_source,
         triggeredByUserId: row.triggered_by_user_id,
-        errorMessage: row.reason,
+        errorMessage: reason,
         errorStack: null,
         durationMs: finishedAt && row.has_started ? Math.max(0, finishedAt.getTime() - startedAt.getTime()) : null,
         queueJobId: row.queue_job_id,

@@ -95,7 +95,7 @@ describeWithPostgres('scheduler execution history on PostgreSQL', () => {
       'requested-01', 'requested-00', 'requested-03', 'requested-02', 'requested-05',
       'requested-04', 'requested-07', 'requested-06', 'requested-09', 'requested-08',
     ])
-    expect(first.items.map((row) => row.outcome)).toEqual(expect.arrayContaining(['failed', 'dispatched', 'skipped', null]))
+    expect(first.items.map((row) => row.outcome)).toEqual(expect.arrayContaining(['failed', 'dispatched', 'skipped', 'attention_required']))
     const second = await listScheduleExecutionHistory(em, schedule, 2, 10)
     expect(second.total).toBe(11)
     expect(second.items.map((row) => row.id)).toEqual(['requested-10'])
@@ -149,6 +149,74 @@ describeWithPostgres('scheduler execution history on PostgreSQL', () => {
       expect.objectContaining({ id: occurrence.id, status: 'completed', outcome: null, finishedAt: expect.any(String) }),
       expect.objectContaining({ id: queueJobId, outcome: 'dispatched', reasonCode: null }),
     ]))
+  })
+
+  itWithRedis('distinguishes an active job from a terminal or cleaned job after both history writes fail', async () => {
+    const previousEnv = process.env
+    process.env = { ...previousEnv, QUEUE_REDIS_URL: redisUrl, QUEUE_STRATEGY: 'async', REDIS_KEY_PREFIX: `${schema}-loss` }
+    delete process.env.QUEUE_ROUTES
+    const queueName = 'scheduler-execution'
+    const options = bullMQOptions({ connection: resolveQueueRedisConnection() })
+    const queue = new Queue(queueName, options)
+    const target = new Queue(targetQueue, options)
+    const queueEvents = new QueueEvents(queueName, options)
+    const consumer = createQueue<ExecuteSchedulePayload>(queueName, 'async', { connection: { url: redisUrl } })
+    const em = orm.em.fork()
+    const schedule = em.create(ScheduledJob, {
+      id: randomUUID(), ...scope, name: 'Final attempt history', scheduleType: 'interval', scheduleValue: '30m',
+      timezone: 'UTC', targetType: 'queue', targetQueue, sourceType: 'user', isEnabled: true,
+    })
+    const firstFinish = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const connection = em.getConnection()
+    const execute = connection.execute.bind(connection)
+    let writes = 0
+    const finish = jest.spyOn(connection, 'execute').mockImplementation(async (sql, ...args) => {
+      if (typeof sql === 'string' && sql.includes('set finished_at = clock_timestamp()')) {
+        writes += 1
+        if (writes === 1) {
+          firstFinish.resolve()
+          await release.promise
+        }
+        throw new Error('[internal] Simulated history storage failure')
+      }
+      return execute(sql, ...args)
+    })
+    try {
+      em.persist(schedule)
+      await em.flush()
+      await queueEvents.waitUntilReady()
+      await consumer.process((job, ctx) => executeWorker(job, {
+        ...ctx, resolve: <Value,>(key: string) => (key === 'em'
+          ? orm.em.fork() : { tenantHasFeature: async () => true }) as Value,
+      }))
+      const job = await queue.add('schedule', {
+        id: randomUUID(), payload: { scheduleId: schedule.id, ...scope }, createdAt: new Date().toISOString(),
+      }, { attempts: 1, removeOnFail: false })
+      const finished = job.waitUntilFinished(queueEvents, 5000)
+      const failed = expect(finished).rejects.toThrow('Simulated history storage failure')
+      await Promise.race([firstFinish.promise, finished])
+      const read = () => listScheduleExecutionHistory(em, schedule, 1, 10)
+      await expect(read()).resolves.toMatchObject({ items: [{ id: job.id, status: 'running' }] })
+      release.resolve()
+      await failed
+      expect(writes).toBe(2)
+      expect(await target.getWaitingCount()).toBe(1)
+      const uncertain = { id: job.id, status: 'failed', outcome: 'attention_required', reasonCode: 'execution_result_unknown' }
+      await expect(read()).resolves.toMatchObject({ items: [uncertain] })
+      await job.remove()
+      await expect(read()).resolves.toMatchObject({ items: [uncertain] })
+    } finally {
+      release.resolve()
+      finish.mockRestore()
+      try {
+        await Promise.allSettled([consumer.close(), queueEvents.close()])
+        await Promise.allSettled([queue.obliterate({ force: true }), target.obliterate({ force: true })])
+      } finally {
+        process.env = previousEnv
+        await Promise.allSettled([queue.close(), target.close()])
+      }
+    }
   })
 
   it('projects legacy occurrence evidence and shows attention for a stale claimed run without duplicating it', async () => {
