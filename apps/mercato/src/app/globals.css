@@ -1153,6 +1153,16 @@ body[data-demo-feedback-fab="visible"] #main-content:has(+ footer) {
 .om-mdx-editor [role="toolbar"] {
   border-bottom: 1px solid var(--border);
 }
+@media (width < 40rem) {
+  .om-mdx-editor.mdxeditor-popup-container [role="dialog"]:has(input[name="altText"]) {
+    max-width: calc(100vw - 2 * var(--spacing-4));
+    flex-wrap: wrap;
+
+    & form, & input {
+      min-width: 0;
+    }
+  }
+}
 .om-mdx-prose {
   min-height: 9rem;
   padding: 0.625rem 0.875rem;
