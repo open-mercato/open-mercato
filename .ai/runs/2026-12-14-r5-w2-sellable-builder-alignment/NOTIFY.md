@@ -23,3 +23,9 @@
 
 ## 2026-12-14T18:42:33Z — final gate
 - validation.commands: build/generate/i18n/typecheck/lint/build:app pass. yarn test run package-scoped (shared, availability, core): only the 2 locale-dependent core suites fail under pl_PL and pass under en_US. wms PG 22/22. Playwright TC-WMS-AVAIL-001 / TC-AVAIL-002 / TC-AVAIL-005 left to CI (shared machine). The run continued after a coordinator pause/resume; no process was killed and nothing was lost.
+
+## 2026-12-14T18:46:11Z — review
+- om-auto-review-pr (inherited chain lock): comment review 6337318404, verdict approve. Fix batch 2.1-review-fix (b789a52a8f): the soft-deleted lot and empty filters are documented, plus 3 extra PG cases. Declined: cache invalidation (card Not-in-PR), the export shape (reference R1), the fail-open location join (FK; matches the spec). Manual QA instructions posted.
+
+## 2026-12-14T18:46:11Z — run finished
+- PR https://github.com/open-mercato/open-mercato/pull/12585 is `Status: complete` and moves to ready. Labels: review, feature, needs-qa, priority-medium, risk-high. No CI follow-up from this run. The lock is released after this commit.
