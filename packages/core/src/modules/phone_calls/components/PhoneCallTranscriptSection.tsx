@@ -112,6 +112,7 @@ export function PhoneCallTranscriptSection({ phoneCallId, activeTranscript, canV
     setIsErasing(true)
     try {
       await runMutation({
+        // optimistic-lock-exempt: idempotent erasure of every append-only transcript version of the call — no concurrent record edit to guard
         operation: (requestHeaders) =>
           apiCallOrThrow(
             `/api/phone_calls/calls/${encodeURIComponent(phoneCallId)}/transcripts`,
