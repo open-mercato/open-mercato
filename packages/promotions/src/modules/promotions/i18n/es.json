@@ -302,6 +302,7 @@
   "promotions.tree.empty.benefits": "Aún no hay beneficios.",
   "promotions.tree.empty.rules": "Añade una regla o subgrupo para definir cuándo se activa esta promoción.",
   "promotions.tree.errors.eligibleCurrencyRequired": "Añade una moneda válida en los ajustes de la promoción antes de guardar una regla o beneficio que la necesite",
+  "promotions.tree.errors.eligibleCurrencySingleRequired": "Selecciona solo una moneda elegible en los ajustes de la promoción y guarda la promoción antes de guardar una regla o beneficio que la necesite",
   "promotions.tree.errors.missingLabels": "Cada beneficio necesita al menos una etiqueta antes de guardar",
   "promotions.tree.errors.nonNegativeDecimal": "Introduce un número no negativo",
   "promotions.tree.errors.percentageTooLarge": "Un descuento porcentual no puede superar 100",

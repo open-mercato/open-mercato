@@ -104,6 +104,11 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
+COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
+COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
+COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
+COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -135,19 +140,28 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
@@ -165,6 +179,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -293,6 +309,11 @@ COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
+COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
+COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
+COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
+COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -324,19 +345,28 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
 COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
 COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
+COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
@@ -354,6 +384,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -452,6 +484,11 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt
 COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
+COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
+COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
+COPY --from=dev-build /app/packages/scheduler-provider-local/dist /opt/prebuilt/dist/scheduler-provider-local
+COPY --from=dev-build /app/packages/scheduler-provider-postgres/dist /opt/prebuilt/dist/scheduler-provider-postgres
+COPY --from=dev-build /app/packages/scheduler-trigger-postgres/dist /opt/prebuilt/dist/scheduler-trigger-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling
@@ -466,6 +503,8 @@ COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
 COPY --from=dev-build /app/packages/queue-provider-bullmq/dist /opt/prebuilt/dist/queue-provider-bullmq
 COPY --from=dev-build /app/packages/queue-provider-kit/dist /opt/prebuilt/dist/queue-provider-kit
 COPY --from=dev-build /app/packages/queue-provider-local/dist /opt/prebuilt/dist/queue-provider-local
+COPY --from=dev-build /app/packages/rate-limit-provider-memory/dist /opt/prebuilt/dist/rate-limit-provider-memory
+COPY --from=dev-build /app/packages/rate-limit-provider-redis/dist /opt/prebuilt/dist/rate-limit-provider-redis
 COPY --from=dev-build /app/packages/search/dist /opt/prebuilt/dist/search
 COPY --from=dev-build /app/packages/scheduler/dist /opt/prebuilt/dist/scheduler
 COPY --from=dev-build /app/packages/ai-assistant/dist /opt/prebuilt/dist/ai-assistant
