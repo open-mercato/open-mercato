@@ -666,3 +666,13 @@ Proposed UI mockups (illustrative static HTML proposals rendered in Open Mercato
 - **2026-12-08**: Initial specification drafted as follow-up to PR #11973 (`feat/pluggable-backup-storage-providers`), including autonomous defaults, multi-destination env projection, per-destination scheduling/retention, CLI `--destination`, and Open Mercato UI mockups.
 
 - **2026-12-08**: Defined aggregate freshness for unavailable monitored destinations and database-enforced FIFO across worker retries and restarts. Added acceptance and integration coverage requirements for both review findings.
+- **2026-12-14**: Implemented Phases 1–4 across `packages/enterprise/src/modules/backups/`, CLI `--destination` resolution, operator docs, 5-locale i18n, PostgreSQL FIFO/schedule/retention integration tests, and capability archive.
+
+## Implementation Status
+
+| Phase / Step | Status | Summary |
+|---|---|---|
+| Phase 1 (1.1–1.4) | Done | `OM_BACKUP_DESTINATIONS` registry, isolated scoped env projection, fail-closed guards, additive `storage_destination_id` + `enqueue_sequence` migration & snapshot, additive DTOs/validators, CLI `--destination` resolution & docs |
+| Phase 2 (2.1–2.4) | Done | Database-enforced FIFO single-flight runs under `BACKUP_SINGLE_FLIGHT_LOCK_KEY`, multi-destination `POST /api/backups/runs` batching & filtering, per-destination verify/resume/delete, per-destination retention safety floor, fail-closed aggregate freshness |
+| Phase 3 (3.1–3.2) | Done | Per-destination schedules (`destinationId`, `label`, up to 20 schedules), orphaned destination detection, optimistic locking (`expectedVersions`), worker scheduled destination propagation |
+| Phase 4 (4.1–4.5) | Done | `BackupDestinationsGrid`, `BackupCustodyBar`, `BackupSchedulesPanel`, `BackupScheduleDialog`, upgraded `BackupKpiRow`/`BackupRunNowDialog`/`BackupCurrentRunCard`/`BackupHistoryTable`/`BackupsPageClient`, 5-locale i18n, Playwright integration tests (`TC-BACKUPS-MULTI-DEST-001`, `TC-BACKUPS-RUN-CLAIM-001`, `TC-BACKUPS-MIGRATIONS-001`), operator docs, capability archive |
