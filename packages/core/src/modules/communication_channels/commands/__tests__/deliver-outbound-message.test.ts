@@ -754,6 +754,46 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       expectReported(violation, 'no_stored_copy')
     })
 
+    it('does not look for a stored copy when the success flush violates another unique index', async () => {
+      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
+      primeFinds(channel, link)
+      const violation = Object.assign(
+        new Error('duplicate key value violates unique constraint "channel_thread_tokens_thread_uq"'),
+        { code: '23505', constraint: 'channel_thread_tokens_thread_uq' },
+      )
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
+
+      await expectPersistenceError(runDelivery(ctx), false)
+
+      expect(storedCopyLookups()).toHaveLength(0)
+      expect(reportError).toHaveBeenCalledWith(violation, {
+        module: 'communication_channels',
+        code: 'communication_channels.outbound_success_persist_conflict',
+        attributes: {
+          reason: 'other_unique_constraint',
+          constraint: 'channel_thread_tokens_thread_uq',
+          messageId: 'msg-1',
+          channelId: 'ch-1',
+          channelLinkId: 'link-1',
+        },
+      })
+    })
+
+    it('still looks for a stored copy when the unique violation names no constraint', async () => {
+      const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
+      const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
+      primeFinds(channel, link)
+      mockFindOne.mockResolvedValueOnce(null as never)
+      const violation = Object.assign(new Error('duplicate key'), { code: '23505' })
+      em.flush = jest.fn().mockRejectedValueOnce(violation)
+
+      await expectPersistenceError(runDelivery(ctx), false)
+
+      expect(storedCopyLookups()).toHaveLength(1)
+      expectReported(violation, 'no_stored_copy')
+    })
+
     it('keeps failing and reports it when the delivery rows vanished', async () => {
       const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
       const { ctx, em, channel } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })

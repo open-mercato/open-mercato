@@ -35,9 +35,12 @@ id as `externalMessageId`.
 - **Still failing as before:** any other error on the success write. A unique violation the
   delivery cannot attribute to this message is also reported to telemetry as
   `communication_channels.outbound_success_persist_conflict`, with `reason` set to
-  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing` or
-  `stored_row_of_other_message`, and then follows the #8589 receipt path. When recording the
-  delivery on the stored row fails, that error is reported with `reason`
+  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing`,
+  `stored_row_of_other_message` or `other_unique_constraint` (a violation of any unique
+  constraint other than `external_messages_channel_external_uq`, named in the `constraint`
+  attribute; the delivery then does not look for a stored copy), and then follows the #8589
+  receipt path. When recording the delivery on the stored row fails, that error is reported
+  with `reason`
   `stored_copy_write_failed`, and the receipt is retried if the error is transient. The stored
   row and the link are locked while the delivery is recorded, so when an overlapping delivery
   of the same message already marked the link delivered, the late worker

@@ -33,7 +33,7 @@ import {
 } from '../lib/accepted-outbound-delivery'
 import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import { isUniqueViolation } from '../lib/pg-errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { Message } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
@@ -705,6 +705,8 @@ function reportStoredCopyMiss(reason: string, attributes: Record<string, string>
   }
 }
 
+const EXTERNAL_MESSAGE_PROVIDER_ID_UNIQUE = 'external_messages_channel_external_uq'
+
 type StoredCopyOutcome =
   | { outcome: 'recorded'; externalRowId: string }
   | { outcome: 'already_delivered' }
@@ -716,8 +718,9 @@ type StoredCopyOutcome =
  * `ExternalMessage` row the provider's own copy of this message already occupies
  * under `(channelId, externalMessageId)` and record the delivery against it, in a
  * transaction on a fresh fork (the failed flush poisoned the caller's unit of work).
- * Returns `not_attributed` when the violation cannot be attributed to this message,
- * and `write_failed` with the recovery's own transience when the recovery fails.
+ * Returns `not_attributed` when the violation cannot be attributed to this message
+ * (including a violation of another unique constraint), and `write_failed` with the
+ * recovery's own transience when the recovery fails.
  *
  * The stored row and the link are locked before they are read, so overlapping
  * recoveries of the same provider copy run one after another: a later one sees the
@@ -735,6 +738,11 @@ async function recordDeliveryOnStoredProviderCopy(
 ): Promise<StoredCopyOutcome> {
   const attributes = { messageId: receipt.messageId, channelId: channel.id, channelLinkId: link.id }
   const notAttributed = { outcome: 'not_attributed' } as const
+  const violatedConstraint = getUniqueViolationConstraint(persistErr)
+  if (violatedConstraint && violatedConstraint !== EXTERNAL_MESSAGE_PROVIDER_ID_UNIQUE) {
+    reportStoredCopyMiss('other_unique_constraint', { ...attributes, constraint: violatedConstraint }, persistErr)
+    return notAttributed
+  }
   if (!receipt.externalMessageId.trim()) {
     reportStoredCopyMiss('empty_provider_message_id', attributes, persistErr)
     return notAttributed
