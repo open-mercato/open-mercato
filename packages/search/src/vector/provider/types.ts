@@ -210,6 +210,9 @@ export interface VectorStoreProviderHostContext {
       attributes?: Record<string, string | number | boolean | undefined>
     },
   ): void
+  readonly createPgVectorHostDriver?: (
+    settings: Record<string, unknown>,
+  ) => Promise<VectorDriver> | VectorDriver
 }
 
 export interface VectorStoreProviderInstance {

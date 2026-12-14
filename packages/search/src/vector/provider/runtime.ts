@@ -227,6 +227,10 @@ export function createDefaultVectorStoreHostContext(options: {
         // Telemetry errors must never mask vector store diagnostics or errors.
       }
     },
+    createPgVectorHostDriver: async (settings) => {
+      const { createPgVectorDriver } = await import('../drivers/pgvector')
+      return createPgVectorDriver(settings)
+    },
   }
 }
 
