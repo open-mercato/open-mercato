@@ -12,7 +12,7 @@ import {
   type ResolvedBackupDestination,
 } from './config'
 import { removeBackupArtifacts } from './deletionService'
-import { reconcileStaleAndFindActiveRun } from './runService'
+import { kickNextPendingFifoBackupRun } from './runService'
 import { getEffectiveDestinations, withDestinationConfig } from './storageTarget'
 import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
@@ -40,6 +40,10 @@ export async function executeBackupRetention(
 ): Promise<BackupRetentionResult> {
   const config = await resolveBackupConfig(overrides.env ?? process.env)
   try {
+    const now = overrides.now ?? new Date()
+    const em = container.resolve<EntityManager>('em')
+    await kickNextPendingFifoBackupRun(container, em, config, { now })
+
     const activeDestinations: ResolvedBackupDestination[] = getEffectiveDestinations(config).filter(
       (dest) => dest.target !== null && dest.fingerprint !== null,
     )
@@ -47,10 +51,6 @@ export async function executeBackupRetention(
       logger.info('Skipping backup retention sweep because no backup target is configured')
       return { inspected: 0, expired: 0, protectedRunId: null, protectedRunIds: {}, skippedUnconfigured: true }
     }
-
-    const now = overrides.now ?? new Date()
-    const em = container.resolve<EntityManager>('em')
-    await reconcileStaleAndFindActiveRun(em, config.heartbeatStaleMs, now)
 
     let inspected = 0
     let expiredCount = 0

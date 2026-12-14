@@ -571,7 +571,7 @@ export async function reconcileAndInspectQueueState(
         continue
       }
       const refTime = Math.max((pendingRun.lastHeartbeatAt ?? pendingRun.createdAt).getTime(), lastFinishedTime)
-      if (pendingRun.id !== options.deliveredRunId && refTime < staleCutoff) {
+      if (pendingRun.enqueueSequence == null && pendingRun.id !== options.deliveredRunId && refTime < staleCutoff) {
         const candidate = await findBackupRunForUpdate(fork, pendingRun.id)
         if (!candidate || candidate.status !== 'pending') continue
         const candidateRef = Math.max((candidate.lastHeartbeatAt ?? candidate.createdAt).getTime(), lastFinishedTime)

@@ -503,7 +503,7 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     expect(verifyC.status).toBe('passed')
   })
 
-  it('recovers a delayed FIFO head delivery using its original pending row and sequence', async () => {
+  it('preserves an aged FIFO head through status reconciliation and wakes it before a newer delivery', async () => {
     const config = await resolveBackupConfig(multiEnv)
     const destination = findDestinationById(config, 'archive-disk')!
     const run = Object.assign(new BackupRun(), {
@@ -515,16 +515,37 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
       enqueueSequence: '4',
       createdAt: new Date(Date.now() - 2 * config.heartbeatStaleMs),
     })
-    const em = createRichInMemoryEm([run])
+    const laterDestination = findDestinationById(config, 'local-nvme')!
+    const laterRun = Object.assign(new BackupRun(), {
+      id: '10000000-0000-4000-8000-000000000005',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: laterDestination.id,
+      storageTargetFingerprint: laterDestination.fingerprint,
+      enqueueSequence: '5',
+      createdAt: new Date(),
+    })
+    const em = createRichInMemoryEm([run, laterRun])
     const container = {
       resolve: (key: string) => (key === 'em' ? em : undefined),
       hasRegistration: (key: string) => key === 'em',
     } as unknown as AppContainer
 
+    const queueState = await reconcileAndInspectQueueState(em, config.heartbeatStaleMs)
+    expect(queueState.pendingQueue.map((candidate) => candidate.id)).toEqual([run.id, laterRun.id])
+    const enqueueRun = jest.fn(async () => undefined)
+    await expect(executeBackupRun(container, { runId: laterRun.id }, {
+      env: multiEnv,
+      deliveryJobId: 'newer-delivery',
+      throwOnDeferred: true,
+      enqueueRun,
+    })).rejects.toMatchObject({ reason: 'fifo', activeRunId: run.id })
+    expect(enqueueRun).toHaveBeenCalledWith(expect.objectContaining({ runId: run.id }))
     await expect(executeBackupRun(container, { runId: run.id }, {
       env: multiEnv,
       deliveryJobId: 'redelivered-backup',
       sourceFactory: () => createMinimalSource(),
+      enqueueRun,
     })).resolves.toMatchObject({ status: 'completed', runId: run.id })
     expect(run.enqueueSequence).toBe('4')
   })

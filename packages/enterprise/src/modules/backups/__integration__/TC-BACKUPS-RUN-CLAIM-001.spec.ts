@@ -7,6 +7,7 @@ import { MikroORM } from '@mikro-orm/postgresql'
 import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { createQueue } from '@open-mercato/queue'
 import { BackupRun } from '@open-mercato/enterprise/modules/backups/data/entities'
 import { resolveBackupConfig } from '@open-mercato/enterprise/modules/backups/lib/config'
 import { generateX25519Identity, identityToRecipient } from '@open-mercato/enterprise/modules/backups/lib/engine/crypto'
@@ -17,6 +18,7 @@ import {
   BackupQueueDeferredError,
   executeBackupRun,
   reconcileStaleAndFindActiveRun,
+  type BackupRunJobPayload,
   withBackupSingleFlightLock,
 } from '@open-mercato/enterprise/modules/backups/lib/runService'
 import { findDestinationById } from '@open-mercato/enterprise/modules/backups/lib/storageTarget'
@@ -170,6 +172,8 @@ test('PostgreSQL enforces persisted FIFO claim order across independent workers,
     driverOptions: { options: `-c search_path=${schema}` },
   })
   const fixtureDir = await mkdtemp(join(tmpdir(), 'om-backups-fifo-claim-'))
+  const openQueue = () => createQueue<BackupRunJobPayload>('backup-fifo-test', 'local', { baseDir: fixtureDir })
+  let queue = openQueue()
   try {
     await ormA.schema.create()
     await ormA.em.getConnection().execute('create sequence if not exists "backup_runs_enqueue_sequence_seq" start with 1 increment by 1')
@@ -317,14 +321,27 @@ test('PostgreSQL enforces persisted FIFO claim order across independent workers,
     )
     await aStarted
 
-    // Worker B attempts runB while runA is active -> must defer (retryable BackupQueueDeferredError) without changing status/sequence
-    await expect(
-      executeBackupRun(
-        createContainer().register('em', asValue(ormB.em.fork())),
-        { runId: runBId, trigger: 'manual' },
-        { env, throwOnDeferred: true, sourceFactory: () => makeSource('dest-b') },
-      ),
-    ).rejects.toBeInstanceOf(BackupQueueDeferredError)
+    await queue.enqueue({ runId: runBId, trigger: 'manual' })
+    const processB = (payload: BackupRunJobPayload, jobId: string) => executeBackupRun(
+      createContainer().register('em', asValue(ormB.em.fork())),
+      payload,
+      {
+        env,
+        deliveryJobId: jobId,
+        throwOnDeferred: true,
+        sourceFactory: () => makeSource('dest-b'),
+        enqueueRun: async () => undefined,
+      },
+    )
+    await queue.process(async (job, context) => {
+      try {
+        await processB(job.payload, context.jobId)
+      } catch (error) {
+        expect(error).toBeInstanceOf(BackupQueueDeferredError)
+        throw error
+      }
+    }, { limit: 1 })
+    await queue.close()
     const runBAfterBusy = await ormB.em.fork().findOneOrFail(BackupRun, runBId)
     expect(runBAfterBusy.status).toBe('pending')
     expect(String(runBAfterBusy.enqueueSequence)).toBe('2')
@@ -341,17 +358,24 @@ test('PostgreSQL enforces persisted FIFO claim order across independent workers,
       executeBackupRun(
         createContainer().register('em', asValue(ormB.em.fork())),
         { runId: runCId, trigger: 'manual' },
-        { env, throwOnDeferred: true, sourceFactory: () => makeSource('dest-c') },
+        {
+          env,
+          now: new Date(Date.now() + 2 * config.heartbeatStaleMs),
+          throwOnDeferred: true,
+          sourceFactory: () => makeSource('dest-c'),
+          enqueueRun: async () => undefined,
+        },
       ),
     ).rejects.toMatchObject({ name: 'BackupQueueDeferredError', reason: 'fifo' })
 
-    // Now dest-b redelivers and succeeds, then dest-c redelivers and succeeds
-    const resB = await executeBackupRun(
-      createContainer().register('em', asValue(ormB.em.fork())),
-      { runId: runBId, trigger: 'manual' },
-      { env, throwOnDeferred: true, sourceFactory: () => makeSource('dest-b') },
-    )
-    expect(resB.status).toBe('completed')
+    queue = openQueue()
+    await expect.poll(async () => {
+      await queue.process(async (job, context) => {
+        expect(context.attemptNumber).toBe(2)
+        expect(await processB(job.payload, context.jobId)).toMatchObject({ status: 'completed', runId: runBId })
+      }, { limit: 1 })
+      return (await ormB.em.fork().findOneOrFail(BackupRun, runBId)).status
+    }).toBe('completed')
 
     const resC = await executeBackupRun(
       createContainer().register('em', asValue(ormA.em.fork())),
@@ -363,6 +387,7 @@ test('PostgreSQL enforces persisted FIFO claim order across independent workers,
     expect(claimedOrder).toEqual(['dest-a', 'dest-b', 'dest-c'])
     expect(maxConcurrent).toBe(1)
   } finally {
+    await queue.close()
     await rm(fixtureDir, { recursive: true, force: true })
     try {
       await ormA.em.getConnection().execute(`drop schema if exists "${schema}" cascade`)
