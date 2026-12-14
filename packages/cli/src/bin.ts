@@ -38,6 +38,8 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
     await bootstrapQueueProviders(appDir)
     const { bootstrapSchedulerTriggerProviders } = await import('./lib/scheduler-provider-manifest.js')
     await bootstrapSchedulerTriggerProviders(appDir)
+    const { bootstrapEventTransportProviders } = await import('./lib/event-transport-manifest.js')
+    await bootstrapEventTransportProviders(appDir)
 
     if (mode === 'server-start') return true
 
@@ -165,6 +167,10 @@ async function main(): Promise<number> {
   // Flush the coalesced browser broadcasts, then spans/logs, for commands that
   // return (workers block forever and flush via their own shutdown handler instead).
   await flushBeforeExit()
+  if (bootstrapMode !== 'none') {
+    const { closeEventTransports } = await import('@open-mercato/events/transport')
+    await closeEventTransports()
+  }
   return code ?? 0
 }
 
