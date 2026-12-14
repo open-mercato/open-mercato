@@ -59,7 +59,7 @@ Complete the cross-process event transport provider specification by extracting 
 
 ### Phase 2: Default Registration, Template Sync & Diagnostics
 
-- [ ] 2.1 Enable default PostgreSQL provider in app/template, update tooling/packaging, and add diagnostics CLI
+- [x] 2.1 Enable default PostgreSQL provider in app/template, update tooling/packaging, and add diagnostics CLI — `ad9a0720e8`
 
 ### Phase 3: Core NATS Provider Package & Real-Broker Qualification
 
