@@ -1,5 +1,6 @@
 import { Meilisearch } from 'meilisearch'
 import { z } from 'zod'
+import metadata from '../package.json' with { type: 'json' }
 import { defineFulltextProvider } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { createMeilisearchDriver, type MeilisearchDriverOptions } from './driver'
 
@@ -20,7 +21,7 @@ export async function testMeilisearchConnection(options: Pick<MeilisearchDriverO
 
 export const fulltextProvider = defineFulltextProvider({
   contractVersion: 1,
-  packageVersion: '0.11.0',
+  packageVersion: metadata.version,
   id: 'open-mercato/meilisearch',
   edition: 'oss',
   label: 'Meilisearch',
