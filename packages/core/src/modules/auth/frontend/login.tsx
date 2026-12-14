@@ -27,6 +27,7 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/LoginBrandPanel'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
+import { withTenantHintPath } from '../lib/tenantHint'
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -637,7 +638,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               </Button>
               {!authOverride?.hideForgotPassword && (
                 <div className="mt-1 text-sm">
-                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href="/reset">
+                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href={withTenantHintPath('/reset', tenantId)}>
                     {translate('auth.login.forgotPassword', 'Forgot password?')}
                   </Link>
                 </div>
