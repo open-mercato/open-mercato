@@ -249,24 +249,50 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
     })
     expect(commandBus.execute).not.toHaveBeenCalled()
 
-    // Non-cancelled cancellation status (e.g. authorized) must also fail closed
-    const authGateway = {
-      getPaymentStatus: jest.fn(async () => ({ status: 'authorized' })),
+    // Non-cancelled cancellation status (e.g. pending) must also fail closed
+    const pendingCancelGateway = {
+      getPaymentStatus: jest.fn(async () => ({ status: 'pending' })),
       findTransaction: jest.fn(async () => null),
-      cancelPayment: jest.fn(async () => ({ status: 'authorized' })),
+      cancelPayment: jest.fn(async () => ({ status: 'pending' })),
     }
-    const authHarness = makeHarness({
+    const pendingCancelHarness = makeHarness({
       link: makeLink({ activeReservationCount: 1, isLocked: true }),
       refreshedLink: makeLink({ activeReservationCount: 1, isLocked: true }),
       unpaidReservations: [
-        { id: 'txn-auth', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-auth', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
+        { id: 'txn-pending-cancel', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-pending', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
       ],
       remainingActiveCount: 1,
+      gatewayService: pendingCancelGateway,
+    })
+    const pendingCancelResult = await runRelease({ id: LINK_ID }, pendingCancelHarness.ctx)
+    expect(pendingCancelResult).toEqual({ ok: true, releasedCount: 0, activeReservationCount: 1, isLocked: true })
+    expect(pendingCancelHarness.commandBus.execute).not.toHaveBeenCalled()
+
+    // Authorized gateway status must complete (never cancel/void an authorized payment)
+    const authGateway = {
+      getPaymentStatus: jest.fn(async () => ({ status: 'authorized' })),
+      findTransaction: jest.fn(async () => null),
+      cancelPayment: jest.fn(),
+    }
+    const authHarness = makeHarness({
+      link: makeLink({ activeReservationCount: 1, isLocked: true }),
+      refreshedLink: makeLink({ activeReservationCount: 0, completionCount: 1, isLocked: false }),
+      unpaidReservations: [
+        { id: 'txn-auth', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-auth', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
+      ],
+      remainingActiveCount: 0,
       gatewayService: authGateway,
     })
     const authResult = await runRelease({ id: LINK_ID }, authHarness.ctx)
-    expect(authResult).toEqual({ ok: true, releasedCount: 0, activeReservationCount: 1, isLocked: true })
-    expect(authHarness.commandBus.execute).not.toHaveBeenCalled()
+    expect(authResult).toEqual({ ok: true, releasedCount: 0, activeReservationCount: 0, isLocked: false })
+    expect(authGateway.cancelPayment).not.toHaveBeenCalled()
+    expect(authHarness.commandBus.execute).toHaveBeenCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
+      input: expect.objectContaining({
+        id: 'txn-auth',
+        status: 'completed',
+        paymentStatus: 'authorized',
+      }),
+    }))
 
     // Missing paymentGatewayService must also fail closed for gateway-backed rows
     const missingGatewayHarness = makeHarness({

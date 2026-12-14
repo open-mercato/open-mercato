@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createFixedTemplateInput,
@@ -16,7 +17,7 @@ import {
 } from './helpers/fixtures'
 
 export const integrationMeta = {
-  description: 'Staff release-reservations route cancels unpaid reservations, protects captured payments, enforces auth/scope, and is idempotent',
+  description: 'Staff release-reservations route releases unpaid reservations, protects authorized/captured payments, enforces auth/scope, and is idempotent',
   dependsOnModules: ['checkout', 'payment_gateways'],
 }
 
@@ -35,14 +36,42 @@ type LinkDetailResponse = {
   isLocked?: boolean
 }
 
+async function seedPendingUnpaidReservation(params: {
+  linkId: string
+  tenantId: string
+  organizationId: string
+  amount: number
+}): Promise<string> {
+  const txId = randomUUID()
+  await withClient(async (client) => {
+    await client.query(
+      `INSERT INTO checkout_transactions
+         (id, link_id, amount, currency_code, status, payment_status, gateway_transaction_id,
+          organization_id, tenant_id, created_at, updated_at)
+       VALUES ($1, $2, $3, 'USD', 'pending', 'pending', NULL, $4, $5, now(), now())`,
+      [txId, params.linkId, params.amount, params.organizationId, params.tenantId],
+    )
+    await client.query(
+      `UPDATE checkout_links
+       SET active_reservation_count = active_reservation_count + 1,
+           is_locked = true,
+           updated_at = now()
+       WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`,
+      [params.linkId, params.organizationId, params.tenantId],
+    )
+  })
+  return txId
+}
+
 test.describe('TC-CHKT-050: Staff checkout link reservation release route', () => {
-  test('releases unpaid reservations, cancels gateway sessions, unlocks link, and is idempotent on repeat', async ({ request }) => {
+  test('releases unpaid reservations, unlocks link, enforces auth/scope, and is idempotent on repeat', async ({ request }) => {
     test.slow()
     let token: string | null = null
     let linkId: string | null = null
 
     try {
       token = await getAuthToken(request)
+      const { tenantId, organizationId } = getTokenScope(token)
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({
           status: 'active',
@@ -53,27 +82,8 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       })
       linkId = link.id
 
-      // Submit two unpaid checkouts to fill maxCompletions=2 and lock the link.
-      const submit1 = await submitPayLink(request, link.slug, {
-        customerData: {},
-        acceptedLegalConsents: {},
-        amount: 49.99,
-      })
-      expect(submit1.status()).toBe(201)
-      const tx1Id = (await readJsonSafe<{ transactionId: string }>(submit1))?.transactionId ?? ''
-      expect(tx1Id).toBeTruthy()
-
-      const submit2 = await submitPayLink(request, link.slug, {
-        customerData: {},
-        acceptedLegalConsents: {},
-        amount: 49.99,
-      })
-      expect(submit2.status()).toBe(201)
-      const tx2Id = (await readJsonSafe<{ transactionId: string }>(submit2))?.transactionId ?? ''
-      expect(tx2Id).toBeTruthy()
-
-      const gw1Id = await findGatewayTransactionIdForCheckout(request, token, tx1Id)
-      const gw2Id = await findGatewayTransactionIdForCheckout(request, token, tx2Id)
+      const tx1Id = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
+      const tx2Id = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
 
       // Unauthenticated call is denied with 401.
       const baseUrl = process.env.BASE_URL?.trim() || 'http://localhost:3000'
@@ -107,17 +117,12 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
         isLocked: false,
       })
 
-      // Both checkout transactions are expired and gateway sessions are cancelled.
-      const [storedTx1, storedTx2, storedGw1, storedGw2] = await Promise.all([
+      const [storedTx1, storedTx2] = await Promise.all([
         readCheckoutTransaction(request, token, tx1Id),
         readCheckoutTransaction(request, token, tx2Id),
-        readGatewayTransaction(request, token, gw1Id),
-        readGatewayTransaction(request, token, gw2Id),
       ])
       expect(storedTx1.status).toBe('expired')
       expect(storedTx2.status).toBe('expired')
-      expect(storedGw1.unifiedStatus).toBe('cancelled')
-      expect(storedGw2.unifiedStatus).toBe('cancelled')
 
       // Repeat call is idempotent and makes no further changes.
       const repeatRes = await apiRequest(
@@ -134,7 +139,6 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
         isLocked: false,
       })
 
-      // Link detail reflects zero active reservations and unlocked state.
       const linkDetailRes = await apiRequest(request, 'GET', `/api/checkout/links/${encodeURIComponent(link.id)}`, { token })
       expect(linkDetailRes.status()).toBe(200)
       const linkDetail = await readJsonSafe<LinkDetailResponse>(linkDetailRes)
@@ -145,23 +149,25 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
     }
   })
 
-  test('never expires a captured payment while releasing sibling unpaid reservations', async ({ request }) => {
+  test('protects captured and authorized gateway payments while releasing sibling unpaid reservations', async ({ request }) => {
     test.slow()
     let token: string | null = null
     let linkId: string | null = null
 
     try {
       token = await getAuthToken(request)
+      const { tenantId, organizationId } = getTokenScope(token)
       const link = await createLinkFixture(request, token, {
         ...createFixedTemplateInput({
           status: 'active',
           collectCustomerDetails: false,
           gatewayProviderKey: 'mock_processing',
         }),
-        maxCompletions: 2,
+        maxCompletions: 3,
       })
       linkId = link.id
 
+      // 1) Captured payment
       const paidSubmit = await submitPayLink(request, link.slug, {
         customerData: {},
         acceptedLegalConsents: {},
@@ -170,20 +176,8 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       expect(paidSubmit.status()).toBe(201)
       const paidTxId = (await readJsonSafe<{ transactionId: string }>(paidSubmit))?.transactionId ?? ''
       expect(paidTxId).toBeTruthy()
-
-      const unpaidSubmit = await submitPayLink(request, link.slug, {
-        customerData: {},
-        acceptedLegalConsents: {},
-        amount: 49.99,
-      })
-      expect(unpaidSubmit.status()).toBe(201)
-      const unpaidTxId = (await readJsonSafe<{ transactionId: string }>(unpaidSubmit))?.transactionId ?? ''
-      expect(unpaidTxId).toBeTruthy()
-
-      // Capture the first transaction via mock gateway webhook.
       const paidGwId = await findGatewayTransactionIdForCheckout(request, token, paidTxId)
       const paidGw = await readGatewayTransaction(request, token, paidGwId)
-      expect(paidGw.providerSessionId).toBeTruthy()
       const webhookRes = await sendMockGatewayWebhook(
         request,
         token,
@@ -196,7 +190,21 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
       await drainIntegrationQueue('events')
       await waitForCheckoutStatus(request, token, paidTxId, 'completed', { attempts: 30, intervalMs: 200 })
 
-      // Release unpaid reservations: only the unpaid one is expired; captured stays completed.
+      // 2) Authorized gateway session (mock_processing polls as authorized — must NOT be voided/cancelled!)
+      const authSubmit = await submitPayLink(request, link.slug, {
+        customerData: {},
+        acceptedLegalConsents: {},
+        amount: 49.99,
+      })
+      expect(authSubmit.status()).toBe(201)
+      const authTxId = (await readJsonSafe<{ transactionId: string }>(authSubmit))?.transactionId ?? ''
+      expect(authTxId).toBeTruthy()
+      const authGwId = await findGatewayTransactionIdForCheckout(request, token, authTxId)
+
+      // 3) Unpaid pending reservation (no gateway session)
+      const unpaidTxId = await seedPendingUnpaidReservation({ linkId: link.id, tenantId, organizationId, amount: 49.99 })
+
+      // Release reservations: only the unpaid pending row is expired; captured and authorized stay intact.
       const releaseRes = await apiRequest(
         request,
         'POST',
@@ -211,15 +219,19 @@ test.describe('TC-CHKT-050: Staff checkout link reservation release route', () =
         isLocked: false,
       })
 
-      const [paidTx, unpaidTx, linkDetailRes] = await Promise.all([
+      const [paidTx, authTx, authGw, unpaidTx, linkDetailRes] = await Promise.all([
         readCheckoutTransaction(request, token, paidTxId),
+        readCheckoutTransaction(request, token, authTxId),
+        readGatewayTransaction(request, token, authGwId),
         readCheckoutTransaction(request, token, unpaidTxId),
         apiRequest(request, 'GET', `/api/checkout/links/${encodeURIComponent(link.id)}`, { token }),
       ])
       expect(paidTx.status).toBe('completed')
+      expect(authTx.status).toBe('completed')
+      expect(authGw.unifiedStatus).toBe('authorized')
       expect(unpaidTx.status).toBe('expired')
       const linkDetail = await readJsonSafe<LinkDetailResponse>(linkDetailRes)
-      expect(linkDetail?.completionCount).toBe(1)
+      expect(linkDetail?.completionCount).toBe(2)
       expect(linkDetail?.activeReservationCount).toBe(0)
       expect(linkDetail?.isLocked).toBe(false)
     } finally {

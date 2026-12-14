@@ -600,6 +600,7 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
     let releasedCount = 0
     for (const transaction of unpaidReservations) {
       let paymentStatus = 'expired'
+      let cancelledAtGateway = false
       if (transaction.gatewayTransactionId) {
         const paymentGatewayService = tryResolvePaymentGatewayService(ctx.container)
         if (!paymentGatewayService) {
@@ -621,18 +622,22 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
             ? recordedStatus
             : polledStatus.status
 
-          if (gatewayStatus === 'captured') {
-            await commandBus.execute('checkout.transaction.updateStatus', {
-              input: {
-                id: transaction.id,
-                status: 'completed',
-                paymentStatus: 'captured',
-                gatewayTransactionId: transaction.gatewayTransactionId,
-                organizationId: scope.organizationId,
-                tenantId: scope.tenantId,
-              },
-              ctx,
-            })
+          if (gatewayStatus === 'captured' || gatewayStatus === 'authorized') {
+            try {
+              await commandBus.execute('checkout.transaction.updateStatus', {
+                input: {
+                  id: transaction.id,
+                  status: 'completed',
+                  paymentStatus: gatewayStatus,
+                  gatewayTransactionId: transaction.gatewayTransactionId,
+                  organizationId: scope.organizationId,
+                  tenantId: scope.tenantId,
+                },
+                ctx,
+              })
+            } catch (error) {
+              if (!isStatusConflictError(error)) throw error
+            }
             continue
           }
           if (gatewayStatus === 'partially_captured' || gatewayStatus === 'partially_refunded') {
@@ -646,25 +651,31 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
           }
           if (gatewayStatus === 'refunded') {
             paymentStatus = 'refunded'
-          } else if (!['cancelled', 'failed', 'expired'].includes(gatewayStatus)) {
+          } else if (gatewayStatus === 'cancelled') {
+            cancelledAtGateway = true
+          } else if (!['failed', 'expired'].includes(gatewayStatus)) {
             const cancellation = await paymentGatewayService.cancelPayment(
               transaction.gatewayTransactionId,
               'Checkout reservation released by staff',
               scope,
               `checkout-release-${transaction.id}`,
             )
-            if (cancellation.status === 'captured') {
-              await commandBus.execute('checkout.transaction.updateStatus', {
-                input: {
-                  id: transaction.id,
-                  status: 'completed',
-                  paymentStatus: 'captured',
-                  gatewayTransactionId: transaction.gatewayTransactionId,
-                  organizationId: scope.organizationId,
-                  tenantId: scope.tenantId,
-                },
-                ctx,
-              })
+            if (cancellation.status === 'captured' || cancellation.status === 'authorized') {
+              try {
+                await commandBus.execute('checkout.transaction.updateStatus', {
+                  input: {
+                    id: transaction.id,
+                    status: 'completed',
+                    paymentStatus: cancellation.status,
+                    gatewayTransactionId: transaction.gatewayTransactionId,
+                    organizationId: scope.organizationId,
+                    tenantId: scope.tenantId,
+                  },
+                  ctx,
+                })
+              } catch (error) {
+                if (!isStatusConflictError(error)) throw error
+              }
               continue
             }
             if (cancellation.status !== 'cancelled') {
@@ -676,6 +687,7 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
               })
               continue
             }
+            cancelledAtGateway = true
           }
         } catch (error) {
           logger.warn('Gateway verification/cancellation failed during staff reservation release; failing closed', {
@@ -709,7 +721,15 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
         })
         releasedCount += 1
       } catch (error) {
-        if (isStatusConflictError(error)) continue
+        if (isStatusConflictError(error)) {
+          const currentStatus = isCrudHttpError(error)
+            ? (error.body as Record<string, unknown> | undefined)?.currentStatus
+            : undefined
+          if (cancelledAtGateway && currentStatus === 'cancelled') {
+            releasedCount += 1
+          }
+          continue
+        }
         throw error
       }
     }
