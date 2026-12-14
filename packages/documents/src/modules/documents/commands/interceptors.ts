@@ -33,10 +33,6 @@ const PROJECTED_COMMAND_IDS = [
   'documents.document.archive',
   'documents.document.unarchive',
   'documents.document.duplicate',
-  'documents.finding.ingest',
-  'documents.finding.apply',
-  'documents.finding.keep',
-  'documents.finding.reopen',
 ] as const
 
 type DocumentsNotificationService = {
@@ -330,10 +326,6 @@ const ARCHIVED_UNDO_GUARDED_COMMAND_IDS = [
   'documents.link.create',
   'documents.link.delete',
   'documents.version.restore',
-  'documents.finding.ingest',
-  'documents.finding.apply',
-  'documents.finding.keep',
-  'documents.finding.reopen',
 ] as const
 
 type UndoLogEntryShape = {
@@ -370,9 +362,21 @@ function resolveUndoDocumentId(logEntry: UndoLogEntryShape): string | null {
  * with the same error the execute path uses. Delete-like undos (duplicate,
  * instantiate) stay allowed, matching delete-of-archived semantics.
  */
-function buildArchivedUndoGuard(commandId: typeof ARCHIVED_UNDO_GUARDED_COMMAND_IDS[number]): CommandInterceptor {
+function archivedUndoGuardId(commandId: string): string {
+  const separator = commandId.indexOf('.')
+  if (separator < 0) return `${commandId}-archived-undo-guard`
+  return `${commandId.slice(0, separator)}.${commandId.slice(separator + 1).replaceAll('.', '-')}-archived-undo-guard`
+}
+
+/**
+ * Builds the archived-document undo guard for a command whose undo would
+ * mutate a document. The command's action log must record the document as
+ * its resource or parent resource, or carry `documentId` in its redo input.
+ * Modules that extend documents with their own commands reuse this guard.
+ */
+export function buildArchivedUndoGuard(commandId: string): CommandInterceptor {
   return {
-    id: `documents.${commandId.slice('documents.'.length).replaceAll('.', '-')}-archived-undo-guard`,
+    id: archivedUndoGuardId(commandId),
     targetCommand: commandId,
     priority: 100,
     async beforeUndo(

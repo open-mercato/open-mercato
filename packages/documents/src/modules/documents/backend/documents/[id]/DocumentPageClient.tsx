@@ -21,7 +21,6 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { useAiAssistantAvailable } from '@open-mercato/ui/ai/useAiAssistantAvailable'
 import { ShareDialog } from '../components/ShareDialog'
 import { normalizeDocumentContent, normalizeDocumentDetail, type DocumentContent, type DocumentDetail } from '../documentUi'
 import { CommentsRail } from './CommentsRail'
@@ -31,19 +30,15 @@ import { RelatedRecordsPanel } from './RelatedRecordsPanel'
 import { DocumentNavigator } from './DocumentNavigator'
 import { DocumentEditorErrorBoundary } from './DocumentEditorErrorBoundary'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
-import { DocumentReviewRail } from './FindingsPanel'
-import type { FindingSummary } from './findingModel'
-import { ReleaseGate } from './ReleaseGate'
-import { ReviewAssistantDock, ReviewAssistantProvider } from './ReviewAssistant'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { DOCUMENT_SIDE_PANEL_WIDTH_CLASS, isReviewMode, releaseGateState, reviewWorkspaceStyle } from './reviewModeModel'
+import { DOCUMENT_SIDE_PANEL_WIDTH_CLASS, wideWorkspaceStyle } from './workspaceLayout'
 import { useWideViewport } from './useWideViewport'
+import { useDocumentWorkspaceContributions, type DocumentWorkspaceInjectionContext } from './workspaceExtensions'
 import { extensionPoints } from '../../../extension-points'
 
 export type DocumentHeaderInjectionContext = {
   documentId: string
   document: DocumentDetail
-  summary: FindingSummary | null
 }
 
 function DocumentEditorLoading({ error, retry }: { error?: Error | null; retry?: () => void }) {
@@ -108,22 +103,29 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
     return saved && contentSaveRef.current === registered
   }, [documentId])
   const [commentFocusRequest, setCommentFocusRequest] = React.useState<CommentFocusRequest | null>(null)
-  const [reviewSummary, setReviewSummary] = React.useState<FindingSummary | null>(null)
-  const [releaseFocusRequestId, setReleaseFocusRequestId] = React.useState<number | null>(null)
-  const focusReleaseBlockers = React.useCallback(() => {
-    setReleaseFocusRequestId((current) => (current ?? 0) + 1)
-  }, [])
   const wideViewport = useWideViewport()
-  const aiAssistantAvailable = useAiAssistantAvailable()
+  const { workspace, contribute } = useDocumentWorkspaceContributions()
   const loadedDocument = state.status === 'ready' ? state.document : null
   const headerInjectionContext = React.useMemo<DocumentHeaderInjectionContext | null>(
-    () => (loadedDocument ? { documentId: loadedDocument.id, document: loadedDocument, summary: reviewSummary } : null),
-    [loadedDocument, reviewSummary],
+    () => (loadedDocument ? { documentId: loadedDocument.id, document: loadedDocument } : null),
+    [loadedDocument],
   )
   const requestSequence = React.useRef(0)
   const requestCommentAt = React.useCallback((anchor: CommentAnchor) => {
     setCommentFocusRequest((current) => ({ anchor, requestId: (current?.requestId ?? 0) + 1 }))
   }, [])
+  const canCommentOnLoaded = loadedDocument?.capabilities.canComment ?? false
+  const workspaceInjectionContext = React.useMemo<DocumentWorkspaceInjectionContext | null>(
+    () => (loadedDocument ? {
+      documentId: loadedDocument.id,
+      document: loadedDocument,
+      editor,
+      commentFocusRequestId: commentFocusRequest?.requestId ?? null,
+      requestComment: canCommentOnLoaded ? requestCommentAt : undefined,
+      contribute,
+    } : null),
+    [canCommentOnLoaded, commentFocusRequest?.requestId, contribute, editor, loadedDocument, requestCommentAt],
+  )
   const mutationContextId = `documents-detail:${documentId}`
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -372,11 +374,8 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
 
   const { document, content } = state
   const capabilities = document.capabilities
-  const canReviewFindings = capabilities.canEdit || document.tier === 'owner' || document.tier === 'editor'
-  const activeReviewSummary = canReviewFindings && isReviewMode(reviewSummary) ? reviewSummary : null
-  const reviewMode = activeReviewSummary !== null
-  const releaseGate = releaseGateState(activeReviewSummary)
-  const reviewWorkspace = reviewMode && wideViewport
+  const wideLayout = workspace.layout === 'wide'
+  const wideWorkspace = wideLayout && wideViewport
   const documentNavigator = <DocumentNavigator editor={editor} />
   const relatedRecords = <RelatedRecordsPanel documentId={document.id} canEdit={capabilities.canEdit} editor={editor} />
   const commentsRail = (
@@ -386,15 +385,14 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
       commentFocusRequest={commentFocusRequest}
       canComment={capabilities.canComment}
       canShare={capabilities.canShare}
+      embedded={workspace.wrapsCommentsRail}
     />
   )
-  const reviewAssistantEnabled = aiAssistantAvailable && canReviewFindings
   return (
-    <ReviewAssistantProvider documentId={document.id} editor={editor} enabled={reviewAssistantEnabled}>
-      <Page style={reviewWorkspace ? reviewWorkspaceStyle() : undefined} data-layout={reviewWorkspace ? 'review-workspace' : 'default'}>
+      <Page style={wideWorkspace ? wideWorkspaceStyle() : undefined} data-layout={wideWorkspace ? 'wide-workspace' : 'default'}>
         <PageHeader title={t('documents.nav.document')} actions={(
           <>
-            {releaseGate ? <ReleaseGate state={releaseGate} onActivate={focusReleaseBlockers} /> : null}
+            {workspace.headerActions.map((action, index) => <React.Fragment key={`workspace-header-action-${index}`}>{action}</React.Fragment>)}
             <LinkButton asChild variant="gray"><Link href="/backend/documents">{t('documents.actions.backToList')}</Link></LinkButton>
             <SimpleTooltip content={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')} size="sm">
               <IconButton
@@ -460,6 +458,13 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
               data={document}
             />
           ) : null}
+          {workspaceInjectionContext ? (
+            <InjectionSpot
+              spotId={extensionPoints.hosts.documentWorkspace.spotId}
+              context={workspaceInjectionContext}
+              data={document}
+            />
+          ) : null}
           <div className="flex flex-col gap-4 xl:flex-row">
             <div className="min-w-0 flex-1">
               <DocumentEditorErrorBoundary
@@ -484,34 +489,25 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
                   onSaveReady={registerContentSave}
                   onContentConflict={handleContentConflict}
                   onComment={capabilities.canComment ? requestCommentAt : undefined}
-                  reviewSummary={activeReviewSummary}
-                  reviewWorkspace={reviewWorkspace}
+                  wideWorkspace={wideWorkspace}
+                  editorBanners={workspace.editorBanners}
+                  outlineMarkers={workspace.outlineMarkers}
+                  outlineOpenByDefault={workspace.outlineOpenByDefault}
                   onTitleChange={(title, updatedAt) => setState((current) => current.status === 'ready' ? {
                     ...current,
                     document: { ...current.document, title, updatedAt },
                   } : current)}
                 />
               </DocumentEditorErrorBoundary>
-              <ReviewAssistantDock />
+              {workspace.belowEditor.map((node, index) => <React.Fragment key={`workspace-below-editor-${index}`}>{node}</React.Fragment>)}
             </div>
             <aside className={cn('space-y-4 xl:sticky xl:top-[calc(var(--topbar-height,0px)+1rem)] xl:max-h-[calc(100dvh-var(--topbar-height,0px)-2rem)] xl:shrink-0 xl:self-start xl:overflow-y-auto', DOCUMENT_SIDE_PANEL_WIDTH_CLASS)}>
-              {reviewMode ? null : documentNavigator}
-              {reviewMode ? null : relatedRecords}
-              {canReviewFindings ? (
-                <DocumentReviewRail
-                  documentId={document.id}
-                  editor={editor}
-                  canDecide={capabilities.canEdit}
-                  commentFocusRequestId={commentFocusRequest?.requestId ?? null}
-                  onNote={capabilities.canComment ? requestCommentAt : undefined}
-                  onSummaryChange={setReviewSummary}
-                  releaseFocusRequestId={releaseFocusRequestId}
-                  comments={commentsRail}
-                />
-              ) : commentsRail}
-              {reviewMode ? (
-                <div className="rounded-lg border border-border bg-card p-3" data-testid="documents-review-secondary-panels">
-                  <CollapsibleSection title={t('documents.review.layout.secondaryPanels')} defaultCollapsed>
+              {wideLayout ? null : documentNavigator}
+              {wideLayout ? null : relatedRecords}
+              {workspace.renderCommentsRail(commentsRail)}
+              {wideLayout ? (
+                <div className="rounded-lg border border-border bg-card p-3" data-testid="documents-workspace-secondary-panels">
+                  <CollapsibleSection title={t('documents.workspace.layout.secondaryPanels')} defaultCollapsed>
                     <div className="space-y-4">
                       {documentNavigator}
                       {relatedRecords}
@@ -547,7 +543,6 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
         ) : null}
         {ConfirmDialogElement}
       </Page>
-    </ReviewAssistantProvider>
   )
 }
 

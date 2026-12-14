@@ -20,7 +20,7 @@ import {
   mutateDocumentContentState,
 } from '../lib/contentService'
 import { DOCUMENTS_ENTITY_IDS } from '../lib/constants'
-import { reanchorOpenFindings } from '../lib/findingReanchoring'
+import { runDocumentContentRebuildHooks } from '../lib/contentRebuildHooks'
 import {
   assertDocumentContentResourceLimits,
 } from '../lib/resourceLimits'
@@ -244,7 +244,7 @@ const replaceDocumentContentCommand: CommandHandler<
             now: new Date(writeUpdatedAt),
           },
         )
-        await reanchorOpenFindings(em, input.documentId, scope, replacement.yjsState)
+        await runDocumentContentRebuildHooks({ em, documentId: input.documentId, scope, yjsState: replacement.yjsState })
       },
       async () => {
         if (!content) throw new Error('[internal] document content replacement produced no row')

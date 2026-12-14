@@ -5,8 +5,7 @@ import type { Editor } from '@tiptap/core'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { isFindingDecorationTransaction, readFindingDecorationRanges } from './findingDecorations'
-import { countFindingsByHeading, severityDots, type FindingSeverity, type FindingSeverityCounts } from './findingModel'
+import type { DocumentOutlineMarker, DocumentOutlineMarkerSource, DocumentOutlineMarkerTone } from './workspaceExtensions'
 
 type OutlineHeading = {
   level: number
@@ -16,12 +15,14 @@ type OutlineHeading = {
 
 type OutlinePaneProps = {
   editor: Editor | null
-  findingCountsByHeading?: Map<number, FindingSeverityCounts>
+  markerSource?: DocumentOutlineMarkerSource | null
   variant?: 'card' | 'column'
 }
 
-const SEVERITY_DOT_CLASS: Record<FindingSeverity, string> = {
-  blocking: 'bg-status-error-icon',
+const EMPTY_MARKERS: ReadonlyMap<number, DocumentOutlineMarker> = new Map()
+
+const MARKER_DOT_CLASS: Record<DocumentOutlineMarkerTone, string> = {
+  error: 'bg-status-error-icon',
   warning: 'bg-status-warning-icon',
   info: 'bg-status-info-icon',
 }
@@ -43,8 +44,13 @@ function collectHeadings(editor: Editor): OutlineHeading[] {
   return headings
 }
 
-function collectFindingCounts(editor: Editor, headings: OutlineHeading[]): Map<number, FindingSeverityCounts> {
-  return countFindingsByHeading(headings.map((heading) => heading.pos), readFindingDecorationRanges(editor.state))
+function collectMarkers(
+  editor: Editor,
+  headings: OutlineHeading[],
+  markerSource: DocumentOutlineMarkerSource | null,
+): ReadonlyMap<number, DocumentOutlineMarker> {
+  if (!markerSource) return EMPTY_MARKERS
+  return markerSource.read(editor, headings.map((heading) => heading.pos))
 }
 
 function getIndentClass(level: number): string {
@@ -53,16 +59,15 @@ function getIndentClass(level: number): string {
   return 'pl-8'
 }
 
-export function OutlinePane({ editor, findingCountsByHeading, variant = 'card' }: OutlinePaneProps) {
+export function OutlinePane({ editor, markerSource = null, variant = 'card' }: OutlinePaneProps) {
   const t = useT()
   const [headings, setHeadings] = React.useState<OutlineHeading[]>([])
-  const [editorFindingCounts, setEditorFindingCounts] = React.useState<Map<number, FindingSeverityCounts>>(() => new Map())
-  const findingCounts = findingCountsByHeading ?? editorFindingCounts
+  const [markers, setMarkers] = React.useState<ReadonlyMap<number, DocumentOutlineMarker>>(EMPTY_MARKERS)
 
   React.useEffect(() => {
     if (!editor) {
       setHeadings([])
-      setEditorFindingCounts(new Map())
+      setMarkers(EMPTY_MARKERS)
       return
     }
 
@@ -70,7 +75,7 @@ export function OutlinePane({ editor, findingCountsByHeading, variant = 'card' }
     const collect = () => {
       const nextHeadings = collectHeadings(editor)
       setHeadings(nextHeadings)
-      setEditorFindingCounts(collectFindingCounts(editor, nextHeadings))
+      setMarkers(collectMarkers(editor, nextHeadings, markerSource))
     }
     const refresh = () => {
       if (timer !== null) window.clearTimeout(timer)
@@ -79,19 +84,19 @@ export function OutlinePane({ editor, findingCountsByHeading, variant = 'card' }
         collect()
       }, OUTLINE_REFRESH_DELAY_MS)
     }
-    const refreshOnFindingChange = ({ transaction }: { transaction: Parameters<typeof isFindingDecorationTransaction>[0] }) => {
-      if (isFindingDecorationTransaction(transaction)) refresh()
+    const refreshOnMarkerChange = ({ transaction }: { transaction: Parameters<DocumentOutlineMarkerSource['isRefreshTransaction']>[0] }) => {
+      if (markerSource?.isRefreshTransaction(transaction)) refresh()
     }
 
     collect()
     editor.on('update', refresh)
-    editor.on('transaction', refreshOnFindingChange)
+    if (markerSource) editor.on('transaction', refreshOnMarkerChange)
     return () => {
       if (timer !== null) window.clearTimeout(timer)
       editor.off('update', refresh)
-      editor.off('transaction', refreshOnFindingChange)
+      if (markerSource) editor.off('transaction', refreshOnMarkerChange)
     }
-  }, [editor])
+  }, [editor, markerSource])
 
   const jumpToHeading = React.useCallback((heading: OutlineHeading) => {
     editor?.chain().focus().setTextSelection(heading.pos + 1).scrollIntoView().run()
@@ -121,7 +126,7 @@ export function OutlinePane({ editor, findingCountsByHeading, variant = 'card' }
                 onClick={() => jumpToHeading(heading)}
               >
                 <span className="truncate">{heading.text}</span>
-                <OutlineFindingDots counts={findingCounts.get(heading.pos)} />
+                <OutlineMarkerDots marker={markers.get(heading.pos)} />
               </Button>
             ))}
           </div>
@@ -131,16 +136,14 @@ export function OutlinePane({ editor, findingCountsByHeading, variant = 'card' }
   )
 }
 
-function OutlineFindingDots({ counts }: { counts: FindingSeverityCounts | undefined }) {
-  const t = useT()
-  const dots = severityDots(counts)
-  if (!counts || dots.length === 0) return null
+function OutlineMarkerDots({ marker }: { marker: DocumentOutlineMarker | undefined }) {
+  if (!marker || marker.tones.length === 0) return null
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-1 pl-2" data-testid="documents-outline-finding-dots">
-      {dots.map((severity) => (
-        <span key={severity} className={cn('size-1.5 rounded-full', SEVERITY_DOT_CLASS[severity])} aria-hidden="true" data-severity={severity} />
+    <span className="ml-auto flex shrink-0 items-center gap-1 pl-2" data-testid="documents-outline-markers">
+      {marker.tones.map((tone) => (
+        <span key={tone} className={cn('size-1.5 rounded-full', MARKER_DOT_CLASS[tone])} aria-hidden="true" data-tone={tone} />
       ))}
-      <span className="sr-only">{t('documents.findings.outline.counts', counts)}</span>
+      <span className="sr-only">{marker.label}</span>
     </span>
   )
 }

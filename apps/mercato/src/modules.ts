@@ -282,6 +282,7 @@ if (enterpriseModulesEnabled) {
     { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
     { id: 'branding_profiles', from: '@open-mercato/enterprise' },
+    { id: 'document_review', from: '@open-mercato/enterprise' },
   )
 }
 

@@ -13,9 +13,6 @@ import { DOCUMENTS_REALTIME_SETUP_GUIDE_URL } from '@open-mercato/documents/modu
 import { EntityPicker } from '../components/EntityPicker'
 import { DocumentCanvas } from './DocumentCanvas'
 import { OutlinePane } from './OutlinePane'
-import { openFindingTotal } from './findingModel'
-import { isReviewMode } from './reviewModeModel'
-import { ReviewSummaryBar } from './ReviewSummaryBar'
 import { EditorStatusPresence } from './EditorStatusPresence'
 import { EditorToolbar } from './EditorToolbar'
 import { RecordFieldsDialog } from './RecordFieldsDialog'
@@ -40,15 +37,9 @@ type Props = DocumentEditorIslandProps & {
 export function DocumentEditorSurface(input: Props) {
   const t = useT()
   const nonce = useContentSecurityPolicyNonce()
-  const reviewSummary = isReviewMode(input.reviewSummary ?? null) ? input.reviewSummary ?? null : null
-  const hasOpenFindings = openFindingTotal(reviewSummary) > 0
-  const workspace = Boolean(input.reviewWorkspace && reviewSummary)
+  const workspace = Boolean(input.wideWorkspace)
   const roomyViewport = useRoomyViewport()
-  const [openFindingsSeen, setOpenFindingsSeen] = React.useState(hasOpenFindings)
-  React.useEffect(() => {
-    if (hasOpenFindings) setOpenFindingsSeen(true)
-  }, [hasOpenFindings])
-  const outlineOpenByDefault = openFindingsSeen && (!workspace || roomyViewport)
+  const outlineOpenByDefault = Boolean(input.outlineOpenByDefault) && (!workspace || roomyViewport)
   const [outlineOpen, setOutlineOpen] = React.useState(outlineOpenByDefault)
   const outlineToggledRef = React.useRef(false)
   React.useEffect(() => {
@@ -156,8 +147,8 @@ export function DocumentEditorSurface(input: Props) {
   return (
     <div className={cn('space-y-3', input.transport === 'collab' && 'om-doc-collab', input.mode === 'preview' && 'om-doc-preview')}>
       <style nonce={nonce}>{EDITOR_PRESENCE_STYLES}</style>
-      <div className={cn('overflow-hidden rounded-lg border border-border bg-muted shadow-sm', workspace && 'flex items-stretch')} data-testid="documents-editor-frame" data-layout={workspace ? 'review-workspace' : 'default'}>
-        {workspace && outlineOpen ? <OutlinePane editor={editorModel.editor} variant="column" /> : null}
+      <div className={cn('overflow-hidden rounded-lg border border-border bg-muted shadow-sm', workspace && 'flex items-stretch')} data-testid="documents-editor-frame" data-layout={workspace ? 'wide-workspace' : 'default'}>
+        {workspace && outlineOpen ? <OutlinePane editor={editorModel.editor} variant="column" markerSource={input.outlineMarkers ?? null} /> : null}
         <div className={cn(workspace && 'flex min-w-0 flex-1 flex-col')}>
           <div className="sticky top-0 z-sticky border-b border-border bg-card/95">
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -205,8 +196,8 @@ export function DocumentEditorSurface(input: Props) {
               </div>
             ) : null}
           </div>
-          {reviewSummary ? <ReviewSummaryBar summary={reviewSummary} editor={editorModel.editor} /> : null}
-          <DocumentCanvas editor={editorModel.editor} title={title} readOnly={effectiveReadOnly} outlineOpen={outlineOpen && !workspace} notice={canvasNotice} compact={workspace} onOpenLink={insertions.openLink} onComment={selectionCommentHandler} />
+          {(input.editorBanners ?? []).map((banner, index) => <React.Fragment key={`editor-banner-${index}`}>{banner}</React.Fragment>)}
+          <DocumentCanvas editor={editorModel.editor} title={title} readOnly={effectiveReadOnly} outlineOpen={outlineOpen && !workspace} outlineMarkers={input.outlineMarkers ?? null} notice={canvasNotice} compact={workspace} onOpenLink={insertions.openLink} onComment={selectionCommentHandler} />
         </div>
       </div>
       <EntityPicker open={insertions.entityPickerOpen} onOpenChange={insertions.setPickerOpen} onPick={(pick) => { void insertions.handleEntityPick(pick) }} />

@@ -35,6 +35,8 @@ type CommentsRailProps = {
   tier?: DocumentTier
   canComment?: boolean
   canShare?: boolean
+  /** Hide the visible heading when a host (for example a tab list) already labels the rail. */
+  embedded?: boolean
 }
 
 export function CommentsRail({
@@ -44,6 +46,7 @@ export function CommentsRail({
   tier,
   canComment,
   canShare = false,
+  embedded = false,
 }: CommentsRailProps) {
   const t = useT()
   const mayComment = resolveCommentsCapability(canComment, tier)
@@ -64,7 +67,14 @@ export function CommentsRail({
   return (
     <>
       <section className="rounded-lg border border-border bg-card p-3 sm:p-4">
-        <h2 className="sr-only">{t('documents.comments.title')}</h2>
+        {embedded ? (
+          <h2 className="sr-only">{t('documents.comments.title')}</h2>
+        ) : (
+          <div className="mb-4 flex items-center gap-2">
+            <MessageSquare className="size-4 text-muted-foreground" aria-hidden="true" />
+            <h2 className="text-sm font-semibold">{t('documents.comments.title')}</h2>
+          </div>
+        )}
         <div className="space-y-4">
           {comments.state.status === 'loading' ? <LoadingMessage label={t('documents.comments.loading')} /> : null}
           {comments.state.status === 'error' ? (

@@ -73,6 +73,7 @@
     "@open-mercato/ai-assistant": "workspace:*",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/core": "workspace:*",
+    "@open-mercato/documents": "workspace:*",
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/telemetry": "workspace:*",
