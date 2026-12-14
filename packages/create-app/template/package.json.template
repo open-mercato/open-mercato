@@ -80,6 +80,8 @@
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue-provider-bullmq": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue-provider-local": "{{PACKAGE_VERSION}}",
+    "@open-mercato/rate-limit-provider-memory": "{{PACKAGE_VERSION}}",
+    "@open-mercato/rate-limit-provider-redis": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler-provider-bullmq": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler-provider-local": "{{PACKAGE_VERSION}}",

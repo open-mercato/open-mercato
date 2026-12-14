@@ -167,6 +167,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const [triggerBusy, setTriggerBusy] = React.useState(false)
   const [milestoneBusy, setMilestoneBusy] = React.useState(false)
   const { features } = useBackendChromePolicy()
+  const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
   const manual = task ? manualTrigger(task.triggers) : null
   const canRunManual = hasFeature(features, 'agent_orchestrator.processes.run')
     && hasAllFeatures(features, manual?.requireFeatures)
@@ -276,7 +277,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
    * header applies — no per-child override (there is no child record any more).
    */
   const saveTriggers = React.useCallback(async () => {
-    if (triggerBusy || !task) return
+    if (!canManage || triggerBusy || !task) return
     if (invalidScheduleIndexes(triggerDraft).length > 0) {
       flash(t('agent_orchestrator.processDefinitions.form.errors.cronInvalid'), 'error')
       return
@@ -312,7 +313,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     } finally {
       setTriggerBusy(false)
     }
-  }, [triggerBusy, task, triggerDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+  }, [canManage, triggerBusy, task, triggerDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
 
   /**
    * Milestone rows mutate the PARENT definition, so the parent's
@@ -320,7 +321,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
    * because there is no child record.
    */
   const saveMilestones = React.useCallback(async () => {
-    if (milestoneBusy || !task) return
+    if (!canManage || milestoneBusy || !task) return
     setMilestoneBusy(true)
     try {
       await runMutation({
@@ -352,7 +353,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     } finally {
       setMilestoneBusy(false)
     }
-  }, [milestoneBusy, task, milestoneDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+  }, [canManage, milestoneBusy, task, milestoneDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
 
   const runColumns = React.useMemo<ColumnDef<ProcessExecutionRow>[]>(
     () => [
@@ -591,14 +592,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
               <h2 className="text-base font-semibold text-foreground">{t('agent_orchestrator.processDefinitions.triggers.title')}</h2>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('agent_orchestrator.processDefinitions.triggers.description')}</p>
             </div>
-            <Button size="sm" onClick={() => { void saveTriggers() }} disabled={triggerBusy}>
-              <Save className="mr-2 size-4" />
-              {t('agent_orchestrator.processDefinitions.triggers.save')}
-            </Button>
+            {canManage ? (
+              <Button size="sm" onClick={() => { void saveTriggers() }} disabled={triggerBusy}>
+                <Save className="mr-2 size-4" />
+                {t('agent_orchestrator.processDefinitions.triggers.save')}
+              </Button>
+            ) : null}
           </div>
           <div
             className="mt-3"
             onKeyDown={(event) => {
+              if (!canManage) return
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                 event.preventDefault()
                 void saveTriggers()
@@ -610,9 +614,10 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
             }}
           >
             <TriggerEditor
-              value={triggerDraft}
+              value={canManage ? triggerDraft : task.triggers}
               onChange={setTriggerDraft}
               disabled={triggerBusy}
+              readOnly={!canManage}
               locale={locale}
               t={t}
             />
@@ -631,14 +636,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                   {t('agent_orchestrator.processDefinitions.milestones.description')}
                 </p>
               </div>
-              <Button size="sm" onClick={() => { void saveMilestones() }} disabled={milestoneBusy}>
-                <Save className="mr-2 size-4" />
-                {t('agent_orchestrator.processDefinitions.milestones.save')}
-              </Button>
+              {canManage ? (
+                <Button size="sm" onClick={() => { void saveMilestones() }} disabled={milestoneBusy}>
+                  <Save className="mr-2 size-4" />
+                  {t('agent_orchestrator.processDefinitions.milestones.save')}
+                </Button>
+              ) : null}
             </div>
             <div
               className="mt-3"
               onKeyDown={(event) => {
+                if (!canManage) return
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                   event.preventDefault()
                   void saveMilestones()
@@ -650,10 +658,11 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
               }}
             >
               <MilestoneEditor
-                value={milestoneDraft}
+                value={canManage ? milestoneDraft : task.milestones}
                 onChange={setMilestoneDraft}
                 workflowId={task.workflowId}
                 disabled={milestoneBusy}
+                readOnly={!canManage}
                 t={t}
               />
             </div>
