@@ -31,6 +31,19 @@ describe('mercato deploy vercel', () => {
     expect(await readdir(cwd)).toEqual([])
   })
 
+  it('plans promotion offline and requires an explicit linked immutable Preview', async () => {
+    await createScaffold()
+    const args = ['--promote', 'https://shop-123.vercel.app', '--dry-run']
+    await expect(runVercelDeploy(args, cwd)).rejects.toThrow('requires a linked standalone app')
+    await mkdir(join(cwd, '.vercel'))
+    await writeFile(join(cwd, '.vercel/project.json'), JSON.stringify({ projectId: 'prj_123', orgId: 'team_456' }))
+    await runVercelDeploy(args, cwd)
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('automatic domain assignment disabled'))
+    expect(await readdir(join(cwd, '.vercel'))).toEqual(['project.json'])
+    await expect(runVercelDeploy([...args, '--verify=https://other.vercel.app'], cwd)).rejects.toThrow('--promote accepts')
+    await expect(runVercelDeploy(['--promote', 'https://example.com', '--dry-run'], cwd)).rejects.toThrow('immutable')
+  })
+
   it('requires an explicit team and project to deploy an unlinked app', async () => {
     await createScaffold()
     await expect(runVercelDeploy([], cwd)).rejects.toThrow('Provide --scope and --project')

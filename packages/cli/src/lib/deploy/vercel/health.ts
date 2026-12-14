@@ -49,7 +49,7 @@ async function protectedProbe({ url, scope, cwd }: HealthOptions, run: HealthDep
   }
 }
 
-export async function verifyPreviewHealth(options: HealthOptions, dependencies: HealthDependencies): Promise<void> {
+export async function verifyDeploymentHealth(options: HealthOptions, dependencies: HealthDependencies): Promise<void> {
   const endpoint = `${options.url.origin}/api/healthz`
   let protectedRequest = false
   let failure = ''
@@ -77,7 +77,7 @@ export async function verifyPreviewHealth(options: HealthOptions, dependencies: 
     const { status, appStatus } = probe
     if (status === 200 && appStatus === 'ok') return
     if (appStatus && appStatus !== 'ok') {
-      failure = `Preview ${options.url.origin} did not pass /api/healthz. The app reported an unhealthy status (HTTP ${status}).`
+      failure = `Deployment ${options.url.origin} did not pass /api/healthz. The app reported an unhealthy status (HTTP ${status}).`
       if (status === 503) continue
       throw new Error(failure)
     }

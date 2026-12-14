@@ -35,7 +35,7 @@ function setup(fresh = false, exists = true) {
   const deployment: { url: string; readyState: string; target: string | null; environment?: string } = { url, readyState: 'READY', target: null, environment: 'preview' }
   const release = jest.fn(async () => {})
   const fetch = jest.fn(async () => Response.json({ status: 'ok' }))
-  const stageSource = jest.fn(async () => {})
+  const stageSource = jest.fn(async () => 'a'.repeat(64))
   const run = jest.fn(async (_command: string, args: string[], _app: string, input?: string) => {
     const [verb, sub] = args
     if (verb === 'api' && sub.startsWith('/v2/teams/')) return JSON.stringify(team)
@@ -83,6 +83,8 @@ function setup(fresh = false, exists = true) {
     if (verb === 'deploy') {
       expect(args).toEqual(expect.arrayContaining(['--environment', 'preview', '--build-env', 'OM_TYPES_VERIFIED=1']))
       expect(args).not.toContain('--prod')
+      expect(args).toContain(`omSourceDigest=${'a'.repeat(64)}`)
+      expect(args).toContain(`omPreviewEndpoint=${new URL(bindings.DATABASE_URL_UNPOOLED).hostname.split('.')[0]}`)
       return JSON.stringify({ status: 'ok', deployment })
     }
     if (verb === 'curl') {
@@ -214,10 +216,25 @@ it('stops before release for mismatched scope, project or existing endpoint', as
   expect(deps.run.mock.calls.some(([, args]) => args[0] === 'deploy')).toBe(false)
 })
 
+it('requires independently verified branches before touching an existing Preview on a Production-configured project', async () => {
+  const { deps, opts, prod } = setup()
+  prod.push('DATABASE_URL')
+  const config = await import('../production-config')
+  const check = jest.spyOn(config, 'checkVercelDatabaseIsolation')
+  try {
+    check.mockResolvedValueOnce({ previewEndpoint: 'ep-other', productionEndpoint: 'ep-production' })
+    await expect(runVercelPreview({ ...opts, checkProductionIsolation: true }, deps)).rejects.toThrow('differs')
+    expect(deps.release).not.toHaveBeenCalled()
+    check.mockResolvedValueOnce({ previewEndpoint: ep, productionEndpoint: 'ep-production' })
+    await runVercelPreview({ ...opts, checkProductionIsolation: true }, deps)
+    expect(deps.release).toHaveBeenCalledTimes(1)
+  } finally { check.mockRestore() }
+})
+
 it('stops at Production metadata and leaves its secrets unread', async () => {
   const { deps, opts, prod } = setup()
   prod.push('DATABASE_URL')
-  await expect(runVercelPreview(opts, deps)).rejects.toThrow('dedicated Vercel Preview project')
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('Production database bindings exist')
   expect(deps.run.mock.calls.some(([, args]) => args[1] === 'pull')).toBe(false)
 })
 

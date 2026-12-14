@@ -33,7 +33,7 @@ Retain the encryption key and pepper in your secret manager for every release. T
 yarn mercato deploy vercel --scope my-team --project my-preview
 ```
 
-Use a dedicated Vercel project with Preview-scoped database bindings. The provider stops if the project has Production database bindings or ambiguous branch-specific Preview bindings.
+Use a dedicated Vercel project with Preview-scoped database bindings. By default the provider stops if the project has Production database bindings. For a project configured for promotion, see the isolation check below. Branch-specific Preview bindings must be unambiguous.
 
 For an existing database, confirm the dedicated Neon endpoint ID from the Neon console. The ID starts with `ep-` and excludes the hostname suffix and `-pooler`. Both Preview connection URLs must point to the confirmed database. For masked encryption settings, make the same release keys available to the operator. Keep these out of shell history and version control.
 
@@ -63,6 +63,30 @@ yarn mercato deploy vercel --verify https://<deployment-host>.vercel.app
 ```
 
 If Vercel Deployment Protection requires authentication, repeat the command with `--allow-protection-bypass` to authorize Vercel CLI to use or create a protection bypass. Verification makes up to four health-check attempts, with delays of one, two, and four seconds. A temporary HTTP 503 can recover during that window. Success requires HTTP 200 and a JSON `status` of `ok`. You can repeat verification after resolving a persistent failure without submitting another build or running database migrations.
+
+## Promote a verified release to Production
+
+Use a linked standalone app and a verified immutable Preview built with a CLI that records its source fingerprint. Restore that revision locally, including uncommitted source files if the Preview included them. The fingerprint covers the staged source, lockfile, build profile, and executable bits. Earlier Preview deployments need a new Preview build before promotion.
+
+1. Configure separate Vercel Preview and Production bindings on the linked project. Each environment needs its own writable Neon branch, pooled `DATABASE_URL`, and direct `DATABASE_URL_UNPOOLED` or `POSTGRES_URL_NON_POOLING`. The CLI needs access to read those specific connection values and reach both direct endpoints over TLS. Configure dedicated Production secrets for `JWT_SECRET`, `LOOKUP_HASH_PEPPER`, and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`. Retain the keys that match existing Production data.
+2. Initialize the Production installation through your release pipeline and apply the reviewed, backward-compatible migrations for this release. The CLI uses read-only database transactions to check branch identity, initialization state, and applied migration journal entries. Matching journal names cannot establish that the SQL was identical or that all data migrations were correct. Rehearse compatibility with the current Production application before applying a schema change.
+3. Review the offline plan from the linked app. It requires no Vercel or database credentials.
+
+```bash
+yarn mercato deploy vercel --promote https://<immutable-preview-host>.vercel.app --dry-run
+```
+
+4. After release approval, run the command below. Add `--allow-protection-bypass` if the Preview or staged Production health endpoint requires Vercel authentication. This explicitly authorizes Vercel CLI to use or create a protection bypass. Run one promotion at a time per project and keep environment bindings stable during the release.
+
+```bash
+yarn mercato deploy vercel --promote https://<immutable-preview-host>.vercel.app
+```
+
+The CLI captures the current Production deployment as the rollback target, verifies Preview health, matches the local source fingerprint, and typechecks the source. It stages a new build using Production configuration with automatic domain assignment disabled. Before moving traffic, it checks that the candidate is a ready, staged Production deployment owned by the linked project, verifies `/api/healthz`, and rechecks the active deployment. After requesting the switch it confirms the active deployment ID in Vercel. [Staged deployments](https://vercel.com/docs/deployments/promote-preview-to-production) · [Vercel promotion](https://vercel.com/docs/cli/promote)
+
+If promotion times out, check the project’s active deployment before retrying. Vercel may still finish a submitted promotion. For recovery, confirm the candidate is still current, then use the exact previous deployment ID and team printed by the CLI with `vercel rollback`. An application rollback preserves applied database migrations. [Vercel rollback](https://vercel.com/docs/cli/rollback)
+
+Once Production database bindings exist, subsequent Preview releases require `--check-production-isolation` and a confirmed Preview endpoint. This opt-in lets the CLI inspect both database bindings and verify the Neon branches are distinct before running the Preview release.
 
 ## Rehearse a Preview rollback
 

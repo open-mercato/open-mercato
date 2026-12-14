@@ -4,11 +4,14 @@ import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 
-const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url>] [--scope <team>] [--project <name>] [--environment preview]
+const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url> | --promote <preview-url>] [--scope <team>] [--project <name>] [--environment preview]
 
 Deploy a standalone app to a Vercel Preview. A new Vercel project requires a separately approved first Production deployment of an empty static placeholder.
   --dry-run                      Inspect the plan without contacting Vercel or changing files.
   --verify <deployment-url>      Check an existing immutable Preview URL from its linked app.
+  --promote <preview-url>        Stage and promote a matching release using Production configuration.
+                                 Combine with --dry-run to display the offline promotion plan.
+  --check-production-isolation   Authorize checking both database bindings before a Preview release.
   --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
   --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
   --environment, --env <target>  Deployment target (preview).
@@ -56,6 +59,8 @@ function parseOptions(args: string[]) {
         help: { type: 'boolean', short: 'h' },
         'dry-run': { type: 'boolean' },
         verify: { type: 'string' },
+        promote: { type: 'string' },
+        'check-production-isolation': { type: 'boolean' },
         scope: { type: 'string' },
         project: { type: 'string' },
         'existing-neon-endpoint': { type: 'string' },
@@ -82,7 +87,10 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     throw new Error('Use a Vercel project name or ID and a team slug or ID.')
   }
 
-  if (options.verify !== undefined && (options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
+  if (options.promote !== undefined && (options.verify !== undefined || options.scope || options.project || options['existing-neon-endpoint'] !== undefined || options['check-production-isolation'] || options.environment || options.env)) {
+    throw new Error('--promote accepts a linked Preview URL, --dry-run and --allow-protection-bypass.')
+  }
+  if (options.verify !== undefined && (options['check-production-isolation'] || options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
     throw new Error('--verify uses the local project link. Omit --dry-run, --existing-neon-endpoint, --scope and --project.')
   }
 
@@ -92,6 +100,25 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     throw new Error('Run this command from a standalone Open Mercato Next.js app with build and generate scripts.')
   }
   const link = await readProjectLink(cwd)
+  if (options.promote !== undefined) {
+    if (!link) throw new Error('--promote requires a linked standalone app with .vercel/project.json.')
+    const { previewUrl } = await import('./live')
+    const source = previewUrl(options.promote).origin
+    if (options['dry-run']) {
+      console.log([
+        `Production promotion plan for ${link.orgId}/${link.projectId}`,
+        `Verify immutable Preview ${source} and match its recorded source fingerprint.`,
+        'Check the current rollback target, independent database branches and applied Production migration journals.',
+        'Build with Production configuration and automatic domain assignment disabled.',
+        'Verify the staged app and switch traffic only after its health check passes.',
+      ].join('\n'))
+      return
+    }
+    const { promoteVercelPreview } = await import('./production')
+    const { previous, staged } = await promoteVercelPreview(cwd, link, source, options['allow-protection-bypass'] === true)
+    console.log(`Vercel Production: ${staged.url}\nPrevious Production deployment: ${previous.id}`)
+    return
+  }
   if (options.verify !== undefined) {
     if (!link) throw new Error('--verify requires a linked standalone app with .vercel/project.json.')
     const { verifyLinkedVercelPreview } = await import('./live')
@@ -128,6 +155,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     const { runVercelPreview } = await import('./live')
     const result = await runVercelPreview({
       cwd, scope, project, link, expectedNeonEndpointId,
+      ...(options['check-production-isolation'] ? { checkProductionIsolation: true } : {}),
       allowProtectionBypass: options['allow-protection-bypass'] === true,
     })
     console.log(`Vercel Preview: ${result.url}`)

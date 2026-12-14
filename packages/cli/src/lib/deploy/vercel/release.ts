@@ -24,21 +24,26 @@ function readNeonUrl(value: string) {
         && !(name === 'channel_binding' && setting === 'require'))) throw new Error()
     return url
   } catch {
-    throw new Error('Provide valid TLS PostgreSQL URLs for the confirmed Neon Preview endpoint.')
+    throw new Error('Provide valid TLS PostgreSQL URLs for the confirmed Neon endpoint.')
   }
 }
 
-export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions): NodeJS.ProcessEnv {
-  const pooled = readNeonUrl(options.databaseUrl)
-  const direct = readNeonUrl(options.directDatabaseUrl)
+export function resolveNeonDatabasePair(pooledValue: string, directValue: string) {
+  const pooled = readNeonUrl(pooledValue)
+  const direct = readNeonUrl(directValue)
   const [endpoint, ...suffix] = direct.hostname.split('.')
   if (!/^ep-[a-z0-9]+(?:-[a-z0-9]+)+$/.test(endpoint) || endpoint.endsWith('-pooler')
-    || endpoint !== options.expectedNeonEndpointId
     || pooled.hostname !== [endpoint + '-pooler', ...suffix].join('.')
     || pooled.pathname !== direct.pathname || pooled.username !== direct.username) {
-    throw new Error('The Preview URLs must identify the confirmed Neon endpoint, database, and role.')
+    throw new Error('The URLs must identify the same Neon endpoint, database, and role.')
   }
+  direct.searchParams.set('sslmode', 'verify-full')
+  return { endpoint, direct }
+}
 
+export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions): NodeJS.ProcessEnv {
+  const { endpoint, direct } = resolveNeonDatabasePair(options.databaseUrl, options.directDatabaseUrl)
+  if (endpoint !== options.expectedNeonEndpointId) throw new Error('Verify the confirmed Preview Neon endpoint.')
   const source = options.runtimeEnv
   if (source.OM_TENANT_RLS && parseBooleanToken(source.OM_TENANT_RLS) !== false) {
     throw new Error('Enterprise tenant RLS needs a separate deployment profile.')
@@ -54,7 +59,6 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
   if (!(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY || env.TENANT_DATA_ENCRYPTION_KEY || (env.VAULT_ADDR && env.VAULT_TOKEN))) {
     throw new Error('Configure the same stable encryption key or Vault credentials for the Preview application and its release.')
   }
-  direct.searchParams.set('sslmode', 'verify-full')
   return {
     ...env, DATABASE_URL: direct.toString(), DB_SSL: 'true', NODE_ENV: 'production',
     PATH: dirname(process.execPath), CI: '1', OM_CLI_QUIET: '1',

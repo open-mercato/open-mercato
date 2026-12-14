@@ -1,28 +1,31 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { resolveInitSuperadminCredentials } from '../../init-secrets'
-import { verifyPreviewHealth } from './health'
+import { checkVercelDatabaseIsolation } from './production-config'
+import { fingerprintVercelSource } from './production-stage'
+import { verifyDeploymentHealth } from './health'
 import { prepareVercelBuildProfile } from './build-profile'
 import { runVercelPreviewRelease } from './release'
 
-type ProjectLink = { orgId: string; projectId: string; projectName?: string }
+export type ProjectLink = { orgId: string; projectId: string; projectName?: string }
 type Options = {
   cwd: string
   scope: string
   project: string
   link?: ProjectLink
   expectedNeonEndpointId?: string
+  checkProductionIsolation?: boolean
   allowProtectionBypass?: boolean
 }
 
 type Run = (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
 
-const run: Run = (command, args, cwd, input, signal) => new Promise((resolve, reject) => {
+export const run: Run = (command, args, cwd, input, signal) => new Promise((resolve, reject) => {
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR', 'XDG_CONFIG_HOME',
     'COREPACK_HOME', ...(command === 'vercel' ? ['VERCEL_TOKEN'] : [])]
     .flatMap((key) => process.env[key] ? [[key, process.env[key]]] : []))
@@ -87,16 +90,22 @@ export async function copyPreviewSource(cwd: string, scratch: string, app: strin
   }
 }
 
-async function stageSource(cwd: string, scratch: string, app: string) {
-  await copyPreviewSource(cwd, scratch, app)
-  await prepareVercelBuildProfile(app)
+export async function stageSource(cwd: string, scratch: string, app: string, expectedDigest?: string) {
+  const upload = join(scratch, 'upload')
+  await mkdir(upload)
+  await copyPreviewSource(cwd, scratch, upload)
+  await prepareVercelBuildProfile(upload)
+  const digest = await fingerprintVercelSource(upload)
+  if (expectedDigest !== undefined && digest !== expectedDigest) throw new Error('Local standalone source differs from the verified Preview. Restore the matching revision before promotion.')
+  await cp(upload, app, { recursive: true })
   await run('corepack', ['yarn', 'install', '--immutable'], app)
   await run('corepack', ['yarn', 'generate'], app)
   await run('corepack', ['yarn', 'next', 'typegen'], app)
   await run('corepack', ['yarn', 'typecheck'], app)
+  return digest
 }
 
-async function saveLink(cwd: string, project: ProjectLink) {
+export async function saveLink(cwd: string, project: ProjectLink) {
   const dir = join(cwd, '.vercel')
   await mkdir(dir, { recursive: true })
   if (!(await lstat(dir)).isDirectory()) throw new Error('Expected .vercel to be a directory in the app.')
@@ -202,7 +211,7 @@ function endpoint(dsn: string | undefined) {
   }
 }
 
-function previewUrl(input: string): URL {
+export function previewUrl(input: string): URL {
   if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app\/?$/.test(input)) {
     throw new Error('Expected the immutable HTTPS Vercel Preview URL without a path, query or fragment.')
   }
@@ -210,15 +219,16 @@ function previewUrl(input: string): URL {
 }
 
 const previewLookupSchema = z.object({
+  meta: z.object({ omSourceDigest: z.string().optional(), omPreviewEndpoint: z.string().optional() }).nullish(),
   id: z.string().regex(/^dpl_[\w-]+$/), url: z.string(), ownerId: z.string(), projectId: z.string(),
   readyState: z.literal('READY'), target: z.literal('preview').nullable(),
   environment: z.literal('preview').optional(), customEnvironmentId: z.null().optional(), customEnvironment: z.null().optional(),
 })
 
-export async function verifyLinkedVercelPreview(
+export async function inspectHealthyPreview(
   cwd: string, link: ProjectLink, input: string, allowProtectionBypass: boolean,
   dependencies = { run, fetch: globalThis.fetch },
-): Promise<string> {
+) {
   const url = previewUrl(input)
   if (!/^team_[\w-]+$/.test(link.orgId) || !/^prj_[\w-]+$/.test(link.projectId)) {
     throw new Error('Expected a Vercel team and project ID in .vercel/project.json.')
@@ -228,8 +238,14 @@ export async function verifyLinkedVercelPreview(
   if (deployment.ownerId !== link.orgId || deployment.projectId !== link.projectId || deployment.url !== url.hostname) {
     throw new Error('Supply the immutable Preview deployment URL belonging to the linked team and project.')
   }
-  await verifyPreviewHealth({ url, scope: link.orgId, cwd, allowProtectionBypass }, dependencies)
-  return url.origin
+  await verifyDeploymentHealth({ url, scope: link.orgId, cwd, allowProtectionBypass }, dependencies)
+  return { ...deployment, url: url.origin }
+}
+
+export async function verifyLinkedVercelPreview(
+  cwd: string, link: ProjectLink, input: string, allowProtectionBypass: boolean, dependencies = { run, fetch: globalThis.fetch },
+) {
+  return (await inspectHealthyPreview(cwd, link, input, allowProtectionBypass, dependencies)).url
 }
 
 export async function runVercelPreview(options: Options, dependencies = {
@@ -246,7 +262,7 @@ export async function runVercelPreview(options: Options, dependencies = {
     console.log('Preparing and type-checking the standalone Preview source…')
     await mkdir(app)
     await mkdir(control)
-    await dependencies.stageSource(cwd, scratch, app)
+    const digest = await dependencies.stageSource(cwd, scratch, app)
     console.log('Resolving the Vercel team, project and Neon Preview bindings…')
     const team = json(teamSchema, await vc(['api', `/v2/teams/${scope}`]), 'team')
     if (![team.id, team.slug].includes(scope) || (options.link && options.link.orgId !== team.id)) throw new Error('The selected team differs from the Vercel project link.')
@@ -271,6 +287,8 @@ export async function runVercelPreview(options: Options, dependencies = {
     const selected = { orgId: team.id, projectId: project.id, projectName: project.name }
     const confirmedEndpoint = options.expectedNeonEndpointId ?? (options.link ? await readVerifiedEndpoint(cwd, selected) : undefined)
     await saveLink(cwd, selected)
+    const upload = join(scratch, 'upload')
+    await saveLink(upload, selected)
     await saveLink(app, selected)
     await saveLink(control, selected)
 
@@ -296,7 +314,11 @@ export async function runVercelPreview(options: Options, dependencies = {
     if (records.some(({ gitBranch }) => gitBranch)) throw new Error('Branch-specific Preview bindings exist. Use a dedicated preview project with unambiguous environment bindings.')
     const production = await inventory('production')
     if (production.some(({ key }) => databaseKeys.includes(key))) {
-      throw new Error('Production database bindings exist. Use a dedicated Vercel Preview project so Preview isolation can be verified without reading Production secrets.')
+      if (!options.checkProductionIsolation || !confirmedEndpoint || !keys.has('DATABASE_URL')) {
+        throw new Error('Production database bindings exist. Use a dedicated Preview project or confirm the existing Preview endpoint and pass --check-production-isolation to authorize checking the database bindings.')
+      }
+      const bindings = await checkVercelDatabaseIsolation({ cwd: control, ...selected }, dependencies.run)
+      if (bindings.previewEndpoint !== confirmedEndpoint) throw new Error('The confirmed Preview endpoint differs from the isolated database binding.')
     }
     let created = false
     if (!databaseKeys.some((key) => keys.has(key))) {
@@ -368,12 +390,12 @@ export async function runVercelPreview(options: Options, dependencies = {
     console.log('Initializing or migrating the confirmed Preview database under its release lock…')
     await dependencies.release({ cwd: app, databaseUrl, directDatabaseUrl, runtimeEnv, expectedNeonEndpointId: expected })
     console.log('Building and deploying the verified source to Vercel Preview…')
-    const response = await dependencies.run('vercel', ['deploy', '--scope', scope, '--environment', 'preview', '--project', project.id, '--yes', '--json', '--build-env', 'OM_TYPES_VERIFIED=1'], app)
+    const response = await dependencies.run('vercel', ['deploy', '--scope', scope, '--environment', 'preview', '--project', project.id, '--yes', '--json', '--build-env', 'OM_TYPES_VERIFIED=1', '--meta', `omSourceDigest=${digest}`, '--meta', `omPreviewEndpoint=${expected}`], upload)
     const deployed = json(z.union([z.object({ deployment: deploymentSchema }).transform(value => value.deployment), deploymentSchema]), response, 'deployment')
     const url = previewUrl(deployed.url)
     console.log(`Checking the deployed Preview health endpoint at ${url.origin}…`)
     try {
-      await verifyPreviewHealth({ url, scope, cwd: app, allowProtectionBypass: options.allowProtectionBypass === true }, dependencies)
+      await verifyDeploymentHealth({ url, scope, cwd: app, allowProtectionBypass: options.allowProtectionBypass === true }, dependencies)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Preview health verification failed.'
       const bypass = options.allowProtectionBypass ? ' --allow-protection-bypass' : ''
