@@ -7,3 +7,7 @@
 - External skill URLs: none
 - Decision: RL-16 (plan §7.3, 2026-12-14) applied — every 409 from the system re-cancel counts as "sales refuses" (notify "not cancelled", no rethrow); a notification that fails after a committed re-cancel is reported, not rethrown.
 - Decision: label `priority-high` (RR5 window opened by PR1b #12387).
+
+## 2026-12-14T16:35:00Z — decision: pre-check widened (D8)
+- The real-Postgres case "a revert still running when the undo lands makes the reinstate wait" failed against the prompt's pre-check ("no reverted usage → return before the lock"): the in-flight revert has not committed `reverted_at`, so the revival returned early and the usage stayed reverted on a live order.
+- Fix (in Step 3.1, with the proof that exposed it): the pre-check returns only when the order has no `PromotionUsage`/`CodeUsage` row at all; orders without promotions still skip the lock. SPEC-055's sentence is amended with a dated line in Step 4.1.

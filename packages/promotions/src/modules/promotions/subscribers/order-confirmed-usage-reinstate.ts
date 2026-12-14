@@ -93,6 +93,17 @@ async function hasRevertedUsage(em: EntityManager, orderId: string, scope: Promo
   return Boolean(await em.findOne(CodeUsage, where))
 }
 
+/**
+ * The pre-check before the advisory lock. It asks whether the order has any usage row, reverted or
+ * not: a revert still in flight under the lock has not committed `reverted_at` yet, so a check for
+ * reverted rows would skip a revival that must wait for that revert and then reinstate.
+ */
+async function hasAnyUsage(em: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<boolean> {
+  const where = { orderId, tenantId: scope.tenantId, organizationId: scope.organizationId }
+  if (await em.findOne(PromotionUsage, where)) return true
+  return Boolean(await em.findOne(CodeUsage, where))
+}
+
 function reportFailure(error: unknown, code: string, attributes: Record<string, string>): void {
   getTelemetryRuntime()?.reportError(error, { module: 'promotions', code, attributes })
 }
@@ -241,8 +252,8 @@ async function refuseRevival(
 
 /**
  * Shared by `sales.order.confirmed` and `sales.order.revived`. Scope comes from the trusted ctx pair,
- * or from the payload pair only when the ctx tenant is missing, never mixed. An order with no
- * reverted usage returns before the advisory lock. Under the lock the order row must exist and be
+ * or from the payload pair only when the ctx tenant is missing, never mixed. An order without any
+ * usage row returns before the advisory lock. Under the lock the order row must exist and be
  * live; then `reinstateUsage` and `reinstateCodeUse` run in one transaction and their events and
  * cache invalidations run after it commits. Any refusal triggers `refuseRevival`.
  */
@@ -274,7 +285,7 @@ export async function handleOrderUsageReinstate(
   let outcome: ReinstateOutcome
   try {
     em = container.resolve<EntityManager>('em').fork()
-    if (!(await hasRevertedUsage(em, orderId, scope))) return
+    if (!(await hasAnyUsage(em, orderId, scope))) return
     outcome = await reinstateUnderLock(container, em, orderId, scope, eventId)
   } catch (error) {
     logger.error('[internal] promotions order usage reinstate failed', { err: error, eventId, orderId, ...scope })

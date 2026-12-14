@@ -129,14 +129,25 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
     expect(promotionUsage.revertedAt).toBeNull()
   })
 
-  it('returns before taking the advisory lock when the order has no reverted usage', async () => {
+  it('returns before taking the advisory lock when the order has no usage row at all', async () => {
     const harness = createFakeEm({ orderStatus: 'confirmed' })
-    seedPromotionUsage(harness.tables, { revertedAt: null })
+    seedPromotionUsage(harness.tables, { orderId: 'order-2', revertedAt: REVERTED_AT })
 
     await handle(payload, buildCtx(harness.em))
 
     expect(harness.executedSql).toEqual([])
     expect(harness.timeline).toEqual([])
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('still takes the lock when the usage is live: a revert in flight has not committed reverted_at yet', async () => {
+    const harness = createFakeEm({ orderStatus: 'confirmed' })
+    const usage = seedPromotionUsage(harness.tables, { revertedAt: null })
+
+    await handle(payload, buildCtx(harness.em))
+
+    expect(harness.executedSql[0]).toBe('select pg_advisory_xact_lock(hashtextextended(?, 0))')
+    expect(usage.revertedAt).toBeNull()
     expect(emitPromotionsEvent).not.toHaveBeenCalled()
   })
 
