@@ -70,10 +70,9 @@ type StoredJob<T> = StoredQueueJob<T> & {
  * on disk. Selection captures the payload, so every selected id is leased before the lock opens —
  * including jobs whose handlers have not started yet.
  *
- * Producers run in other processes, so `inFlightJobIds` cannot answer "is this job running right
- * now?" for them — and that question is the whole of `keepLastIfActive`. Hence a file. It has
- * exactly one writer (the strategy's single consumer, see the topology note above), so it needs an
- * atomic replacement.
+ * The file gives producers, scoped cancellation, and introspection a shared view of the reserved
+ * batch. The strategy's single consumer publishes it with an atomic replacement under the queue
+ * lock.
  */
 type ActiveLease = {
   jobIds: string[]
@@ -241,7 +240,6 @@ export function createLocalQueue<T = unknown>(
   let isProcessing = false
   let pollRequested = false
   let activeHandler: JobHandler<T> | null = null
-  const inFlightJobIds = new Set<string>()
 
   // Per-queue mutex. Serializes read-modify-write segments so async fs calls
   // cannot interleave and clobber each other's writes. It only covers this
@@ -764,10 +762,6 @@ export function createLocalQueue<T = unknown>(
     })
     hasQueuedJobs = jobs.length > 0
 
-    for (const job of jobsToProcess) {
-      inFlightJobIds.add(job.id)
-    }
-
     let processed = 0
     let failed = 0
     let lastJobId: string | undefined
@@ -777,7 +771,7 @@ export function createLocalQueue<T = unknown>(
     // a `coalesceNext` on it while the handler ran. Rewriting it from the pre-run snapshot
     // would silently discard that enqueue.
     const retryPatches = new Map<string, Pick<StoredJob<T>, 'attemptCount' | 'availableAt' | 'payloadOpenDeferred'>>()
-    const leaseWritten = jobsToProcess.length > 0
+    let leaseHeld = jobsToProcess.length > 0
 
     try {
       for (const job of jobsToProcess) {
@@ -885,17 +879,15 @@ export function createLocalQueue<T = unknown>(
             failedCount: (state.failedCount ?? 0) + deadJobIds.size,
           }
           await writeState(newState)
+          await releaseActiveLease()
+          leaseHeld = false
         })
       }
 
       return { processed, failed, lastJobId }
     } finally {
-      for (const job of jobsToProcess) {
-        inFlightJobIds.delete(job.id)
-      }
-      // After the closing write, so a job is never both stored and unleased.
-      if (leaseWritten) {
-        await releaseActiveLease()
+      if (leaseHeld) {
+        await withFileLock(releaseActiveLease)
       }
     }
   }
@@ -999,7 +991,7 @@ export function createLocalQueue<T = unknown>(
   ): Promise<ProcessResult> {
     // If limit is specified, do a single batch (backward compatibility)
     if (options?.limit) {
-      await releaseActiveLease()
+      await withFileLock(releaseActiveLease)
       return processBatch(handler, options)
     }
 
@@ -1012,7 +1004,7 @@ export function createLocalQueue<T = unknown>(
     // recovery from a crashed consumer: the jobs it named are still stored, so they simply run
     // again, carrying any parked follow-up with them. The alternative — ageing leases out — would
     // have to guess a ceiling on how long a handler may legitimately take.
-    await releaseActiveLease()
+    await withFileLock(releaseActiveLease)
 
     // Start continuous polling mode (like BullMQ Worker)
     activeHandler = handler
@@ -1058,7 +1050,8 @@ export function createLocalQueue<T = unknown>(
   async function removeQueuedJobsByScope(scope: QueueJobScope): Promise<{ removed: number }> {
     return withFileLock(async () => {
       const jobs = await readQueue()
-      const retainedJobs = jobs.filter((job) => inFlightJobIds.has(job.id) || !payloadMatchesScope(job.payload, scope))
+      const leasedJobIds = await readLiveLeaseJobIds()
+      const retainedJobs = jobs.filter((job) => leasedJobIds.has(job.id) || !payloadMatchesScope(job.payload, scope))
       const removed = jobs.length - retainedJobs.length
       if (removed > 0) {
         const retainedIds = new Set(retainedJobs.map((job) => job.id))
@@ -1143,24 +1136,26 @@ export function createLocalQueue<T = unknown>(
     return Number.isFinite(parsed) ? parsed : undefined
   }
 
-  /**
-   * A pending job is `delayed` while its `availableAt` (a delayed enqueue or a retry backoff) is in
-   * the future, `waiting` otherwise. Every introspection method classifies through here, so a job
-   * is never reported as both.
-   */
-  function classifyPending(job: StoredJob<T>, now: number): 'waiting' | 'delayed' {
+  function classifyJob(job: StoredJob<T>, leasedJobIds: Set<string>, now: number): 'active' | 'waiting' | 'delayed' {
+    if (leasedJobIds.has(job.id)) return 'active'
     if (!job.availableAt) return 'waiting'
     const availableAt = Date.parse(job.availableAt)
     return Number.isFinite(availableAt) && availableAt > now ? 'delayed' : 'waiting'
   }
 
+  async function readIntrospectionSnapshot() {
+    return withFileLock(async () => {
+      const jobs = await readIntrospectionJobs()
+      const leasedJobIds = await readLiveLeaseJobIds()
+      return { jobs, leasedJobIds }
+    })
+  }
+
   /**
-   * Reads `queue.json` for introspection WITHOUT the worker file lock: every persist is an atomic
-   * rename, so a reader always sees one complete document, and an admin dashboard must not stall
-   * the worker's read-modify-write segments. Never quarantines a corrupt file (that is the worker
-   * path's job) — it just reports the section unavailable.
+   * Reads the bounded queue file under the lock without quarantining a corrupt file.
+   * Only the job records are cached because the lease can change before `queue.json` does.
    */
-  async function readIntrospectionSnapshot(): Promise<StoredJob<T>[]> {
+  async function readIntrospectionJobs(): Promise<StoredJob<T>[]> {
     let stats: fs.Stats
     try {
       stats = await fsp.stat(queueFile)
@@ -1201,29 +1196,22 @@ export function createLocalQueue<T = unknown>(
     return { sampleSize: 0, fidelity: 'partial' }
   }
 
-  /**
-   * Best-effort from the pending-job file. `active` has no cross-process
-   * meaning here — a worker's `inFlightJobIds` is private, in-memory state in
-   * whichever process is actually polling, invisible to this call from an
-   * admin-surface process — so it always reports empty for that state.
-   * `waiting` and `delayed` partition the pending jobs (see `classifyPending`).
-   */
+  /** The lease shows which jobs are reserved; it does not track individual handler start times. */
   async function getInFlightJobsSummary(opts: {
     state?: 'active' | 'waiting' | 'delayed'
     type?: string
     limit: number
   }): Promise<InFlightJobSummary[]> {
     const state = opts.state ?? 'active'
-    if (state === 'active') return []
     const cappedLimit = resolveWindowSize(opts.limit, DEFAULT_IN_FLIGHT_LIMIT, MAX_IN_FLIGHT_LIMIT)
     if (cappedLimit === 0) return []
 
-    const jobs = await readIntrospectionSnapshot()
+    const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
     const now = Date.now()
     // `queue.json` is append-ordered, so file order IS oldest-first (the head of the queue — the
     // jobs that look stuck). Delayed jobs are ordered by when they become available instead.
     const matching = jobs.filter(
-      (job) => classifyPending(job, now) === state && (!opts.type || resolveJobType(job) === opts.type),
+      (job) => classifyJob(job, leasedJobIds, now) === state && (!opts.type || resolveJobType(job) === opts.type),
     )
     const head = state === 'delayed'
       ? matching.sort((a, b) => (Date.parse(a.availableAt ?? '') || 0) - (Date.parse(b.availableAt ?? '') || 0))
@@ -1243,7 +1231,7 @@ export function createLocalQueue<T = unknown>(
     })
   }
 
-  function toRecentJob(job: StoredJob<T>, state: 'waiting' | 'delayed'): RecentJob {
+  function toRecentJob(job: StoredJob<T>, state: 'active' | 'waiting' | 'delayed'): RecentJob {
     return {
       id: job.id,
       queue: name,
@@ -1255,12 +1243,7 @@ export function createLocalQueue<T = unknown>(
     }
   }
 
-  /**
-   * Tier 2 (privileged) ONLY. This strategy keeps no retained completed/failed
-   * store and cannot see active jobs, so only the pending `waiting` / `delayed`
-   * states exist; every other requested state is an honest empty result rather
-   * than pending jobs relabelled.
-   */
+  /** Tier 2 (privileged) only. Completed and exhausted jobs leave no retained records. */
   async function getRecentJobs(opts: {
     state?: 'waiting' | 'active' | 'completed' | 'failed' | 'delayed'
     type?: string
@@ -1269,24 +1252,24 @@ export function createLocalQueue<T = unknown>(
     offset?: number
   }): Promise<RecentJob[]> {
     if (opts.id) {
-      const jobs = await readIntrospectionSnapshot()
+      const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
       const job = jobs.find((candidate) => candidate.id === opts.id)
-      return job ? [toRecentJob(job, classifyPending(job, Date.now()))] : []
+      return job ? [toRecentJob(job, classifyJob(job, leasedJobIds, Date.now()))] : []
     }
 
-    if (opts.state && opts.state !== 'waiting' && opts.state !== 'delayed') return []
+    if (opts.state === 'completed' || opts.state === 'failed') return []
     const cappedLimit = resolveWindowSize(opts.limit, DEFAULT_RECENT_JOBS_LIMIT, MAX_RECENT_JOBS_LIMIT)
     if (cappedLimit === 0) return []
     const boundedOffset = resolveOffset(opts.offset)
 
-    const jobs = await readIntrospectionSnapshot()
+    const { jobs, leasedJobIds } = await readIntrospectionSnapshot()
     const now = Date.now()
     const result: RecentJob[] = []
     let skipped = 0
     // Newest-first, mirroring the async strategy's ordering contract: walk the append-ordered file backwards.
     for (let index = jobs.length - 1; index >= 0 && result.length < cappedLimit; index--) {
       const job = jobs[index]
-      const state = classifyPending(job, now)
+      const state = classifyJob(job, leasedJobIds, now)
       if (opts.state && state !== opts.state) continue
       if (opts.type && resolveJobType(job) !== opts.type) continue
       if (skipped < boundedOffset) {
