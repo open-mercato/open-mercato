@@ -28,8 +28,8 @@ Scheduler database changes must preserve tenant scope and existing schedule data
 ### Phase 1: Implement the findings
 
 - [ ] 1.1 Persist and page scheduler execution history (QD-01–QD-02)
-- [ ] 1.2 Safeguard PostgreSQL occurrence publication (QD-03)
-- [ ] 1.3 Resolve exhausted incidents and surface an unclaimed backlog (QD-04–QD-05)
+- [x] 1.2 Safeguard PostgreSQL occurrence publication (QD-03) — ca5c4588cf
+- [x] 1.3 Resolve exhausted incidents and surface an unclaimed backlog (QD-04–QD-05) — ca5c4588cf
 - [ ] 1.4 Fix enterprise redrive, receipt expiry, and delay measurements (QD-06–QD-08)
 - [ ] 1.5 Preserve active local jobs during cancellation (QD-09)
 
