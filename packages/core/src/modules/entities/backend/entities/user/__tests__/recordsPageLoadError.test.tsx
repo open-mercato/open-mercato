@@ -6,6 +6,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 
 const mockReadApiResultOrThrow = jest.fn()
 const mockUseCustomFieldDefs = jest.fn()
+const mockRecordTableCommit = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
@@ -86,28 +87,45 @@ jest.mock('@open-mercato/core/modules/entities/components/useRecordsEntityGuard'
   useRecordsEntityGuard: () => 'allowed',
 }))
 
+type MockTableColumn = {
+  accessorKey: string
+  cell?: React.ComponentType<{ getValue: () => unknown }>
+}
+
+type MockTableProps = {
+  columns: MockTableColumn[]
+  data: Record<string, unknown>[]
+  error?: React.ReactNode
+  isLoading?: boolean
+}
+
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ columns, data, error }: { columns: any[]; data: any[]; error?: React.ReactNode }) => (
-    <div>
-      {error}
-      <table>
-        <tbody>
-          {data.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {columns.map((column, columnIndex) => {
-                const Cell = column.cell
-                return (
-                  <td key={columnIndex}>
-                    {Cell ? <Cell getValue={() => row[column.accessorKey]} /> : null}
-                  </td>
-                )
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  ),
+  DataTable: ({ columns, data, error, isLoading }: MockTableProps) => {
+    React.useLayoutEffect(() => {
+      mockRecordTableCommit(isLoading)
+    })
+    return (
+      <div>
+        {isLoading ? <div role="status">Loading records</div> : error ?? (data.length ? null : <p>No results</p>)}
+        <table>
+          <tbody>
+            {data.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {columns.map((column, columnIndex) => {
+                  const Cell = column.cell
+                  return (
+                    <td key={columnIndex}>
+                      {Cell ? <Cell getValue={() => row[column.accessorKey]} /> : null}
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  },
 }))
 
 const RecordsPage = require('../[entityId]/records/page').default
@@ -127,7 +145,9 @@ describe('user entity records page — load error state', () => {
     })
   })
 
-  it('shows a localized error state when the records request fails and recovers after retry', async () => {
+  it('keeps the error when field definitions arrive and recovers after explicit retry', async () => {
+    const fieldDefinitions = mockUseCustomFieldDefs()
+    mockUseCustomFieldDefs.mockReturnValue({ data: undefined })
     let recordCalls = 0
     mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
       if (String(url).includes('/api/entities/records')) {
@@ -146,10 +166,18 @@ describe('user entity records page — load error state', () => {
       return { items: [] }
     })
 
-    render(<RecordsPage params={{ entityId: 'custom%3Astock_in' }} />)
+    const { rerender } = render(<RecordsPage params={{ entityId: 'custom%3Astock_in' }} />)
 
     const error = await screen.findByRole('alert')
     expect(error).toHaveTextContent('Failed to load records')
+    expect(screen.queryByText('No results')).not.toBeInTheDocument()
+
+    mockUseCustomFieldDefs.mockReturnValue(fieldDefinitions)
+    await act(async () => {
+      rerender(<RecordsPage params={{ entityId: 'custom%3Astock_in' }} />)
+    })
+    expect(recordCalls).toBe(1)
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load records')
 
     const retryButton = screen.getByRole('button', { name: 'Retry' })
     await act(async () => {
@@ -162,5 +190,25 @@ describe('user entity records page — load error state', () => {
     })
 
     expect(recordCalls).toBe(2)
+  })
+
+  it('only shows the empty state after the records request succeeds with no rows', async () => {
+    let finishRequest: (value: { items: []; total: number; totalPages: number }) => void = () => {}
+    mockReadApiResultOrThrow.mockImplementation(() => new Promise((resolve) => {
+      finishRequest = resolve
+    }))
+
+    render(<RecordsPage params={{ entityId: 'custom%3Astock_in' }} />)
+
+    expect(mockRecordTableCommit).toHaveBeenNthCalledWith(1, true)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading records')
+    expect(screen.queryByText('No results')).not.toBeInTheDocument()
+
+    await act(async () => {
+      finishRequest({ items: [], total: 0, totalPages: 1 })
+    })
+
+    expect(await screen.findByText('No results')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
