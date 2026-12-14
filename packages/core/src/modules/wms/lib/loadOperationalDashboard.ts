@@ -584,6 +584,8 @@ async function loadExpiringSoonDailyCounts(
     sql += `
      join wms_inventory_balances b
        on b.lot_id = l.id
+      and b.organization_id = l.organization_id
+      and b.tenant_id = l.tenant_id
       and b.deleted_at is null
       and b.warehouse_id = ?
     `
@@ -661,6 +663,53 @@ async function loadExpiringSoonLotCount(
   }
   const rows = await em.getConnection().execute<Array<{ count: string | number }>>(sql, params)
   return toOperationalDashboardNumber(rows[0]?.count)
+}
+
+function deriveExpiryCardLots(
+  balances: InventoryBalance[],
+  category: OperationalDashboardExpiryLotRow['category'],
+  todayStart: Date,
+  expiringCutoff: Date,
+  warehouseId: string | null | undefined,
+  limit = EXPIRY_CARD_LIMIT,
+): InventoryLot[] {
+  const lotsById = new Map<string, InventoryLot>()
+  const balancesByLotId = new Map<string, InventoryBalance[]>()
+  for (const balance of balances) {
+    const lot = balance.lot
+    if (!lot) continue
+    if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
+    const lotBalances = balancesByLotId.get(lot.id)
+    if (lotBalances) lotBalances.push(balance)
+    else balancesByLotId.set(lot.id, [balance])
+  }
+
+  const todayStartMs = todayStart.getTime()
+  const expiringCutoffMs = expiringCutoff.getTime()
+  const candidates = Array.from(lotsById.values()).filter((lot) => {
+    if (lot.deletedAt) return false
+    if (lot.status !== 'available') return false
+    if (!lot.expiresAt) return false
+    const expiresAtMs = lot.expiresAt.getTime()
+    return category === 'expiringSoon'
+      ? expiresAtMs >= todayStartMs && expiresAtMs <= expiringCutoffMs
+      : expiresAtMs < todayStartMs
+  })
+
+  return candidates
+    .map((lot) => ({
+      lot,
+      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], warehouseId),
+    }))
+    .filter(({ availableQuantity }) => availableQuantity > 0)
+    .sort((left, right) => {
+      const leftTime = left.lot.expiresAt!.getTime()
+      const rightTime = right.lot.expiresAt!.getTime()
+      if (leftTime !== rightTime) return leftTime - rightTime
+      return left.lot.id < right.lot.id ? -1 : left.lot.id > right.lot.id ? 1 : 0
+    })
+    .slice(0, limit)
+    .map(({ lot }) => lot)
 }
 
 async function loadPastDueDailyCounts(
@@ -771,35 +820,13 @@ export async function loadOperationalDashboard(
 
   const warehouseFilter = scope.warehouseId ? { warehouse: scope.warehouseId } : {}
 
-  const [profiles, balances, expiringSoonLots, pastDueLots, reservations, activityMovements] = await Promise.all([
+  const [profiles, balances, reservations, activityMovements] = await Promise.all([
     findWithDecryption(em, ProductInventoryProfile, baseScope, undefined, decryptionScope),
     findWithDecryption(
       em,
       InventoryBalance,
       { ...baseScope, ...warehouseFilter },
       { populate: ['warehouse', 'location', 'lot'] },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $gte: todayStart, $lte: expiringCutoff },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryLot,
-      {
-        ...baseScope,
-        status: 'available',
-        expiresAt: { $ne: null, $lt: todayStart },
-      },
-      { orderBy: { expiresAt: 'ASC' }, limit: 100 },
       decryptionScope,
     ),
     findWithDecryption(
@@ -867,6 +894,15 @@ export async function loadOperationalDashboard(
       now,
     ),
   ])
+
+  const expiringSoonLots = deriveExpiryCardLots(
+    balances,
+    'expiringSoon',
+    todayStart,
+    expiringCutoff,
+    scope.warehouseId,
+  )
+  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope.warehouseId)
 
   const kpis: OperationalDashboardKpi[] = [
     {

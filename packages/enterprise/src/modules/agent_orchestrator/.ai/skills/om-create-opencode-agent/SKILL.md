@@ -26,10 +26,7 @@ agent **runs later in OpenCode**, never in Claude.
 | **Skills** | `skills/<id>/SKILL.md` | Step-by-step playbooks loaded on demand |
 | **Sub-agents** | `sub-agents/<id>/` | Narrow specialists the primary delegates to |
 
-The agent **never writes domain data**: it returns a typed **proposal** + a `confidence`
-(0–1). A configurable disposition gate (the workflow's "Invoke Agent" node) either
-auto-approves above a confidence threshold or routes to a human in the Caseload. Missing
-confidence always routes to a human (fail-closed).
+The agent **never writes domain data**: it returns a typed result (`research`, `proposal`, or `artifact`). A `proposal` carries `{ options[], rationale? }`, where each option lists `actions` and an optional `confidence` (0–1). A configurable disposition gate (the workflow's "Invoke Agent" node) either auto-approves above a confidence threshold (subject to the tenant switch, guardrails, trace completeness, and server-side action risk) or routes to a human in the Caseload. Missing confidence always routes to a human (fail-closed); an empty `options` array terminates as `none_proposed`.
 
 ## Hard gates — NEVER violate (the agent is rejected at load if you do)
 
@@ -48,9 +45,12 @@ confidence always routes to a human (fail-closed).
    - **Web egress:** for public web access, list the built-in read-only tools
      `agent_orchestrator.web_search` / `agent_orchestrator.web_fetch` in `tools:` (example:
      `agent_examples/agents/deal_web_researcher`). They are ACL-gated behind the default-off
-     `agent_orchestrator.web_search` feature and run server-side (never the sandbox); the tenant
-     must grant that feature and set `OM_AGENT_WEB_SEARCH_BASE_URL` (SearXNG). See the module
-     AGENTS.md → Web Egress and spec `2026-07-11-agent-web-search-tool.md`.
+     `agent_orchestrator.web_search` and `agent_orchestrator.web_fetch` features and run
+     server-side via `@open-mercato/web-research` (never the sandbox); the tenant must grant
+     the required feature(s), and adapters are configured via `OM_WEB_SEARCH_ADAPTERS`
+     (`model-native` default, or per-tenant settings at **Agents → Web search**). See
+     `.ai/docs/agent-orchestrator/identity-and-web-egress.md` and spec
+     `2026-07-11-agent-web-search-tool.md`.
 3. **Sandbox.** Local `tools/*.ts` and `skills/**/scripts/*.ts` run in `isolated-vm`:
    **no `fs`, no net, no `require`, no `process`**, 30s / 32MB cap. They are pure functions of
    `args`. They cannot reach the web, the disk, or Google Drive — do not pretend they can.
@@ -63,7 +63,7 @@ confidence always routes to a human (fail-closed).
    (content dropped; `yarn generate` warns). Optional properties are fine — on the native
    runtime the model gets a strict variant (all required, optional ones `nullable`) and the
    answer is mapped back and judged by your authored schema.
-5. **Sub-agent depth = 1.** A sub-agent is researcher-only (no proposal OUTCOME) and may not
+5. **Sub-agent depth = 1.** A sub-agent is research-only (`kind: research`, no proposal OUTCOME) and may not
    declare its own `subAgents`.
 6. **Generated files.** Never hand-edit `generated/file-agents.generated.ts` or
    `docker/opencode/{agents,skills}/*` — they are `yarn generate` output.
@@ -83,8 +83,7 @@ Pin three things (one agent = one job):
 2. **Inputs/data** it needs and **how it gets them** — inline in the run input, a read-only
    `@ref` package tool, or a local sandboxed tool. There is no run-input schema file: the input
    is free-form JSON, so name the fields you expect in the AGENT.md body (and ship a `SAMPLE.json`).
-3. **Outcome shape** — `researcher` (just reports `data`) or `proposal` (proposes `actions` +
-   `confidence` + `rationale`).
+3. **Outcome shape** (`resultKind`) — `research` (returns `data`), `proposal` (returns `{ options[], rationale? }` with ranked options, each carrying `id`, `label`, `actions`, and optional `confidence`/`rationale`), or `artifact` (produces files in `agent_run_artifacts`; fixed envelope with no JSON block in `OUTCOME.md`).
 
 Then pick:
 - **Where it lives.** `apps/mercato/src/modules/<module>/agents/<id>/` (app module — like the
@@ -137,29 +136,43 @@ kind: proposal
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["actions", "confidence", "rationale"],
+  "required": ["options"],
   "properties": {
-    "actions": {
-      "type": "array", "minItems": 1,
+    "options": {
+      "type": "array",
       "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["type", "payload"],
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "actions", "confidence"],
         "properties": {
-          "type": { "const": "<action_type>" },
-          "payload": { "type": "object", "additionalProperties": false,
-            "required": ["<field>"],
-            "properties": { "<field>": { "type": "string", "minLength": 1 } } }
+          "id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string", "minLength": 1 },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "actions": {
+            "type": "array", "minItems": 1,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["type", "payload"],
+              "properties": {
+                "type": { "const": "<action_type>" },
+                "payload": { "type": "object", "additionalProperties": false,
+                  "required": ["<field>"],
+                  "properties": { "<field>": { "type": "string", "minLength": 1 } } }
+              }
+            }
+          }
         }
       }
     },
-    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
     "rationale": { "type": "string", "minLength": 1 }
   }
 }
 ` ` `
 
-<Guidance prose: the EXACT shape, common mistakes to avoid, and "pass this object as the
-`outcome` argument of submit_outcome — an object, not a string.">
+<Guidance prose: the EXACT shape (`{ options[], rationale? }`), when to return `"options": []`
+("nothing proposed"), common mistakes to avoid, and "pass this object as the `outcome` argument
+of submit_outcome — an object, not a string.">
 ```
 
 **No `maxItems` / `maxLength` in the subset.** You can set a minimum (`minItems`, `minLength`)
@@ -173,7 +186,10 @@ each `type` uses in the prose. (A single fixed action keeps `type: { "const": "<
 
 For a **research** agent use `kind: research` and let the schema BE the data object
 itself at the top level — do NOT wrap it in a `data` key (the runtime wraps it as
-`{ kind, data }` for you); there is no `actions`/`confidence` envelope.
+`{ kind, data }` for you); there is no `options[]` envelope.
+
+For an **artifact** agent use `kind: artifact` with **no** fenced `json` block — the
+file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenCode runtime.
 
 ## Step 4 — Optional skills / sub-agents / tools
 
@@ -183,7 +199,7 @@ itself at the top level — do NOT wrap it in a `data` key (the runtime wraps it
   detaches (load-time warn + skip). SKILL.md frontmatter carries `id`/`label`/`description`
   (+ optional `tools: []`). Optional `TEMPLATE.md`, `examples/*.md`, `scripts/*.ts`
   (sandboxed `run(args)`).
-- **Sub-agent:** `sub-agents/<id>/AGENT.md` + `OUTCOME.md` — researcher only, no `subAgents`.
+- **Sub-agent:** `sub-agents/<id>/AGENT.md` + `OUTCOME.md` — `kind: research` only, no `subAgents`.
   Same required AGENT.md frontmatter (`id`/`label`/`description`) as a primary; the parent's
   `subAgents: [<id>]` must equal the sub-agent's frontmatter `id`.
 - **Tool:** `tools/<name>.ts` = either `// @ref <package defineAiTool id>` (read-only, ACL-gated,
@@ -244,7 +260,7 @@ mercato ai_assistant mcp:list-tools   # expect the FULL tool set, not just 3 Cod
 ## Acceptance — self-test the skill ~2×
 
 Run the full flow twice with two DIFFERENT shapes (e.g. one `proposal` with a sub-agent + a
-read tool, one `researcher` with no tools):
+read tool, one `research` with no tools):
 - files written under `agents/<id>/`,
 - `yarn generate` clean, agent in the manifest, no load-gate warning,
 - a dry-run in the Playground returns a schema-valid outcome.
