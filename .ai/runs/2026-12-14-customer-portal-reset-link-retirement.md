@@ -17,7 +17,7 @@ Model: Core staff auth (#12212, #12266) retires `PasswordReset` rows with `usedA
 
 ### Lock order
 
-Every customer credential flow locks the `customer_users` row before any reset row (the Core staff auth approach). Reset confirmation locks the user row before consuming its link; `updatePassword` writes the user row, then deletes links; issuance inserts the new link (foreign key key-share lock on the user row) before deleting older ones and takes no explicit user lock.
+Every customer credential flow locks the `customer_users` row before any reset row (the Core staff auth approach). Reset confirmation locks the user row before consuming its link; `updatePassword` locks (`FOR UPDATE`) and writes the user row, then deletes links; issuance inserts the new link (foreign key key-share lock on the user row) before deleting older ones and takes no explicit user lock.
 
 Decision change (review finding, 2026-12-14): the brief asked to delete links before the user write because reset confirmation locked its link first. Reviewer reproduction and PostgreSQL tests showed that order deadlocks with a second live link, with two concurrent redemptions, and with email verification (which locks the user row first) against a password change or link issuance. Reordering reset confirmation to lock the user row first removes all of them; issuance still takes no explicit user lock.
 
@@ -46,10 +46,11 @@ Decision change (review finding, 2026-12-14): the brief asked to delete links be
 ### Phase 4: Review fixes
 
 1. Lock the user row first in every credential flow; PostgreSQL tests for each reviewer-reproduced deadlock.
+2. Lock the user row in `updatePassword` so a concurrently issued link cannot outlive a password change.
 
 ## Risks
 
-- A reset link issued at the same moment as a portal or staff password change can stay live: issuance takes no explicit user lock (brief constraint), and its key-share lock does not conflict with the password write.
+- Anonymize/hard delete (`CustomerUserService.anonymize`/`hardDelete`, `lib/privacy.ts`) delete child rows before the user row and can already deadlock with credential flows on main; out of scope, follow-up candidate.
 - Email verification with a supplied password (`api/email/verify.ts`) also calls `updatePassword` and therefore also retires reset links. Intended: any password set retires older links.
 
 ## Progress
@@ -72,3 +73,4 @@ Decision change (review finding, 2026-12-14): the brief asked to delete links be
 ### Phase 4: Review fixes
 
 - [x] 4.1 Lock the user row first in every credential flow; concurrency tests — f048a733e90
+- [x] 4.2 Lock the user row in updatePassword so concurrent issuance cannot outlive a password change — 30eff03a120
