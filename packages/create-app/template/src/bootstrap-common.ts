@@ -38,6 +38,7 @@ import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib
 import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
 import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guided-tours/registry-loader'
 import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/scheduler/trigger-provider'
+import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -59,6 +60,7 @@ registerGuidedTourRegistryLoader(async () => {
   return { tourAnchorEntries: anchors.tourAnchorEntries, guidedTourEntries: tours.guidedTourEntries }
 })
 setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/scheduler-providers.generated'))
+setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

@@ -148,6 +148,12 @@ COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-que
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
@@ -172,6 +178,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -344,6 +352,12 @@ COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-que
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
+COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
+COPY packages/enterprise-rate-limit-azure-managed-redis/package.json ./packages/enterprise-rate-limit-azure-managed-redis/
+COPY packages/enterprise-rate-limit-cloudflare-durable-objects/package.json ./packages/enterprise-rate-limit-cloudflare-durable-objects/
+COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/enterprise-rate-limit-google-memorystore/
+COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
+COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
@@ -368,6 +382,8 @@ COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
 COPY packages/queue-provider-local/package.json ./packages/queue-provider-local/
+COPY packages/rate-limit-provider-memory/package.json ./packages/rate-limit-provider-memory/
+COPY packages/rate-limit-provider-redis/package.json ./packages/rate-limit-provider-redis/
 COPY packages/scheduler/package.json ./packages/scheduler/
 COPY packages/search/package.json ./packages/search/
 COPY packages/shared/package.json ./packages/shared/
@@ -485,6 +501,8 @@ COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
 COPY --from=dev-build /app/packages/queue-provider-bullmq/dist /opt/prebuilt/dist/queue-provider-bullmq
 COPY --from=dev-build /app/packages/queue-provider-kit/dist /opt/prebuilt/dist/queue-provider-kit
 COPY --from=dev-build /app/packages/queue-provider-local/dist /opt/prebuilt/dist/queue-provider-local
+COPY --from=dev-build /app/packages/rate-limit-provider-memory/dist /opt/prebuilt/dist/rate-limit-provider-memory
+COPY --from=dev-build /app/packages/rate-limit-provider-redis/dist /opt/prebuilt/dist/rate-limit-provider-redis
 COPY --from=dev-build /app/packages/search/dist /opt/prebuilt/dist/search
 COPY --from=dev-build /app/packages/scheduler/dist /opt/prebuilt/dist/scheduler
 COPY --from=dev-build /app/packages/ai-assistant/dist /opt/prebuilt/dist/ai-assistant
