@@ -178,6 +178,41 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     }
   })
 
+  test('shares exclusion with legacy hashtext replicas during a rolling deploy', async () => {
+    const key = scopedKey()
+    const em = orm.em.fork({ freshEventManager: true })
+    const attempted = observeFirstCommit(em)
+    const entered = createLatch()
+    const release = createLatch()
+    let contenderEntered = false
+    let contender: Promise<void> | undefined
+
+    await observer.query('begin')
+    try {
+      await observer.query('select pg_advisory_xact_lock(hashtext($1::text))', [key])
+      contender = createTillioLock(em, key)(async () => {
+        contenderEntered = true
+        entered.release()
+        await release.promise
+      })
+      await expect.poll(() => attempted() || contenderEntered, { timeout: OBSERVATION_TIMEOUT_MS }).toBe(true)
+      expect(contenderEntered).toBe(false)
+      await expectLockRows(observer, key, { granted: 0, waiting: 0 }, 'legacy-key retries release the shared key')
+
+      await observer.query('commit')
+      await entered.promise
+      const legacy = await observer.query<{ locked: boolean }>(
+        'select pg_try_advisory_xact_lock(hashtext($1::text)) as locked',
+        [key],
+      )
+      expect(legacy.rows[0].locked).toBe(false)
+    } finally {
+      release.release()
+      await observer.query('rollback')
+      await Promise.allSettled([contender])
+    }
+  })
+
   test('an unrelated scope proceeds while a holder and contender share another key', async () => {
     const em = orm.em
     const heldKey = scopedKey()

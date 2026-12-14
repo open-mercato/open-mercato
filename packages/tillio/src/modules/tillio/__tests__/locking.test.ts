@@ -57,7 +57,51 @@ describe('createTillioLock', () => {
     expect(result).toBe('done')
     expect(tx.execute).toHaveBeenCalledWith(LOCK_SQL, ['tillio:pull:tn:org'])
     expect(tx.getConnection).not.toHaveBeenCalled()
-    expect(order).toEqual(['begin', 'lock', 'run', 'commit'])
+    expect(order).toEqual(['begin', 'lock', 'lock', 'run', 'commit'])
+  })
+
+  it('holds the legacy hash lock inside the shared lock before running the critical section', async () => {
+    const { em, tx } = fakeEntityManager([])
+    let legacyHeld = false
+    tx.execute.mockImplementation(async (sql: string) => {
+      if (sql === 'select pg_try_advisory_xact_lock(hashtext(?::text)) as locked') legacyHeld = true
+      return [{ locked: true }]
+    })
+
+    await createTillioLock(em, 'tillio:operators:tn:org')(async () => {
+      expect(legacyHeld).toBe(true)
+    })
+  })
+
+  it('releases the transaction and holder slot before retrying a busy legacy key', async () => {
+    const order: string[] = []
+    const { em, tx, transactional } = fakeEntityManager(order)
+    tx.execute
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([{ locked: false }])
+    const run = jest.fn(async () => 'done')
+
+    await expect(createTillioLock(em, 'tillio:operators:tn:org')(run)).resolves.toBe('done')
+    expect(transactional).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(order.indexOf('commit')).toBeLessThan(order.lastIndexOf('begin'))
+  })
+
+  it('bounds legacy-key contention without running the critical section', async () => {
+    jest.useFakeTimers()
+    try {
+      const { em, tx } = fakeEntityManager([])
+      tx.execute.mockImplementation(async (sql: string) => [{ locked: sql === LOCK_SQL }])
+      const run = jest.fn(async () => 'done')
+      const result = expect(createTillioLock(em, 'tillio:operators:tn:org')(run))
+        .rejects.toMatchObject({ reason: 'deadline', key: 'tillio:operators:tn:org' })
+
+      await jest.advanceTimersByTimeAsync(15_001)
+      await result
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('propagates a failure from the critical section so the transaction rolls back and releases the lock', async () => {
@@ -69,7 +113,7 @@ describe('createTillioLock', () => {
         throw new Error('[internal] boom')
       }),
     ).rejects.toThrow('boom')
-    expect(order).toEqual(['begin', 'lock'])
+    expect(order).toEqual(['begin', 'lock', 'lock'])
   })
 
   it('shares half the pool across operator and pull locks and frees the slot after a failure', async () => {
@@ -124,7 +168,7 @@ describe('createTillioLock', () => {
 
     await expect(createTillioLock(em, 'tillio:operators:tn:org')(async () => 'done')).resolves.toBe('done')
     expect(transactional).toHaveBeenCalledTimes(2)
-    expect(tx.execute).toHaveBeenCalledTimes(2)
+    expect(tx.execute).toHaveBeenCalledTimes(3)
   })
 })
 

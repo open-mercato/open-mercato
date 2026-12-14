@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 
 /**
@@ -22,8 +22,24 @@ function maxConcurrentHolders(em: EntityManager): number {
 }
 
 export function createTillioLock(em: EntityManager, key: string): TillioLockRunner {
-  return async <T>(run: () => Promise<T>): Promise<T> =>
-    withAdvisoryXactLock(em, key, () => run(), { maxConcurrentHolders: maxConcurrentHolders(em) })
+  return async <T>(run: () => Promise<T>): Promise<T> => {
+    const deadlineAt = Date.now() + 15_000
+    while (true) {
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) throw new AdvisoryLockUnavailableError('deadline', key)
+      const attempt = await withAdvisoryXactLock(em, key, async (txEm) => {
+        const rows = await txEm.execute<Array<{ locked: boolean }>>(
+          'select pg_try_advisory_xact_lock(hashtext(?::text)) as locked',
+          [key],
+        )
+        if (rows[0]?.locked !== true) return { acquired: false as const }
+        return { acquired: true as const, value: await run() }
+      }, { maxConcurrentHolders: maxConcurrentHolders(em), waitDeadlineMs: remainingMs })
+      if (attempt.acquired) return attempt.value
+      const retryDelayMs = Math.min(50, Math.max(0, deadlineAt - Date.now()))
+      await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs))
+    }
+  }
 }
 
 export function tillioOperatorLockKey(scope: IntegrationScope): string {

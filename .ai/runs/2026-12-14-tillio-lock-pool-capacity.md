@@ -29,10 +29,10 @@ Fix #8129 (concurrent Tillio operator/pull locks exhausting the shared connectio
 ## Assumptions
 - Holder cap = `max(1, floor(pool.max / 2))` per process, shared by operator and pull keys (one `tillio` namespace), so every admitted holder leaves a connection for its body.
 - The helper's default 15 s wait deadline is long enough: lock bodies are short DB writes.
-- The key hash moving from `hashtext` to `hashtextextended(key, 0)` is acceptable: old and new replicas do not serialize against each other only during a rolling deploy.
+- The shared helper owns `hashtextextended(key, 0)` admission; the same transaction also tries the legacy `hashtext` key before entering the critical section, preserving exclusion with old replicas.
 
 ## Risks
-- During a rolling deploy an old and a new replica can both enter the same scope once; the operator attach re-check and the pull 429 check narrow that window as before #7456.
+- Both lock hashes remain held through the critical section during rolling deployments. A busy legacy key ends the empty transaction and releases the holder slot before a bounded retry; the total acquisition budget remains 15 seconds.
 
 ## Progress
 
@@ -48,3 +48,9 @@ Fix #8129 (concurrent Tillio operator/pull locks exhausting the shared connectio
 - [x] 2.1 Build createTillioLock on withAdvisoryXactLock with a pool-sized holder cap — 6ec7485ae0c
 - [x] 2.2 Adapt unit and integration tests to the shared helper — 6ec7485ae0c
 - [x] 2.3 Validate, review and update the PR — 6ec7485ae0c
+
+### Phase 3: Preserve rolling-deploy exclusion
+
+- [x] 3.1 Bridge legacy hash locks within Tillio without changing shared helper contracts.
+- [x] 3.2 Verify legacy-holder exclusion, reverse exclusion, bounded retries and existing pool-budget regressions.
+- [x] 3.3 Complete the source repair and local validation; the merge-buddy status tracks publication and hosted CI on the resulting head.
