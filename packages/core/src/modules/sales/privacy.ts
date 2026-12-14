@@ -1,7 +1,41 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
-  dataClasses: [],
+  dataClasses: [
+    {
+      id: 'sales.documents',
+      subjectKinds: ['customers:person'],
+      identifierKinds: ['person_id'],
+      tables: [
+        'sales_orders',
+        'sales_quotes',
+        'sales_document_addresses',
+        'sales_order_lines',
+        'sales_quote_lines',
+        'sales_order_adjustments',
+        'sales_quote_adjustments',
+        'sales_document_tag_assignments',
+        'sales_invoices',
+        'sales_invoice_lines',
+        'sales_credit_memos',
+        'sales_credit_memo_lines',
+        'sales_notes',
+        'sales_payments',
+        'sales_payment_allocations',
+        'sales_shipments',
+        'sales_shipment_items',
+        'sales_returns',
+        'sales_return_lines',
+      ],
+      handler: 'salesPrivacyHandler',
+      eraseMode: 'anonymize',
+      erasePhase: 'dependant',
+      eraseOrder: 40,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase', 'retention'],
+      retentionSetting: 'sales.retention.commercialRecordsDays',
+    },
+  ],
   exemptTables: {
     sales_quote_recurrences: {
       reason: 'Internal billing schedule dates and frequency with tenant/organization-scoped quote references; no copied buyer, contact, address, or descriptive free-text payload.',
@@ -11,6 +45,30 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     sales_recurring_periods: {
       reason: 'Internal billing-period ledger dates, factors, and tenant/organization-scoped order, invoice, and credit-memo references; no copied buyer, contact, address, or descriptive free-text payload. Retained with the parent financial history.',
+    },
+    sales_channels: {
+      reason: 'Seller sales channel configuration (seller contact details, not buyer personal data).',
+    },
+    sales_delivery_windows: {
+      reason: 'Delivery window configuration; no personal data.',
+    },
+    sales_document_sequences: {
+      reason: 'Document numbering sequences; no personal data.',
+    },
+    sales_document_tags: {
+      reason: 'Document tag catalog; no personal data.',
+    },
+    sales_payment_methods: {
+      reason: 'Payment method configuration; no personal data.',
+    },
+    sales_settings: {
+      reason: 'Module settings configuration; no personal data.',
+    },
+    sales_shipping_methods: {
+      reason: 'Shipping method configuration; no personal data.',
+    },
+    sales_tax_rates: {
+      reason: 'Tax rate configuration; no personal data.',
     },
   },
 }
