@@ -628,7 +628,7 @@
         color: var(--danger);
         border-color: rgba(239, 68, 68, 0.4);
       }
-      :is(.incident-hint, .status-guidance, .failure-command) code {
+      :is(.incident-hint, .status-guidance, .failure-command, .git-repo-message, .git-repo-secondary) code {
         font: 400 .92em/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         color: var(--ink);
       }
@@ -945,7 +945,82 @@
         mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='177.9 78.7 348.2 546.6'%3E%3Cpolygon points='354.6,217.3 511.0,307.6 421.0,359.6 354.6,321.2 267.9,371.2 267.9,471.3 444.6,573.3 354.6,625.3 177.9,523.3 177.9,319.3'/%3E%3Cpolygon points='177.9,284.6 354.6,182.6 354.6,78.7 177.9,180.7'/%3E%3Cpolygon points='354.6,372.3 397.0,396.8 397.0,445.8 354.6,470.3 312.1,445.8 312.1,396.8'/%3E%3Cpolygon points='483.7,372.3 526.1,396.8 526.1,445.8 483.7,470.3 441.2,445.8 441.2,396.8'/%3E%3C/svg%3E") center / contain no-repeat;
       }
       .building-status { margin: 12px 0 0; min-height: 0; padding: 0; font-size: 14px; font-weight: 400; color: var(--muted); }
-      .start > :is(.git-repo-shell, .failure-box) { margin-top: 24px; }
+      .start > .failure-box { margin-top: 24px; }
+      .start > .git-repo-shell {
+        width: min(100%, 26rem); margin: 32px auto 0; gap: 10px; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center;
+      }
+      .git-repo-actions { justify-content: center; width: min(100%, 13rem); }
+      .git-repo-actions:not(:has(> :not([hidden]))) { display: none; }
+      .start .git-repo-shell #git-repo-action {
+        --face: var(--hover); --edge: var(--secondary-edge); --lift: 2px;
+        width: 100%; justify-content: center; gap: 8px; min-height: 34px; padding: 5px 12px;
+        border-radius: 8px; font: 400 14px/1.4 var(--ui-font); letter-spacing: -.01em;
+        text-decoration: none; white-space: nowrap;
+        background: linear-gradient(to bottom, rgb(255 255 255 / 10%), transparent 75%), var(--face);
+        border-block-start: 1px solid color-mix(in srgb, var(--face), white 22%);
+        box-shadow: 0 var(--lift) 0 var(--edge), 0 calc(var(--lift) + 2px) 7px var(--key-shadow);
+        transition: transform 120ms ease, box-shadow 120ms ease;
+      }
+      .start .git-repo-shell #git-repo-action[hidden] { display: none; }
+      .start .git-repo-shell #git-repo-action:not(:disabled):hover { --face: var(--icon-hover); }
+      .start .git-repo-shell #git-repo-action:not(:disabled):active { --lift: 0px; transform: translateY(2px); }
+      .start .git-repo-shell #git-repo-action:disabled { color: var(--muted); cursor: progress; }
+      .git-repo-target { display: flex; justify-content: center; max-width: 100%; }
+      .git-repo-target[hidden] { display: none; }
+      .git-repo-change {
+        display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 4px 10px;
+        border: 0; border-radius: 8px; background: transparent; color: var(--muted);
+        font: 400 13px/1.4 var(--ui-font); letter-spacing: -.01em; cursor: pointer;
+      }
+      .git-repo-target { max-width: 100%; min-width: 0; }
+      .git-repo-change svg, #git-repo-preview-visibility { flex: none; }
+      .git-repo-change[hidden] { display: none; }
+      .git-repo-change:not(:disabled):hover { background: var(--hover); }
+      .git-repo-change:disabled { cursor: not-allowed; }
+      #git-repo-preview-icon { display: inline-flex; }
+      #git-repo-preview { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .git-repo-chevron { transition: transform 160ms var(--ease); }
+      .git-repo-change[aria-expanded="true"] .git-repo-chevron { transform: rotate(180deg); }
+      .git-repo-link:hover span { text-decoration: underline; text-underline-offset: 4px; }
+      .git-repo-link {
+        display: inline-flex; align-items: center; gap: 8px; min-height: 34px;
+        color: var(--ink); font-size: 14px; text-decoration: none;
+      }
+      .git-repo-link[hidden] { display: none; }
+      .git-repo-link svg:last-child { color: var(--muted); }
+      .git-repo-message { color: var(--muted); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
+      .git-repo-message:empty { display: none; }
+      .git-repo-grid {
+        width: min(100%, 13rem); grid-template-columns: minmax(0, 1fr); gap: 12px;
+        margin-top: 6px; text-align: start;
+      }
+      .git-repo-field { gap: 4px; }
+      .git-repo-field[hidden] { display: none; }
+      .git-repo-label { font-size: 12px; font-weight: 400; line-height: 1.4; }
+      .git-repo-input,
+      .git-repo-select {
+        min-height: 34px; padding: 0 10px; border-color: var(--line); border-radius: 8px; background-color: var(--panel);
+        font: 400 14px/1.4 var(--ui-font); letter-spacing: -.01em; text-overflow: ellipsis;
+      }
+      .git-repo-select {
+        appearance: none; -webkit-appearance: none; padding-inline-end: 30px; cursor: pointer;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: right 10px center;
+      }
+      .git-repo-select[disabled] { cursor: not-allowed; }
+      :is(.git-repo-input, .git-repo-select):focus-visible { outline: 0; border-color: var(--focus); }
+      .git-repo-segment {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 2px;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--hover);
+      }
+      .git-repo-segment button {
+        min-height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+        color: var(--muted); font: 400 13px/1.4 var(--ui-font); letter-spacing: -.01em; cursor: pointer;
+      }
+      .git-repo-segment button[aria-checked="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px var(--key-shadow); }
+      .git-repo-segment button:disabled { cursor: not-allowed; }
+      .git-repo-segment button:focus-visible { outline-offset: 0; }
+      .git-repo-secondary { font-size: 13px; }
       .start > .incident-box { margin-top: 12px; }
       .incident-detail { color: var(--muted); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
 
@@ -1125,11 +1200,22 @@
           </div>
         </section>
       </div>
-      <section class="git-repo-shell" id="git-repo-shell" hidden>
-        <div class="git-repo-header">
-          <div class="git-repo-heading" id="git-repo-heading">GitHub repository</div>
-          <div class="git-repo-message" id="git-repo-message"></div>
+      <section class="git-repo-shell" id="git-repo-shell" aria-labelledby="git-repo-heading" hidden>
+        <h2 class="sr-only" id="git-repo-heading">GitHub repository</h2>
+        <div class="git-repo-actions">
+          <button class="button secondary" id="git-repo-action" type="button" hidden></button>
+          <a class="git-repo-link" id="git-repo-link" href="#" hidden target="_blank" rel="noreferrer"></a>
         </div>
+        <div class="git-repo-target" id="git-repo-target" hidden>
+          <button class="git-repo-change" id="git-repo-toggle" type="button" aria-expanded="false" aria-controls="git-repo-grid">
+            <span id="git-repo-preview-icon" aria-hidden="true"></span>
+            <span id="git-repo-preview"></span>
+            <span id="git-repo-preview-visibility"></span>
+            <svg class="git-repo-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
+        <button class="git-repo-change" id="git-repo-restore" type="button" hidden></button>
+        <div class="git-repo-message" id="git-repo-message" role="status"></div>
         <div class="git-repo-grid" id="git-repo-grid" hidden>
           <label class="git-repo-field" id="git-repo-owner-field" hidden>
             <span class="git-repo-label" id="git-repo-owner-label">Owner</span>
@@ -1139,17 +1225,17 @@
             <span class="git-repo-label" id="git-repo-name-label">Repository</span>
             <input class="git-repo-input" id="git-repo-name" type="text" autocomplete="off" />
           </label>
-          <label class="git-repo-field">
+          <div class="git-repo-field">
             <span class="git-repo-label" id="git-repo-visibility-label">Visibility</span>
-            <select class="git-repo-select" id="git-repo-visibility">
+            <div class="git-repo-segment" id="git-repo-segment" role="radiogroup" aria-labelledby="git-repo-visibility-label">
+              <button type="button" role="radio" data-visibility="private" aria-checked="true"></button>
+              <button type="button" role="radio" data-visibility="public" aria-checked="false"></button>
+            </div>
+            <select id="git-repo-visibility" hidden>
               <option value="private">Private</option>
               <option value="public">Public</option>
             </select>
-          </label>
-        </div>
-        <div class="git-repo-actions">
-          <button class="button secondary" id="git-repo-action" type="button" hidden></button>
-          <a class="button secondary" id="git-repo-link" href="#" hidden target="_blank" rel="noreferrer">Open GitHub repository</a>
+          </div>
         </div>
         <div class="git-repo-secondary" id="git-repo-secondary" hidden></div>
       </section>
@@ -1195,6 +1281,13 @@
       const gitRepoVisibilityLabel = document.getElementById('git-repo-visibility-label')
       const gitRepoVisibility = document.getElementById('git-repo-visibility')
       const gitRepoAction = document.getElementById('git-repo-action')
+      const gitRepoToggle = document.getElementById('git-repo-toggle')
+      const gitRepoPreview = document.getElementById('git-repo-preview')
+      const gitRepoTarget = document.getElementById('git-repo-target')
+      const gitRepoRestore = document.getElementById('git-repo-restore')
+      const gitRepoPreviewIcon = document.getElementById('git-repo-preview-icon')
+      const gitRepoPreviewVisibility = document.getElementById('git-repo-preview-visibility')
+      const gitRepoSegmentButtons = Array.from(document.querySelectorAll('#git-repo-segment button'))
       const gitRepoLink = document.getElementById('git-repo-link')
       const gitRepoSecondary = document.getElementById('git-repo-secondary')
       const activityList = document.getElementById('activity-list')
@@ -1231,6 +1324,17 @@
       let copyFeedback = ''
       let buildingActionInFlight = false
       let gitRepoActionInFlight = false
+      let gitRepoFormOpen = false
+      let gitRepoPromptOpen = false
+      const gitRepoQuietMessages = new Set([
+        'Publish this local repository to GitHub.',
+        'Create a new GitHub repository for this project.',
+        'This project is already connected to GitHub.',
+        'GitHub repository created and current branch pushed successfully.',
+      ])
+      const gitRepoIconOpen = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      const gitRepoMarkSvg = gitRepoIconOpen + '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>'
+      const gitRepoExternalSvg = gitRepoIconOpen + '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>'
       let activityListLayoutRaf = 0
       const translations = {
         en: {
@@ -1275,6 +1379,7 @@
           buildingResult_npx_missing: 'npx was not found. Install Node.js with npm, then run {command} in the project directory.',
           buildingResult_terminal_missing: 'No supported terminal was detected. Run {command} in the project directory.',
           gitRepoHeading: 'GitHub repository',
+          gitRepoChange: 'Change',
           gitRepoOwner: 'Owner',
           gitRepoName: 'Repository',
           gitRepoVisibility: 'Visibility',
@@ -1357,6 +1462,7 @@
           buildingResult_npx_missing: 'Nie znaleziono npx. Zainstaluj Node.js z npm, a potem uruchom {command} w katalogu projektu.',
           buildingResult_terminal_missing: 'Nie wykryto obsługiwanego terminala. Uruchom {command} w katalogu projektu.',
           gitRepoHeading: 'Repozytorium GitHub',
+          gitRepoChange: 'Zmień',
           gitRepoOwner: 'Właściciel',
           gitRepoName: 'Repozytorium',
           gitRepoVisibility: 'Widoczność',
@@ -1439,6 +1545,7 @@
           buildingResult_npx_missing: 'No se encontró npx. Instala Node.js con npm y luego ejecuta {command} en el directorio del proyecto.',
           buildingResult_terminal_missing: 'No se detectó una terminal compatible. Ejecuta {command} en el directorio del proyecto.',
           gitRepoHeading: 'Repositorio de GitHub',
+          gitRepoChange: 'Cambiar',
           gitRepoOwner: 'Propietario',
           gitRepoName: 'Repositorio',
           gitRepoVisibility: 'Visibilidad',
@@ -1521,17 +1628,18 @@
           buildingResult_npx_missing: 'npx wurde nicht gefunden. Installiere Node.js mit npm und führe dann {command} im Projektverzeichnis aus.',
           buildingResult_terminal_missing: 'Kein unterstütztes Terminal erkannt. Führe {command} im Projektverzeichnis aus.',
           gitRepoHeading: 'GitHub-Repository',
+          gitRepoChange: 'Ändern',
           gitRepoOwner: 'Besitzer',
           gitRepoName: 'Repository',
           gitRepoVisibility: 'Sichtbarkeit',
           gitRepoVisibilityPrivate: 'Privat',
-          gitRepoVisibilityPublic: 'Oeffentlich',
+          gitRepoVisibilityPublic: 'Öffentlich',
           gitRepoCreate: 'Neues GitHub-Repository erstellen',
-          gitRepoPublish: 'Auf GitHub veroeffentlichen',
+          gitRepoPublish: 'Auf GitHub veröffentlichen',
           gitRepoBusyAuth: 'GitHub-Anmeldung wird gestartet…',
           gitRepoBusyLocal: 'Lokales Repository wird vorbereitet…',
-          gitRepoBusyRemote: 'Auf GitHub wird veroeffentlicht…',
-          gitRepoOpen: 'GitHub-Repository oeffnen',
+          gitRepoBusyRemote: 'Auf GitHub wird veröffentlicht…',
+          gitRepoOpen: 'GitHub-Repository öffnen',
           gitRepoRestartHint: 'Installiere GitHub CLI und starte dann `yarn dev` neu.',
           incidentHealth_starting: 'Startet',
           incidentHealth_degraded: 'Eingeschränkt',
@@ -1564,13 +1672,25 @@
       }
       const exactTranslations = {
         en: {
+          'App is ready': 'Your app is running',
+          'Publish this local repository to GitHub.': 'This project exists only on this computer.',
+          'Create a new GitHub repository for this project.': 'This project is not in a repository yet.',
+          'This GitHub repository already exists. Open it below.': 'This repository already exists on GitHub.',
           'The development database did not accept a connection': 'Check that your local database is running and that the address in DATABASE_URL is correct.',
         },
         pl: {
+          'Publish this local repository to GitHub.': 'Projekt jest tylko na tym komputerze.',
+          'Create a new GitHub repository for this project.': 'Projekt nie ma jeszcze repozytorium.',
+          'This GitHub repository already exists. Open it below.': 'To repozytorium już istnieje na GitHubie.',
+          'This project is already connected to GitHub.': 'Projekt jest połączony z GitHubem.',
+          'This project already has an origin remote that does not point to GitHub.': 'Projekt ma już zdalne repozytorium origin poza GitHubem.',
+          'Sign in with GitHub to create and push a repository for this project.': 'Zaloguj się do GitHuba, aby opublikować ten projekt.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install it with `brew install gh`, then restart `yarn dev`.': 'Do publikacji potrzebny jest GitHub CLI. Zainstaluj go poleceniem `brew install gh` i uruchom ponownie `yarn dev`.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install GitHub CLI, then restart `yarn dev`.': 'Do publikacji potrzebny jest GitHub CLI. Zainstaluj go i uruchom ponownie `yarn dev`.',
           'Database is unreachable': 'Brak połączenia z bazą danych',
           'The development database did not accept a connection': 'Uruchom lokalną bazę danych lub popraw adres w DATABASE_URL, a potem ponów uruchomienie aplikacji.',
           'Building workspace packages': 'Budowanie pakietów projektu',
-          'App is ready': 'Aplikacja jest gotowa',
+          'App is ready': 'Twoja aplikacja działa',
           'Next.js dev server is ready': 'Serwer deweloperski Next.js jest gotowy',
           'App runtime is ready': 'Runtime aplikacji jest gotowy',
           'App runtime is starting': 'Runtime aplikacji się uruchamia',
@@ -1592,10 +1712,18 @@
           'scheduler · polling engine': 'scheduler · silnik odpytywania',
         },
         es: {
+          'Publish this local repository to GitHub.': 'El proyecto solo existe en este equipo.',
+          'Create a new GitHub repository for this project.': 'El proyecto aún no tiene repositorio.',
+          'This GitHub repository already exists. Open it below.': 'Este repositorio ya existe en GitHub.',
+          'This project is already connected to GitHub.': 'El proyecto está conectado a GitHub.',
+          'This project already has an origin remote that does not point to GitHub.': 'El proyecto ya tiene un remoto origin fuera de GitHub.',
+          'Sign in with GitHub to create and push a repository for this project.': 'Inicia sesión en GitHub para publicar este proyecto.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install it with `brew install gh`, then restart `yarn dev`.': 'Para publicar se necesita GitHub CLI. Instálalo con `brew install gh` y reinicia `yarn dev`.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install GitHub CLI, then restart `yarn dev`.': 'Para publicar se necesita GitHub CLI. Instálalo y reinicia `yarn dev`.',
           'Database is unreachable': 'No hay conexión con la base de datos',
           'The development database did not accept a connection': 'Comprueba que la base de datos local esté activa y que la dirección de DATABASE_URL sea correcta.',
           'Building workspace packages': 'Compilando los paquetes del proyecto',
-          'App is ready': 'La aplicación está lista',
+          'App is ready': 'Tu aplicación está en marcha',
           'Next.js dev server is ready': 'El servidor de desarrollo de Next.js está listo',
           'App runtime is ready': 'El runtime de la aplicación está listo',
           'App runtime is starting': 'El runtime de la aplicación se está iniciando',
@@ -1617,10 +1745,18 @@
           'scheduler · polling engine': 'scheduler · motor de sondeo',
         },
         de: {
+          'Publish this local repository to GitHub.': 'Das Projekt liegt nur auf diesem Computer.',
+          'Create a new GitHub repository for this project.': 'Das Projekt hat noch kein Repository.',
+          'This GitHub repository already exists. Open it below.': 'Dieses Repository existiert bereits auf GitHub.',
+          'This project is already connected to GitHub.': 'Das Projekt ist mit GitHub verbunden.',
+          'This project already has an origin remote that does not point to GitHub.': 'Das Projekt hat bereits ein origin-Remote außerhalb von GitHub.',
+          'Sign in with GitHub to create and push a repository for this project.': 'Melde dich bei GitHub an, um dieses Projekt zu veröffentlichen.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install it with `brew install gh`, then restart `yarn dev`.': 'Zum Veröffentlichen wird GitHub CLI benötigt. Installiere es mit `brew install gh` und starte `yarn dev` neu.',
+          'GitHub CLI (`gh`) is required for automatic GitHub repository creation. Install GitHub CLI, then restart `yarn dev`.': 'Zum Veröffentlichen wird GitHub CLI benötigt. Installiere es und starte `yarn dev` neu.',
           'Database is unreachable': 'Datenbank nicht erreichbar',
           'The development database did not accept a connection': 'Prüfe, ob die lokale Datenbank läuft und die Adresse in DATABASE_URL stimmt.',
           'Building workspace packages': 'Projektpakete werden gebaut',
-          'App is ready': 'Die App ist bereit',
+          'App is ready': 'Deine App läuft',
           'Next.js dev server is ready': 'Der Next.js-Entwicklungsserver ist bereit',
           'App runtime is ready': 'Die App-Laufzeit ist bereit',
           'App runtime is starting': 'Die App-Laufzeit startet',
@@ -2300,8 +2436,69 @@
         }
       }
 
+      function isGitRepoPromptQuiet(gitRepoFlow) {
+        if (gitRepoPromptOpen) return false
+        const key = `om-dev-splash:git-repo-prompted:${gitRepoFlow?.defaultRepoName || ''}`
+        try {
+          if (window.localStorage.getItem(key) === '1') return true
+          window.localStorage.setItem(key, '1')
+        } catch {}
+        gitRepoPromptOpen = true
+        return false
+      }
+
+      function normalizeGitRepoName(value) {
+        return String(value ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@[^/]+\//, '')
+          .replace(/[^a-z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .replace(/-{2,}/g, '-')
+      }
+
+      function getEffectiveGitRepoName() {
+        return normalizeGitRepoName(gitRepoName.value) || normalizeGitRepoName(lastState?.gitRepoFlow?.defaultRepoName)
+      }
+
+      function renderGitRepoPreview() {
+        const owner = gitRepoOwnerField.hidden ? '' : gitRepoOwner.value.trim()
+        const repoName = getEffectiveGitRepoName()
+        const isPublic = gitRepoVisibility.value === 'public'
+        gitRepoPreview.textContent = owner && repoName ? `${owner}/${repoName}` : repoName
+        gitRepoPreview.title = gitRepoPreview.textContent
+        gitRepoPreviewVisibility.textContent = t(isPublic ? 'gitRepoVisibilityPublic' : 'gitRepoVisibilityPrivate').toLowerCase()
+        const icon = isPublic ? 'public' : 'private'
+        if (gitRepoPreviewIcon.dataset.icon !== icon) {
+          gitRepoPreviewIcon.dataset.icon = icon
+          gitRepoPreviewIcon.innerHTML = gitRepoIconOpen + (isPublic
+            ? '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'
+            : '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>') + '</svg>'
+        }
+      }
+
+      gitRepoOwner.addEventListener('change', renderGitRepoPreview)
+      gitRepoSegmentButtons.forEach((button) => {
+        button.addEventListener('click', () => {
+          gitRepoVisibility.value = button.dataset.visibility
+          renderGitRepoFlow(lastState)
+        })
+        button.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+          event.preventDefault()
+          const next = gitRepoSegmentButtons.find((candidate) => candidate !== button)
+          gitRepoVisibility.value = next.dataset.visibility
+          renderGitRepoFlow(lastState)
+          next.focus()
+        })
+      })
       gitRepoName.addEventListener('input', () => {
         gitRepoName.dataset.userEdited = 'true'
+        renderGitRepoPreview()
+      })
+      gitRepoName.addEventListener('change', () => {
+        gitRepoName.value = getEffectiveGitRepoName()
+        renderGitRepoPreview()
       })
 
       async function startGitRepoFlow() {
@@ -2323,7 +2520,7 @@
             },
             body: JSON.stringify({
               owner: gitRepoOwnerField.hidden ? '' : gitRepoOwner.value,
-              repoName: gitRepoName.value,
+              repoName: getEffectiveGitRepoName(),
               visibility: gitRepoVisibility.value,
             }),
           })
@@ -2366,9 +2563,7 @@
         if (gitRepoFlow?.actionState === 'creating_remote_repo') {
           return t('gitRepoBusyRemote')
         }
-        return gitRepoFlow?.repoState === 'local_only'
-          ? t('gitRepoPublish')
-          : t('gitRepoCreate')
+        return t('gitRepoPublish')
       }
 
       function renderGitRepoFlow(state) {
@@ -2379,6 +2574,8 @@
         gitRepoShell.hidden = !enabled || !ready
         if (gitRepoShell.hidden) {
           gitRepoGrid.hidden = true
+          gitRepoTarget.hidden = true
+          gitRepoRestore.hidden = true
           gitRepoAction.hidden = true
           gitRepoLink.hidden = true
           gitRepoSecondary.hidden = true
@@ -2389,9 +2586,10 @@
         gitRepoOwnerLabel.textContent = t('gitRepoOwner')
         gitRepoNameLabel.textContent = t('gitRepoName')
         gitRepoVisibilityLabel.textContent = t('gitRepoVisibility')
-        gitRepoSecondary.textContent = gitRepoFlow?.ghStatus === 'missing' ? t('gitRepoRestartHint') : ''
-        gitRepoSecondary.hidden = gitRepoFlow?.ghStatus !== 'missing'
-        gitRepoMessage.textContent = translateMessage(gitRepoFlow?.message || '')
+        setRichText(gitRepoSecondary, gitRepoFlow?.ghStatus === 'missing' ? t('gitRepoRestartHint') : '')
+        const rawMessage = typeof gitRepoFlow?.message === 'string' ? gitRepoFlow.message : ''
+        setRichText(gitRepoMessage, gitRepoQuietMessages.has(rawMessage) ? '' : translateMessage(rawMessage))
+        gitRepoSecondary.hidden = gitRepoFlow?.ghStatus !== 'missing' || gitRepoMessage.textContent !== ''
 
         const currentVisibility = gitRepoVisibility.value || 'private'
         gitRepoVisibility.innerHTML = [
@@ -2414,7 +2612,6 @@
           && gitRepoFlow?.remoteRepoExists !== true
           && !canOpenRepository
 
-        gitRepoGrid.hidden = !showForm
         gitRepoOwnerField.hidden = !showOwnerField
 
         if (showOwnerField) {
@@ -2439,25 +2636,55 @@
           || gitRepoFlow?.actionState === 'creating_local_repo'
           || gitRepoFlow?.actionState === 'creating_remote_repo'
         const canStart = showForm
-          && gitRepoFlow?.ghStatus === 'available'
           && (gitRepoFlow?.repoState === 'missing' || gitRepoFlow?.repoState === 'local_only')
+        if (busy) gitRepoPromptOpen = true
+        const dismissed = canStart && !busy && isGitRepoPromptQuiet(gitRepoFlow)
+        const formOpen = canStart && gitRepoFormOpen && !busy && !dismissed
 
-        gitRepoAction.hidden = !canStart
+        gitRepoRestore.hidden = !dismissed
+        gitRepoRestore.innerHTML = `${gitRepoMarkSvg}<span>${escapeHtml(t('gitRepoPublish'))}</span>`
+        gitRepoRestore.onclick = () => {
+          gitRepoPromptOpen = true
+          renderGitRepoFlow(lastState)
+          gitRepoAction.focus()
+        }
+
+        gitRepoAction.hidden = !canStart || dismissed
         gitRepoAction.disabled = busy
-        gitRepoAction.textContent = getGitRepoActionLabel(gitRepoFlow)
+        gitRepoAction.innerHTML = `${gitRepoMarkSvg}<span>${escapeHtml(getGitRepoActionLabel(gitRepoFlow))}</span>`
         gitRepoAction.onclick = () => {
           void startGitRepoFlow()
         }
 
+        gitRepoTarget.hidden = !canStart || dismissed
+        gitRepoGrid.hidden = !formOpen
+        gitRepoToggle.disabled = busy
+        gitRepoToggle.title = t('gitRepoChange')
+        gitRepoToggle.setAttribute('aria-expanded', formOpen ? 'true' : 'false')
+        gitRepoToggle.onclick = () => {
+          gitRepoFormOpen = !formOpen
+          renderGitRepoFlow(lastState)
+          if (gitRepoFormOpen) gitRepoName.focus()
+        }
+
+        renderGitRepoPreview()
         gitRepoName.disabled = busy || !showForm
         gitRepoVisibility.disabled = busy || !showForm
+        gitRepoSegmentButtons.forEach((button) => {
+          const visibility = button.dataset.visibility
+          button.textContent = t(visibility === 'public' ? 'gitRepoVisibilityPublic' : 'gitRepoVisibilityPrivate')
+          button.setAttribute('aria-checked', gitRepoVisibility.value === visibility ? 'true' : 'false')
+          button.tabIndex = gitRepoVisibility.value === visibility ? 0 : -1
+          button.disabled = busy || !showForm
+        })
         gitRepoOwner.disabled = busy || !showOwnerField
 
-        gitRepoLink.hidden = false
-        gitRepoLink.textContent = t('gitRepoOpen')
+        gitRepoLink.hidden = !canOpenRepository
         gitRepoLink.href = canOpenRepository ? gitRepoFlow.repoUrl : '#'
-        gitRepoLink.setAttribute('aria-disabled', canOpenRepository ? 'false' : 'true')
-        gitRepoLink.tabIndex = canOpenRepository ? 0 : -1
+        gitRepoLink.title = t('gitRepoOpen')
+        gitRepoLink.innerHTML = canOpenRepository
+          ? `${gitRepoMarkSvg}<span>${escapeHtml(new URL(gitRepoFlow.repoUrl).pathname.replace(/^\/+|\/+$/g, ''))}</span>${gitRepoExternalSvg}`
+          : ''
       }
 
       function escapeHtml(value) {
@@ -2596,7 +2823,10 @@
         else if (!incident && state?.failed) hint = 'failureGuide'
         const busyPort = disconnected ? null : resolveBusyPort(state, incident)
         if (busyPort) hint = 'portGuide'
-        setRichText(guidance, hint ? t(hint, { port: busyPort ?? '' }) : '')
+        const readyHost = !hint && state?.ready === true && typeof state?.loginUrl === 'string' && state.loginUrl
+          ? new URL(state.loginUrl, window.location.href).host
+          : ''
+        setRichText(guidance, hint ? t(hint, { port: busyPort ?? '' }) : readyHost)
         if (statusCard.classList.contains('disconnected') !== disconnected) {
           copyFeedback = ''
           diagnosticPreview.open = false

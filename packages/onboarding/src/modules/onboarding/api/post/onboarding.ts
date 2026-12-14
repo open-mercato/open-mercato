@@ -14,6 +14,7 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
+import { resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { sendExistingAccountNotice } from '@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice'
 import VerificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/VerificationEmail'
 import AdminNotificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/AdminNotificationEmail'
@@ -164,6 +165,7 @@ export async function POST(req: Request) {
         try {
           await sendExistingAccountNotice({
             container,
+            em,
             email: parsed.data.email,
             loginUrl: `${baseUrl}/login`,
             subject: noticeTranslate('onboarding.existingAccountEmail.subject', 'About your Open Mercato account'),
@@ -194,9 +196,13 @@ export async function POST(req: Request) {
       }
 
       const service = new OnboardingService(em)
+      const termsSnapshot = await resolveOnboardingTermsSnapshot(container, {
+        headers: req.headers,
+        locale,
+      })
       let request, token
       try {
-        const result = await service.createOrUpdateRequest(parsed.data)
+        const result = await service.createOrUpdateRequest(parsed.data, { termsSnapshot })
         request = result.request
         token = result.token
       } catch (err) {
@@ -239,8 +245,7 @@ export async function POST(req: Request) {
       try {
         await sendEmail({ to: request.email, subject, react: emailReact })
       } catch (err) {
-        request.lastEmailSentAt = null
-        await em.flush()
+        await service.clearLastEmailSent(request)
         logger.error('Verification email failed', { err })
         return emailSendFailedResponse()
       }
@@ -305,7 +310,7 @@ const onboardingErrorSchema = z.object({
 
 const onboardingPostDoc: OpenApiMethodDoc = {
   summary: 'Submit onboarding request',
-  description: 'Accepts a self-service onboarding form submission and triggers email verification. The response never reveals whether the submitted address already has an account: an address that does receives an out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way. The guarantee covers the response status and body, not response latency — the new-address branch hashes a password and sends two emails where the existing-account branch sends one, so a caller that measures timing can still tell them apart. Deployments should also keep rate limiting enabled (and use the redis strategy when running more than one replica): the per-address window on the existing-account notice is backed by the rate limiter, so with rate limiting disabled the address owner receives one notice per accepted submission instead of one per ten minutes.',
+  description: 'Accepts a self-service onboarding form submission and triggers email verification. The response never reveals whether the submitted address already has an account: an address that does receives an out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way. The guarantee covers the response status and body, not response latency — the new-address branch hashes a password and sends two emails where the existing-account branch sends one, so a caller that measures timing can still tell them apart. The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
   tags: [onboardingTag],
   requestBody: {
     contentType: 'application/json',

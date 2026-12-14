@@ -39,8 +39,8 @@ async function backfillOrganizationSlugs(em: EntityManager, tenantId: string) {
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
-    superadmin: ['directory.tenants.*'],
-    admin: ['directory.organizations.view', 'directory.organizations.manage'],
+    superadmin: ['directory.tenants.*', 'directory.legal_entity.manage'],
+    admin: ['directory.organizations.view', 'directory.organizations.manage', 'directory.legal_entity.manage'],
   },
 
   async seedDefaults({ em, tenantId }) {

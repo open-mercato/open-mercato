@@ -203,19 +203,18 @@ describe('module-facts BC resolve guard (T2)', () => {
     //   completeJson 5,573,265 · legacy delta 2,438,777 · markdown 2,110,921 ·
     //   directory markdown 2,300,284.
     // The caps below keep the usual ~15% headroom over that measurement.
-    expect(Buffer.byteLength(completeJson)).toBeLessThan(6_380_000)
+    // Re-measured after Phase 3–4 GDPR privacy coverage rollout added source-linked
+    // `privacy` metadata (`ownedContracts.privacy` + `privacy.{dataClasses,exemptTables}`)
+    // across all platform modules (zero remaining baseline tables):
+    //   completeJson ~6,620,000 · keeping ~15% headroom at 7,650,000.
+    expect(Buffer.byteLength(completeJson)).toBeLessThan(7_650_000)
     expect(Buffer.byteLength(completeJson) - Buffer.byteLength(legacyJson)).toBeLessThan(2_790_000)
-    // Markdown cap raised with the source-link contract: entities, events, ACL
-    // features, DI tokens, search entities, notifications, UMES hosts and UMES
-    // contributions all render a resolved Source cell, and contribution
-    // resolutions render as their own source-linked section — plus the additive
-    // `channel_discord` module's own render, per the growth note above.
-    expect(markdownBytes).toBeLessThan(2_420_000)
-    // Raised even though it was still passing: at 2,050,000 it sat 3.2% above
-    // the union measurement, and a cap that close has stopped detecting blow-ups
-    // and started rejecting the next additive module — the failure mode the note
-    // above warns about, one merge away.
-    expect(directoryMarkdownBytes).toBeLessThan(2_640_000)
+    // Markdown cap raised with the source-link contract and the Phase 3–4 GDPR
+    // privacy coverage rollout (`## Privacy` sections across all 93 platform
+    // modules; measured ~2,453,204 bytes markdown / ~2,650,000 bytes directory
+    // markdown — keeping ~15% headroom).
+    expect(markdownBytes).toBeLessThan(2_850_000)
+    expect(directoryMarkdownBytes).toBeLessThan(3_100_000)
   })
 
   it('keeps every shipped directory section resumable and every advertised subsection anchor exact', () => {

@@ -239,6 +239,7 @@ type AssignableStaffOptions = {
   activeOrgId?: string | null
   signal?: AbortSignal
   staffEnabled?: boolean
+  staffOnly?: boolean
 }
 
 export async function fetchAssignableStaffMembersPage(
@@ -248,6 +249,7 @@ export async function fetchAssignableStaffMembersPage(
   const page = options?.page ?? 1
   const pageSize = options?.pageSize ?? 24
   if ((options?.staffEnabled ?? isClientModuleEnabled('staff')) === false) {
+    if (options?.staffOnly) return { items: [], servedCount: 0, total: 0, page, pageSize }
     return fetchAssignableUsersFallback(query, { ...options, page, pageSize })
   }
   const params = new URLSearchParams()
@@ -262,10 +264,12 @@ export async function fetchAssignableStaffMembersPage(
   try {
     data = await readApiResultOrThrow<AssignableStaffResponse>(
       `/api/staff/team-members/assignable?${params.toString()}`,
-      options?.signal ? { signal: options.signal } : undefined,
+      options?.staffOnly
+        ? { signal: options.signal, headers: { 'x-om-forbidden-redirect': '0' } }
+        : options?.signal ? { signal: options.signal } : undefined,
     )
   } catch (error) {
-    if (isAssignableEndpointMissing(error)) {
+    if (!options?.staffOnly && isAssignableEndpointMissing(error)) {
       return fetchAssignableUsersFallback(query, {
         page,
         pageSize,

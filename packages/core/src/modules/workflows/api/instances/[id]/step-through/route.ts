@@ -21,7 +21,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/core'
 import { WorkflowInstance } from '../../../../data/entities'
 import * as workflowExecutor from '../../../../lib/workflow-executor'
 import { logWorkflowEvent } from '../../../../lib/event-logger'
@@ -35,6 +35,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isTerminalInstanceStatus } from '../../../../lib/business-key'
+import {
+  observeInstanceWait,
+  resolveInstanceNotPausedBody,
+  resumeObservedInstanceWait,
+} from '../../../../lib/instance-resume-claim'
 
 const logger = createLogger('workflows')
 
@@ -128,37 +133,53 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    if (validation.data.action === 'stop') {
-      instance.metadata = { ...(instance.metadata || {}), stepThrough: null }
-      instance.updatedAt = new Date()
-      await em.flush()
-    } else {
-      // The token is minted from the instance's own cursor, so a client can only
-      // ever release the step the run is actually parked on.
+    const observedWait = observeInstanceWait(instance)
+    const action = validation.data.action
+
+    if (instance.status === 'RUNNING' && instance.metadata?.stepThrough?.releaseStepId === instance.currentStepId) {
+      return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
+    }
+
+    // Everything the action writes — the step-through marker and, for
+    // Continue, the release audit row — is recorded only by the request that
+    // owns the resume. Writing it first would let a losing Continue or Stop
+    // overwrite the winner's marker (and so decide whether the run stops at
+    // its next checkpoint) or audit a release that never happened.
+    const applyAction = async (trx: EntityManager) => {
       instance.metadata = {
         ...(instance.metadata || {}),
-        stepThrough: releaseStepThrough(instance.currentStepId),
+        stepThrough: action === 'stop' ? null : releaseStepThrough(instance.currentStepId),
       }
       instance.updatedAt = new Date()
-      await em.flush()
+      await trx.flush()
 
-      await logWorkflowEvent(em, {
-        workflowInstanceId: instance.id,
-        eventType: STEP_THROUGH_RELEASED_EVENT_TYPE,
-        eventData: { stepId: instance.currentStepId },
-        userId: auth.sub,
-        tenantId,
-        organizationId: instance.organizationId,
-      })
+      if (action === 'continue') {
+        await logWorkflowEvent(trx, {
+          workflowInstanceId: instance.id,
+          eventType: STEP_THROUGH_RELEASED_EVENT_TYPE,
+          eventData: { stepId: instance.currentStepId },
+          userId: auth.sub,
+          tenantId,
+          organizationId: instance.organizationId,
+        })
+      }
     }
 
     // The instance was parked with PAUSED; every resume path flips it back to
-    // RUNNING before re-entering, and this one is no different.
+    // RUNNING before re-entering, and this one is no different. Two overlapping
+    // requests both read the same PAUSED snapshot, so the flip is a claim on the
+    // observed wait taken BEFORE the action is written: only the winner records
+    // its action, drives the run and publishes `resumed`.
     if (instance.status === 'PAUSED') {
-      instance.status = 'RUNNING'
-      instance.pausedAt = null
-      instance.updatedAt = new Date()
-      await em.flush()
+      const resumed = await resumeObservedInstanceWait(em, instance, observedWait, async (trx) => {
+        instance.pausedAt = null
+        await applyAction(trx)
+      })
+      if (!resumed) {
+        return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
+      }
+    } else {
+      await em.transactional(applyAction)
     }
 
     const result = await workflowExecutor.executeWorkflow(em, container, instance.id, {
@@ -208,6 +229,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Not a step-through run, or malformed payload', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Workflow instance not found', schema: workflowErrorSchema },
+        {
+          status: 409,
+          description: 'The run has ended, or a concurrent request already resumed it (code WORKFLOW_NOT_PAUSED)',
+          schema: workflowErrorSchema.extend({ code: z.string().optional() }),
+        },
       ],
     },
   },
