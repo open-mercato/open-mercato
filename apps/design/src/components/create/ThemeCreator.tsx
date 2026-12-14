@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Check, Code2, Contrast, Copy, Dices, ImagePlus, Link2, RotateCcw, Shuffle, X } from 'lucide-react'
+import { Check, Code2, Columns2, Contrast, Copy, Dices, ImagePlus, Link2, Moon, RotateCcw, Shuffle, Sun, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createColorStudio, type Harmony, type NeutralTone, type Shade } from '@open-mercato/core/modules/design_system/gallery/components/colorStudio'
 import { readBrandLogo } from '@open-mercato/core/modules/design_system/gallery/components/styleAgentBranding'
@@ -242,7 +242,7 @@ export function ThemeCreator() {
           </PopoverContent>
         </Popover>
         <Select value={preset.shape} onValueChange={(value) => { if (value === 'default' || value === 'round' || value === 'sharp') update({ shape: value }) }}>
-          <SelectTrigger size="sm" className="w-28" aria-label={t('design.home.panel.shape')}><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className="w-auto gap-2" aria-label={t('design.home.panel.shape')}><span className="text-muted-foreground">{t('design.home.panel.shape')}</span><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="default">{t('design.home.panel.shapeDefault')}</SelectItem>
             <SelectItem value="round">{t('design.home.panel.shapeRound')}</SelectItem>
@@ -250,7 +250,7 @@ export function ThemeCreator() {
           </SelectContent>
         </Select>
         <Select value={preset.density} onValueChange={(value) => { if (value === 'default' || value === 'compact') update({ density: value }) }}>
-          <SelectTrigger size="sm" className="w-32" aria-label={t('design.home.panel.density')}><SelectValue /></SelectTrigger>
+          <SelectTrigger size="sm" className="w-auto gap-2" aria-label={t('design.home.panel.density')}><span className="text-muted-foreground">{t('design.home.panel.density')}</span><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="default">{t('design.home.panel.densityDefault')}</SelectItem>
             <SelectItem value="compact">{t('design.home.panel.densityCompact')}</SelectItem>
@@ -258,15 +258,14 @@ export function ThemeCreator() {
         </Select>
         <div className="contents">
           <SegmentedControl size="sm" value={mode} aria-label={t('design.home.panel.mode')} onValueChange={(value) => { if (value === 'light' || value === 'dark' || value === 'compare') setMode(value) }}>
-            <SegmentedControlItem value="light">{t('design.home.panel.modeLight')}</SegmentedControlItem>
-            <SegmentedControlItem value="dark">{t('design.home.panel.modeDark')}</SegmentedControlItem>
-            <SegmentedControlItem value="compare">{t('design.create.compare')}</SegmentedControlItem>
+            <SegmentedControlItem value="light" aria-label={t('design.home.panel.modeLight')} title={t('design.home.panel.modeLight')}><Sun aria-hidden className="size-4" /></SegmentedControlItem>
+            <SegmentedControlItem value="dark" aria-label={t('design.home.panel.modeDark')} title={t('design.home.panel.modeDark')}><Moon aria-hidden className="size-4" /></SegmentedControlItem>
+            <SegmentedControlItem value="compare" aria-label={t('design.create.compare')} title={t('design.create.compare')}><Columns2 aria-hidden className="size-4" /></SegmentedControlItem>
           </SegmentedControl>
           <Popover>
             <PopoverTrigger asChild>
-              <Button type="button" size="sm" variant="outline">
+              <Button type="button" size="sm" variant="outline" aria-label={t('design.create.contrast')} title={t('design.create.contrast')}>
                 <Contrast aria-hidden />
-                {t('design.create.contrast')}
                 <StatusBadge variant={failing === 0 ? 'success' : 'error'}>{failing === 0 ? t('design.create.pass') : t('design.create.failCount', { count: failing })}</StatusBadge>
               </Button>
             </PopoverTrigger>

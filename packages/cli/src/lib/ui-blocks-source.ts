@@ -44,6 +44,10 @@ export function hashFiles(files: ReadonlyArray<{ path: string; hash: string }>):
   return hashContent(lines.join(''))
 }
 
+export function isIgnoredLocalName(name: string): boolean {
+  return name === '.DS_Store' || name.startsWith('._')
+}
+
 export function isValidBlockId(blockId: string): boolean {
   return BLOCK_ID_PATTERN.test(blockId)
 }

@@ -1598,11 +1598,12 @@ function RichEditorAutoToolbar({
       // Last child is the reserved ⋮ placeholder for budget calculations.
       const moreEl = allEls[allEls.length - 1]
       const itemEls = allEls.slice(0, -1)
-      const moreReserved = moreEl.offsetWidth + 4
-      const containerPadding = 4 // p-1 left + right
+      const itemGap = 4
+      const moreReserved = moreEl.offsetWidth + itemGap
+      const containerPadding = 8
 
       let totalWidth = 0
-      for (const el of itemEls) totalWidth += el.offsetWidth + 2
+      for (const el of itemEls) totalWidth += el.offsetWidth + itemGap
 
       if (totalWidth + containerPadding + (design || moreMenu ? moreReserved : 0) <= containerWidth + 2) {
         setFirstHidden(null)
@@ -1611,7 +1612,7 @@ function RichEditorAutoToolbar({
 
       let accumulated = 0
       for (let i = 0; i < itemEls.length; i++) {
-        accumulated += itemEls[i].offsetWidth + 2
+        accumulated += itemEls[i].offsetWidth + itemGap
         if (accumulated > containerWidth - moreReserved - containerPadding) {
           setFirstHidden(i)
           return

@@ -33,6 +33,9 @@ export type GenerateWatchStructureOptions = {
   backupStorageProviderInputs?: string[]
   searchTokenProviderInputs?: string[]
   schedulerProviderInputs?: string[]
+  rateLimitAdmissionProviderInputs?: string[]
+  rateLimitProviderInputs?: string[]
+  eventTransportProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
   /** Adapter discovery failures that make this capture non-authoritative. */
@@ -85,6 +88,8 @@ const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
   analytics: 'registry.analytics',
   translations: 'registry.translatable-fields',
   workflows: 'registry.workflows',
+  'tour-anchors': 'registry.tour-anchors',
+  'guided-tours': 'registry.guided-tours',
   'inbox-actions': 'registry.inbox-actions',
   'data/enrichers': 'registry.enrichers',
   'data/guards': 'registry.guards',
@@ -683,6 +688,9 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
   addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
   addSpecializedInputs(options.schedulerProviderInputs, { category: 'scheduler-providers' }, 'scheduler-provider-input', 'membership')
+  addSpecializedInputs(options.rateLimitAdmissionProviderInputs, { category: 'rate-limit-admission-providers' }, 'rate-limit-admission-provider-input', 'membership')
+  addSpecializedInputs(options.rateLimitProviderInputs, { category: 'rate-limit-providers' }, 'rate-limit-provider-input', 'membership')
+  addSpecializedInputs(options.eventTransportProviderInputs, { category: 'event-transport-providers' }, 'event-transport-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))
   // A dynamic descriptor is valid source, not a transient failed capture. Until

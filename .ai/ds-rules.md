@@ -188,7 +188,7 @@ Pill vs no-pill chips: the shipped primitives (`Badge`, `Tag` pill variant, `Seg
 - `DesignScope` also scopes colour mode (`mode`), corner radius (`shape`, `radius`) and direction (`dir`) for a region; see `.ai/ui-components.md` § DesignScope.
 - Page grid: `page-grid` is a 12-column grid with the gutter role; forms in one column stop at `max-w-form` (640px).
 - `FormField` and `CrudForm` already apply the field roles. Never glue a label, field and hint together with `gap-1` or `space-y-1`.
-- Component inner padding, heights and gaps follow `.ai/specs/2026-11-25-component-spacing-standard.md` (anchored to IBM Carbon, cross-checked with Ant Design). Key values: controls 32 / 36 / 40 high with 8 / 12 / 12 px horizontal padding (buttons 12 / 16 / 20), icon gap 8 (4 at sm), 8 between buttons, menus 4 container + 32 px items with 8 px padding, popovers 16, tooltips 4x8 / 8x12, cards 24, dialogs 24, alerts 16, tags 20 / 24 high with 8 px padding, table rows 32 / 40 / 48 with 16 px cell padding.
+- Component inner padding, heights and gaps follow `.ai/specs/2026-11-25-component-spacing-standard.md`. Key values: controls 32 / 36 / 40 high with 8 / 12 / 12 px horizontal padding (buttons 12 / 16 / 20), icon gap 8 (4 at sm), 8 between buttons, menus 4 container + 32 px items with 8 px padding, popovers 16, tooltips 4x8 / 8x12, cards 24, dialogs 24, alerts 16, tags 20 / 24 high with 8 px padding, table rows 32 / 40 / 48 with 16 px cell padding.
 - No half steps (2, 6, 10, 14 px) for padding, margin or gap anywhere, inside controls included; height drives vertical padding of controls and rows.
 - Inside a component, fall back to the 4px scale: `1` (4px), `2` (8px), `3` (12px), `4` (16px), `6` (24px), `8` (32px), `12` (48px).
 - NEVER use arbitrary spacing values (`p-[13px]`, `gap-[10px]`, `mt-[7px]`, etc.)
@@ -318,6 +318,22 @@ const dealStatusMap: StatusMap<'open' | 'won' | 'lost'> = {
 - USE `SectionHeader` for detail page section headers (title + count + action)
 - USE `CollapsibleSection` when section content should be collapsible
 
+## Tables
+- Lists of records in the backend use `DataTable`. Use the `Table` primitive for small static or embedded tables. Never hand-roll `<table>` markup
+- **Header**: one row, sentence case, muted text, the same horizontal padding as the cells, so each label lines up with its column content. A column without a text label (selection, row actions) still gets an `sr-only` label
+- **Sorting**: a column is sortable whenever people compare or look up its values: names, dates, amounts, counts, statuses. Selection, action, avatar and free-text columns are not sortable. Use `TableSortHead` (`TableSortButton` when the header cell holds another control) or `sortable` on `DataTable`
+  - The label is the control: flat text with a small chevron after it, no button background. A faint two-way chevron means sortable and unsorted, a single chevron shows the direction, and the sorted label takes `text-foreground`
+  - `aria-sort` goes on the header cell. One column is sorted at a time, and a default sort shows its direction on load
+  - Lists paged on the server sort on the server (`DataTable` `sorting` with `onSortingChange`). Never sort only the rows of the current page
+- **Alignment**: text and status left. Numbers, amounts and durations right with `tabular-nums`, and their header right too (`align="right"`). Row actions sit in the last column
+- **Rows**: 32 / 40 / 48 px through `size` (`compact`, `default`, `comfortable`) with 16 px cell padding. Never set row heights by hand. One line per cell, truncated with the full value in a tooltip; only the leading identity cell may take a second, muted line
+- **Selection**: the checkbox column comes first. Bulk actions go to the `bulk-action-bar` block, not into the header row
+- **Row actions**: `RowActions` in the last column. At most one inline action, the rest in the menu, destructive ones always in the menu
+- **States**: loading keeps the header and shows skeleton rows (`isLoading`). Empty keeps the header and shows `EmptyState` in the body. A failed load shows `ErrorMessage` with a retry
+- **Footer**: pagination under the table with the result count; page size at most 100
+- **Frame**: the table container is the frame. See "Frames: one level only"
+- **Narrow screens**: the table scrolls sideways inside its container. Keep the identity column in view (`stickyFirstColumn`) and hide low-priority columns before considering any other layout
+
 ## Components — quick reference
 | I need to… | Use this |
 |---|---|
@@ -378,6 +394,23 @@ When building a new module UI, use the **customers module** as reference:
 | Horizontal divider between sections | `border-t border-border` (use `<Separator>` when possible) |
 | Error state on input | `aria-invalid:border-destructive` |
 | Remove border | `border-0` |
+
+### Frames: one level only
+A frame is a surface with a border and a radius: a card, a panel, a bordered table or list container, a bordered section.
+
+- NEVER place a frame directly inside another frame. Nested frames spend 16 to 24 px of padding per level on every side and add lines that carry no meaning.
+- A page is not a frame. Do not wrap page content in a bordered container; the page already has its padding (`p-page`).
+- Inside a frame, separate groups with spacing, a heading, a divider (`border-t border-border` or `<Separator>`) or a muted background (`bg-muted/40`), not with another border.
+- Padding belongs to one level. A container that sits inside a padded parent adds no outer padding of its own.
+- A preview, dialog or drawer counts as the frame for what it shows. Content rendered inside it starts without a frame.
+- Controls are not frames: inputs, buttons, chips, badges and table rows inside a frame are fine.
+
+| Situation | Do | Do not |
+|-----------|----|--------|
+| Sections on a detail page | Heading plus spacing, optional `border-t` between sections | A bordered card per section inside a bordered page container |
+| A list or table on a page | One bordered table container on the page background | The table container inside a card |
+| Groups of fields in a card or dialog | Headings and `gap-group`, or a divider | A bordered box per group |
+| A highlighted note inside a card | `bg-muted/40 rounded-md` without a border, or a left accent | A second bordered box |
 
 ## Focus States (Accessibility)
 - NEVER use `focus:` for rings/outline — use `focus-visible:` (rings appear on keyboard nav only)

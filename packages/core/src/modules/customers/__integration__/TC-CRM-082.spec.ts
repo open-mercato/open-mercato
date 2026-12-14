@@ -9,7 +9,7 @@ import {
   deleteEntityByBody,
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { randomUUID } from 'node:crypto';
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures';
 
 /**
  * TC-CRM-082: Deals KPI summary endpoint (`GET /api/customers/deals/summary`).
@@ -290,33 +290,25 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
   // A deal whose `organization_id` is a DIFFERENT org of the same tenant therefore lies outside
   // the admin's filter set and MUST NOT move the admin's KPIs.
   //
-  // Seeding a foreign-org deal — pure-API and ephemeral-env-safe:
-  //   - The deal create route (`makeCrudRoute` + `withScopedPayload`) resolves the new record's
-  //     org from `body.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId`, and
-  //     `parseScopedCommandInput` only constrains the TENANT (a non-super-admin must target their
-  //     own tenant) — it does NOT require the organization to be the caller's home org or even to
-  //     pre-exist. So POSTing a deal with an explicit synthetic `organizationId` (a fresh UUID in
-  //     the admin's tenant) lands it in a "second org" the admin's summary scope excludes.
-  //   - This avoids the raw-DB org insert used by TC-CRM-072 (`createOrganizationInDb`), which
-  //     targets `apps/mercato/.env`'s DATABASE_URL and FK-fails against the ephemeral app's
-  //     separate database. A synthetic-org-id deal needs no `organizations` row.
-  // Self-contained: the foreign deal is soft-deleted in `finally`.
   test('excludes a second-org open deal from the admin org summary', async ({ request }) => {
     test.slow();
 
     const stamp = Date.now();
     const FOREIGN_OPEN = 999_777; // a large, unmistakable value so any leak into the totals shows.
-    // A synthetic "second org" in the admin's tenant — distinct from the admin's home org.
-    const foreignOrgId = randomUUID();
-
     let token: string | null = null;
+    let rootToken: string | null = null;
+    let foreignOrgId: string | null = null;
     let foreignDealId: string | null = null;
 
     try {
       token = await getAuthToken(request, 'admin');
       const scope = getTokenScope(token);
       expect(scope.tenantId, 'admin token should carry a tenant id').toBeTruthy();
-      expect(foreignOrgId, 'synthetic foreign org must differ from the admin home org').not.toBe(scope.organizationId);
+      rootToken = await getAuthToken(request, 'superadmin');
+      foreignOrgId = await createOrganizationFixture(request, rootToken, {
+        name: `TC-CRM-082 Sibling ${stamp}`, tenantId: scope.tenantId,
+      });
+      expect(foreignOrgId, 'sibling organization must differ from the admin home org').not.toBe(scope.organizationId);
 
       // Baseline: the admin org's KPIs BEFORE the foreign deal exists.
       const before = await fetchSummary(request, token);
@@ -355,7 +347,16 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
         'a second-org open deal must NOT increase the admin org pipeline value',
       ).toBe(before.pipelineValue.value);
     } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/deals', foreignDealId);
+      try {
+        if (token && foreignOrgId && foreignDealId) {
+          const deleted = await apiRequest(request, 'DELETE', '/api/customers/deals', {
+            token, headers: { Cookie: `om_selected_org=${foreignOrgId}` }, data: { id: foreignDealId },
+          });
+          expect(deleted.ok(), 'delete the test-owned sibling deal').toBe(true);
+        }
+      } finally {
+        await deleteOrganizationIfExists(request, rootToken, foreignOrgId);
+      }
     }
   });
 

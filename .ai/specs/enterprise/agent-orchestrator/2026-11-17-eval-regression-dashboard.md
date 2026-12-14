@@ -1,5 +1,7 @@
 # Eval Regression Dashboard
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Implemented (Phase 1) · **Created:** 2026-11-17 · **Module:** `agent_orchestrator` (enterprise)
 > **Closes:** roadmap gap **A-5** of the #8251 feature-coverage audit (tracked in open-mercato/open-mercato#9648)
 > **Extends:** [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md) (report model, frozen manifests, baselines), `next/2026-07-19-agent-eval-workbench-and-gate.md` (suite runs, `compareToBaseline`)

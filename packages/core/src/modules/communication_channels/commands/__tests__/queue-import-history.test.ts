@@ -272,5 +272,14 @@ describe('queueImportHistory', () => {
         scope: { tenantId: TENANT, organizationId: ORG },
       }),
     )
+    expect('locale' in enqueueSpy.mock.calls[0][0]).toBe(false)
+
+    await queueImportHistory({
+      container,
+      scope: { tenantId: TENANT, organizationId: ORG, userId: USER },
+      input: { channelId: CHANNEL, sinceDays: 14, maxMessages: 250 },
+      locale: 'pl',
+    })
+    expect(enqueueSpy).toHaveBeenLastCalledWith(expect.objectContaining({ locale: 'pl' }))
   })
 })
