@@ -329,8 +329,9 @@ export function usePersonTasks({
       if (!entityId) throw new Error('Task creation requires an entity id')
       setIsMutating(true)
       try {
-        const customValues = { ...buildLegacyTaskCustomValues({ base, custom }), ...(extra ?? {}) }
+        const customValues = buildLegacyTaskCustomValues({ base, custom })
         const payload: Record<string, unknown> = {
+          ...extra,
           entityId,
           title: base.title,
         }
@@ -395,8 +396,9 @@ export function usePersonTasks({
       if (!apiPath) throw new Error('Unsupported task source')
       setIsMutating(true)
       try {
-        const customValues = { ...buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true }), ...(extra ?? {}) }
+        const customValues = buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true })
         const body: Record<string, unknown> = {
+          ...extra,
           id: task.todoId,
           linkId: task.id,
         }

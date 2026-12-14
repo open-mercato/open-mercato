@@ -280,6 +280,18 @@ export function buildTaskFormGroups(options: {
   ]
 }
 
+const reservedTaskKeys = new Set([
+  'title', 'isDone', 'status', 'description', 'priority', 'scheduledAt', 'dueAt',
+  'id', 'linkId', 'todoId', 'todoSource', 'entityId', 'interactionType', 'source',
+  'tenantId', 'organizationId', 'createdByUserId', 'createdAt', 'updatedAt', 'deletedAt',
+  'custom', 'customFields', 'customValues', 'todoCustom', 'ignoredFields',
+  'body', 'bodyFormat', 'authorUserId', 'ownerUserId', 'dealId', 'pinned',
+  'enforceSelectableType', 'confirmDiscardInapplicableValues', 'appearanceIcon', 'appearanceColor',
+  'date', 'time', 'timezone', 'durationMinutes', 'location', 'allDay', 'occurredAt', 'phoneNumber',
+  'recurrenceRule', 'recurrenceEnd', 'participants', 'reminderMinutes', 'visibility',
+  'linkedEntities', 'guestPermissions', '__proto__', 'constructor', 'prototype',
+])
+
 export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key: string, fallback?: string) => string): TaskFormPayload {
   const rawTitle = typeof values.title === 'string' ? values.title.trim() : ''
   if (!rawTitle.length) {
@@ -317,15 +329,10 @@ export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key:
   const custom = collectCustomFieldValues(values, {
     transform: (value) => normalizeCustomFieldSubmitValue(value),
   })
-  // Forward any injected field values that are neither base task fields nor cf_* custom
-  // fields so extension widgets can persist their data through the same payload.
-  const extra: Record<string, unknown> = {}
-  const consumedKeys = new Set(['title', 'is_done', 'status', 'description', 'priority', 'scheduledAt'])
-  for (const key of Object.keys(values)) {
-    if (key.startsWith('cf_') || key.startsWith('cf:')) continue
-    if (consumedKeys.has(key)) continue
-    if (values[key] === undefined) continue
-    if (extra[key] === undefined) extra[key] = values[key]
-  }
+  const extra = Object.fromEntries(Object.entries(values).filter(([key, value]) => {
+    if (value === undefined || key.startsWith('cf_') || key.startsWith('cf:')) return false
+    const normalizedKey = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
+    return !reservedTaskKeys.has(key) && !reservedTaskKeys.has(normalizedKey)
+  }))
   return { base, custom, ...(Object.keys(extra).length ? { extra } : {}) }
 }

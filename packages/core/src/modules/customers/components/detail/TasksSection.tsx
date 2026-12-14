@@ -191,6 +191,7 @@ export function TasksSection({
     async (payload: TaskFormPayload) => {
       if (!entityId) throw new Error('Task creation requires an entity id')
       const interactionPayload: InteractionCreatePayload = {
+        ...payload.extra,
         entityId,
         interactionType: 'task',
         title: payload.base.title,
@@ -198,7 +199,7 @@ export function TasksSection({
         priority: payload.base.priority ?? null,
         body: payload.base.description ?? null,
         scheduledAt: payload.base.scheduledAt ?? null,
-        customValues: { ...payload.custom, ...(payload.extra ?? {}) },
+        customValues: payload.custom,
       }
       await canonicalResult.createInteraction(interactionPayload)
     },
@@ -208,12 +209,13 @@ export function TasksSection({
   const canonicalUpdateTask = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
       await canonicalResult.updateInteraction(task.todoId, {
+        ...payload.extra,
         title: payload.base.title,
         status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
         priority: payload.base.priority ?? null,
         body: payload.base.description ?? null,
         scheduledAt: payload.base.scheduledAt ?? null,
-        customValues: { ...payload.custom, ...(payload.extra ?? {}) },
+        customValues: payload.custom,
       })
     },
     [canonicalResult],

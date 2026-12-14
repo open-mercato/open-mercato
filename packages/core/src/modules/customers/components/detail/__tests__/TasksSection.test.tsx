@@ -359,6 +359,38 @@ describe('TasksSection', () => {
     }))
   })
 
+  it('forwards injected fields alongside custom values on canonical create and edit', async () => {
+    const interactions = { ...useInteractionsMock(), interactions: [sampleTask] }
+    useInteractionsMock.mockReturnValue(interactions)
+    const onActionChange = jest.fn()
+    renderWithProviders(
+      <TasksSection
+        entityId="customer-1"
+        initialTasks={[]}
+        useCanonicalInteractions
+        emptyLabel="No date"
+        addActionLabel="Create task"
+        emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }}
+        onActionChange={onActionChange}
+      />,
+    )
+    const payload = {
+      base: { title: 'Follow up', status: 'waiting' },
+      custom: { severity: 'high' },
+      extra: { severity: 'injected', reminderOffset: 0 },
+    }
+    const expected = { ...payload.base, ...payload.extra, customValues: payload.custom }
+    act(() => onActionChange.mock.lastCall?.[0].onClick())
+    await act(async () => { await taskDialogMock.mock.lastCall?.[0].onSubmit(payload) })
+    expect(interactions.createInteraction).toHaveBeenCalledWith(expect.objectContaining({
+      ...expected, entityId: 'customer-1', interactionType: 'task',
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    await act(async () => { await taskDialogMock.mock.lastCall?.[0].onSubmit(payload) })
+    expect(interactions.updateInteraction).toHaveBeenCalledWith(sampleTask.todoId, expect.objectContaining(expected))
+  })
+
   it('continues to render unified tasks from the canonical interactions loader', () => {
     useInteractionsMock.mockReturnValue({
       ...useInteractionsMock(),

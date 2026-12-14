@@ -77,6 +77,17 @@ describe('buildTaskSubmitPayload', () => {
     expect(payload.custom).toEqual({ severity: 'high' })
   })
 
+  it('keeps system and legacy fields out of extra while preserving explicit clears', () => {
+    const payload = buildTaskSubmitPayload({
+      title: 'Follow up', id: 'other', linkId: 'other', entityId: 'other', tenant_id: 'other',
+      organizationId: 'other', updatedAt: 'stale', isDone: true, due_at: 'later', body: 'other',
+      customFields: {}, customValues: {}, todoCustom: {}, ownerUserId: 'other', constructor: 'other',
+      severity: false, cf_severity: 'high', reminderOffset: null, unused: undefined,
+    }, t)
+    expect(payload.extra).toEqual({ severity: false, reminderOffset: null })
+    expect(payload.custom).toEqual({ severity: 'high' })
+  })
+
   it('omits extra when no injected fields are present', () => {
     const payload = buildTaskSubmitPayload({ title: 'Plain task', is_done: true }, t)
     expect(payload.extra).toBeUndefined()
