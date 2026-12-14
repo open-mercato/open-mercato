@@ -64,14 +64,16 @@
 
 ## Progress
 
+PR: #12513
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: OSS Contract, Generator, Shared Host & Cross-Module Service Foundation
 
-- [ ] 1.1 Characterize existing storage resolution, validation, read/delete contracts, and AttachmentPartitionSettings baseline
-- [ ] 1.2 Add primitive-only OSS contract, shared host, cross-module service factory, and conformance suite
-- [ ] 1.3 Add CLI storage-providers generator, module-facts summary, and watch/bootstrap/dynamicLoader wiring
-- [ ] 1.4 Wire StorageDriverFactory to storage-host with retired-key fail-closed enforcement and deprecated legacy bridge
+- [x] 1.1 Characterize existing storage resolution, validation, read/delete contracts, and AttachmentPartitionSettings baseline — e66d718656
+- [x] 1.2 Add primitive-only OSS contract, shared host, cross-module service factory, and conformance suite — 825ff694af
+- [x] 1.3 Add CLI storage-providers generator, module-facts summary, and watch/bootstrap/dynamicLoader wiring — 709f9a6a31
+- [x] 1.4 Wire StorageDriverFactory to storage-host with retired-key fail-closed enforcement and deprecated legacy bridge — 0884c407e4
 
 ### Phase 2: Extract OSS Local Package, Align OSS S3, Wire storageProviderService & Harden Consumers
 
