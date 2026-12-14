@@ -65,9 +65,10 @@ export function generateUniqueCurrencyCode(): string {
  *
  * Currency DELETE is a soft delete, but the (organization, tenant, code) unique
  * constraint still counts soft-deleted rows — re-using a code an earlier test
- * soft-deleted makes the create fail. Drawing from the full three-letter space
- * (minus seeds) and retrying with a fresh code on an accidental collision keeps
- * fixture setup deterministic across runs that share a database.
+ * soft-deleted makes the create fail. Drawing from the three-letter space (minus
+ * seeds and ISO codes with a minor-unit ceiling) and retrying with a fresh code
+ * on an accidental collision keeps fixture setup deterministic across runs that
+ * share a database.
  */
 export async function createRandomCurrencyFixture(
   request: APIRequestContext,
