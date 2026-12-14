@@ -67,7 +67,7 @@ Set `OM_QUERY_INDEX_ENTITY_BLOCKLIST` to a comma-separated list of exact entity 
 
 Blocked types are skipped by the query-index rebuild and reindex commands. When an ordinary indexing event revisits a blocked record, the query index removes the projection and PostgreSQL search tokens for that record in its resolved scope. List queries for a blocked type that need custom fields use the basic query engine instead of the projection, and the query index does not schedule automatic reindexing for it. Token search for a blocked type may return fewer matches.
 
-Configuration alone does not clear historical rows. Use the existing scoped `mercato query_index purge` command for stored projections. Existing tokens are removed for each record revisited by index maintenance. The setting affects query-index projections and PostgreSQL search tokens. External full-text and vector strategies use their own policies.
+Configuration alone does not clear historical rows. Use the existing `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` command for stored projections. For an organization-scoped entity, run it once for each organization: without `--org` it only removes rows that have no organization. Existing tokens are removed for each record revisited by index maintenance. The setting affects query-index projections and PostgreSQL search tokens. External full-text and vector strategies use their own policies.
 
 ## Backfill
 - CLI: `mercato query_index rebuild --entity <module:entity>` reindexes existing rows with a live progress bar.
