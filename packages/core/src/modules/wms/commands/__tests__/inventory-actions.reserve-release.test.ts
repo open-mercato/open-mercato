@@ -148,6 +148,33 @@ describe('wms inventory reserve command', () => {
     findWithDecryption.mockReset()
   })
 
+  it('scopes profile and candidate balances by tenant/org and FIFO movements by tenant on the live reserve command', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
+      if (entity === ProductInventoryProfile) return { tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => entity === InventoryBalance ? [balance] : [])
+
+    await commandRegistry.get('wms.inventory.reserve')!.execute!(makeReserveInput({ quantity: 4 }), createCtx(em))
+
+    const profileCalls = findOneWithDecryption.mock.calls.filter((call) => call[1] === ProductInventoryProfile)
+    expect(profileCalls.length).toBeGreaterThan(0)
+    for (const call of profileCalls) expect(call[2]).toMatchObject({ tenantId: TENANT, organizationId: ORG })
+    const balanceCalls = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    expect(balanceCalls.length).toBeGreaterThan(0)
+    for (const call of balanceCalls) expect(call[2]).toMatchObject({ tenantId: TENANT, organizationId: ORG })
+    const movementCalls = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
+    expect(movementCalls.length).toBeGreaterThan(0)
+    for (const call of movementCalls) {
+      expect(call[2]).toMatchObject({ tenantId: TENANT })
+      expect(call[2]).not.toHaveProperty('organizationId')
+    }
+  })
+
   it('reserves stock and returns a reservation id', async () => {
     const em = createEm()
     const balance = makeBalance()
