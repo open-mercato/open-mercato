@@ -427,7 +427,7 @@ export async function postSignedTrace(request: APIRequestContext, token: string,
   const raw = JSON.stringify(body)
   const messageId = `msg_${randomUUID()}`
   const timestamp = String(Math.floor(Date.now() / 1000))
-  const signature = signTraceIngest(scope.tenantId, messageId, timestamp, raw)
+  const signature = signTraceIngest(scope.tenantId, scope.organizationId, messageId, timestamp, raw)
   const baseUrl = process.env.BASE_URL?.trim() || ''
   return request.fetch(baseUrl ? `${baseUrl}${OTEL_TRACE_INGEST_PATH}` : OTEL_TRACE_INGEST_PATH, {
     method: 'POST',
@@ -457,6 +457,56 @@ export function requestsForRun(requests: ReceivedOtlpRequest[], runId: string): 
   return requests.filter((received) =>
     spansOf(received.body).some((span) => attributeString(span.attributes, 'om.run.id') === runId),
   )
+}
+
+export type JudgeAssertionScope = { tenantId: string; organizationId: string }
+
+/**
+ * Seeds an enabled `llm_judge` assertion for one agent whose `rubricRef` names
+ * no rubric. The judge worker records it as a SKIPPED result without calling a
+ * model. Seeded over SQL because the eval-assertions route rejects an unknown
+ * `rubricRef` with a 422 at write time.
+ */
+export async function insertUnresolvableJudgeAssertion(
+  scope: JudgeAssertionScope,
+  agentId: string,
+): Promise<{ id: string; key: string }> {
+  const id = randomUUID()
+  const key = `it_otel_judge_${id.slice(0, 8)}`
+  await withClient(async (client) => {
+    await client.query(
+      `insert into agent_eval_assertions (id, tenant_id, organization_id, key, scorer_key, title, applies_to, type, severity, config, enabled, created_at, updated_at)
+       values ($1, $2, $3, $4, 'llm_judge', $5, $6, 'llm_judge', 'warn', $7::jsonb, true, now(), now())`,
+      [id, scope.tenantId, scope.organizationId, key, `Integration judge ${key}`, agentId, JSON.stringify({ rubricRef: `it-otel-missing-${id}` })],
+    )
+  })
+  return { id, key }
+}
+
+/** Enabled `llm_judge` assertions that apply to the agent, other than `excludeIds`. */
+export async function countOtherEnabledJudgeAssertions(
+  scope: JudgeAssertionScope,
+  agentId: string,
+  excludeIds: string[],
+): Promise<number> {
+  return withClient(async (client) => {
+    const result = await client.query<{ count: string }>(
+      `select count(*)::text as count from agent_eval_assertions
+       where tenant_id = $1 and organization_id = $2 and type = 'llm_judge' and enabled = true
+         and deleted_at is null and applies_to = any($3::text[]) and not (id = any($4::uuid[]))`,
+      [scope.tenantId, scope.organizationId, [agentId, '*'], excludeIds],
+    )
+    return Number(result.rows[0]?.count ?? 0)
+  })
+}
+
+/** Hard-deletes seeded assertions and their results (best-effort cleanup). */
+export async function deleteEvalAssertionsByIds(ids: string[]): Promise<void> {
+  if (ids.length === 0) return
+  await withClient(async (client) => {
+    await client.query('delete from agent_eval_results where assertion_id = any($1::uuid[])', [ids])
+    await client.query('delete from agent_eval_assertions where id = any($1::uuid[])', [ids])
+  })
 }
 
 export type OtelIntegrationDetail = {

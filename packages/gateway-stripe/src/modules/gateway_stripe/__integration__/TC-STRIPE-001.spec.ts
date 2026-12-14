@@ -8,6 +8,7 @@ import {
   withClient,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
 /**
  * TC-STRIPE-001: Stripe charge webhooks drive the persisted gateway transaction
@@ -111,15 +112,15 @@ function charge(paymentIntentId: string, overrides: Record<string, unknown>): Re
   }
 }
 
-async function seedTransaction(scope: Scope, input: { paymentIntentId: string; status: string; capturedAmount: string }): Promise<string> {
+async function seedTransaction(scope: Scope, input: { paymentIntentId: string; status: string; capturedAmount: string; paymentId?: string }): Promise<string> {
   return withClient(async (client) => {
     const result = await client.query<{ id: string }>(
       `insert into gateway_transactions
          (id, payment_id, provider_key, provider_session_id, unified_status, amount, captured_amount, currency_code,
           organization_id, tenant_id, created_at, updated_at)
-       values (gen_random_uuid(), gen_random_uuid(), 'stripe', $1, $2, 10, $3, 'USD', $4, $5, now(), now())
+       values (gen_random_uuid(), coalesce($6::uuid, gen_random_uuid()), 'stripe', $1, $2, 10, $3, 'USD', $4, $5, now(), now())
        returning id`,
-      [input.paymentIntentId, input.status, input.capturedAmount, scope.organizationId, scope.tenantId],
+      [input.paymentIntentId, input.status, input.capturedAmount, scope.organizationId, scope.tenantId, input.paymentId ?? null],
     )
     return result.rows[0].id
   })
@@ -233,12 +234,65 @@ test.describe('TC-STRIPE-001: Stripe charge webhooks drive the persisted gateway
     await deleteOrganizationInDb(otherOrganizationId)
   })
 
-  async function seed(status: string, capturedAmount = status === 'captured' ? '10' : '0'): Promise<{ id: string; paymentIntentId: string }> {
+  async function seed(status: string, capturedAmount = status === 'captured' ? '10' : '0', paymentId?: string): Promise<{ id: string; paymentIntentId: string }> {
     const paymentIntentId = `pi_tcstripe001_${stamp}_${transactionIds.length + 1}`
-    const id = await seedTransaction(scope, { paymentIntentId, status, capturedAmount })
+    const id = await seedTransaction(scope, { paymentIntentId, status, capturedAmount, paymentId })
     transactionIds.push(id)
     return { id, paymentIntentId }
   }
+
+  test('retains a single-use checkout reservation after a decline and completes it once on retry', async ({ request }) => {
+    const paymentId = randomUUID()
+    const linkId = randomUUID()
+    const { id, paymentIntentId } = await seed('pending', '0', paymentId)
+    const readCheckout = () => withClient(async (client) => {
+      const { rows } = await client.query(
+        `select transactions.status, transactions.payment_status, links.active_reservation_count, links.completion_count
+           from checkout_transactions transactions join checkout_links links on links.id = transactions.link_id
+          where transactions.id = $1`,
+        [paymentId],
+      )
+      return rows[0]
+    })
+
+    try {
+      await withClient(async (client) => {
+        await client.query(
+          `insert into checkout_links
+             (id, organization_id, tenant_id, name, slug, pricing_mode, gateway_provider_key, status,
+              max_completions, active_reservation_count, is_locked, created_at, updated_at)
+           values ($1, $2, $3, 'Stripe retry', $1::uuid::text, 'fixed', 'stripe', 'active', 1, 1, true, now(), now())`,
+          [linkId, scope.organizationId, scope.tenantId],
+        )
+        await client.query(
+          `insert into checkout_transactions
+             (id, organization_id, tenant_id, link_id, status, amount, currency_code, idempotency_key,
+              gateway_transaction_id, payment_status, created_at, updated_at)
+           values ($1, $2, $3, $4, 'processing', 10, 'USD', $1::uuid::text, $5, 'pending', now(), now())`,
+          [paymentId, scope.organizationId, scope.tenantId, linkId, id],
+        )
+      })
+      const intent = { id: paymentIntentId, object: 'payment_intent', amount: 1000, currency: 'usd' }
+      await deliverAndWait(request, id, 'payment_intent.payment_failed', { ...intent, status: 'requires_payment_method', amount_received: 0 })
+      expect(await statusOf(id)).toBe('pending')
+      expect(await readCheckout()).toEqual({ status: 'processing', payment_status: 'pending', active_reservation_count: 1, completion_count: 0 })
+
+      const success = { ...intent, status: 'succeeded', amount_received: 1000 }
+      await deliverAndWait(request, id, 'payment_intent.succeeded', success)
+      await drainIntegrationQueue('events')
+      await expect.poll(readCheckout).toEqual({ status: 'completed', payment_status: 'captured', active_reservation_count: 0, completion_count: 1 })
+      expect(await statusOf(id)).toBe('captured')
+
+      await deliverAndWait(request, id, 'payment_intent.succeeded', success)
+      await drainIntegrationQueue('events')
+      expect(await readCheckout()).toMatchObject({ active_reservation_count: 0, completion_count: 1 })
+    } finally {
+      await withClient(async (client) => {
+        await client.query('delete from checkout_transactions where id = $1', [paymentId])
+        await client.query('delete from checkout_links where id = $1', [linkId])
+      })
+    }
+  })
 
   test('moves a captured payment from partial to full refund, once per event, and keeps it refunded on a stale partial', async ({ request }) => {
     const { id, paymentIntentId } = await seed('captured')

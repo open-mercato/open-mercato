@@ -53,6 +53,7 @@ const logger = createLogger('agent_orchestrator').child({ component: 'native-tra
 
 export type NativeStepToolCall = Pick<ExtractedToolCall, 'toolName' | 'args' | 'result' | 'error'> & {
   durationMs: number
+  toolCallId?: string | null
 }
 
 export type NativeStepRecord = {
@@ -114,6 +115,7 @@ export function buildNativeStepRecord(
       result: toolCall.result,
       ...(toolCall.error ? { error: toolCall.error } : {}),
       durationMs: toolCall.durationMs ?? 0,
+      ...(toolCall.toolCallId ? { toolCallId: toolCall.toolCallId } : {}),
     })),
     endedAtMs,
     ...(ignoredSettings.length > 0 ? { ignoredSettings } : {}),
@@ -348,6 +350,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
         endedAt: isoAt(toolEndMs),
         durationMs: toolDurationMs,
         status: toolCall.error ? 'error' : 'ok',
+        ...(toolCall.toolCallId ? { attributes: { [GEN_AI_ATTRIBUTES.toolCallId]: toolCall.toolCallId } } : {}),
         toolCalls: [
           {
             toolName: toolCall.toolName,

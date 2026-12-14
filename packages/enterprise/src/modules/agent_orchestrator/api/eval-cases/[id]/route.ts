@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase } from '../../../data/entities'
 import { agentOrchestratorTag } from '../../openapi'
@@ -28,7 +29,7 @@ type RouteContext = { params: Promise<{ id: string }> }
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const { id } = await ctx.params
   if (!z.string().uuid().safeParse(id).success) {
@@ -36,8 +37,10 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const scope = { tenantId: auth.tenantId, organizationId }
 
   const evalCase = await findOneWithDecryption(
     em,

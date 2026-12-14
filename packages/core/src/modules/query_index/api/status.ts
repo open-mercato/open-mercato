@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -520,21 +521,33 @@ export async function GET(req: Request) {
     } catch {}
   }
 
+  // Scoped callers keep #3887's strict `IN`. The all-organizations view may see every
+  // organization in its tenant, but a tenant-less row that names an organization may name
+  // another tenant's, so it only sees tenant-less rows that are platform-wide.
+  const organizationScoped = Array.isArray(organizationScopeIds) && organizationScopeIds.length > 0
+  const tenantlessRow = (eb: any) => organizationScoped
+    ? eb('tenant_id' as any, 'is', null)
+    : eb.and([eb('tenant_id' as any, 'is', null), eb('organization_id' as any, 'is', null)])
+  // A tenant-less row stays listed, but its payload, stack and details can describe other
+  // tenants (the CRUD bridge records a failed event without its scope; an all-tenant
+  // reindex lists every tenant it touched), so only a superadmin reads those fields.
+  const canReadTenantlessDiagnostics = isSuperAdminAuth(auth)
+  const hidesDiagnostics = (row: Record<string, unknown>) =>
+    row.tenant_id == null && !canReadTenantlessDiagnostics
+
   let errorQuery = db
     .selectFrom('indexer_error_logs' as any)
     .selectAll()
   if (tenantId != null) {
     errorQuery = errorQuery.where((eb: any) => eb.or([
       eb('tenant_id' as any, '=', tenantId),
-      eb('tenant_id' as any, 'is', null),
+      tenantlessRow(eb),
     ]))
   } else {
-    errorQuery = errorQuery.where('tenant_id' as any, 'is', null as any)
+    errorQuery = errorQuery.where((eb: any) => tenantlessRow(eb))
   }
-  if (Array.isArray(organizationScopeIds) && organizationScopeIds.length) {
+  if (organizationScoped) {
     errorQuery = errorQuery.where('organization_id' as any, 'in', organizationScopeIds)
-  } else {
-    errorQuery = errorQuery.where('organization_id' as any, 'is', null as any)
   }
   const errorRows = await errorQuery
     .orderBy('occurred_at' as any, 'desc')
@@ -543,6 +556,7 @@ export async function GET(req: Request) {
 
   const errors = errorRows.map((row: any) => {
     const occurredAt = row.occurred_at instanceof Date ? row.occurred_at : row.occurred_at ? new Date(row.occurred_at) : null
+    const hideDiagnostics = hidesDiagnostics(row)
     return {
       id: String(row.id),
       source: String(row.source ?? ''),
@@ -552,8 +566,8 @@ export async function GET(req: Request) {
       tenantId: row.tenant_id ?? null,
       organizationId: row.organization_id ?? null,
       message: String(row.message ?? ''),
-      stack: row.stack ?? null,
-      payload: row.payload ?? null,
+      stack: hideDiagnostics ? null : row.stack ?? null,
+      payload: hideDiagnostics ? null : row.payload ?? null,
       occurredAt: occurredAt ? occurredAt.toISOString() : new Date().toISOString(),
     }
   })
@@ -564,15 +578,13 @@ export async function GET(req: Request) {
   if (tenantId != null) {
     logsQuery = logsQuery.where((eb: any) => eb.or([
       eb('tenant_id' as any, '=', tenantId),
-      eb('tenant_id' as any, 'is', null),
+      tenantlessRow(eb),
     ]))
   } else {
-    logsQuery = logsQuery.where('tenant_id' as any, 'is', null as any)
+    logsQuery = logsQuery.where((eb: any) => tenantlessRow(eb))
   }
-  if (Array.isArray(organizationScopeIds) && organizationScopeIds.length) {
+  if (organizationScoped) {
     logsQuery = logsQuery.where('organization_id' as any, 'in', organizationScopeIds)
-  } else {
-    logsQuery = logsQuery.where('organization_id' as any, 'is', null as any)
   }
   const logRows = await logsQuery
     .orderBy('occurred_at' as any, 'desc')
@@ -592,7 +604,7 @@ export async function GET(req: Request) {
       tenantId: row.tenant_id ?? null,
       organizationId: row.organization_id ?? null,
       message: String(row.message ?? ''),
-      details: row.details ?? null,
+      details: hidesDiagnostics(row) ? null : row.details ?? null,
       occurredAt: occurredAt ? occurredAt.toISOString() : new Date().toISOString(),
     }
   })
@@ -623,7 +635,7 @@ export async function GET(req: Request) {
 
 const queryIndexStatusDoc: OpenApiMethodDoc = {
   summary: 'Inspect query index coverage',
-  description: 'Returns entity counts comparing base tables with the query index along with the latest job status.',
+  description: 'Returns entity counts comparing base tables with the query index along with the latest job status. On platform-wide (tenant-less) log rows, `payload`, `stack` and `details` are returned only to superadmins and are `null` for everyone else.',
   tags: [queryIndexTag],
   responses: [
     { status: 200, description: 'Current query index status.', schema: queryIndexStatusResponseSchema },

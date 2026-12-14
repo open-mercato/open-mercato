@@ -49,7 +49,7 @@ export function DocumentCanvas({
   title: TitleModel
   readOnly: boolean
   outlineOpen: boolean
-  notice: string | null
+  notice: React.ReactNode
   compact?: boolean
   onOpenLink: () => void
   onComment?: (anchor: CommentAnchor) => void

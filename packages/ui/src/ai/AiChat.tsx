@@ -65,7 +65,7 @@ import {
   type AiUiPartComponentId,
   type AiUiPartRegistry,
 } from './ui-part-registry'
-import { mergeConsecutiveCitationParts } from './citations/merge'
+import { collectMessageCitations } from './citations/merge'
 import {
   useAiChat,
   type AiAgentTaskSnapshot,
@@ -909,7 +909,7 @@ function MessageRow({
       >
         <Icon className="size-4" />
       </div>
-      <div className="flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1 break-words">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-medium text-muted-foreground">{label}</div>
           <div className="flex items-center gap-1">
@@ -996,7 +996,7 @@ function MessageUiParts({
 }) {
   return (
     <div className="mt-2 flex flex-col gap-2" data-ai-message-ui-parts="">
-      {mergeConsecutiveCitationParts(parts).map((part) => (
+      {collectMessageCitations(parts).map((part) => (
         <AiUiPartRenderer
           key={part.key}
           part={{
@@ -1703,7 +1703,7 @@ export function AiChat({
         role="log"
         aria-live="polite"
         aria-label={t('ai_assistant.chat.transcriptLabel', 'Chat transcript')}
-        className="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pr-1"
+        className="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-auto pr-1"
       >
         {chat.messages.length === 0 ? (
           <WelcomeState

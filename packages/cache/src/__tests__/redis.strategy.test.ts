@@ -984,3 +984,46 @@ describe('pickRedisConstructor', () => {
     expect(pickRedisConstructor(undefined)).toBeNull()
   })
 })
+
+describe('redis strategy REDIS_KEY_PREFIX', () => {
+  const previousPrefix = process.env.REDIS_KEY_PREFIX
+  let urlCounter = 0
+
+  afterEach(() => {
+    if (previousPrefix === undefined) delete process.env.REDIS_KEY_PREFIX
+    else process.env.REDIS_KEY_PREFIX = previousPrefix
+  })
+
+  function createStrategy(): CacheStrategy {
+    currentRedis = new FakeRedis()
+    urlCounter += 1
+    return createRedisStrategy(`redis://cache-prefix-test-${urlCounter}`)
+  }
+
+  it('keeps cache: and tag: roots unchanged when the prefix is unset', async () => {
+    delete process.env.REDIS_KEY_PREFIX
+    const strategy = createStrategy()
+    await strategy.set('product', { ok: true }, { tags: ['catalog'] })
+    expect([...currentRedis.values.keys()]).toEqual(['cache:product'])
+    expect(await currentRedis.smembers('tag:catalog')).toEqual(['product'])
+    await strategy.clear()
+    expect(currentRedis.scanCalls.map((call) => call.pattern)).toEqual(expect.arrayContaining(['cache:*', 'tag:*']))
+    await strategy.close?.()
+  })
+
+  it('nests cache and tag keys and clear() scans under the prefix', async () => {
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    const strategy = createStrategy()
+    await strategy.set('product', { ok: true }, { tags: ['catalog'] })
+    currentRedis.values.set('cache:other-env', '{}')
+    expect(currentRedis.values.has('om-stg:cache:product')).toBe(true)
+    expect(await currentRedis.smembers('om-stg:tag:catalog')).toEqual(['product'])
+    expect(await strategy.get('product')).toEqual({ ok: true })
+    expect(await strategy.keys()).toEqual(['product'])
+
+    expect(await strategy.clear()).toBe(1)
+    expect(currentRedis.scanCalls.map((call) => call.pattern)).toEqual(expect.arrayContaining(['om-stg:cache:*', 'om-stg:tag:*']))
+    expect(currentRedis.values.has('cache:other-env')).toBe(true)
+    await strategy.close?.()
+  })
+})

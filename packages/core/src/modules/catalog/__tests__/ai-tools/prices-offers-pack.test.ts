@@ -10,6 +10,11 @@ const findWithDecryptionMock = jest.fn()
 const runMock = jest.fn()
 const createRunnerMock = jest.fn(() => ({ run: runMock }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: jest.fn(),
@@ -20,10 +25,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -151,16 +156,21 @@ describe('catalog.list_price_kinds_base', () => {
     findWithDecryptionMock.mockReset()
   })
 
-  it('returns tenant-scoped rows (drops cross-tenant leaks)', async () => {
+  it('includes tenant-wide price kinds and filters organization-scoped kinds by the allowlist', async () => {
     findWithDecryptionMock.mockResolvedValue([
       { id: 'pk-1', tenantId: 'tenant-1', code: 'regular', title: 'Regular', displayMode: 'excluding-tax', isPromotion: false, isActive: true },
       { id: 'pk-2', tenantId: 'tenant-2', code: 'promo', title: 'Promo', displayMode: 'including-tax', isPromotion: true, isActive: true },
+      { id: 'pk-3', tenantId: 'tenant-1', organizationId: 'org-2', code: 'other' },
     ])
-    const ctx = makeCtx()
-    ctx.em.count.mockResolvedValue(2)
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    ctx.em.count.mockResolvedValue(1)
     const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
     const codes = (result.items as any[]).map((r) => r.code)
     expect(codes).toEqual(['regular'])
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      tenantId: 'tenant-1',
+      $or: [{ organizationId: { $in: ['org-1'] } }, { organizationId: null }],
+    })
   })
 
   it('gates on catalog.settings.manage (price kinds are settings-scoped)', () => {
@@ -256,8 +266,8 @@ describe('catalog.list_offers', () => {
 
   it('uses the single offer id when variantId resolves to exactly one', async () => {
     findWithDecryptionMock.mockResolvedValue([
-      { offer: { id: 'o1' } },
-      { offer: 'o1' },
+      { tenantId: 'tenant-1', organizationId: 'org-1', offer: { id: 'o1' } },
+      { tenantId: 'tenant-1', organizationId: 'org-1', offer: 'o1' },
     ])
     runMock.mockResolvedValue({
       success: true,
@@ -282,8 +292,8 @@ describe('catalog.list_offers', () => {
 
   it('post-filters response by resolved offer ids when variantId resolves to multiple offers', async () => {
     findWithDecryptionMock.mockResolvedValue([
-      { offer: { id: 'o1' } },
-      { offer: { id: 'o2' } },
+      { tenantId: 'tenant-1', organizationId: 'org-1', offer: { id: 'o1' } },
+      { tenantId: 'tenant-1', organizationId: 'org-1', offer: { id: 'o2' } },
     ])
     runMock.mockResolvedValue({
       success: true,

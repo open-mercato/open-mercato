@@ -6,6 +6,8 @@ import {
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/modules/core/__integration__/helpers/catalogFixtures';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-D18-018: Full bulk-edit demo wiring (Step 5.18 / Spec §10 D18).
  *

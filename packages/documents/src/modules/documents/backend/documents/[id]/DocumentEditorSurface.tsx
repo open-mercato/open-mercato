@@ -6,8 +6,10 @@ import { Link2, Unlink } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { DOCUMENTS_REALTIME_SETUP_GUIDE_URL } from '@open-mercato/documents/modules/documents/lib/constants'
 import { EntityPicker } from '../components/EntityPicker'
 import { DocumentCanvas } from './DocumentCanvas'
 import { OutlinePane } from './OutlinePane'
@@ -115,8 +117,21 @@ export function DocumentEditorSurface(input: Props) {
       : input.mode === 'preview'
         ? t('documents.editor.mode.previewNotice')
         : null
+  const availabilityNotice = status === 'offline' ? (
+    <>
+      <p>{notice ?? t('documents.editor.realtime.offline')}</p>
+      <p className="mt-2">
+        {t('documents.editor.realtime.setupHint')}{' '}
+        <LinkButton asChild underline="always">
+          <a href={DOCUMENTS_REALTIME_SETUP_GUIDE_URL} target="_blank" rel="noopener noreferrer">
+            {t('documents.editor.realtime.setupGuide')}
+          </a>
+        </LinkButton>
+      </p>
+    </>
+  ) : notice
   const statusNotice = workspace && input.transport === 'fallback' ? notice : null
-  const canvasNotice = statusNotice ? null : notice
+  const canvasNotice = statusNotice ? null : availabilityNotice
   const selectionCommentHandler = canCreateSelectionComment({
     permissionReadOnly: input.readOnly,
     mode: input.mode,

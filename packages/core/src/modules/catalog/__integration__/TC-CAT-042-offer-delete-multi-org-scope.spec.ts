@@ -13,6 +13,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 /**
  * TC-CAT-042: catalog.offers.delete reaches an offer in any allowed
  * organization, not just the selected one (#7612)
