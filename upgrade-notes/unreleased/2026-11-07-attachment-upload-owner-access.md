@@ -16,8 +16,17 @@ same as `reassign`/`delete` (requires `canEdit`, not just `canView`), so a viewe
 missing document, an archived document, or an out-of-scope document all deny the upload with the same
 `404` (`document_not_found`) the read paths already return.
 
-An authorized editor, the document's owner, and a `documents.manage` holder are unaffected. Uploads
-whose owner is not covered by an access resolver are unaffected. This runs alongside the customer and
+An authorized editor, the document's owner, and a `documents.manage` holder are unaffected. The same
+`create` evaluation runs every other registered owner resolver that matches the upload's owners:
+
+- `customers:customer_deal` (`customers.deal-attachments`): the caller needs `customers.deals.view` and
+  a live deal in the upload's tenant and organization, else `404` (`customer_record_not_found`).
+- `customers:customer_entity`: the same read check applies, but the stricter manage check from #12327
+  already runs first, so contact uploads see no further change.
+- `messages:message`: the caller must be the sender or a recipient of the message (the composer's own
+  draft uploads keep working), else `404` (`message_not_found`).
+
+Uploads whose owners no resolver covers are unaffected. This runs alongside the customer and
 sales-order upload permission check from #12327; it does not change read access to existing attachments.
 
 - **Module authors:** a resolver that declares an explicit `actions` array should add `'create'` if it
@@ -27,5 +36,6 @@ sales-order upload permission check from #12327; it does not change read access 
   persisting transaction; a resolver that guards its aggregate with a pessimistic lock should take that
   lock on `input.em` there.
 - **API clients:** a generic upload that previously succeeded against a `documents:document` the caller
-  cannot edit now answers `404`. Use Documents' own upload route for document attachments.
+  cannot edit, a customer deal the caller cannot view, or a message the caller does not take part in now
+  answers `404`. Use Documents' own upload route for document attachments.
 - No database migration is required.
