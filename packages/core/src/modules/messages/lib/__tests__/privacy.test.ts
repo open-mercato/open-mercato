@@ -1,4 +1,5 @@
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
+import { MessageExternalParticipant } from '../../data/entities'
 import { createMessagesPrivacyHandler } from '../privacy'
 
 const findWithDecryption = jest.fn()
@@ -13,29 +14,36 @@ const row = {
 }
 
 describe('messages privacy handler', () => {
+  const participantWhere = () =>
+    findWithDecryption.mock.calls.find((call) => call[1] === MessageExternalParticipant)?.[2]
+  const resolveRows = (rows: unknown[]) =>
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === MessageExternalParticipant ? rows : [])
+
   beforeEach(() => findWithDecryption.mockReset())
 
   it('returns nothing without an email lookup', async () => {
     const handler = createMessagesPrivacyHandler({} as never)
     expect(await handler.countSubject!({ scope, lookup: {} })).toEqual({ sections: [], files: 0 })
-    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(participantWhere()).toBeUndefined()
   })
 
   it('exports tenant/org scoped participants matched by email hash', async () => {
-    findWithDecryption.mockResolvedValue([row])
+    resolveRows([row])
     const handler = createMessagesPrivacyHandler({} as never)
     const result = await handler.exportSubject({ scope, lookup: { emails: ['A@example.com'] } })
-    expect(result.sections[0].records[0]).toMatchObject({ id: 'p1', email: 'a@example.com', sentAt: '2026-01-01T00:00:00.000Z' })
-    const where = findWithDecryption.mock.calls[0][2]
-    expect(where).toMatchObject({ tenantId: scope.tenantId, organizationId: scope.organizationId })
+    const section = result.sections.find((entry) => entry.key === 'message_external_participants')
+    expect(section?.records[0]).toMatchObject({ id: 'p1', email: 'a@example.com', sentAt: '2026-01-01T00:00:00.000Z' })
+    const where = participantWhere()
+    expect(where).toMatchObject({ tenantId: scope.tenantId, $or: [{ organizationId: scope.organizationId }, { organizationId: null }] })
     expect(where.emailHash.$in).toContain(hashForLookup('a@example.com'))
     expect(JSON.stringify(result)).not.toMatch(/hash/i)
   })
 
   it('omits the organization filter when the scope has no organization', async () => {
-    findWithDecryption.mockResolvedValue([])
+    resolveRows([])
     const handler = createMessagesPrivacyHandler({} as never)
     await handler.countSubject!({ scope: { tenantId: scope.tenantId, organizationId: null }, lookup: { emails: ['a@example.com'] } })
-    expect(findWithDecryption.mock.calls[0][2]).not.toHaveProperty('organizationId')
+    expect(participantWhere()).not.toHaveProperty('$or')
   })
 })
