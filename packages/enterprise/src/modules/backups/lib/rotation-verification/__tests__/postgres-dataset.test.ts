@@ -191,17 +191,41 @@ native('native PostgreSQL persisted verification', () => {
 
   test('verifies a tenant table without an organization column under the target key', async () => {
     await client.query('CREATE TABLE consent_subjects(id uuid PRIMARY KEY, user_id uuid, tenant_id uuid, subject_salt text)')
-    for (const organizationId of [randomUUID(), randomUUID()]) {
+    const [organizationA, organizationB] = [randomUUID(), randomUUID()]
+    for (const organizationId of [organizationA, organizationB]) {
       await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,$4,$5,true,NULL)', [randomUUID(), 'auth:consent_subject', tenantId, organizationId, JSON.stringify([{ field: 'subject_salt' }])])
     }
     await client.query('INSERT INTO consent_subjects VALUES ($1,$2,$3,$4)', [randomUUID(), randomUUID(), tenantId, encryptWithAesGcm('synthetic salt', source).raw])
+    await client.query('INSERT INTO fixture_records VALUES($1,$2,$3,$4,$5,$6,NULL)', [randomUUID(), tenantId, organizationA, encryptWithAesGcm('org-scoped', source).value, '1.0', JSON.stringify({ org: true })])
+    const orgReader = await createPostgresRotationDataset({
+      context: { ...await inputContext(), organizationId: organizationA },
+      providers: {
+        previousKms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: source, fetchedAt: 0 }), createTenantDek: async () => null },
+        kms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: target, fetchedAt: 0 }), createTenantDek: async () => null },
+      },
+      backupDigest: 'a'.repeat(64),
+      provider: 'test-pinned',
+    })
+    const orgArtifacts = new RotationArtifactStore(join(directory, 'org-baseline'), {
+      seal: async (bytes) => Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), encryption).raw),
+      open: async (bytes) => {
+        const opened = decryptWithAesGcm(bytes.toString('utf8'), encryption)
+        if (opened === null) throw new Error('tampered')
+        return Buffer.from(opened, 'base64')
+      },
+    })
+    const orgPrepared = await prepareRotationVerification(orgReader, orgArtifacts)
+    await client.query('UPDATE fixture_records SET secret=$1 WHERE organization_id=$2', [encryptWithAesGcm('org-scoped', target).value, organizationA])
+    await expect(verifyRotationData(orgPrepared, orgReader, orgArtifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '1' })
+    await client.query('UPDATE fixture_records SET secret=$1 WHERE organization_id=$2', [encryptWithAesGcm('org-scoped', source).value, organizationA])
+
     const reader = await dataset()
     const artifacts = store()
     const prepared = await prepareRotationVerification(reader, artifacts)
     await rotate()
     await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
     await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('synthetic salt', target).raw])
-    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '20' })
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '21' })
     await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('tampered salt', target).raw])
     await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
   })

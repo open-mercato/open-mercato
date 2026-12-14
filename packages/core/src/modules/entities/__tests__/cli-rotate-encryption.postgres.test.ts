@@ -296,6 +296,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
   })
 
   test('rotates a tenant table without an organization column once per tenant and only in tenant-wide runs', async () => {
+    mockDeclaredMaps = [{ entityId: 'auth:consent_subject', fields: [{ field: 'subject_salt' }] }]
     const otherOrganizationId = randomUUID()
     const otherTenantId = randomUUID()
     const fieldsJson = [{ field: 'subject_salt' }]
@@ -315,6 +316,13 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const initial = await readSalts()
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
     try {
+      await pool.query("UPDATE encryption_maps SET is_active = false WHERE entity_id = 'auth:consent_subject'")
+      try {
+        await expect(command.run([...flags, '--dry-run'])).rejects.toThrow('lack a tenant encryption map')
+        expect(await readSalts()).toEqual(initial)
+      } finally {
+        await pool.query("UPDATE encryption_maps SET is_active = true WHERE entity_id = 'auth:consent_subject'")
+      }
       await command.run([...flags, '--dry-run'])
       expect(await readSalts()).toEqual(initial)
       const previews = log.mock.calls.flat().filter(line => String(line).includes('auth:consent_subject'))

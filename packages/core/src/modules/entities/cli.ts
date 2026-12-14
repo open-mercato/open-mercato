@@ -1089,10 +1089,16 @@ const rotateEncryptionKey: ModuleCli = {
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
       if (resolveProperty(meta, 'tenant_id').columnName && !resolveProperty(meta, 'organization_id').columnName) {
-        if (organizationIdArg) continue
+        if (organizationIdArg || map.isActive === false) continue
         const key = JSON.stringify([meta.schema ?? 'public', meta.tableName, tenantId])
         const tenantTable = tenantTables.get(key) ?? { entityId, meta, tenantId, fields: new Map() }
-        for (const rule of fields) tenantTable.fields.set(resolveProperty(meta, rule.field).columnName ?? rule.field, rule)
+        for (const rule of fields) {
+          const column = resolveProperty(meta, rule.field).columnName ?? rule.field
+          const existing = tenantTable.fields.get(column)
+          if (!existing || (!existing.hashField && rule.hashField)) {
+            tenantTable.fields.set(column, rule)
+          }
+        }
         tenantTables.set(key, tenantTable)
         continue
       }
@@ -1182,17 +1188,28 @@ async function findRotationMapGaps(
   const envelope = '^[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1$'
   for (const map of maps) {
     const meta = metadata.get(map.entityId)
-    if (!meta?.tableName || !resolveProperty(meta, 'tenant_id').columnName || !resolveProperty(meta, 'organization_id').columnName) continue
+    const hasOrganizationColumn = Boolean(resolveProperty(meta, 'organization_id').columnName)
+    if (!meta?.tableName || !resolveProperty(meta, 'tenant_id').columnName) continue
+    if (!hasOrganizationColumn && organizationId) continue
     const table = `${quoteMaintenanceIdentifier(meta.schema ?? 'public')}.${quoteMaintenanceIdentifier(meta.tableName)}`
     for (const rule of map.fields) {
       const { columnName, prop } = resolveProperty(meta, rule.field)
       if (!columnName) continue
       const names = [...new Set([rule.field, columnName, prop?.name].filter((name): name is string => typeof name === 'string'))]
-      const aggregateTenants = map.entityId === accessLogRotationEntityId
+      const aggregateTenants = hasOrganizationColumn && map.entityId === accessLogRotationEntityId
         ? Array.from(aggregateAccessLogColumns).filter(([, columns]) => columns.includes(columnName)).map(([tenant]) => tenant)
         : []
       const aggregateScope = aggregateTenants.length
         ? 'OR (candidate.organization_id IS NULL AND candidate.tenant_id::text IN (SELECT jsonb_array_elements_text(?::jsonb)))'
+        : ''
+      const candidateOrgClause = hasOrganizationColumn
+        ? 'AND (?::uuid IS NULL OR candidate.organization_id = ?::uuid)'
+        : ''
+      const mapOrgClause = hasOrganizationColumn
+        ? `AND (map.organization_id IS NULL OR map.organization_id = candidate.organization_id ${aggregateScope})`
+        : ''
+      const ruleHashClause = hasOrganizationColumn
+        ? "AND (map.organization_id IS NULL OR candidate.organization_id IS NOT NULL OR coalesce(rule->>'hashField', '') = '')"
         : ''
       const column = quoteMaintenanceIdentifier(columnName)
       const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
@@ -1205,22 +1222,29 @@ async function findRotationMapGaps(
         `SELECT 1 FROM ${table} AS candidate
           WHERE candidate.tenant_id IS NOT NULL
             AND (?::uuid IS NULL OR candidate.tenant_id = ?::uuid)
-            AND (?::uuid IS NULL OR candidate.organization_id = ?::uuid)
+            ${candidateOrgClause}
             AND (${ciphertextPredicates.join(' OR ')})
             AND NOT EXISTS (
               SELECT 1 FROM encryption_maps AS map
               WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
-                AND (map.organization_id IS NULL OR map.organization_id = candidate.organization_id ${aggregateScope})
+                ${mapOrgClause}
                 AND map.deleted_at IS NULL AND map.is_active
                 AND EXISTS (
                   SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
                   WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
-                    AND (map.organization_id IS NULL OR candidate.organization_id IS NOT NULL OR coalesce(rule->>'hashField', '') = '')
+                    ${ruleHashClause}
                 )
             )
           LIMIT 1`,
-        [tenantId, tenantId, organizationId, organizationId, ...ciphertextParameters, map.entityId,
-          ...(aggregateTenants.length ? [JSON.stringify(aggregateTenants)] : []), JSON.stringify(names)],
+        [
+          tenantId,
+          tenantId,
+          ...(hasOrganizationColumn ? [organizationId, organizationId] : []),
+          ...ciphertextParameters,
+          map.entityId,
+          ...(aggregateTenants.length ? [JSON.stringify(aggregateTenants)] : []),
+          JSON.stringify(names),
+        ],
       )
       if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
       if (candidates.length) missing.push(`${map.entityId}.${rule.field}`)
