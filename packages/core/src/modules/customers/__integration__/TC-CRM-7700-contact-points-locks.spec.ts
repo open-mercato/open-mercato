@@ -14,6 +14,10 @@ export const integrationMeta = {
 
 const pointKind = 'customers.contact_point'
 const settingsPath = '/api/record_locks/settings'
+const settingsResponse = z.object({
+  settings: z.object({ enabled: z.boolean() }).passthrough(),
+  updatedAt: z.string().nullable().optional(),
+})
 const incomingType = 'record_locks.incoming_changes.available'
 const editorFeatures = [
   'customers.people.view', 'customers.people.manage', 'customers.companies.view', 'customers.companies.manage',
@@ -28,20 +32,24 @@ async function enableLocks(cp: ContactFixtures, strategy: Strategy) {
   const response = await apiRequest(cp.request, 'GET', settingsPath, { token })
   test.skip(response.status() === 404, `Record locks module is not enabled: GET ${settingsPath} returned 404`)
   expect(response.status()).toBe(200)
-  const { settings } = z.object({ settings: z.object({ enabled: z.boolean() }).passthrough() }).parse(await readJsonSafe(response))
-  cp.defer(async () => {
-    const restored = await apiRequest(cp.request, 'POST', settingsPath, { token, data: settings })
-    expect(restored.status()).toBe(200)
-    expect(await readJsonSafe(restored)).toEqual({ settings })
-  })
+  const { settings, updatedAt } = settingsResponse.parse(await readJsonSafe(response))
   const enabled = await apiRequest(cp.request, 'POST', settingsPath, {
-    token,
+    token, headers: versionHeaders(updatedAt ?? undefined),
     data: {
       ...settings, enabled: true, strategy, allowIncomingOverride: true, notifyOnConflict: true,
       enabledResources: [pointKind, 'customers.person', 'customers.company'],
     },
   })
   expect(enabled.status()).toBe(200)
+  let enabledVersion: string | undefined
+  cp.defer(async () => {
+    const restored = await apiRequest(cp.request, 'POST', settingsPath, {
+      token, data: settings, headers: versionHeaders(enabledVersion),
+    })
+    expect(restored.status()).toBe(200)
+    expect(settingsResponse.parse(await readJsonSafe(restored)).settings).toEqual(settings)
+  })
+  enabledVersion = settingsResponse.parse(await readJsonSafe(enabled)).updatedAt ?? undefined
   const editor = await cp.user(editorFeatures)
   const holder = await cp.user(editorFeatures)
   return { editor, holder }
