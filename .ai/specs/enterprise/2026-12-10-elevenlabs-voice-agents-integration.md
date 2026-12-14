@@ -768,6 +768,28 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - Resolved (2026-12-14): `agent_orchestrator/AGENTS.md` (stacked migrations, no new persistent fields in JSONB) wins
   over the earlier "AO no DDL" line. Runner key and deadline moved from the pending `output` to columns, and the
   claim timestamp lets the sweeper recover a settlement interrupted after the `waiting_external -> running` claim.
+- Review fixes (2026-12-15):
+  - Claim token. `runs.claim_external` returns the stamped `external_claimed_at` as `claimToken`. For a run with
+    `external_runner`, `runs.complete` / `runs.fail` take `externalClaimToken` and write only if a conditional UPDATE
+    matching `status = 'running' AND external_claimed_at = <token>` applies (`IS NULL` for the unclaimed start path).
+    The guard and the settling flush share one transaction, and the command returns `applied`. A superseded settler
+    stops before the proposal, the disposition and the workflow delivery. Every delivery after a settle sends the
+    outcome derived from the reloaded stored run. Native runs settle as before.
+  - Delivery marker. Column `agent_runs.external_delivery_pending` (migration
+    `Migration20261215090000_external_delivery_pending`, partial index `agent_runs_external_delivery_idx` on
+    `updated_at`) is set in the settling write when the run belongs to a workflow invocation. It is cleared when the
+    delivery is `delivered`, `ignored`, `not_applicable` or `unavailable`. The sweeper redelivers pending runs (batch
+    200, at least 60 s after the last attempt, oldest attempt first). A failed retry bumps `updated_at`, so one
+    broken run cannot block the batch.
+  - Start stamps. The dispatcher stamps `external_runner` and a provisional `external_expires_at` (1 h; replaced by
+    `runs.wait_external`) at creation. The sweeper fails `running` external runs that were never claimed and are
+    older than 10 min with `external_start_interrupted`. `complete()` / `fail()` on such a run throw
+    `ExternalRunNotWaitingError` (`external_run_not_waiting`, `retryable: true`) instead of returning
+    `alreadySettled`. The workflow bridge fails a stuck run of a retried invocation with the same code, so a retry
+    never reads it as `pending` forever.
+  - Gateway principal. The external tool gateway uses the execution identity (`runAs`, including
+    `onBehalfOfUserId`) stored on the parked run. Audit attribution and the approval requester match the native run.
+    It re-resolves only for a run parked without a stored identity, and then uses the stored invoking user.
 
 **Implementation notes (Phase 2, Part C), done 2026-12-14.**
 
@@ -1043,3 +1065,6 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `ending`, workflows injection spot `workflows.instance.step:deferred-agent` with the ElevenLabs live call-status
   widget, `agentRunId` conversation filter, user guide, waitlist-recovery sample and booking tool stub,
   `TC-ELEVENLABS-007`.
+- 2026-12-15 - Part A review fixes: settlement uses a claim token (a superseded settler writes and delivers
+  nothing), `external_delivery_pending` with sweeper redelivery, start stamps plus `external_start_interrupted` and
+  retryable `external_run_not_waiting`, and the gateway uses the stored on-behalf-of identity.

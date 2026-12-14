@@ -383,16 +383,25 @@ export async function findStoredExternalToolCall(
   }
 }
 
-async function resolvePrincipalFromContainer(
+/**
+ * The principal a tool call of an external run executes as: the execution
+ * identity stored on the run when it was parked (agent principal + on-behalf-of
+ * user, as the native run would carry), so audit attribution and the approval
+ * requester match the native path. A run parked without a stored identity
+ * falls back to resolving the agent's principal for the stored invoking user.
+ */
+export async function resolveExternalToolPrincipal(
   container: AwilixContainer,
   run: ExternalToolRun,
 ): Promise<ExternalToolPrincipal | null> {
-  const ctx = { tenantId: run.tenantId, organizationId: run.organizationId, userId: '' }
-  let runAs: Awaited<ReturnType<typeof resolveRunAsForAgent>> = null
-  try {
-    runAs = await resolveRunAsForAgent(container, { agentId: run.agentId, ctx })
-  } catch {
-    return null
+  const ctx = { tenantId: run.tenantId, organizationId: run.organizationId, userId: run.userId ?? '' }
+  let runAs: Awaited<ReturnType<typeof resolveRunAsForAgent>> = run.runAs ?? null
+  if (!runAs) {
+    try {
+      runAs = await resolveRunAsForAgent(container, { agentId: run.agentId, ctx })
+    } catch {
+      return null
+    }
   }
   if (!runAs) return null
   const acl = await loadPrincipalAcl(container, run.agentId, runAs.agentUserId, ctx)
@@ -456,7 +465,7 @@ export function createAgentExternalToolGateway(
   deps: AgentExternalToolGatewayDeps = {},
 ): AgentExternalToolGateway {
   const loadRun = deps.loadRun ?? ((runId, scope) => loadExternalToolRun(forkEm(container), runId, scope))
-  const resolvePrincipal = deps.resolvePrincipal ?? ((run) => resolvePrincipalFromContainer(container, run))
+  const resolvePrincipal = deps.resolvePrincipal ?? ((run) => resolveExternalToolPrincipal(container, run))
   const executeTool = deps.executeTool ?? executeRegisteredTool
   const loadTools = deps.loadTools ?? loadAllModuleTools
   const getTool = deps.getTool ?? ((toolName: string) => getToolRegistry().getTool(toolName))

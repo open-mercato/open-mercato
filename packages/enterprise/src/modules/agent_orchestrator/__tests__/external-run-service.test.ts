@@ -14,6 +14,7 @@ type RunRow = {
   externalRunner: string | null
   externalExpiresAt: Date | null
   externalClaimedAt: Date | null
+  externalDeliveryPending: boolean
   output: unknown
   resultKind?: string | null
   errorMessage?: string | null
@@ -22,6 +23,7 @@ type RunRow = {
   invocationId: string | null
   source: 'runtime' | 'eval'
   createdAt: Date
+  updatedAt: Date
 }
 
 type ProposalRow = { id: string; runId: string; tenantId: string; organizationId: string; payload: unknown; disposition: string }
@@ -32,6 +34,7 @@ const proposals: ProposalRow[] = []
 const emitted: Array<{ id: string; payload: Record<string, unknown> }> = []
 const executedCommands: string[] = []
 const guardrailVerdict = { current: { result: 'pass', checks: [{ kind: 'schema', result: 'pass', guardrailSetVersion: 'v1' }] } as Record<string, unknown> }
+const settleHook: { current: null | (() => Promise<void>) } = { current: null }
 const evaluateRun = jest.fn(async () => ({ evaluated: 0, scored: 0, skipped: 0, evalPassed: null, evalScore: null, goldenCaseId: null, goldenPassed: null }))
 
 jest.mock('../lib/sdk/defineAgent', () => ({
@@ -52,7 +55,10 @@ jest.mock('../lib/eval/evalRuntimeService', () => ({
 jest.mock('../lib/guardrails/guardrailService', () => ({
   GUARDRAIL_SET_VERSION: 'v1',
   GuardrailService: jest.fn().mockImplementation(() => ({
-    checkOutput: jest.fn(async () => guardrailVerdict.current),
+    checkOutput: jest.fn(async () => {
+      await settleHook.current?.()
+      return guardrailVerdict.current
+    }),
   })),
   persistVerdict: jest.fn(async (_deps: unknown, _scope: unknown, args: { verdict: { checks: unknown[] } }) => args.verdict.checks),
 }))
@@ -66,7 +72,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { AgentProposal, AgentRun } from '../data/entities'
 import {
   AgentExternalRunServiceImpl,
+  EXTERNAL_RUN_NOT_WAITING_CODE,
   ExternalRunDeliveryError,
+  ExternalRunNotWaitingError,
 } from '../lib/runtime/agentExternalRunService'
 import { buildExternalRunState } from '../lib/runtime/externalRunState'
 import { registerAgentRuntimeRunner } from '../lib/runtime/runnerRegistry'
@@ -86,7 +94,7 @@ function isOperator(value: unknown): value is Operator {
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (value === undefined) return true
-    const actual = row[key]
+    const actual = row[key] ?? null
     if (!isOperator(value)) return actual === value
     if ('$ne' in value && actual === value.$ne) return false
     if (value.$lt && !(actual instanceof Date && actual.getTime() < value.$lt.getTime())) return false
@@ -105,6 +113,26 @@ const em = {
     if (entity === AgentRun) return [...runs.values()].filter((row) => matches(row, where))
     return []
   },
+  nativeUpdate: async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+    if (entity !== AgentRun) return 0
+    const hits = [...runs.values()].filter((row) => matches(row, where))
+    for (const row of hits) Object.assign(row, data)
+    return hits.length
+  },
+}
+
+/** Mirrors `runs.complete` / `runs.fail`: an external run is written only by the holder of its claim token. */
+function settleGuarded(run: RunRow | undefined, input: Record<string, unknown>, mutate: (row: RunRow) => void) {
+  if (!run) return { result: { runId: input.runId, applied: false } }
+  const token = typeof input.externalClaimToken === 'string' ? input.externalClaimToken : null
+  const held = run.externalClaimedAt ? run.externalClaimedAt.toISOString() : null
+  if (run.externalRunner !== null && (run.status !== 'running' || held !== token)) {
+    return { result: { runId: run.id, applied: false } }
+  }
+  mutate(run)
+  run.updatedAt = new Date()
+  if (run.externalRunner !== null) run.externalDeliveryPending = Boolean(run.workflowInstanceId && run.invocationId)
+  return { result: { runId: run.id, applied: true } }
 }
 
 const commandBus = {
@@ -113,24 +141,32 @@ const commandBus = {
     const run = typeof input.runId === 'string' ? runs.get(input.runId) : undefined
     if (id === 'agent_orchestrator.runs.claim_external') {
       const before = input.interruptedClaimBefore instanceof Date ? input.interruptedClaimBefore : null
+      const createdBefore = input.unclaimedCreatedBefore instanceof Date ? input.unclaimedCreatedBefore : null
       const claimable = before
         ? run?.status === 'running' && run.externalRunner !== null && run.externalClaimedAt !== null && run.externalClaimedAt < before
-        : run?.status === 'waiting_external'
+        : createdBefore
+          ? run?.status === 'running' && run.externalRunner !== null && run.externalClaimedAt === null && run.createdAt < createdBefore
+          : run?.status === 'waiting_external'
       if (run && claimable) {
+        const claimedAt = new Date(Math.max(Date.now(), (run.externalClaimedAt?.getTime() ?? 0) + 1))
         run.status = 'running'
-        run.externalClaimedAt = new Date()
-        return { result: { runId: run.id, claimed: true } }
+        run.externalClaimedAt = claimedAt
+        return { result: { runId: run.id, claimed: true, claimToken: claimedAt.toISOString() } }
       }
-      return { result: { runId: input.runId, claimed: false } }
+      return { result: { runId: input.runId, claimed: false, claimToken: null } }
     }
-    if (id === 'agent_orchestrator.runs.complete' && run) {
-      run.status = String(input.status)
-      run.output = input.output
-      run.resultKind = (input.resultKind as string) ?? null
+    if (id === 'agent_orchestrator.runs.complete') {
+      return settleGuarded(run, input, (row) => {
+        row.status = String(input.status)
+        row.output = input.output
+        row.resultKind = (input.resultKind as string) ?? null
+      })
     }
-    if (id === 'agent_orchestrator.runs.fail' && run) {
-      run.status = 'error'
-      run.errorMessage = String(input.errorMessage)
+    if (id === 'agent_orchestrator.runs.fail') {
+      return settleGuarded(run, input, (row) => {
+        row.status = 'error'
+        row.errorMessage = String(input.errorMessage)
+      })
     }
     if (id === 'agent_orchestrator.runs.cancel' && run) {
       run.status = 'cancelled'
@@ -195,6 +231,7 @@ function seedWaitingRun(overrides: Partial<RunRow> = {}, expiresAt = new Date(Da
     externalRunner: 'fake',
     externalExpiresAt: expiresAt,
     externalClaimedAt: null,
+    externalDeliveryPending: false,
     output: buildExternalRunState({
       userId: 'user-1',
       disposition: withDisposition ? { onResult: { alwaysAsk: true } } : null,
@@ -204,6 +241,7 @@ function seedWaitingRun(overrides: Partial<RunRow> = {}, expiresAt = new Date(Da
     invocationId: ATTEMPT_ID,
     source: 'runtime',
     createdAt: new Date(),
+    updatedAt: new Date(),
     ...overrides,
   }
   runs.set(row.id, row)
@@ -220,6 +258,7 @@ beforeEach(() => {
   emitted.length = 0
   executedCommands.length = 0
   workflowsInstalled = true
+  settleHook.current = null
   guardrailVerdict.current = { result: 'pass', checks: [{ kind: 'schema', result: 'pass', guardrailSetVersion: 'v1' }] }
   registeredEntries.clear()
   registeredEntries.set('test.voice', entry('test.voice'))
@@ -406,7 +445,7 @@ describe('agentExternalRunService.sweepExpired', () => {
 
     const result = await service().sweepExpired()
 
-    expect(result).toEqual({ scanned: 1, expired: 1, interrupted: 0, failed: 0 })
+    expect(result).toEqual({ scanned: 1, expired: 1, interrupted: 0, startInterrupted: 0, redelivered: 0, failed: 0 })
     expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_timeout' })
     expect(runs.get(fresh.id)?.status).toBe('waiting_external')
     expect(runnerCancel).toHaveBeenCalledWith(
@@ -427,7 +466,7 @@ describe('agentExternalRunService.sweepExpired — interrupted settlement', () =
 
     const result = await service().sweepExpired()
 
-    expect(result).toEqual({ scanned: 1, expired: 0, interrupted: 1, failed: 0 })
+    expect(result).toEqual({ scanned: 1, expired: 0, interrupted: 1, startInterrupted: 0, redelivered: 0, failed: 0 })
     expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_settlement_interrupted' })
     expect(executedCommands).toEqual(['agent_orchestrator.runs.claim_external', 'agent_orchestrator.runs.fail'])
     expect(workflowCompletion.complete).toHaveBeenCalledWith(
@@ -455,7 +494,7 @@ describe('agentExternalRunService.sweepExpired — interrupted settlement', () =
 
     const result = await service().sweepExpired()
 
-    expect(result).toEqual({ scanned: 0, expired: 0, interrupted: 0, failed: 0 })
+    expect(result).toEqual({ scanned: 0, expired: 0, interrupted: 0, startInterrupted: 0, redelivered: 0, failed: 0 })
     expect(runs.get(RUN_ID)?.status).toBe('running')
     expect(runs.get('77777777-7777-4777-8777-777777777777')?.status).toBe('running')
     expect(executedCommands).toEqual([])
@@ -528,5 +567,161 @@ describe('agentExternalRunService.findByExternalRunId', () => {
     await expect(
       service().findByExternalRunId('external', 'conv-1', { tenantId: '99999999-9999-4999-8999-999999999999', organizationId: ORG }),
     ).resolves.toBeNull()
+  })
+})
+
+describe('agentExternalRunService — claim-token settlement', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+  function proposalAgent() {
+    registeredEntries.set(
+      'test.voice',
+      entry('test.voice', {
+        resultKind: 'proposal',
+        schema: z.object({ kind: z.literal('proposal'), proposal: z.object({ options: z.array(z.unknown()) }) }),
+      }),
+    )
+  }
+
+  it('a stalled settler whose claim the sweeper took over writes nothing, creates no proposal and delivers nothing', async () => {
+    proposalAgent()
+    seedWaitingRun({}, new Date(Date.now() + 60_000), true)
+    settleHook.current = async () => {
+      settleHook.current = null
+      await expect(service().failInterruptedSettlement(RUN_ID, new Date(Date.now() + 60_000))).resolves.toBe(true)
+    }
+
+    const late = await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+
+    expect(late).toMatchObject({ status: 'error', errorCode: 'external_settlement_interrupted', alreadySettled: true, workflowDelivery: 'not_applicable' })
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_settlement_interrupted' })
+    expect(proposals).toEqual([])
+    expect(executedCommands).not.toContain('agent_orchestrator.proposals.create')
+    expect(dispositionService.dispose).not.toHaveBeenCalled()
+    expect(evaluateRun).not.toHaveBeenCalled()
+    expect(workflowCompletion.complete).toHaveBeenCalledTimes(1)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'error', code: 'external_settlement_interrupted' } }),
+    )
+  })
+
+  it('a stalled fail() whose claim was superseded does not deliver its own error', async () => {
+    seedWaitingRun()
+    const original = commandBus.execute.getMockImplementation()!
+    commandBus.execute.mockImplementationOnce(original).mockImplementationOnce(async (id, args) => {
+      runs.get(RUN_ID)!.externalClaimedAt = new Date(Date.now() + 5_000)
+      return original(id, args)
+    })
+
+    const settlement = await service().fail(RUN_ID, 'call_failed')
+
+    expect(settlement).toMatchObject({ status: 'running', alreadySettled: true, workflowDelivery: 'not_applicable' })
+    expect(runs.get(RUN_ID)?.errorMessage).toBeUndefined()
+    expect(workflowCompletion.complete).not.toHaveBeenCalled()
+  })
+
+  it('delivers the outcome stored on the run, not the code the caller passed', async () => {
+    seedWaitingRun()
+    await service().fail(RUN_ID, 'call_failed')
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(expect.objectContaining({ result: { kind: 'error', code: 'call_failed' } }))
+    expect(runs.get(RUN_ID)?.externalDeliveryPending).toBe(false)
+  })
+
+  it('refuses complete() and fail() on a running run that never reached waiting_external with a retryable error', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: null })
+
+    const completing = service().complete(RUN_ID, { output: { kind: 'research', data: { outcome: 'booked' } } })
+    await expect(completing).rejects.toBeInstanceOf(ExternalRunNotWaitingError)
+    await expect(service().fail(RUN_ID, 'ring_timeout')).rejects.toMatchObject({
+      code: EXTERNAL_RUN_NOT_WAITING_CODE,
+      retryable: true,
+      runId: RUN_ID,
+    })
+    expect(runs.get(RUN_ID)?.status).toBe('running')
+    expect(executedCommands).toEqual([])
+  })
+
+  it('sweeps a run stuck running before it was parked with external_start_interrupted', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: null, externalRunId: null, createdAt: minutesAgo(30) })
+    seedWaitingRun({
+      id: '88888888-8888-4888-8888-888888888888',
+      status: 'running',
+      externalClaimedAt: null,
+      invocationId: 'young-attempt',
+      createdAt: minutesAgo(1),
+    })
+
+    const result = await service().sweepExpired()
+
+    expect(result).toEqual({ scanned: 1, expired: 0, interrupted: 0, startInterrupted: 1, redelivered: 0, failed: 0 })
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_start_interrupted' })
+    expect(runs.get('88888888-8888-4888-8888-888888888888')?.status).toBe('running')
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RUN_ID, result: { kind: 'error', code: 'external_start_interrupted' } }),
+    )
+  })
+})
+
+describe('agentExternalRunService — pending workflow delivery', () => {
+  const later = (ms: number) => new Date(Date.now() + ms)
+  const retryable = () => Object.assign(new Error('not applied'), { retryable: true })
+
+  afterEach(() => {
+    workflowCompletion.complete.mockReset()
+    workflowCompletion.complete.mockResolvedValue({ status: 'resumed' } as never)
+  })
+
+  it('keeps a failed delivery pending and the sweeper redelivers the stored outcome', async () => {
+    seedWaitingRun()
+    workflowCompletion.complete.mockRejectedValue(retryable())
+    await expect(service().complete(RUN_ID, { output: { kind: 'research', data: { outcome: 'booked' } } })).rejects.toBeInstanceOf(
+      ExternalRunDeliveryError,
+    )
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'ok', externalDeliveryPending: true })
+
+    workflowCompletion.complete.mockReset()
+    workflowCompletion.complete.mockResolvedValue({ status: 'resumed' } as never)
+    const early = await service().sweepExpired()
+    expect(early.redelivered).toBe(0)
+
+    const result = await service().sweepExpired(later(2 * 60_000))
+
+    expect(result).toMatchObject({ redelivered: 1, failed: 0 })
+    expect(runs.get(RUN_ID)?.externalDeliveryPending).toBe(false)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RUN_ID, result: { kind: 'research', data: { outcome: 'booked' } } }),
+    )
+    const again = await service().sweepExpired(later(4 * 60_000))
+    expect(again.redelivered).toBe(0)
+  })
+
+  it('redelivers an interrupted-settlement failure whose first delivery failed', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: new Date(Date.now() - 10 * 60_000) })
+    workflowCompletion.complete.mockRejectedValue(retryable())
+    await service().sweepExpired()
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', externalDeliveryPending: true })
+
+    workflowCompletion.complete.mockReset()
+    workflowCompletion.complete.mockResolvedValue({ status: 'ignored' } as never)
+    const result = await service().sweepExpired(later(2 * 60_000))
+
+    expect(result.redelivered).toBe(1)
+    expect(runs.get(RUN_ID)?.externalDeliveryPending).toBe(false)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'error', code: 'external_settlement_interrupted' } }),
+    )
+  })
+
+  it('keeps the marker and rotates the attempt when redelivery fails again', async () => {
+    seedWaitingRun()
+    workflowCompletion.complete.mockRejectedValue(retryable())
+    await expect(service().fail(RUN_ID, 'call_failed')).rejects.toBeInstanceOf(ExternalRunDeliveryError)
+    const attemptedAt = runs.get(RUN_ID)!.updatedAt
+
+    const result = await service().sweepExpired(later(2 * 60_000))
+
+    expect(result).toMatchObject({ redelivered: 0, failed: 1 })
+    expect(runs.get(RUN_ID)?.externalDeliveryPending).toBe(true)
+    expect(runs.get(RUN_ID)!.updatedAt.getTime()).toBeGreaterThanOrEqual(attemptedAt.getTime())
   })
 })

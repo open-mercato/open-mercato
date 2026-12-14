@@ -19,7 +19,9 @@ import { getAgentRuntimeRunner, type AgentRunnerStartResult } from './runnerRegi
 import { buildExternalRunState, toPendingResult } from './externalRunState'
 import {
   createAgentExternalRunService,
+  EXTERNAL_RUN_SUPERSEDED_CODE,
   EXTERNAL_RUNTIME_LABEL,
+  EXTERNAL_START_DEADLINE_MS,
   settleExternalRunOutput,
 } from './agentExternalRunService'
 
@@ -46,7 +48,9 @@ function isValidPending(result: AgentRunnerStartResult): result is Extract<Agent
 
 /**
  * Runs an agent declared with `runtime: 'external'` on its registered runner.
- * AO persists the run first (`runtime = 'external'`), hands the runner its id,
+ * AO persists the run first (`runtime = 'external'`, the runner key and a
+ * provisional deadline stamped so the sweeper sees a run that never parks),
+ * hands the runner its id,
  * and then either settles the runner's synchronous result (schema, guardrails,
  * proposal, evals — like the native tail) or parks the run in
  * `waiting_external` and returns the `pending` result.
@@ -81,6 +85,8 @@ export class ExternalAgentRunDispatcher {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash: resolveAgentDefinitionHash(entry),
+      externalRunner: runner.key,
+      externalExpiresAt: new Date(Date.now() + EXTERNAL_START_DEADLINE_MS),
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, { agentId: entry.id })
     if (ctx.onRunPersisted) {
@@ -126,6 +132,12 @@ export class ExternalAgentRunDispatcher {
         buildExternalRunState({ userId: ctx.userId, runAs: ctx.runAs ?? null }),
         started.result,
       )
+      if (outcome.status === 'superseded') {
+        throw Object.assign(
+          new Error(`[internal] ${EXTERNAL_RUN_SUPERSEDED_CODE}: external run ${runId} was settled by another process`),
+          { code: EXTERNAL_RUN_SUPERSEDED_CODE },
+        )
+      }
       if (outcome.status === 'error') throw outcome.error
       return outcome.result
     }

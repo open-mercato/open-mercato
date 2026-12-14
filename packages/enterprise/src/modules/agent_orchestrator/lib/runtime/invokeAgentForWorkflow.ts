@@ -5,7 +5,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentProposal, AgentRun } from '../../data/entities'
 import { ensureAgentsLoaded, getAgentEntry, listAgentEntries } from '../sdk/defineAgent'
 import { ExternalRuntimeNotDeferrableError } from './errors'
-import { createAgentExternalRunService } from './agentExternalRunService'
+import { createAgentExternalRunService, EXTERNAL_START_GRACE_MS } from './agentExternalRunService'
 import { resolveAgentOutcomeZod } from '../sdk/agentOutcomeContract'
 import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
 import type { AgentRuntimeService } from './agentRuntime'
@@ -289,6 +289,9 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
    * one"). A retried worker job finds the run its first attempt started: still
    * waiting → `pending`; settled → the outcome derived from the stored run (a
    * proposal is never disposed twice); failed or cancelled → the coded error.
+   * A run stuck `running` past the start grace without ever parking is failed
+   * here with `external_start_interrupted` (as the sweeper would) instead of
+   * reading as pending forever.
    */
   private async findExternalInvocationOutcome(
     agentId: string,
@@ -297,7 +300,7 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
     if (!ctx.invocationId) return null
     const em = (this.container.resolve('em') as EntityManager).fork()
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
-    const run = await findOneWithDecryption(
+    let run = await findOneWithDecryption(
       em,
       AgentRun,
       { workflowInstanceId: ctx.workflowInstanceId, stepId: ctx.stepId, invocationId: ctx.invocationId, agentId, ...scope },
@@ -305,6 +308,18 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
       scope,
     )
     if (!run) return null
+    const service = createAgentExternalRunService(this.container)
+    const startCutoff = new Date(Date.now() - EXTERNAL_START_GRACE_MS)
+    if (
+      run.status === 'running' &&
+      run.externalRunner &&
+      !run.externalClaimedAt &&
+      run.createdAt instanceof Date &&
+      run.createdAt < startCutoff &&
+      (await service.failInterruptedStart(run.id, startCutoff))
+    ) {
+      run = (await findOneWithDecryption(em.fork(), AgentRun, { id: run.id, ...scope }, undefined, scope)) ?? run
+    }
     if (run.status === 'waiting_external' || run.status === 'running') {
       return {
         kind: 'pending',
@@ -312,7 +327,7 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
         ...(run.externalExpiresAt ? { expiresAt: run.externalExpiresAt.toISOString() } : {}),
       }
     }
-    const described = await createAgentExternalRunService(this.container).describeWorkflowResult(run)
+    const described = await service.describeWorkflowResult(run)
     if (!described || described.kind === 'error' || described.kind === 'guardrail_blocked') {
       const code = described?.kind === 'error' ? described.code : described?.kind === 'guardrail_blocked' ? 'agent_guardrail_blocked' : 'cancelled'
       throw Object.assign(new Error(`[internal] ${code}: external agent run ${run.id} already ended`), { code })

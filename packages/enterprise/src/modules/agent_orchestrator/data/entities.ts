@@ -51,6 +51,13 @@ export type AgentToolCallStatus = 'ok' | 'error'
   expression:
     `create index "agent_runs_external_sweep_idx" on "agent_runs" ("status", "external_expires_at") where "external_runner" is not null`,
 })
+// Redelivery leg of the same sweeper: settled external runs whose workflow step
+// resume is still owed, oldest attempt first.
+@Index({
+  name: 'agent_runs_external_delivery_idx',
+  expression:
+    `create index "agent_runs_external_delivery_idx" on "agent_runs" ("updated_at") where "external_delivery_pending" = true`,
+})
 @Index({
   name: 'agent_runs_org_source_created_idx',
   expression:
@@ -114,6 +121,7 @@ export class AgentRun {
     | 'externalRunner'
     | 'externalExpiresAt'
     | 'externalClaimedAt'
+    | 'externalDeliveryPending'
     | 'confidence'
     | 'inputTokens'
     | 'outputTokens'
@@ -291,13 +299,19 @@ export class AgentRun {
   externalRunId?: string | null
 
   /**
-   * Registered runner key (`runtime: 'external'` runs) — the provider a waiting
-   * run is parked on; stamped by `runs.wait_external`, kept after settlement.
+   * Registered runner key (`runtime: 'external'` runs) — the provider the run is
+   * handed to; stamped at creation (and again by `runs.wait_external`), kept
+   * after settlement. Non-null marks the run as external: its settlement is
+   * conditional on the `external_claimed_at` claim token.
    */
   @Property({ name: 'external_runner', type: 'varchar', length: 100, nullable: true })
   externalRunner?: string | null
 
-  /** Deadline of a `waiting_external` run; the expiry sweeper fails it with `external_timeout` past this. */
+  /**
+   * Deadline of an external run: a safe default from creation, replaced by the
+   * runner's deadline at `runs.wait_external`. The expiry sweeper fails a
+   * `waiting_external` run with `external_timeout` past this.
+   */
   @Property({ name: 'external_expires_at', type: Date, nullable: true })
   externalExpiresAt?: Date | null
 
@@ -308,6 +322,14 @@ export class AgentRun {
    */
   @Property({ name: 'external_claimed_at', type: Date, nullable: true })
   externalClaimedAt?: Date | null
+
+  /**
+   * A settled external run whose workflow step resume is still owed: set in the
+   * settling write, cleared once the workflows completion lands (or does not
+   * apply). The sweeper redelivers pending runs.
+   */
+  @Property({ name: 'external_delivery_pending', type: 'boolean', default: false })
+  externalDeliveryPending: boolean = false
 
   @Property({ name: 'confidence', type: 'float', nullable: true })
   confidence?: number | null

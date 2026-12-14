@@ -1,5 +1,5 @@
 /** @jest-environment node */
-const sweepExpired = jest.fn(async () => ({ scanned: 1, expired: 1, failed: 0 }))
+const sweepExpired = jest.fn(async () => ({ scanned: 1, expired: 0, interrupted: 0, startInterrupted: 0, redelivered: 1, failed: 0 }))
 const cancelForWorkflowInstance = jest.fn(async () => 1)
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({

@@ -1,4 +1,19 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+
+const resolveRunAsForAgentMock = jest.fn()
+const loadPrincipalAclMock = jest.fn()
+
+jest.mock('../lib/identity/resolveRunAsForAgent', () => ({
+  resolveRunAsForAgent: (...args: unknown[]) => resolveRunAsForAgentMock(...args),
+}))
+jest.mock('../lib/identity/resolveEffectiveToolAcl', () => ({
+  loadPrincipalAcl: (...args: unknown[]) => loadPrincipalAclMock(...args),
+}))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) =>
+    em.findOne(entity, where),
+}))
 import type { McpToolCallAuditEntry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-audit'
 import type {
   McpToolContext,
@@ -11,6 +26,7 @@ import {
   consumeExternalToolRunRateLimit,
   createAgentExternalToolGateway,
   externalToolSpanId,
+  resolveExternalToolPrincipal,
   resolveExternalToolRateLimitPerMinute,
   hashExternalToolIdempotencyKey,
   writeExternalToolCallRecord,
@@ -25,10 +41,12 @@ import { AGENT_RUN_WAITING_EXTERNAL_STATUS } from '../data/entities'
 import {
   externalToolRuntimeKey,
   isExternalToolRunCallable,
+  loadExternalToolRun,
   type ExternalToolRun,
   type ExternalToolRunScope,
 } from '../lib/runtime/externalToolRunAccess'
 import { getAgentActorScope, isRuntimeAuditWriteActive } from '../lib/identity/agentWriteScope'
+import { buildExternalRunState } from '../lib/runtime/externalRunState'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -535,5 +553,64 @@ describe('writeExternalToolCallRecord', () => {
     const { em, created } = makeEm(1)
     expect(await writeExternalToolCallRecord(em, record)).toBe('duplicate')
     expect(created).toHaveLength(0)
+  })
+})
+
+describe('external tool principal — stored on-behalf-of identity', () => {
+  const container = {} as AwilixContainer
+
+  beforeEach(() => {
+    resolveRunAsForAgentMock.mockReset()
+    loadPrincipalAclMock.mockReset()
+    loadPrincipalAclMock.mockResolvedValue({ features: new Set(['customers.people.view']), isSuperAdmin: false })
+  })
+
+  it('loads the stored execution identity of a parked run', async () => {
+    const row = {
+      ...RUN,
+      output: buildExternalRunState({
+        userId: 'human-1',
+        runAs: { agentUserId: 'agent-user-1', onBehalfOfUserId: 'human-1' },
+      }),
+    }
+    const em = { findOne: jest.fn(async () => row) } as unknown as EntityManager
+    const loaded = await loadExternalToolRun(em, RUN_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(loaded).toMatchObject({ userId: 'human-1', runAs: { agentUserId: 'agent-user-1', onBehalfOfUserId: 'human-1' } })
+  })
+
+  it('runs tools as the stored agent principal on behalf of the stored user, without re-resolving', async () => {
+    const principal = await resolveExternalToolPrincipal(container, {
+      ...RUN,
+      userId: 'human-1',
+      runAs: { agentUserId: 'agent-user-1', onBehalfOfUserId: 'human-1' },
+    })
+    expect(principal).toEqual({
+      userId: 'agent-user-1',
+      onBehalfOfUserId: 'human-1',
+      features: ['customers.people.view'],
+      isSuperAdmin: false,
+    })
+    expect(resolveRunAsForAgentMock).not.toHaveBeenCalled()
+    expect(loadPrincipalAclMock).toHaveBeenCalledWith(
+      container,
+      RUN.agentId,
+      'agent-user-1',
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID }),
+    )
+  })
+
+  it('falls back to resolving the principal for the stored invoking user when no identity was stored', async () => {
+    resolveRunAsForAgentMock.mockResolvedValue({ agentUserId: 'agent-user-1', onBehalfOfUserId: 'human-1' })
+    const principal = await resolveExternalToolPrincipal(container, { ...RUN, userId: 'human-1', runAs: null })
+    expect(principal).toMatchObject({ userId: 'agent-user-1', onBehalfOfUserId: 'human-1' })
+    expect(resolveRunAsForAgentMock).toHaveBeenCalledWith(container, {
+      agentId: RUN.agentId,
+      ctx: { tenantId: TENANT_ID, organizationId: ORG_ID, userId: 'human-1' },
+    })
+  })
+
+  it('returns no principal when the agent has none', async () => {
+    resolveRunAsForAgentMock.mockResolvedValue(null)
+    await expect(resolveExternalToolPrincipal(container, RUN)).resolves.toBeNull()
   })
 })

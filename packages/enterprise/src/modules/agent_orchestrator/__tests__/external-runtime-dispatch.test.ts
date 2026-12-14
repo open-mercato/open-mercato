@@ -136,7 +136,10 @@ describe('agentRuntime.run — external runtime dispatch', () => {
     expect(start).toHaveBeenCalledWith(registeredEntries.get('test.voice'), { subject: 'x' }, expect.objectContaining({ runId: RUN_ID }))
     expect(nativeRun).not.toHaveBeenCalled()
     const created = commands.find((command) => command.id === 'agent_orchestrator.runs.create')
-    expect(created?.input).toMatchObject({ runtime: 'external', agentId: 'test.voice' })
+    expect(created?.input).toMatchObject({ runtime: 'external', agentId: 'test.voice', externalRunner: 'fake' })
+    const provisional = (created?.input.externalExpiresAt as Date).getTime() - Date.now()
+    expect(provisional).toBeGreaterThan(50 * 60_000)
+    expect(provisional).toBeLessThanOrEqual(60 * 60_000)
     const waiting = commands.find((command) => command.id === 'agent_orchestrator.runs.wait_external')
     expect(waiting?.input).toMatchObject({
       runId: RUN_ID,
@@ -155,6 +158,20 @@ describe('agentRuntime.run — external runtime dispatch', () => {
 
     await expect(service().run('test.voice', {}, ctx)).resolves.toEqual({ kind: 'research', data: { outcome: 'done' } })
     expect(settleExternalRunOutput).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles the synchronous result with no claim token and refuses when another process settled the run', async () => {
+    start.mockResolvedValue({ kind: 'completed', result: { kind: 'research', data: { outcome: 'done' } } })
+    settleExternalRunOutput.mockResolvedValue({ status: 'superseded' })
+
+    await expect(service().run('test.voice', {}, ctx)).rejects.toMatchObject({ code: 'external_run_superseded' })
+    expect(settleExternalRunOutput).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: RUN_ID }),
+      expect.anything(),
+      expect.anything(),
+      { kind: 'research', data: { outcome: 'done' } },
+    )
   })
 
   it('fails the run and rethrows when the runner cannot start', async () => {

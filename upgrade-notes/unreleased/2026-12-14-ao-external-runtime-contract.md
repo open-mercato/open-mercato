@@ -37,3 +37,14 @@ other runtimes).
 keep null. The sweeper also fails external runs left `running` more than 5 minutes after their settlement claim with
 `external_settlement_interrupted`, and the external tool gateway refuses calls past `external_expires_at` with
 `run_not_active`.
+
+**Settlement under a claim token (2026-12-15).** `Migration20261215090000_external_delivery_pending` adds
+`agent_runs.external_delivery_pending boolean not null default false` and the partial index
+`agent_runs_external_delivery_idx` (`(updated_at) where external_delivery_pending = true`). Run `yarn db:migrate`. No
+backfill is needed. A settled external run whose workflow delivery failed stays marked, and the
+`agent-external-run-expiry` sweeper redelivers it. The sweeper also fails external runs that stay `running` without
+ever reaching `waiting_external` for more than 10 minutes, with `external_start_interrupted`. For a run with
+`external_runner`, `runs.claim_external` returns `claimToken`, `runs.complete` / `runs.fail` accept
+`externalClaimToken` and return `applied`, and `runs.create` accepts `externalRunner` / `externalExpiresAt`. All of
+these are additive. `agentExternalRunService.complete()` / `fail()` on an external run that is not yet waiting throw
+`ExternalRunNotWaitingError` (`external_run_not_waiting`, `retryable: true`). Retry those calls.

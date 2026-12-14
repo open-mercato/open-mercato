@@ -22,6 +22,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { AgentWorkflowBridgeService } from '../lib/runtime/invokeAgentForWorkflow'
 import { ExternalRuntimeNotDeferrableError } from '../lib/runtime/errors'
 import { buildExternalRunState } from '../lib/runtime/externalRunState'
+import { AgentExternalRunServiceImpl } from '../lib/runtime/agentExternalRunService'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -149,5 +150,43 @@ describe('INVOKE_AGENT bridge — external runtime', () => {
     existingRuns[0].errorMessage = 'external_timeout'
     await expect(bridge().invokeAgentForWorkflow(args(true))).rejects.toMatchObject({ code: 'external_timeout' })
     expect(agentRuntime.run).not.toHaveBeenCalled()
+  })
+
+  it('fails a run stuck running before it was parked instead of answering pending forever', async () => {
+    const stuck = {
+      id: RUN_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'test.voice',
+      workflowInstanceId: INSTANCE,
+      stepId: 'call_customer',
+      invocationId: 'attempt-1',
+      status: 'running',
+      externalRunner: 'fake',
+      externalClaimedAt: null,
+      externalExpiresAt: new Date(Date.now() + 30 * 60_000),
+      createdAt: new Date(Date.now() - 30 * 60_000),
+      errorMessage: null as string | null,
+    }
+    existingRuns.push(stuck)
+    const failStart = jest
+      .spyOn(AgentExternalRunServiceImpl.prototype, 'failInterruptedStart')
+      .mockImplementation(async (runId) => {
+        expect(runId).toBe(RUN_ID)
+        stuck.status = 'error'
+        stuck.errorMessage = 'external_start_interrupted'
+        return true
+      })
+
+    await expect(bridge().invokeAgentForWorkflow(args(true))).rejects.toMatchObject({ code: 'external_start_interrupted' })
+    expect(failStart).toHaveBeenCalledTimes(1)
+    expect(agentRuntime.run).not.toHaveBeenCalled()
+
+    stuck.status = 'running'
+    stuck.createdAt = new Date(Date.now() - 60_000)
+    failStart.mockClear()
+    await expect(bridge().invokeAgentForWorkflow(args(true))).resolves.toMatchObject({ kind: 'pending', runId: RUN_ID })
+    expect(failStart).not.toHaveBeenCalled()
+    failStart.mockRestore()
   })
 })
