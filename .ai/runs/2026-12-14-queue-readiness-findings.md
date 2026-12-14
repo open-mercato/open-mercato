@@ -15,7 +15,7 @@ The source is the `queue-drivers.md` chapter and the queue findings CSV from the
 | QD-04 | PostgreSQL incident resolution | An authorized operator can inspect and resolve an occurrence with an audit trail. Repeating resolution causes no additional execution. Resolved incidents clear the count and are eligible for pruning. |
 | QD-05 | PostgreSQL worker backlog | Status identifies accepted occurrences awaiting claim independently of clock and publication health. The warning clears when the backlog is claimed. |
 | QD-06, QD-07, QD-08 | Enterprise delivery | Partial redrive reports progress and uncertainty. Expired polling receipts cannot settle or transfer messages. Intentional delay does not affect queue wait metrics. |
-| QD-09 | Local cancellation | Another instance or process preserves jobs reserved by the live consumer, accurately reporting active and removed work. Related to #6083. |
+| QD-09 | Local cancellation | Another instance or process preserves jobs reserved by the live consumer, accurately reporting active and removed work. Fulltext cancellation records the correct progress and fences replacement runs. Related to #6083. |
 
 ## Risks
 
@@ -35,6 +35,10 @@ Scheduler database changes must preserve tenant scope and existing schedule data
 
 ### Phase 2: Verify and deliver
 
-- [ ] 2.1 Run focused tests and review the integrated diff
-- [ ] 2.2 Verify scheduler operator workflows with om-auto-qa-pr and record evidence
-- [ ] 2.3 Link verified tracker matches and finalize the single PR
+- [x] 2.1 Run focused tests and review the integrated diff — 55eb1769dc
+- [x] 2.2 Verify scheduler operator workflows with om-auto-qa-pr and record evidence — 009ff49f04
+- [x] 2.3 Link verified tracker matches and finalize the single PR — #12549
+
+Eight headless scheduler checks passed on `009ff49f04`. The real PostgreSQL controller stayed healthy while BullMQ execution was paused, reported the aged backlog, and cleared it on worker recovery. The final search changes passed 166 focused tests. Replays with real PostgreSQL, a local worker and Meilisearch verified held work, scoped acknowledgement and operation logs, replacement progress, a concurrent first start, and a 31-second live producer scan. Related issues are #6083, #9343 and #12174.
+
+Complex QA was partial. Hosted broker qualification and RabbitMQ multi-node failover still require dedicated environments.
