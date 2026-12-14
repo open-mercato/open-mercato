@@ -8,7 +8,7 @@ Verified on December 11, 2026 with Apache Kafka KRaft `apache/kafka:3.9.1` under
 | --- | --- |
 | `@open-mercato/enterprise-kafka-kit` unit tests (auth, TLS, loopback, least-privilege selection, OIDC/MSK-IAM, cluster guard, redaction) | 17 passed |
 | `@open-mercato/enterprise-queue-kafka` unit tests (route schema, aliasing, keying, headers, monotonic watermark) | 9 passed |
-| Real Apache Kafka KRaft Testcontainer suite (`test:containers`, including `verifyQueueDriverConformance`) | 12 passed |
+| Real Apache Kafka KRaft Testcontainer suite (`test:containers`, including `verifyQueueDriverConformance`, ACL matrix, Phase 2 persistent `events`, and Phase 3 Redis-free PostgreSQL + Kafka scheduler) | All 4 suites passed |
 | Type check and compiled package build | Passed |
 | Client-bundle boundary check (`yarn check:client-boundaries`) | Passed |
 | Packed standalone tarball import & manifest verification | Passed |
@@ -37,5 +37,7 @@ Verified on December 11, 2026 with Apache Kafka KRaft `apache/kafka:3.9.1` under
 7. Contiguous per-partition watermark under `maxInFlightPerPartition > 1` with uncommitted head redelivery after drain close timeout.
 8. Consumer-group rebalance partition-epoch fencing suppressing stale retry/DLT produces and stale offset commits.
 9. End-to-end `@open-mercato/queue/driver-runtime` integration (`initializeQueueProviders`, `describeQueueRouting`, `createExternalQueueProducer`, `startExternalQueueWorker`, `getExternalQueueStatus`, `redriveExternalQueue`) for `example-todos-bulk-complete`.
+10. Phase 2 persistent `events` qualification (`scripts/kafka.events.container.test.mjs`): single-delivery (`OM_EVENTS_SINGLE_DELIVERY=true`), wildcard `*` subscriber execution with trusted tenant/organization scope, retry-topic → DLT handoff for failing subscribers, fail-closed `clearQueue()` (`unsupported_operation`), explicit `queueStrategy: 'local'` bypass, and graceful shutdown producer flush.
+11. Phase 3 Redis-free scheduler qualification (`scripts/kafka.scheduler.container.test.mjs`): real PostgreSQL 17 + Kafka 3.9.1 KRaft migration `up`/`down`/`up`, recurring occurrence reservation + manual occurrence reservation (`trigger_source = 'manual'`, `triggered_by_user_id`), Kafka publication + atomic duplicate fencing across rebalance replays, routed target queue execution without Redis/BullMQ, and `GET /api/scheduler/jobs/[id]/executions` DTO parity.
 
 Re-run the [qualification commands](RUNBOOK.md#re-run-qualification). Hosted cloud clusters (Confluent Cloud, Amazon MSK, Azure Event Hubs) require separate live acceptance before certifying cloud-specific auth modes.

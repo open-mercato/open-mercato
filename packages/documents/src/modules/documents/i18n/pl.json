@@ -347,6 +347,7 @@
   "documents.relatedRecords.actions.insertData": "Wstaw dane",
   "documents.relatedRecords.actions.link": "Powiąż rekord",
   "documents.relatedRecords.actions.unlink": "Usuń powiązanie",
+  "documents.relatedRecords.confirmUnlink": "Usunąć powiązanie z rekordem „{record}”?",
   "documents.relatedRecords.empty": "Brak powiązanych rekordów.",
   "documents.relatedRecords.error.link": "Nie udało się powiązać rekordu.",
   "documents.relatedRecords.error.load": "Nie udało się załadować powiązanych rekordów.",
