@@ -83,3 +83,5 @@ PR: #11942
 The CI traces showed both forwarding fixtures uploading to a reply as its recipient (404). In the two-user test the admin PUT succeeded before the superadmin PUT (409). The authorized claim override preserved the QA co-assignment and retest requirement.
 
 - [x] 6.1 Upload each attachment as its message author and verify the first company save commits before the stale save. — 3d339d1caf
+
+- [x] 6.2 Register the branding checker without importing optional attachments, and accept a stale edit rejected by enterprise validation before PUT — 681c5e7dbd
