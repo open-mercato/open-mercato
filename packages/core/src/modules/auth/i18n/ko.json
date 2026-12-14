@@ -330,6 +330,7 @@
   "auth.acl.features.perspectives.role_defaults": "Manage role default perspectives",
   "auth.acl.features.perspectives.use": "Use table perspectives",
   "auth.acl.features.phone_calls.manage": "전화 통화 관리(가져오기, 원시 페이로드)",
+  "auth.acl.features.phone_calls.transcript.view": "전화 통화 녹취록 보기",
   "auth.acl.features.phone_calls.view": "전화 통화 보기",
   "auth.acl.features.planner.manage_availability": "Manage availability",
   "auth.acl.features.planner.view": "View schedules",

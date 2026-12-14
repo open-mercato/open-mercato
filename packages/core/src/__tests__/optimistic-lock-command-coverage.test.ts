@@ -148,6 +148,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'OSS-only — commercial terms is a strict 1:1 sub-resource of a group (customer_groups:customer_group_terms) with no list/pagination use case, so it is a hand-written PUT route (no makeCrudRoute decorator) rather than a CRUD-factory route; the synchronous OSS updated_at floor guards the concurrent edit race. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
+  'packages/enterprise/src/modules/record_locks/api/settings/route.ts': {
+    reason: 'Exempt — record-lock settings write one tenant-scoped module_configs row guarded on its updated_at inside the per-tenant save transaction. The sync floor covers stale settings saves without invoking the record-lock guard on its own configuration.',
+    issue: '#3889',
+  },
   // cart (Release 4) — every `/api/cart/current/*` mutating route locks the CART
   // aggregate (`resourceKind: 'cart.cart'`, §8.1), which a single buyer's own
   // token addresses, never a shared record multiple STAFF users edit through an

@@ -14,6 +14,12 @@ const mockCreateRequestContainer = jest.fn()
 let activeProvider: TenantBrandingProvider = noopTenantBrandingProvider
 let navCache: Map<string, unknown> | null = null
 
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  ...jest.requireActual('@open-mercato/shared/security/enabledModulesRegistry'),
+  hasEnabledModulesRegistry: () => true,
+  isModuleEnabled: (moduleId: string) => moduleId === 'attachments',
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))

@@ -330,6 +330,7 @@
   "auth.acl.features.perspectives.role_defaults": "Manage role default perspectives",
   "auth.acl.features.perspectives.use": "Use table perspectives",
   "auth.acl.features.phone_calls.manage": "Telefonanrufe verwalten (Abruf, Rohdaten)",
+  "auth.acl.features.phone_calls.transcript.view": "Telefonanruf-Transkripte anzeigen",
   "auth.acl.features.phone_calls.view": "Telefonanrufe anzeigen",
   "auth.acl.features.planner.manage_availability": "Manage availability",
   "auth.acl.features.planner.view": "View schedules",
