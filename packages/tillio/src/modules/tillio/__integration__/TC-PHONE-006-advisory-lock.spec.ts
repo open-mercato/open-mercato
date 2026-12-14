@@ -28,7 +28,7 @@ function databaseUrl(): string {
   return connectionString
 }
 
-function createOrm(poolMax: number, options?: string) {
+function createOrm(poolMax: number) {
   return MikroORM.init({
     clientUrl: databaseUrl(),
     discovery: { warnWhenNoEntities: false },
@@ -36,7 +36,6 @@ function createOrm(poolMax: number, options?: string) {
     driverOptions: {
       connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
       statement_timeout: OBSERVATION_TIMEOUT_MS,
-      options,
     },
   })
 }
@@ -69,7 +68,7 @@ async function readLockRows(client: PgClient, key: string): Promise<LockRows> {
       where locktype = 'advisory'
         and objsubid = 1
         and database = (select oid from pg_database where datname = current_database())
-        and ((classid::bigint << 32) | objid::bigint) = hashtext($1::text)::bigint`,
+        and ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)`,
     [key],
   )
   return result.rows[0]
@@ -106,7 +105,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     await Promise.all([observer?.end(), orm?.close(true)])
   })
 
-  test('a new contender waits for the legacy advisory lock on the same scope', async () => {
+  test('a new contender waits while another session holds the same scope', async () => {
     const key = scopedKey()
     const em = orm.em.fork({ freshEventManager: true })
     const attempted = observeFirstCommit(em)
@@ -115,7 +114,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
 
     await observer.query('begin')
     try {
-      await observer.query('select pg_advisory_xact_lock(hashtext($1::text))', [key])
+      await observer.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [key])
       contender = createTillioLock(em, key)(async () => {
         entered = true
         return 'new'
@@ -130,24 +129,6 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     } finally {
       await observer.query('rollback')
       await Promise.allSettled([contender])
-    }
-  })
-
-  test('honors a lock timeout set by PostgreSQL connection options', async () => {
-    const scopedOrm = await createOrm(2, '-c lock_timeout=25')
-    const key = scopedKey()
-    let entered = false
-
-    try {
-      await observer.query('begin')
-      await observer.query('select pg_advisory_xact_lock(hashtext($1::text))', [key])
-      const withLock = createTillioLock(scopedOrm.em.fork(), key)
-      await expect(withLock(async () => { entered = true })).rejects.toThrow('lock timeout')
-      expect(entered).toBe(false)
-      expect(await readLockRows(observer, key)).toEqual({ granted: 1, waiting: 0 })
-    } finally {
-      await observer.query('rollback')
-      await scopedOrm.close(true)
     }
   })
 
@@ -245,16 +226,15 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
 })
 
 test.describe('TC-PHONE-006: Tillio lock pool budget', () => {
-  for (const poolMax of [1, 2, 4]) {
+  for (const poolMax of [2, 4]) {
     test(`completes operator and pull work with a pool of ${poolMax}`, async () => {
       const orm = await createOrm(poolMax)
       try {
         const requests = Array.from({ length: poolMax + 1 }, (_, index) => {
           const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
           const key = index % 2 === 0 ? tillioOperatorLockKey(scope) : tillioPullLockKey(scope)
-          const requestEm = orm.em.fork({ useContext: true })
-          const serviceEm = poolMax === 1 ? requestEm : orm.em.fork()
-          return createTillioLock(requestEm, key)(async () => {
+          const serviceEm = orm.em.fork()
+          return createTillioLock(orm.em.fork(), key)(async () => {
             const [row] = await serviceEm.execute<Array<{ holds_lock: boolean }>>(
               `select exists (select 1 from pg_locks where locktype = 'advisory'
                 and pid = pg_backend_pid()) as holds_lock`,
@@ -265,7 +245,7 @@ test.describe('TC-PHONE-006: Tillio lock pool budget', () => {
 
         const results = await Promise.allSettled(requests)
         expect(results).toEqual(
-          Array.from({ length: poolMax + 1 }, () => ({ status: 'fulfilled', value: poolMax === 1 })),
+          Array.from({ length: poolMax + 1 }, () => ({ status: 'fulfilled', value: false })),
         )
       } finally {
         await orm.close(true)

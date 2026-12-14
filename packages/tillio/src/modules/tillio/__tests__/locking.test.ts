@@ -6,44 +6,56 @@ type FakeTransaction = {
   getConnection: jest.Mock
 }
 
-function fakeEntityManager(order: string[], connection = {}): { em: EntityManager; tx: FakeTransaction } {
-  const connectionExecute = jest.fn(async () => {
-    order.push('lock-outside-transaction')
-    return []
+type Latch = { promise: Promise<void>; release: () => void }
+
+const LOCK_SQL = 'select pg_try_advisory_xact_lock(hashtextextended(?, 0)) as locked'
+
+function createLatch(): Latch {
+  let release: () => void = () => {}
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
   })
+  return { promise, release }
+}
+
+function fakeEntityManager(order: string[], poolMax = 2): { em: EntityManager; tx: FakeTransaction; transactional: jest.Mock } {
   const tx: FakeTransaction = {
     execute: jest.fn(async () => {
       order.push('lock')
       return [{ locked: true }]
     }),
-    getConnection: jest.fn(() => ({ execute: connectionExecute })),
+    getConnection: jest.fn(),
   }
+  const transactional = jest.fn(async (callback: (transaction: FakeTransaction) => Promise<unknown>) => {
+    order.push('begin')
+    const result = await callback(tx)
+    order.push('commit')
+    return result
+  })
   const em = {
-    getConnection: () => connection,
-    config: { get: () => ({ max: 2 }) },
-    transactional: jest.fn(async (callback: (transaction: FakeTransaction) => Promise<unknown>) => {
-      order.push('begin')
-      const result = await callback(tx)
-      order.push('commit')
-      return result
-    }),
+    config: { get: (name: string) => (name === 'pool' ? { max: poolMax } : undefined) },
+    fork: jest.fn(() => em),
+    transactional,
   } as unknown as EntityManager
-  return { em, tx }
+  return { em, tx, transactional }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve()
 }
 
 describe('createTillioLock', () => {
-  it('takes the advisory lock on the transaction that wraps the critical section', async () => {
+  it('takes the shared advisory lock on the transaction that wraps the critical section', async () => {
     const order: string[] = []
     const { em, tx } = fakeEntityManager(order)
-    const withLock = createTillioLock(em, 'tillio:pull:tn:org')
 
-    const result = await withLock(async () => {
+    const result = await createTillioLock(em, 'tillio:pull:tn:org')(async () => {
       order.push('run')
       return 'done'
     })
 
     expect(result).toBe('done')
-    expect(tx.execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:pull:tn:org'])
+    expect(tx.execute).toHaveBeenCalledWith(LOCK_SQL, ['tillio:pull:tn:org'])
     expect(tx.getConnection).not.toHaveBeenCalled()
     expect(order).toEqual(['begin', 'lock', 'run', 'commit'])
   })
@@ -51,63 +63,68 @@ describe('createTillioLock', () => {
   it('propagates a failure from the critical section so the transaction rolls back and releases the lock', async () => {
     const order: string[] = []
     const { em } = fakeEntityManager(order)
-    const withLock = createTillioLock(em, 'tillio:operators:tn:org')
 
     await expect(
-      withLock(async () => {
+      createTillioLock(em, 'tillio:operators:tn:org')(async () => {
         throw new Error('[internal] boom')
       }),
     ).rejects.toThrow('boom')
     expect(order).toEqual(['begin', 'lock'])
   })
 
-  it('waits outside the transaction across lock kinds and frees the slot after failure', async () => {
-    jest.useFakeTimers()
-    const connection = {}
-    const order: string[] = []
-    const { em: operatorEm } = fakeEntityManager(order, connection)
-    const { em: pullEm } = fakeEntityManager(order, connection)
-    let finishOperator!: () => void
-    const operatorWork = new Promise<void>((resolve) => {
-      finishOperator = resolve
-    })
+  it('shares half the pool across operator and pull locks and frees the slot after a failure', async () => {
+    const { em: operatorEm } = fakeEntityManager([], 2)
+    const { em: pullEm, transactional: pullTransactional } = fakeEntityManager([], 2)
+    const operatorEntered = createLatch()
+    const operatorRelease = createLatch()
     const failure = new Error('[internal] operator write failed')
+
     const operator = createTillioLock(operatorEm, 'tillio:operators:tn:org')(async () => {
-      await operatorWork
+      operatorEntered.release()
+      await operatorRelease.promise
       throw failure
     })
     const operatorResult = expect(operator).rejects.toBe(failure)
-    const pull = createTillioLock(pullEm, 'tillio:pull:other-tn:other-org')(async () => 'done')
+    await operatorEntered.promise
 
-    try {
-      await jest.advanceTimersByTimeAsync(20_000)
-      expect(operatorEm.transactional).toHaveBeenCalledTimes(1)
-      expect(pullEm.transactional).not.toHaveBeenCalled()
-    } finally {
-      finishOperator()
-      try {
-        await operatorResult
-        await expect(pull).resolves.toBe('done')
-      } finally {
-        jest.useRealTimers()
-      }
-    }
-    expect(pullEm.transactional).toHaveBeenCalledTimes(1)
+    const pull = createTillioLock(pullEm, 'tillio:pull:other-tn:other-org')(async () => 'done')
+    await flushMicrotasks()
+    expect(pullTransactional).not.toHaveBeenCalled()
+
+    operatorRelease.release()
+    await operatorResult
+    await expect(pull).resolves.toBe('done')
+    expect(pullTransactional).toHaveBeenCalledTimes(1)
   })
 
-  it('lets PostgreSQL acquire a busy lock within a short wait and restores the session timeout', async () => {
-    const { em, tx } = fakeEntityManager([])
-    const key = 'tillio:pull:tn:org'
-    const callback = jest.fn(async () => 'done')
-    tx.execute
-      .mockResolvedValueOnce([{ locked: false }])
-      .mockResolvedValueOnce([{ milliseconds: 25 }, { milliseconds: 0 }])
-      .mockResolvedValueOnce([{ lock_timeout: '0' }])
+  it('admits one holder per two pooled connections', async () => {
+    const release = createLatch()
+    const entered: string[] = []
+    const runs = ['a', 'b', 'c'].map((name) => {
+      const { em } = fakeEntityManager([], 4)
+      return createTillioLock(em, tillioPullLockKey({ tenantId: name, organizationId: name }))(async () => {
+        entered.push(name)
+        await release.promise
+        return name
+      })
+    })
 
-    await expect(createTillioLock(em, key)(callback)).resolves.toBe('done')
-    expect(tx.execute).toHaveBeenNthCalledWith(5, 'select pg_advisory_xact_lock(hashtext(?::text))', [key])
-    expect(tx.execute).toHaveBeenLastCalledWith("select set_config('lock_timeout', ?, true)", ['0'])
-    expect(callback).toHaveBeenCalledTimes(1)
+    await flushMicrotasks()
+    expect(entered).toEqual(['a', 'b'])
+
+    release.release()
+    await expect(Promise.all(runs)).resolves.toEqual(['a', 'b', 'c'])
+    expect(entered).toEqual(['a', 'b', 'c'])
+  })
+
+  it('retries a busy key in a new transaction instead of waiting inside one', async () => {
+    const order: string[] = []
+    const { em, tx, transactional } = fakeEntityManager(order)
+    tx.execute.mockResolvedValueOnce([{ locked: false }])
+
+    await expect(createTillioLock(em, 'tillio:operators:tn:org')(async () => 'done')).resolves.toBe('done')
+    expect(transactional).toHaveBeenCalledTimes(2)
+    expect(tx.execute).toHaveBeenCalledTimes(2)
   })
 })
 
