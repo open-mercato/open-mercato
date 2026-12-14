@@ -13,6 +13,7 @@ export const GLOBAL_TABLES: Readonly<Record<string, string>> = {
   app_initializations: 'Deployment bootstrap ledger with no tenant data.',
   backup_runs: 'Instance-wide backup ledger without tenant ownership.',
   feature_toggles: 'Global feature toggle definitions; per-tenant overrides live in scoped tables.',
+  onboarding_existing_account_notices: 'Instance-wide pre-signup notice rate-limit ledger keyed by email hash, with no tenant ownership.',
   tenants: 'The scope root; the tenant id and name are written to the manifest instead.',
 }
 
