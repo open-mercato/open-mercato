@@ -41,6 +41,7 @@ export async function listOccurrenceIncidents(
       id: row.id,
       scheduleId: row.scheduledJobId,
       queueJobId: row.queueJobId ?? buildOccurrenceQueueJobId(row.id),
+      updatedAt: row.updatedAt.toISOString(),
       scheduledAt: row.scheduledAt.toISOString(),
       deliveryState: row.deliveryState,
       reason: row.attentionReason ?? null,

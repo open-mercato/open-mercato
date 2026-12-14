@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -57,6 +59,12 @@ export async function PUT(req: NextRequest) {
     if (!input.success) return badRequest()
     const occurrence = await findVisibleOccurrence(em, scope, input.data.id)
     if (!occurrence) return notFound()
+    assertOptimisticLock({
+      resourceKind: 'scheduler.scheduled_job_occurrence',
+      resourceId: occurrence.id,
+      expected: readOptimisticLockExpected(req),
+      current: occurrence.updatedAt,
+    })
     if (occurrence.resolvedAt) return NextResponse.json({ ok: true, changed: false })
     if (occurrence.executionState !== 'attention_required') return notFound()
 
@@ -80,6 +88,7 @@ export async function PUT(req: NextRequest) {
     if (changed) await guard.runAfterSuccess(occurrence.id)
     return NextResponse.json({ ok: true, changed })
   } catch (error) {
+    if (isCrudHttpError(error) && error.status === 409) return NextResponse.json(error.body, { status: 409 })
     getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.incident_resolution_failed' })
     return NextResponse.json({ error: translate('scheduler.incidents.resolve_failed') }, { status: 500 })
   }
@@ -89,6 +98,7 @@ const incidentSchema = z.object({
   id: z.guid(),
   scheduleId: z.guid(),
   queueJobId: z.string(),
+  updatedAt: z.string().datetime(),
   scheduledAt: z.string().datetime(),
   deliveryState: z.enum(['pending', 'accepted', 'superseded', 'failed']),
   reason: z.string().nullable(),

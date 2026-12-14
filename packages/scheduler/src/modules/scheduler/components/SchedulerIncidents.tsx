@@ -8,7 +8,9 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import type { z } from 'zod'
 import type { occurrenceIncidentResolutionSchema } from '../data/validators.js'
@@ -18,6 +20,7 @@ type Incident = {
   id: string
   scheduleId: string
   queueJobId: string
+  updatedAt: string
   scheduledAt: string
   deliveryState: 'pending' | 'accepted' | 'superseded' | 'failed'
   reason: string | null
@@ -88,17 +91,20 @@ export function SchedulerIncidents() {
       await runMutation({
         context: { recordId: incident.id, entityId: 'scheduler:scheduled_job_occurrence', retryLastMutation },
         mutationPayload,
-        operation: () => apiCallOrThrow(incidentsUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(mutationPayload),
-        }),
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(incident.updatedAt), () =>
+          apiCallOrThrow(incidentsUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(mutationPayload),
+          }),
+        ),
         onSuccess: () => {
           setPage(1)
           setReload((value) => value + 1)
         },
       })
-    } catch {
+    } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: () => setReload((value) => value + 1) })) return
       setResolveError(true)
     } finally {
       setResolving(false)

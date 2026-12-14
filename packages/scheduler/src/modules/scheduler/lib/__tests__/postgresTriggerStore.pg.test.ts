@@ -144,7 +144,7 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     const [first, second] = inserted
 
     expect(await listOccurrenceIncidents(forkEm(), scope, 1, 1)).toMatchObject({
-      items: [{ scheduleId, reason: 'publish_attempts_exhausted', attempts: 1 }], total: 2,
+      items: [{ scheduleId, updatedAt: expect.any(String), reason: 'publish_attempts_exhausted', attempts: 1 }], total: 2,
     })
     await expect(resolveOccurrenceIncident(forkEm(), { ...scope, tenantId: randomUUID() }, {
       id: first.id, actorId, outcome: 'confirmed_no_effect',
