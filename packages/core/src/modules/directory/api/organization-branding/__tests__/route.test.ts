@@ -22,8 +22,15 @@ const container = {
 }
 
 const getAuthFromRequestMock = jest.fn()
+const hasEnabledModulesRegistryMock = jest.fn(() => false)
+const isModuleEnabledMock = jest.fn(() => true)
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: () => hasEnabledModulesRegistryMock(),
+  isModuleEnabled: (...args: unknown[]) => isModuleEnabledMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -434,5 +441,33 @@ describe('/api/directory/organization-branding', () => {
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toEqual({ error: 'Failed to update organization branding.' })
+  })
+
+  it('returns default logo (null) on GET and rejects PUT with 403 when attachments is disabled', async () => {
+    hasEnabledModulesRegistryMock.mockReturnValue(true)
+    isModuleEnabledMock.mockReturnValue(false)
+    try {
+      const getResponse = await GET(new Request('http://localhost/api/directory/organization-branding'))
+      expect(getResponse.status).toBe(200)
+      await expect(getResponse.json()).resolves.toMatchObject({
+        organizationId,
+        logoUrl: null,
+        logoPreserveAspectRatio: false,
+      })
+
+      const putResponse = await PUT(new Request('http://localhost/api/directory/organization-branding', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ logoUrl: 'https://example.com/logo.svg' }),
+      }))
+      expect(putResponse.status).toBe(403)
+      await expect(putResponse.json()).resolves.toEqual({
+        error: 'Organization logo customization requires the Attachments module to be enabled.',
+      })
+      expect(commandBusExecute).not.toHaveBeenCalled()
+    } finally {
+      hasEnabledModulesRegistryMock.mockReturnValue(false)
+      isModuleEnabledMock.mockReturnValue(true)
+    }
   })
 })

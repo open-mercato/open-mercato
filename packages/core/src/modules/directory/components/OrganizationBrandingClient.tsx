@@ -17,7 +17,6 @@ import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { isInternalAttachmentLogoUrl } from '../data/validators'
 
 type BrandingPayload = {
   organizationId: string
@@ -62,7 +61,7 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
 
   const { data, isLoading, error } = useQuery<BrandingPayload>({
     queryKey: ['directory-organization-branding', organizationId, tenantId],
-    enabled: Boolean(organizationId),
+    enabled: attachmentsEnabled && Boolean(organizationId),
     queryFn: () => readApiResultOrThrow<BrandingPayload>(
       BRANDING_API,
       undefined,
@@ -87,8 +86,7 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
     return () => URL.revokeObjectURL(nextPreviewUrl)
   }, [attachmentsEnabled, selectedFile])
 
-  const isStaleAttachmentLogo = !attachmentsEnabled && isInternalAttachmentLogoUrl(logoUrl)
-  const currentPreviewUrl = isStaleAttachmentLogo ? null : (filePreviewUrl ?? logoUrl)
+  const currentPreviewUrl = filePreviewUrl ?? logoUrl
 
   const uploadLogo = React.useCallback(async (organizationId: string): Promise<string | null> => {
     if (!attachmentsEnabled || !selectedFile) return null
@@ -113,8 +111,8 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
     nextLogoUrl?: string,
     options?: { skipUpload?: boolean; logoPreserveAspectRatio?: boolean },
   ) => {
-    if (!data) return
-    const shouldUpload = Boolean(attachmentsEnabled && selectedFile && !options?.skipUpload)
+    if (!attachmentsEnabled || !data) return
+    const shouldUpload = Boolean(selectedFile && !options?.skipUpload)
     const resolvedLogoPreserveAspectRatio = options?.logoPreserveAspectRatio ?? logoPreserveAspectRatio
     setSaving(true)
     try {
@@ -180,6 +178,24 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
     void saveBranding()
   }, [saveBranding])
 
+  if (!attachmentsEnabled) {
+    return (
+      <Page>
+        <PageHeader title={t('directory.branding.title', 'Organization branding')} />
+        <PageBody>
+          <Alert status="information">
+            <AlertDescription>
+              {t(
+                'directory.branding.attachmentsDisabled',
+                'The default Open Mercato logo is used while the Attachments module is disabled. Enable Attachments in src/modules.ts to customize organization branding.',
+              )}
+            </AlertDescription>
+          </Alert>
+        </PageBody>
+      </Page>
+    )
+  }
+
   if (!organizationId) {
     return (
       <Page>
@@ -242,38 +258,25 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
             </div>
 
             <div className="space-y-4">
-              {isStaleAttachmentLogo ? (
-                <Alert status="information">
-                  <AlertDescription>
-                    {t(
-                      'directory.branding.staleAttachmentLogo',
-                      'The saved logo is stored in Attachments, which is currently disabled. The default sidebar logo is shown until you enter an external URL, clear the logo, or re-enable Attachments.',
-                    )}
-                  </AlertDescription>
-                </Alert>
-              ) : null}
-
-              {attachmentsEnabled ? (
-                <div className="space-y-2">
-                  <label htmlFor="organization-logo-file" className="text-sm font-medium">
-                    {t('directory.branding.file.label', 'Upload logo')}
-                  </label>
-                  <Input
-                    ref={fileInputRef}
-                    id="organization-logo-file"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0]
-                      if (!file) return
-                      setSelectedFile(file)
-                    }}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {t('directory.branding.file.hint', 'PNG, JPG, or WebP works best. Uploaded files are stored as organization attachments.')}
-                  </p>
-                </div>
-              ) : null}
+              <div className="space-y-2">
+                <label htmlFor="organization-logo-file" className="text-sm font-medium">
+                  {t('directory.branding.file.label', 'Upload logo')}
+                </label>
+                <Input
+                  ref={fileInputRef}
+                  id="organization-logo-file"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    if (!file) return
+                    setSelectedFile(file)
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t('directory.branding.file.hint', 'PNG, JPG, or WebP works best. Uploaded files are stored as organization attachments.')}
+                </p>
+              </div>
 
               <div className="space-y-2">
                 <label htmlFor="organization-logo-url" className="text-sm font-medium">

@@ -7,6 +7,8 @@ const USER_ID = '123e4567-e89b-12d3-a456-426614174010'
 const mockFindOneWithDecryption = jest.fn()
 const mockResolveFeatureCheckContext = jest.fn()
 const mockIsModuleEnabled = jest.fn()
+const mockBuildAdminNav = jest.fn()
+const mockBuildSettingsSections = jest.fn()
 
 const mockEm = { find: jest.fn(async () => []), findOne: jest.fn(async () => null) }
 const mockRbacService = {
@@ -43,12 +45,13 @@ jest.mock('@open-mercato/core/modules/directory/constants', () => ({
 
 jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   filterGrantsByEnabledModules: (grants: string[]) => grants,
+  hasEnabledModulesRegistry: () => true,
   isModuleEnabled: (...args: unknown[]) => mockIsModuleEnabled(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/nav', () => ({
-  buildAdminNav: jest.fn(async () => []),
-  buildSettingsSections: jest.fn(() => []),
+  buildAdminNav: (...args: unknown[]) => mockBuildAdminNav(...args),
+  buildSettingsSections: (...args: unknown[]) => mockBuildSettingsSections(...args),
   buildProfileSections: jest.fn(() => []),
   computeSettingsPathPrefixes: jest.fn(() => []),
   convertToSectionNavGroups: jest.fn(() => []),
@@ -90,6 +93,31 @@ function resolve() {
 describe('resolveBackendChromePayload optional attachments logo gating', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockBuildAdminNav.mockResolvedValue([
+      {
+        href: '/backend/directory/branding',
+        title: 'Organization branding',
+        defaultTitle: 'Organization branding',
+        groupId: 'settings.sections.directory',
+        group: 'Directory',
+        groupDefaultName: 'Directory',
+        enabled: true,
+        hidden: false,
+        pageContext: 'settings',
+      },
+      {
+        href: '/backend/directory/organizations',
+        title: 'Organizations',
+        defaultTitle: 'Organizations',
+        groupId: 'settings.sections.directory',
+        group: 'Directory',
+        groupDefaultName: 'Directory',
+        enabled: true,
+        hidden: false,
+        pageContext: 'settings',
+      },
+    ])
+    mockBuildSettingsSections.mockReturnValue([])
     mockResolveFeatureCheckContext.mockResolvedValue({
       organizationId: ORG_ID,
       scope: {
@@ -102,7 +130,7 @@ describe('resolveBackendChromePayload optional attachments logo gating', () => {
     })
   })
 
-  it('falls back to null brand for an attachment file logo when attachments is disabled', async () => {
+  it('uses default Open Mercato logo (brand: null) for an attachment logo and hides branding nav when attachments is disabled', async () => {
     mockIsModuleEnabled.mockReturnValue(false)
     mockFindOneWithDecryption.mockResolvedValue({
       id: ORG_ID,
@@ -116,23 +144,11 @@ describe('resolveBackendChromePayload optional attachments logo gating', () => {
     expect(mockIsModuleEnabled).toHaveBeenCalledWith('attachments')
     expect(payload.brand).toBeNull()
     expect(payload.currentOrganization).toEqual({ id: ORG_ID, name: 'Acme' })
+    const passedEntries = mockBuildSettingsSections.mock.calls[0][0] as Array<{ href: string }>
+    expect(passedEntries.map((entry) => entry.href)).toEqual(['/backend/directory/organizations'])
   })
 
-  it('falls back to null brand for an attachment image logo with query string when attachments is disabled', async () => {
-    mockIsModuleEnabled.mockReturnValue(false)
-    mockFindOneWithDecryption.mockResolvedValue({
-      id: ORG_ID,
-      name: 'Acme',
-      logoUrl: '/api/attachments/image/11111111-1111-4111-8111-111111111111/acme.png?width=320&height=320',
-      logoPreserveAspectRatio: false,
-    })
-
-    const payload = await resolve()
-
-    expect(payload.brand).toBeNull()
-  })
-
-  it('exposes an external logo URL even when attachments is disabled', async () => {
+  it('uses default Open Mercato logo (brand: null) even for an external logo URL when attachments is disabled', async () => {
     mockIsModuleEnabled.mockReturnValue(false)
     mockFindOneWithDecryption.mockResolvedValue({
       id: ORG_ID,
@@ -143,18 +159,10 @@ describe('resolveBackendChromePayload optional attachments logo gating', () => {
 
     const payload = await resolve()
 
-    expect(mockIsModuleEnabled).not.toHaveBeenCalled()
-    expect(payload.brand).toEqual({
-      name: 'Acme',
-      logo: {
-        src: 'https://example.com/logo.svg',
-        alt: 'Acme logo',
-        preserveAspectRatio: true,
-      },
-    })
+    expect(payload.brand).toBeNull()
   })
 
-  it('exposes an attachment-backed logo when attachments is enabled', async () => {
+  it('exposes custom logo and keeps branding nav when attachments is enabled', async () => {
     mockIsModuleEnabled.mockReturnValue(true)
     mockFindOneWithDecryption.mockResolvedValue({
       id: ORG_ID,
@@ -174,5 +182,10 @@ describe('resolveBackendChromePayload optional attachments logo gating', () => {
         preserveAspectRatio: false,
       },
     })
+    const passedEntries = mockBuildSettingsSections.mock.calls[0][0] as Array<{ href: string }>
+    expect(passedEntries.map((entry) => entry.href)).toEqual([
+      '/backend/directory/branding',
+      '/backend/directory/organizations',
+    ])
   })
 })

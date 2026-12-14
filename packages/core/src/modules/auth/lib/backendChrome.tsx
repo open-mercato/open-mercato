@@ -33,8 +33,7 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { isInternalAttachmentLogoUrl } from '@open-mercato/core/modules/directory/data/validators'
-import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CustomEntity } from '@open-mercato/core/modules/entities/data/entities'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -456,7 +455,11 @@ export async function resolveBackendChromePayload({
       return installationSuperAdminCheck ??= isLiveInstallationSuperAdmin(em, auth)
     },
   }
-  const entries = allowNavigation
+  const attachmentsEnabled =
+    typeof hasEnabledModulesRegistry !== 'function' ||
+    !hasEnabledModulesRegistry() ||
+    isModuleEnabled('attachments')
+  const rawEntries = allowNavigation
     ? await buildAdminNav(
         modules,
         { auth: ctxAuth },
@@ -465,6 +468,9 @@ export async function resolveBackendChromePayload({
         { checkFeatures: featureChecker },
       )
     : []
+  const entries = attachmentsEnabled
+    ? rawEntries
+    : rawEntries.filter((entry) => entry.href !== '/backend/directory/branding')
 
   let rolePreference: SidebarPreferencesSettings | null = null
   let userPreference: SidebarPreferencesSettings | null = null
@@ -548,17 +554,14 @@ export async function resolveBackendChromePayload({
       if (organization && concretelySelectedOrganizationId === brandOrganizationId) {
         currentOrganization = { id: String(organization.id), name: organization.name }
       }
-      if (organization?.logoUrl) {
-        const logoRequiresAttachments = isInternalAttachmentLogoUrl(organization.logoUrl)
-        if (!logoRequiresAttachments || isModuleEnabled('attachments')) {
-          brand = {
-            name: organization.name,
-            logo: {
-              src: organization.logoUrl,
-              alt: `${organization.name} logo`,
-              preserveAspectRatio: !!organization.logoPreserveAspectRatio,
-            },
-          }
+      if (attachmentsEnabled && organization?.logoUrl) {
+        brand = {
+          name: organization.name,
+          logo: {
+            src: organization.logoUrl,
+            alt: `${organization.name} logo`,
+            preserveAspectRatio: !!organization.logoPreserveAspectRatio,
+          },
         }
       }
     } catch {

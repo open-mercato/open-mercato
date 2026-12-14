@@ -421,11 +421,11 @@ my-store/
 
 ### Optional Attachments (`empty` preset)
 
-Fresh `--preset empty` scaffolds omit the `attachments` module so the minimal starter boots without the Media navigation group or file-upload routes. Directory organization branding continues to support external logo URLs, preview, aspect-ratio settings, and reset without `attachments`. The `classic`, `crm`, `wms`, and `wms-inventory` presets still enable `attachments` explicitly.
+Fresh `--preset empty` scaffolds omit the `attachments` module so the minimal starter boots without the Media navigation group or file-upload routes. While `attachments` is disabled, the backend sidebar always uses the default Open Mercato logo and organization branding customization is disabled (hidden from Settings navigation and rejected on `PUT /api/directory/organization-branding`). The `classic`, `crm`, `wms`, and `wms-inventory` presets still enable `attachments` explicitly.
 
-- **Opt in:** add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, then run `yarn generate`, apply any pending database migrations (`yarn db:migrate`), and rebuild/restart your app and workers.
-- **Opt out:** confirm no enabled module declares a hard dependency on `attachments` (for example `catalog`, `documents`, `forms`, or `data_exit`), stop or drain attachment workers, remove the `attachments` entry from `src/modules.ts`, regenerate with `yarn generate`, and redeploy web and worker processes together. Existing attachment-backed organization logo URLs are preserved in the database, fall back to the default sidebar mark without issuing stale image requests, and can be replaced with an external URL or cleared at any time.
-- **Rollback:** re-add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, keep your existing attachment tables and storage configuration intact, run `yarn generate`, and redeploy; previously stored logos and files become accessible again under their original permissions.
+- **Opt in:** add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, then run `yarn generate`, apply any pending database migrations (`yarn db:migrate`), and rebuild/restart your app and workers. Organization branding customization becomes available automatically once `attachments` is enabled.
+- **Opt out:** confirm no enabled module declares a hard dependency on `attachments` (for example `catalog`, `documents`, `forms`, or `data_exit`), stop or drain attachment workers, remove the `attachments` entry from `src/modules.ts`, regenerate with `yarn generate`, and redeploy web and worker processes together. Existing organization logo URLs remain preserved in the database while the sidebar falls back to the default Open Mercato logo without issuing stale image requests.
+- **Rollback:** re-add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, keep your existing attachment tables and storage configuration intact, run `yarn generate`, and redeploy; previously stored logos, customization controls, and files become accessible again under their original permissions.
 
 ### Response security headers
 

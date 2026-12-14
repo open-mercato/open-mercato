@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const mockReadApiResultOrThrow = jest.fn()
@@ -121,20 +121,10 @@ function renderWithQuery(ui: React.ReactElement) {
 describe('OrganizationBrandingClient', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockApiCallOrThrow.mockResolvedValue({
-      result: {
-        organizationId: 'org-1',
-        organizationName: 'Acme Corp',
-        tenantId: 'tenant-1',
-        logoUrl: null,
-        logoPreserveAspectRatio: false,
-        updatedAt: '2026-12-14T10:00:00.000Z',
-      },
-    })
   })
 
-  it('renders the file picker when attachments is enabled', async () => {
-    mockReadApiResultOrThrow.mockResolvedValueOnce({
+  it('renders the full branding customization form when attachments is enabled', async () => {
+    mockReadApiResultOrThrow.mockResolvedValue({
       organizationId: 'org-1',
       organizationName: 'Acme Corp',
       tenantId: 'tenant-1',
@@ -146,104 +136,28 @@ describe('OrganizationBrandingClient', () => {
     renderWithQuery(<OrganizationBrandingClient attachmentsEnabled={true} />)
 
     expect(await screen.findByLabelText('Upload logo')).toBeTruthy()
+    expect(screen.getByLabelText('Logo URL')).toBeTruthy()
+    expect(screen.getByLabelText('Keep the aspect ratio')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save branding' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Use default logo' })).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
     const preview = screen.getByRole('img')
     expect(preview.getAttribute('src')).toBe('/api/attachments/file/11111111-1111-4111-8111-111111111111')
   })
 
-  it('omits file upload controls and saves external logo URL without calling /api/attachments when disabled', async () => {
-    mockReadApiResultOrThrow.mockResolvedValue({
-      organizationId: 'org-1',
-      organizationName: 'Acme Corp',
-      tenantId: 'tenant-1',
-      logoUrl: null,
-      logoPreserveAspectRatio: false,
-      updatedAt: '2026-12-14T10:00:00.000Z',
-    })
-
+  it('shows only the default-logo notice with no customization controls or requests when attachments is disabled', () => {
     renderWithQuery(<OrganizationBrandingClient attachmentsEnabled={false} />)
 
-    const urlInput = await screen.findByLabelText('Logo URL')
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('default Open Mercato logo is used while the Attachments module is disabled')
     expect(screen.queryByLabelText('Upload logo')).toBeNull()
-    expect(screen.queryByText(/Uploaded files are stored as organization attachments/)).toBeNull()
-
-    fireEvent.change(urlInput, { target: { value: 'https://example.com/brand.svg' } })
-    expect(screen.getByRole('img').getAttribute('src')).toBe('https://example.com/brand.svg')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save branding' }))
-
-    await waitFor(() => {
-      expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
-    })
-    expect(mockReadApiResultOrThrow).not.toHaveBeenCalledWith('/api/attachments', expect.anything(), expect.anything())
-    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
-      '/api/directory/organization-branding',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({
-          logoUrl: 'https://example.com/brand.svg',
-          logoPreserveAspectRatio: false,
-        }),
-      }),
-      expect.anything(),
-    )
-  })
-
-  it('suppresses stale attachment logo preview, shows guidance, and preserves stored URL on aspect-ratio-only save', async () => {
-    const storedAttachmentUrl = '/api/attachments/file/22222222-2222-4222-8222-222222222222'
-    mockReadApiResultOrThrow.mockResolvedValue({
-      organizationId: 'org-1',
-      organizationName: 'Acme Corp',
-      tenantId: 'tenant-1',
-      logoUrl: storedAttachmentUrl,
-      logoPreserveAspectRatio: false,
-      updatedAt: '2026-12-14T10:00:00.000Z',
-    })
-
-    renderWithQuery(<OrganizationBrandingClient attachmentsEnabled={false} />)
-
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('stored in Attachments, which is currently disabled')
+    expect(screen.queryByLabelText('Logo URL')).toBeNull()
+    expect(screen.queryByLabelText('Keep the aspect ratio')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save branding' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use default logo' })).toBeNull()
     expect(screen.queryByRole('img')).toBeNull()
-
-    const urlInput = screen.getByLabelText('Logo URL') as HTMLInputElement
-    expect(urlInput.value).toBe(storedAttachmentUrl)
-
-    fireEvent.click(screen.getByLabelText('Keep the aspect ratio'))
-    fireEvent.click(screen.getByRole('button', { name: 'Save branding' }))
-
-    await waitFor(() => {
-      expect(mockFlash).toHaveBeenCalledTimes(1)
-    })
-    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
-    expect(mockApiCallOrThrow).toHaveBeenCalledWith(
-      '/api/directory/organization-branding',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({
-          logoUrl: storedAttachmentUrl,
-          logoPreserveAspectRatio: true,
-        }),
-      }),
-      expect.anything(),
-    )
-
-    // Clearing via reset button sends null logoUrl
-    fireEvent.click(screen.getByRole('button', { name: 'Use default logo' }))
-    await waitFor(() => {
-      expect(mockApiCallOrThrow).toHaveBeenCalledTimes(2)
-    })
-    expect(mockApiCallOrThrow).toHaveBeenLastCalledWith(
-      '/api/directory/organization-branding',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({
-          logoUrl: null,
-          logoPreserveAspectRatio: false,
-        }),
-      }),
-      expect.anything(),
-    )
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
   })
 
   it('server page wrapper passes isModuleEnabled("attachments") to client', () => {
