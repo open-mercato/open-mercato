@@ -677,20 +677,7 @@ export function matchAdmissionRoute(
 // Per-request deduplication tracking keyed by the Request object itself.
 // Never retains references across requests (WeakMap is GC'd with the Request)
 // and never stores headers, tenants, or keys on a process singleton.
-const checkedPoliciesByRequest = new WeakMap<object, Set<string>>()
-
-function hasCheckedPolicyForRequest(req: object, policyId: string): boolean {
-  return checkedPoliciesByRequest.get(req)?.has(policyId) === true
-}
-
-function markPolicyCheckedForRequest(req: object, policyId: string): void {
-  let set = checkedPoliciesByRequest.get(req)
-  if (!set) {
-    set = new Set<string>()
-    checkedPoliciesByRequest.set(req, set)
-  }
-  set.add(policyId)
-}
+const admissionDecisionsByRequest = new WeakMap<Request, Map<string, Promise<RateLimitAdmissionDecision>>>()
 
 export type GuardRateLimitAdmissionOptions = {
   /** Explicit policy ID; if omitted, matches the active provider's route policies using method + pathname. */
@@ -775,10 +762,6 @@ export async function evaluateRateLimitAdmissionGuard(
     return buildUnavailableOutcome(decision, true, options.translate)
   }
 
-  if (hasCheckedPolicyForRequest(req, policy.policyId)) {
-    return { action: 'deduped', policyId: policy.policyId }
-  }
-
   const mergedRequirements: RateLimitAdmissionPolicyRequirements | undefined =
     policy.requirements || options.requirements
       ? { ...policy.requirements, ...options.requirements }
@@ -805,43 +788,19 @@ export async function evaluateRateLimitAdmissionGuard(
     return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate)
   }
 
-  // Mark before invoking provider so a second guard on the same Request never retries/re-consumes
-  markPolicyCheckedForRequest(req, policy.policyId)
-
-  let decision: RateLimitAdmissionDecision
-  try {
-    decision = await provider.check({
-      policyId: policy.policyId,
-      subject,
-      requirements: mergedRequirements,
-    })
-  } catch (error) {
-    logger.error('Rate-limit admission provider threw unexpectedly', {
-      providerId: provider.id,
-      policyId: policy.policyId,
-    })
-    reportTelemetryError(
-      new Error(`[internal] Rate-limit admission provider "${provider.id}" threw unexpectedly`),
-      {
-        module: 'ratelimit',
-        code: 'ratelimit.admission_provider_error',
-        attributes: {
-          'ratelimit.provider': provider.id,
-          'ratelimit.policy': policy.policyId,
-        },
-      },
-    )
-    void error
-    decision = {
-      status: 'unavailable',
-      providerId: provider.id,
-      policyId: policy.policyId,
-      reason: 'internal_error',
-    }
+  let requestDecisions = admissionDecisionsByRequest.get(req)
+  if (!requestDecisions) {
+    requestDecisions = new Map()
+    admissionDecisionsByRequest.set(req, requestDecisions)
   }
 
+  const previousCheck = requestDecisions.get(policy.policyId)
+  const check = previousCheck ?? checkAdmissionProvider(provider, policy.policyId, subject, mergedRequirements)
+  requestDecisions.set(policy.policyId, check)
+  const decision = await check
+
   if (decision.status === 'allowed') {
-    return { action: 'allow', decision }
+    return previousCheck ? { action: 'deduped', policyId: policy.policyId } : { action: 'allow', decision }
   }
 
   if (decision.status === 'limited') {
@@ -854,6 +813,44 @@ export async function evaluateRateLimitAdmissionGuard(
   }
 
   return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate)
+}
+
+async function checkAdmissionProvider(
+  provider: RateLimitAdmissionProvider,
+  policyId: string,
+  subject: RateLimitAdmissionSubject,
+  requirements?: RateLimitAdmissionPolicyRequirements,
+): Promise<RateLimitAdmissionDecision> {
+  try {
+    return await provider.check({
+      policyId,
+      subject,
+      requirements,
+    })
+  } catch (error) {
+    logger.error('Rate-limit admission provider threw unexpectedly', {
+      providerId: provider.id,
+      policyId,
+    })
+    reportTelemetryError(
+      new Error(`[internal] Rate-limit admission provider "${provider.id}" threw unexpectedly`),
+      {
+        module: 'ratelimit',
+        code: 'ratelimit.admission_provider_error',
+        attributes: {
+          'ratelimit.provider': provider.id,
+          'ratelimit.policy': policyId,
+        },
+      },
+    )
+    void error
+    return {
+      status: 'unavailable',
+      providerId: provider.id,
+      policyId,
+      reason: 'internal_error',
+    }
+  }
 }
 
 /**

@@ -285,7 +285,11 @@ describe('rate-limit admission contract (@open-mercato/shared)', () => {
       policyId: 'api.customers.write',
     })
     const req2 = new Request('https://app.example.com/api/customers/people', { method: 'POST' })
-    const limitedRes = await guardRateLimitAdmission(req2, { provider, auth })
+    const [limitedRes, concurrentLimitedRes] = await Promise.all([
+      guardRateLimitAdmission(req2, { provider, auth }),
+      guardRateLimitAdmission(req2, { provider, auth, policyId: 'api.customers.write' }),
+    ])
+    expect(concurrentLimitedRes?.status).toBe(429)
     expect(limitedRes?.status).toBe(429)
     expect(limitedRes?.headers.get('Retry-After')).toBeNull()
     expect(limitedRes?.headers.get('X-RateLimit-Limit')).toBeNull()
@@ -300,7 +304,11 @@ describe('rate-limit admission contract (@open-mercato/shared)', () => {
       reason: 'timeout',
     })
     const req3 = new Request('https://app.example.com/api/customers/people', { method: 'POST' })
-    const unavailRes = await guardRateLimitAdmission(req3, { provider, auth })
+    const [unavailRes, concurrentUnavailRes] = await Promise.all([
+      guardRateLimitAdmission(req3, { provider, auth }),
+      guardRateLimitAdmission(req3, { provider, auth, policyId: 'api.customers.write' }),
+    ])
+    expect(concurrentUnavailRes?.status).toBe(503)
     expect(unavailRes?.status).toBe(503)
     expect(mockReportTelemetryError).toHaveBeenCalledWith(
       expect.any(Error),
