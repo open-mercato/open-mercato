@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { IsolationLevel } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -13,6 +14,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
 import { CustomerEntity, CustomerPersonCompanyLink } from '../../../../data/entities'
+import { selectFormerEmployeePage } from '../../../../lib/formerEmployeePage'
 import { loadCompanyPeopleUnion } from '../../../../lib/personCompanies'
 import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -27,8 +29,8 @@ const paramsSchema = z.object({
 })
 
 const querySchema = z.object({
-  page: z.coerce.number().min(1).default(1),
-  pageSize: z.coerce.number().min(1).max(100).default(20),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().optional(),
   sort: z.enum(['name-asc', 'name-desc', 'recent']).default('name-asc'),
   employmentStatus: z.enum(['active', 'ended']).default('active'),
@@ -53,13 +55,12 @@ type CompanyPersonItem = {
   employmentEndedOn?: string
 }
 
-async function loadFormerEmployees(em: EntityManager, company: CustomerEntity): Promise<CompanyPersonItem[]> {
+async function loadFormerEmployees(em: EntityManager, company: CustomerEntity, personIds: string[]): Promise<CompanyPersonItem[]> {
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
-  const links = await findWithDecryption(
-    em, CustomerPersonCompanyLink,
-    { ...scope, company, deletedAt: null, employmentStatus: 'ended', person: { ...scope, kind: 'person', deletedAt: null } },
-    { populate: ['person'] }, scope,
-  )
+  const links = await findWithDecryption(em, CustomerPersonCompanyLink, {
+    ...scope, company: company.id, deletedAt: null, employmentStatus: 'ended', employmentEndedOn: { $ne: null },
+    person: { ...scope, id: { $in: personIds }, kind: 'person', deletedAt: null },
+  }, { populate: ['person'], limit: personIds.length, disableIdentityMap: true }, scope)
   return links.flatMap((link) => {
     const person = typeof link.person === 'string' ? null : link.person
     if (!person || person.deletedAt || person.kind !== 'person' || person.tenantId !== scope.tenantId
@@ -197,13 +198,17 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       if (!authorizeFeatures(['customers.people.view'], { grantedFeatures })) {
         throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
+      const result = await em.transactional(async (reader) => {
+        const { personIds, ...pagination } = await selectFormerEmployeePage(reader, company, query, recordAccess)
+        const rows = personIds.length ? await loadFormerEmployees(reader, company, personIds) : []
+        const visible = await recordAccess.readRows(E.customers.customer_entity, rows)
+        const byId = new Map(visible.map((item) => [item.id, item]))
+        return { ...pagination, items: personIds.flatMap((id) => byId.get(id) ?? []) }
+      }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
+      return NextResponse.json(result)
     }
-    const items = await recordAccess.readRows(
-      E.customers.customer_entity,
-      query.employmentStatus === 'ended'
-        ? await loadFormerEmployees(em, company)
-        : await loadActivePeople(em, company),
-    )
+    const items = await recordAccess.readRows(E.customers.customer_entity, await loadActivePeople(em, company))
+
 
     const filtered = query.search?.trim().length ? items.filter((item) => matchesSearch(item, query.search ?? '')) : items
     const sorted = sortItems(filtered, query.sort)

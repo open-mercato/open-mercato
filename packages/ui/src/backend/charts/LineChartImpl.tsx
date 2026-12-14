@@ -38,8 +38,6 @@ type ImplProps = Pick<
 }
 
 const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' }
-const AREA_GRADIENT_TOP_RATIO = 1.25
-const AREA_GRADIENT_BOTTOM_RATIO = 0.1
 
 export default function LineChartImpl({
   data,
@@ -76,8 +74,8 @@ export default function LineChartImpl({
           <defs>
             {categories.map((category, idx) => (
               <linearGradient key={category} id={`${gradientId}-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={getLineColor(idx)} stopOpacity={Math.min(1, areaOpacity * AREA_GRADIENT_TOP_RATIO)} />
-                <stop offset="100%" stopColor={getLineColor(idx)} stopOpacity={Math.min(1, areaOpacity * AREA_GRADIENT_BOTTOM_RATIO)} />
+                <stop offset="0%" stopColor={getLineColor(idx)} stopOpacity={0.25} />
+                <stop offset="100%" stopColor={getLineColor(idx)} stopOpacity={0.02} />
               </linearGradient>
             ))}
           </defs>
@@ -131,6 +129,7 @@ export default function LineChartImpl({
                 name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 fill={`url(#${gradientId}-${idx})`}
+                fillOpacity={Math.min(1, areaOpacity / 0.2)}
                 strokeWidth={2}
                 strokeLinecap="round"
                 connectNulls={connectNulls}

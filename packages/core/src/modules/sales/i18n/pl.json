@@ -433,6 +433,7 @@
   "sales.config.taxRates.form.codeHelp": "Małe litery, cyfry i myślniki.",
   "sales.config.taxRates.form.countryCode": "Kod kraju",
   "sales.config.taxRates.form.createTitle": "Dodaj stawkę podatkową",
+  "sales.config.taxRates.form.customerGroupId": "Identyfikator grupy klientów",
   "sales.config.taxRates.form.editTitle": "Edytuj stawkę podatkową",
   "sales.config.taxRates.form.isDefault": "Domyślna klasa podatkowa",
   "sales.config.taxRates.form.isDefaultHelp": "Zostanie automatycznie ustawiona dla nowych produktów katalogu.",

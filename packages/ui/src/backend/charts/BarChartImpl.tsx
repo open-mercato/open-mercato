@@ -28,9 +28,9 @@ type ImplProps = Pick<
   | 'showLegend'
   | 'showGridLines'
   | 'categoryLabels'
-  | 'highlight'
   | 'animate'
   | 'accessibilityLayer'
+  | 'highlight'
 > & {
   valueFormatter: (value: number) => string
   /** Fill the host element instead of the fixed default height (bare mode). */
@@ -51,10 +51,10 @@ export default function BarChartImpl({
   showLegend = true,
   showGridLines = true,
   categoryLabels,
-  highlight,
   animate = true,
   accessibilityLayer = true,
   fillHeight = false,
+  highlight,
 }: ImplProps) {
   const isHorizontal = layout === 'horizontal'
   const chartHeight = isHorizontal ? Math.max(200, data.length * 36) : 200
@@ -109,8 +109,8 @@ export default function BarChartImpl({
         data={data}
         layout={isHorizontal ? 'vertical' : 'horizontal'}
         margin={{ top: 5, right: 30, left: 20, bottom: 5 }}
-        barCategoryGap="24%"
         accessibilityLayer={accessibilityLayer}
+        barCategoryGap="24%"
       >
         {showGridLines && (
           <CartesianGrid
@@ -165,9 +165,9 @@ export default function BarChartImpl({
             dataKey={category}
             name={categoryLabels?.[category] ?? category}
             fill={getBarColor(idx)}
-            isAnimationActive={animate}
             maxBarSize={28}
             radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]}
+            isAnimationActive={animate}
           >
             {highlightIndex !== null
               ? data.map((entry, itemIndex) => (

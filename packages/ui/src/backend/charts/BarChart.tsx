@@ -72,11 +72,11 @@ export function BarChart({
   className = '',
   emptyMessage = 'No data available',
   categoryLabels,
-  highlight,
   bare = false,
   heightClassName = 'h-52',
   animate = true,
   accessibilityLayer = true,
+  highlight,
 }: BarChartProps) {
   const hasWrapper = !!title && !bare
   const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className

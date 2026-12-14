@@ -9,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
-import { LockMode } from '@mikro-orm/core'
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -378,7 +378,8 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     const input = { body: { id: ENTITY_ID } }
     const context = createContext(manager)
     await handler.prepare!(input, context)
-    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, undefined)
+    const entityOptions = kind === 'person' ? undefined : { populate: ['companyProfile'], strategy: LoadStrategy.JOINED }
+    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, entityOptions)
 
     const profile = kind === 'person' ? CustomerPersonProfile : CustomerCompanyProfile
     const options = kind === 'person' ? { populate: ['company'] } : undefined

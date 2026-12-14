@@ -24,7 +24,13 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY, RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  evaluateRateLimitAdmissionGuard,
+  prepareRateLimitAdmissionProvider,
+  readSelectedRateLimitAdmissionProviderId,
+} from '@open-mercato/shared/lib/ratelimit/admission'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { applicationLifecycleEvents, type ApplicationLifecycleEventId } from '@open-mercato/shared/lib/runtime/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -72,6 +78,8 @@ type MethodMetadata = {
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
   legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
+  /** Optional opt-in policy ID for regional rate-limit admission providers (e.g. Vercel Firewall). */
+  rateLimitAdmissionPolicy?: string
   /** Route-declared opt-out from module-resource-usage tracking (e.g. an endpoint that itself
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
    * `skipModuleResourceUsageTracking: true` in the route's `metadata` export for the method. */
@@ -181,6 +189,9 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
         keyPrefix: typeof rl.keyPrefix === 'string' ? rl.keyPrefix : undefined,
       }
     }
+  }
+  if (typeof source.rateLimitAdmissionPolicy === 'string' && source.rateLimitAdmissionPolicy.trim().length > 0) {
+    normalized.rateLimitAdmissionPolicy = source.rateLimitAdmissionPolicy.trim()
   }
   if (typeof source.skipModuleResourceUsageTracking === 'boolean') {
     normalized.skipModuleResourceUsageTracking = source.skipModuleResourceUsageTracking
@@ -756,6 +767,65 @@ async function routeAdmittedRequest(
       })
       getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
+    }
+
+    // Opt-in regional rate-limit admission guard (e.g. Enterprise Vercel Firewall SDK).
+    // Deliberate ordering:
+    //   1. Runs AFTER verified authentication and checkAuthorization (401/403/409 do not burn quota).
+    //   2. Runs BEFORE existing store rate limits, interceptors, and handler execution so regional
+    //      admission sheds excess traffic or fails closed (503) before backend work.
+    //   3. Complementary to — never replaces — methodMetadata.rateLimit, handler login resets, or
+    //      handler-level requireShared store checks.
+    if (readRateLimitEnabled() && readSelectedRateLimitAdmissionProviderId()) {
+      try {
+        await prepareRateLimitAdmissionProvider()
+      } catch (admissionPrepareError) {
+        logger.error('Selected rate-limit admission provider failed to initialize', {
+          providerId: readSelectedRateLimitAdmissionProviderId(),
+        })
+        reportTelemetryError(
+          new Error('[internal] Selected rate-limit admission provider failed to initialize'),
+          { module: 'api', code: 'api.rate_limit_admission_init_failed' },
+        )
+        void admissionPrepareError
+        const unavailableResponse = NextResponse.json(
+          { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+          { status: 503 },
+        )
+        await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+          ...receivedPayload,
+          status: unavailableResponse.status,
+          userId: auth?.sub ?? null,
+          tenantId: auth?.tenantId ?? null,
+          durationMs: Date.now() - startedAt,
+        })
+        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, unavailableResponse.status, startedAt)
+        return unavailableResponse
+      }
+
+      const admissionOutcome = await evaluateRateLimitAdmissionGuard(req, {
+        auth,
+        method,
+        pathname,
+        policyId: methodMetadata?.rateLimitAdmissionPolicy,
+        translate: (key, fallback) => t(key, fallback),
+      })
+      if (admissionOutcome.action === 'reject') {
+        await emitLifecycleEvent(
+          admissionOutcome.response.status === 429
+            ? applicationLifecycleEvents.requestRateLimited
+            : applicationLifecycleEvents.requestCompleted,
+          {
+            ...receivedPayload,
+            status: admissionOutcome.response.status,
+            userId: auth?.sub ?? null,
+            tenantId: auth?.tenantId ?? null,
+            durationMs: Date.now() - startedAt,
+          },
+        )
+        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, admissionOutcome.response.status, startedAt)
+        return admissionOutcome.response
+      }
     }
 
     if (methodMetadata?.rateLimit) {

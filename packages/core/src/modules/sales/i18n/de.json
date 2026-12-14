@@ -433,6 +433,7 @@
   "sales.config.taxRates.form.codeHelp": "Kleinbuchstaben, Zahlen und Bindestriche.",
   "sales.config.taxRates.form.countryCode": "Ländercode",
   "sales.config.taxRates.form.createTitle": "Steuersatz hinzufügen",
+  "sales.config.taxRates.form.customerGroupId": "Kundengruppen-ID",
   "sales.config.taxRates.form.editTitle": "Steuersatz bearbeiten",
   "sales.config.taxRates.form.isDefault": "Standard-Steuerklasse",
   "sales.config.taxRates.form.isDefaultHelp": "Wird bei neuen Katalogprodukten automatisch vorausgewählt.",

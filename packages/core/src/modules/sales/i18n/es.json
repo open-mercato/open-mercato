@@ -433,6 +433,7 @@
   "sales.config.taxRates.form.codeHelp": "Letras minúsculas, números y guiones.",
   "sales.config.taxRates.form.countryCode": "Código de país",
   "sales.config.taxRates.form.createTitle": "Agregar tipo de impuesto",
+  "sales.config.taxRates.form.customerGroupId": "ID del grupo de clientes",
   "sales.config.taxRates.form.editTitle": "Editar tipo de impuesto",
   "sales.config.taxRates.form.isDefault": "Clase de impuestos predeterminada",
   "sales.config.taxRates.form.isDefaultHelp": "Se selecciona automáticamente para los nuevos productos del catálogo.",

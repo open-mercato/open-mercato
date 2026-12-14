@@ -60,9 +60,7 @@ export default async function CheckoutPublicPayPage({
   const resolvedParams = await params
   const resolvedSearchParams = searchParams ? await searchParams : undefined
   const previewValue = resolvedSearchParams?.preview
-  const preview = Array.isArray(previewValue)
-    ? previewValue.includes('true')
-    : previewValue === 'true'
+  const preview = (Array.isArray(previewValue) ? previewValue[0] : previewValue) === 'true'
   const initial = await loadInitialPayload(resolvedParams.slug, { preview })
   return <PayPage sourceId={resolvedParams.slug} initialPayload={initial.payload} initialLoadError={initial.error} />
 }
