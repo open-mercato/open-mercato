@@ -154,7 +154,7 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
     const call = await apiCall<ProcessKpiSnapshotView>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(definitionId)}/kpis?window=${window}`,
     )
-    if (call.ok && call.result) {
+    if (call.ok && call.result && Array.isArray(call.result.kpis)) {
       setSnapshot(call.result)
       setError(false)
     } else {

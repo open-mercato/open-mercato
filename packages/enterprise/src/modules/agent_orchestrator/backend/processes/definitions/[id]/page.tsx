@@ -185,7 +185,6 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const [goalOpen, setGoalOpen] = React.useState(false)
   const [goalBusy, setGoalBusy] = React.useState(false)
   const [kpiRefresh, setKpiRefresh] = React.useState(0)
-  const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.processDefinitions',
