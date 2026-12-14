@@ -7,7 +7,7 @@ Mode: Spec-implementation run (phased brief). No spec: internal build mechanism,
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Add failing regression test for duplicated app module state across bootstrap entries | inline | todo | — |
+| 1 | 1.1 | Add failing regression test for duplicated app module state across bootstrap entries | inline | done | (this commit) |
 | 1 | 1.2 | Build the bootstrap entry set in one esbuild build with shared chunks | inline | todo | — |
 | 1 | 1.3 | Route bootstrap loaders through the shared entry set | inline | todo | — |
 | 2 | 2.1 | Fall back to isolated per-entry builds when the shared build fails | inline | todo | — |
