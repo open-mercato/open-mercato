@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:net'
 import test from 'node:test'
 import { GenericContainer, Wait } from 'testcontainers'
 import { createKafkaBroadcastProducer, parseKafkaBrokers } from '@open-mercato/enterprise-kafka-kit'
@@ -50,8 +51,19 @@ async function waitForCondition(fn, timeoutMs = 15_000, intervalMs = 50) {
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`)
 }
 
+async function allocateFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '0.0.0.0', () => {
+      const { port } = server.address()
+      server.close((error) => error ? reject(error) : resolve(port))
+    })
+  })
+}
+
 async function startKafkaContainer() {
-  const hostPort = 29092 + Math.floor(Math.random() * 10000)
+  const hostPort = await allocateFreePort()
   const container = await new GenericContainer(KAFKA_IMAGE)
     .withExposedPorts({ container: 9092, host: hostPort })
     .withEnvironment({
