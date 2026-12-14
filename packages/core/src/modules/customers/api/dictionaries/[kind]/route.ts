@@ -29,10 +29,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../lib/companyRelationshipTypeConstants'
+import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/companyRelationshipTypes'
 import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
 import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
-import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 
 const logger = createLogger('customers')
 
@@ -98,13 +99,8 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
-    if (mappedKind === 'activity_type') {
-      const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService
-      const ancestors = await hierarchy.resolveAncestorIds({ tenantId, organizationId })
-      if (ancestors === null) {
-        throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
-      }
-      scopedOrganizationIds = Array.from(new Set([organizationId, ...ancestors.slice().reverse()]))
+    if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+      scopedOrganizationIds = await resolveCompanyRelationshipTypeOrganizationChain(container, { tenantId, organizationId })
     }
     if (mappedKind === DEAL_TYPE_KIND) {
       const chain = await resolveDealTypeOrganizationChain(em, { tenantId, organizationId })
@@ -362,7 +358,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind. Deal types include the selected organization and its ancestors, with the nearest entry taking precedence. Labels are localized for the request locale unless `labels=base` is passed.',
+      description: 'Returns dictionary entries for the requested kind. Company relationship types, activity types and deal types include the selected organization and its ancestors. For deal types the nearest entry takes precedence. Labels are localized for the request locale unless `labels=base` is passed.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },

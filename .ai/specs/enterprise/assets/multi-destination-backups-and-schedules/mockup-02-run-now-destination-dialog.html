@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Open Mercato — Back Up Now Destination Picker Dialog (Mockup Proposal)</title>
+<style>
+  :root {
+    --fg: #171717;
+    --muted-fg: #6b7280;
+    --border: #e5e5e5;
+    --muted: #f5f5f5;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --accent-indigo-bg: rgba(99, 102, 241, 0.06);
+    --info-bg: #eff6ff;
+    --info-border: #bfdbfe;
+    --info-text: #1e40af;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: linear-gradient(180deg, #f5f5f5 0%, #ebebeb 100%);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .backdrop {
+    position: fixed; inset: 0;
+    background: rgba(16, 24, 40, 0.42);
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+  }
+  .dialog {
+    width: 100%;
+    max-width: 540px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: 0 20px 40px rgba(16, 24, 40, 0.16);
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .dialog-title { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+  .dialog-desc { font-size: 13px; color: var(--muted-fg); margin-top: 4px; line-height: 1.45; }
+  .close-btn {
+    width: 28px; height: 28px; border-radius: 6px; border: none; background: transparent;
+    color: var(--muted-fg); font-size: 18px; cursor: pointer;
+  }
+  .field-label { font-size: 13px; font-weight: 500; color: var(--fg); margin-bottom: 6px; display: block; }
+  .dest-options { display: flex; flex-direction: column; gap: 8px; }
+  .dest-option {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 13px;
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    background: #fff;
+  }
+  .dest-option.selected {
+    border-color: var(--accent-indigo);
+    background: var(--accent-indigo-bg);
+  }
+  .dest-left { display: flex; align-items: flex-start; gap: 10px; }
+  .checkbox {
+    width: 16px; height: 16px; border-radius: 4px; margin-top: 2px;
+    border: 1.5px solid #d4d4d8; background: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; color: #fff; flex-shrink: 0;
+  }
+  .dest-option.selected .checkbox {
+    background: var(--accent-indigo);
+    border-color: var(--accent-indigo);
+  }
+  .opt-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .opt-sub { font-size: 12px; color: var(--muted-fg); margin-top: 2px; }
+  .mono {
+    font-family: var(--font-mono); font-size: 11px;
+    background: var(--muted); border: 1px solid var(--border);
+    border-radius: 9999px; padding: 1px 7px; color: #262626;
+  }
+  .pill {
+    font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 9999px;
+    background: var(--muted); color: #404040; white-space: nowrap;
+  }
+  .alert-info {
+    border: 1px solid var(--info-border);
+    background: var(--info-bg);
+    color: var(--info-text);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .input {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-size: 13px;
+    font-family: var(--font-sans);
+    color: var(--fg);
+  }
+  .footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 4px;
+  }
+  .kbd-hint { font-size: 11px; color: var(--muted-fg); }
+  .btn-group { display: flex; align-items: center; gap: 8px; }
+  .btn {
+    border-radius: 8px; font-size: 13px; font-weight: 500;
+    padding: 8px 14px; border: 1px solid transparent; cursor: pointer;
+  }
+  .btn-outline { background: #fff; border-color: var(--border); color: var(--fg); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); }
+</style>
+</head>
+<body>
+<div class="backdrop">
+  <section class="dialog" role="dialog" aria-label="Start encrypted backup now">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title">Start encrypted backup now?</h2>
+        <p class="dialog-desc">Select one or more configured destinations. Plaintext backups are never created from the admin panel.</p>
+      </div>
+      <button class="close-btn" aria-label="Close">×</button>
+    </div>
+
+    <div>
+      <span class="field-label">Target destinations</span>
+      <div class="dest-options">
+        <div class="dest-option selected">
+          <div class="dest-left">
+            <div class="checkbox">✓</div>
+            <div>
+              <div class="opt-title">EU Offsite SSH <span class="mono">offsite-ssh</span></div>
+              <div class="opt-sub">open-mercato/ssh · backup-eu.internal:2222 · Last backup 4 m ago (~13 sec)</div>
+            </div>
+          </div>
+          <span class="pill">Remote</span>
+        </div>
+
+        <div class="dest-option selected">
+          <div class="dest-left">
+            <div class="checkbox">✓</div>
+            <div>
+              <div class="opt-title">Local NVMe <span class="mono">local-disk</span></div>
+              <div class="opt-sub">open-mercato/directory · /srv/recovery/local-backups · Last backup 2 h ago (~9 sec)</div>
+            </div>
+          </div>
+          <span class="pill">Local</span>
+        </div>
+
+        <div class="dest-option">
+          <div class="dest-left">
+            <div class="checkbox"></div>
+            <div>
+              <div class="opt-title">Cloudflare R2 DR <span class="mono">r2-dr</span></div>
+              <div class="opt-sub">open-mercato/cloudflare-r2 · om-prod-dr/backups (eu) · Last backup 8 d ago</div>
+            </div>
+          </div>
+          <span class="pill">Remote</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="alert-info">
+      <strong>Sequential execution:</strong> Selected destinations queue as independent runs and execute one at a time in FIFO order to protect PostgreSQL load.
+    </div>
+
+    <div>
+      <label class="field-label" for="label">Optional label</label>
+      <input id="label" class="input" value="Pre-upgrade 0.11 snapshot" />
+    </div>
+
+    <div class="footer">
+      <span class="kbd-hint">⌘Enter to start · Esc to cancel</span>
+      <div class="btn-group">
+        <button class="btn btn-outline">Cancel</button>
+        <button class="btn btn-primary">Start backup (2 destinations)</button>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

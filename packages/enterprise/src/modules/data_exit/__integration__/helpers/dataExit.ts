@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createModuleQueue } from '@open-mercato/queue'
 import { expect, type APIRequestContext, type APIResponse, type TestInfo } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   apiRequestWithSelectedOrg, createOrganizationFixture, createRoleFixture, createUserFixture,
   deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
@@ -19,13 +19,31 @@ import { readZip } from '../../__tests__/helpers/zip-reader'
 export type RunSummary = { id: string; status: string; resumable: boolean; totals: { records: number; parts: number } }
 export type RunDetail = { run: RunSummary; items: Array<{ moduleId: string; status: string }>; parts: Array<{ seq: number; available: boolean }> }
 
-const TERMINAL = new Set(['completed', 'incomplete', 'failed', 'cancelled', 'expired'])
+const TERMINAL = new Set(['completed', 'incomplete', 'failed', 'cancelled', 'expired', 'refused'])
 
 export async function createExportOrganization(request: APIRequestContext, token: string) {
   const { tenantId } = getTokenContext(token)
   const name = `QA Data Exit ${randomUUID()}`
   const id = await createOrganizationFixture(request, token, { name, tenantId })
   return { id, name, tenantId, remove: () => deleteOrganizationIfExists(request, token, id) }
+}
+
+export async function createIsolatedErasureOrganization(
+  request: APIRequestContext,
+  superToken: string,
+  cleanup: Array<() => Promise<unknown>>,
+) {
+  const name = `QA Data Exit Erasure ${randomUUID()}`
+  const createdTenant = await apiRequest(request, 'POST', '/api/directory/tenants', {
+    token: superToken,
+    data: { name },
+  })
+  expect(createdTenant.status()).toBe(201)
+  const tenantId = expectId((await readJsonSafe<{ id?: string }>(createdTenant))?.id, 'Expected a tenant ID')
+  cleanup.unshift(() => deleteGeneralEntityIfExists(request, superToken, '/api/directory/tenants', tenantId))
+  const id = await createOrganizationFixture(request, superToken, { name, tenantId })
+  cleanup.unshift(() => deleteOrganizationIfExists(request, superToken, id))
+  return { id, tenantId }
 }
 
 export async function createScopedUser(
@@ -47,6 +65,23 @@ export async function createScopedUser(
   })
   cleanup.unshift(() => deleteUserIfExists(request, superToken, userId))
   return getAuthToken(request, email, password)
+}
+
+export async function requireTwoPersonErasureApproval(
+  tenantId: string,
+  cleanup: Array<() => Promise<unknown>>,
+): Promise<void> {
+  const policyId = randomUUID()
+  await withClient((client) =>
+    client.query(
+      `insert into module_configs (id, module_id, name, value_json, tenant_id, created_at, updated_at)
+       values ($1, 'data_exit', 'requireTwoPersonErasureApproval', 'true'::jsonb, $2, now(), now())`,
+      [policyId, tenantId],
+    ),
+  )
+  cleanup.unshift(() =>
+    withClient((client) => client.query('delete from module_configs where id = $1', [policyId])),
+  )
 }
 
 export async function createRun(request: APIRequestContext, token: string, data: Record<string, unknown>) {
@@ -74,7 +109,7 @@ export async function waitForTerminal(request: APIRequestContext, token: string,
       },
       { intervals: [100, 250, 500] },
     )
-    .toMatch(/^(completed|incomplete|failed|cancelled|expired)$/)
+    .toMatch(/^(completed|incomplete|failed|cancelled|expired|refused)$/)
   return detail as unknown as RunDetail
 }
 

@@ -9,6 +9,10 @@ export const sudoTargets: SecuritySudoTarget[] = [
     identifier: 'security.admin.mfa.reset',
     challengeMethod: 'auto',
   },
+  {
+    identifier: 'security.admin.portal_mfa.reset',
+    challengeMethod: 'auto',
+  },
 ]
 
 export default sudoTargets

@@ -36,6 +36,7 @@ beforeEach(() => {
     resolve: (name: string) => {
       if (name === 'integrationCredentialsService') return {}
       if (name === 'em') return {
+        config: { get: () => ({ max: 2 }) },
         fork: () => ({
           transactional: async (run: (transaction: { execute: () => Promise<Array<{ locked: boolean }>> }) => Promise<unknown>) =>
             run({ execute: async () => [{ locked: true }] }),
@@ -69,6 +70,8 @@ describe('Tillio operator API diagnostics', () => {
     let transactionTail = Promise.resolve()
     const execute = jest.fn().mockResolvedValue([{ locked: true }])
     const em = {
+      config: { get: () => ({ max: 2 }) },
+      fork: () => em,
       transactional: <Result>(run: (transaction: { execute: typeof execute }) => Promise<Result>) => {
         const result = transactionTail.then(() => run({ execute }))
         transactionTail = result.then(() => undefined, () => undefined)
@@ -78,7 +81,7 @@ describe('Tillio operator API diagnostics', () => {
     createRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'integrationCredentialsService') return {}
-        if (name === 'em') return { fork: () => em }
+        if (name === 'em') return em
         throw new Error(`[internal] Unexpected dependency: ${name}`)
       },
     })
@@ -110,7 +113,7 @@ describe('Tillio operator API diagnostics', () => {
     expect(winningResponse.status).toBe(200)
     expect(concurrentResponse.status).toBe(200)
     expect(await concurrentResponse.json()).toEqual({ ok: true, detached: false, revoked: false })
-    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledTimes(4)
     expect(execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:operators:tn:org'])
   })
 
