@@ -27,3 +27,7 @@
 - Fixed: 3.1-review-fix 4207275436 (cancel row lock, 5xx store context → 503, fork reasons, erase re-check), 3.2-review-fix 65b4758865 (cancel vs supersede on real Postgres, race test renamed, PLAN wording on redaction).
 - Decision: §9.2 body mapping and request limits go to CH1b, which owns the routes.
 - Decision: per the coordinator, the gate stayed package-scoped; monorepo `yarn test`/`typecheck`/`build:app` and Playwright are left to CI.
+
+## 2026-12-14T18:55:22Z — run ended
+- PR https://github.com/open-mercato/open-mercato/pull/12586 marked ready; labels review, feature, needs-qa, priority-medium, risk-high; summary comment posted.
+- Lock released after this commit (label, claim comment, atomic ref). Worktree kept for follow-up fixes.
