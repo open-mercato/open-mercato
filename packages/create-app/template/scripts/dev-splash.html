@@ -986,25 +986,36 @@
       .git-repo-message { color: var(--muted); font-size: 13px; line-height: 1.5; text-wrap: pretty; }
       .git-repo-message:empty { display: none; }
       .git-repo-grid {
-        width: 100%; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: 10px;
-        margin-top: 4px; padding: 14px; border: 1px solid var(--line); border-radius: 8px;
-        background: var(--panel); text-align: start;
+        width: min(100%, 13rem); grid-template-columns: minmax(0, 1fr); gap: 12px;
+        margin-top: 6px; text-align: start;
       }
-      .git-repo-grid:has(#git-repo-owner-field[hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
+      .git-repo-field { gap: 4px; }
       .git-repo-field[hidden] { display: none; }
       .git-repo-label { font-size: 12px; font-weight: 400; line-height: 1.4; }
       .git-repo-input,
       .git-repo-select {
-        min-height: 34px; padding: 0 10px; border-color: var(--line); border-radius: 8px; background: transparent;
+        min-height: 34px; padding: 0 10px; border-color: var(--line); border-radius: 8px; background-color: var(--panel);
         font: 400 14px/1.4 var(--ui-font); letter-spacing: -.01em; text-overflow: ellipsis;
       }
-      .git-repo-select { cursor: pointer; }
-      .git-repo-select[disabled] { cursor: not-allowed; }
-      :is(.git-repo-input, .git-repo-select):focus-visible { outline-offset: 0; }
-      .git-repo-secondary { font-size: 13px; }
-      @media (max-width: 420px) {
-        .git-repo-grid, .git-repo-grid:has(#git-repo-owner-field[hidden]) { grid-template-columns: 1fr; }
+      .git-repo-select {
+        appearance: none; -webkit-appearance: none; padding-inline-end: 30px; cursor: pointer;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: right 10px center;
       }
+      .git-repo-select[disabled] { cursor: not-allowed; }
+      :is(.git-repo-input, .git-repo-select):focus-visible { outline: 0; border-color: var(--focus); }
+      .git-repo-segment {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 2px;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--hover);
+      }
+      .git-repo-segment button {
+        min-height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+        color: var(--muted); font: 400 13px/1.4 var(--ui-font); letter-spacing: -.01em; cursor: pointer;
+      }
+      .git-repo-segment button[aria-checked="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px var(--key-shadow); }
+      .git-repo-segment button:disabled { cursor: not-allowed; }
+      .git-repo-segment button:focus-visible { outline-offset: 0; }
+      .git-repo-secondary { font-size: 13px; }
       .start > .incident-box { margin-top: 12px; }
       .incident-detail { color: var(--muted); font-size: 15px; line-height: 1.5; text-wrap: pretty; }
 
@@ -1204,13 +1215,17 @@
             <span class="git-repo-label" id="git-repo-name-label">Repository</span>
             <input class="git-repo-input" id="git-repo-name" type="text" autocomplete="off" />
           </label>
-          <label class="git-repo-field">
+          <div class="git-repo-field">
             <span class="git-repo-label" id="git-repo-visibility-label">Visibility</span>
-            <select class="git-repo-select" id="git-repo-visibility">
+            <div class="git-repo-segment" id="git-repo-segment" role="radiogroup" aria-labelledby="git-repo-visibility-label">
+              <button type="button" role="radio" data-visibility="private" aria-checked="true"></button>
+              <button type="button" role="radio" data-visibility="public" aria-checked="false"></button>
+            </div>
+            <select id="git-repo-visibility" hidden>
               <option value="private">Private</option>
               <option value="public">Public</option>
             </select>
-          </label>
+          </div>
         </div>
         <div class="git-repo-secondary" id="git-repo-secondary" hidden></div>
       </section>
@@ -1259,6 +1274,7 @@
       const gitRepoToggle = document.getElementById('git-repo-toggle')
       const gitRepoPreview = document.getElementById('git-repo-preview')
       const gitRepoTarget = document.getElementById('git-repo-target')
+      const gitRepoSegmentButtons = Array.from(document.querySelectorAll('#git-repo-segment button'))
       const gitRepoLink = document.getElementById('git-repo-link')
       const gitRepoSecondary = document.getElementById('git-repo-secondary')
       const activityList = document.getElementById('activity-list')
@@ -2414,7 +2430,12 @@
       }
 
       gitRepoOwner.addEventListener('change', renderGitRepoPreview)
-      gitRepoVisibility.addEventListener('change', renderGitRepoPreview)
+      gitRepoSegmentButtons.forEach((button) => {
+        button.addEventListener('click', () => {
+          gitRepoVisibility.value = button.dataset.visibility
+          renderGitRepoFlow(lastState)
+        })
+      })
       gitRepoName.addEventListener('input', () => {
         gitRepoName.dataset.userEdited = 'true'
         renderGitRepoPreview()
@@ -2578,6 +2599,12 @@
         renderGitRepoPreview()
         gitRepoName.disabled = busy || !showForm
         gitRepoVisibility.disabled = busy || !showForm
+        gitRepoSegmentButtons.forEach((button) => {
+          const visibility = button.dataset.visibility
+          button.textContent = t(visibility === 'public' ? 'gitRepoVisibilityPublic' : 'gitRepoVisibilityPrivate')
+          button.setAttribute('aria-checked', gitRepoVisibility.value === visibility ? 'true' : 'false')
+          button.disabled = busy || !showForm
+        })
         gitRepoOwner.disabled = busy || !showOwnerField
 
         gitRepoLink.hidden = !canOpenRepository
@@ -2724,7 +2751,10 @@
         else if (!incident && state?.failed) hint = 'failureGuide'
         const busyPort = disconnected ? null : resolveBusyPort(state, incident)
         if (busyPort) hint = 'portGuide'
-        setRichText(guidance, hint ? t(hint, { port: busyPort ?? '' }) : '')
+        const readyHost = !hint && state?.ready === true && typeof state?.loginUrl === 'string' && state.loginUrl
+          ? new URL(state.loginUrl, window.location.href).host
+          : ''
+        setRichText(guidance, hint ? t(hint, { port: busyPort ?? '' }) : readyHost)
         if (statusCard.classList.contains('disconnected') !== disconnected) {
           copyFeedback = ''
           diagnosticPreview.open = false
@@ -2861,7 +2891,6 @@
             statusCard.classList.add('ready')
             statusCard.classList.remove('failed')
             loginLabel.textContent = t('loginReady')
-            setRichText(guidance, new URL(state.loginUrl, window.location.href).host)
             loginButton.classList.remove('danger')
             loginButton.classList.add('primary')
             loginButton.href = state.loginUrl
