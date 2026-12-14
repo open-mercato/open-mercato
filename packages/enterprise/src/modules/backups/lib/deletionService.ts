@@ -89,9 +89,18 @@ export async function claimBackupDeletion(
         { createdAt: 'desc' as const },
         { id: 'desc' as const },
       ]
-      const newestWhere: Record<string, unknown> = run.storageTargetFingerprint
-        ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
-        : { status: 'completed', storageTargetFingerprint: null }
+      const newestWhere: Record<string, unknown> =
+        run.storageTargetFingerprint && config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+          : run.storageTargetFingerprint
+            ? {
+                status: 'completed',
+                $or: [
+                  { storageTargetFingerprint: run.storageTargetFingerprint },
+                  { storageTargetFingerprint: null },
+                ],
+              }
+            : { status: 'completed', storageTargetFingerprint: null }
       const newest = await tx.findOne(BackupRun, newestWhere, { orderBy: newestOrderBy })
       if (newest?.id === run.id) return { kind: 'newest' }
     }

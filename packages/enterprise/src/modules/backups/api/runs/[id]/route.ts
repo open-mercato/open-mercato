@@ -51,10 +51,18 @@ export async function GET(
 
     let isNewestCompleted = false
     if (run.status === 'completed') {
-      const newestWhere: Record<string, unknown> = {
-        status: 'completed',
-        storageTargetFingerprint: run.storageTargetFingerprint ?? null,
-      }
+      const newestWhere: Record<string, unknown> =
+        run.storageTargetFingerprint && config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+          : run.storageTargetFingerprint
+            ? {
+                status: 'completed',
+                $or: [
+                  { storageTargetFingerprint: run.storageTargetFingerprint },
+                  { storageTargetFingerprint: null },
+                ],
+              }
+            : { status: 'completed', storageTargetFingerprint: null }
       const newestCompleted = await fork.findOne(
         BackupRun,
         newestWhere,

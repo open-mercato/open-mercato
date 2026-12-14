@@ -67,27 +67,29 @@ export async function executeBackupRetention(
 
       try {
         // Protect the newest completed backup independently per destination (by storageTargetFingerprint).
-        // In legacy single-destination mode, prefer the newest fingerprinted backup on this target so a
-        // pre-fingerprint (null) row cannot steal protection from active archives, falling back to null
-        // fingerprint only when no fingerprinted completed row exists.
+        // In legacy single-destination mode, include pre-fingerprint rows (storageTargetFingerprint: null)
+        // alongside the active fingerprint (preserving legacy TC-BACKUPS-DELETE-001 contract) while
+        // excluding completed rows belonging to a different target fingerprint.
         const newestOrderBy = [
           { finishedAt: QueryOrder.DESC_NULLS_LAST },
           { createdAt: 'desc' as const },
           { id: 'desc' as const },
         ]
+        const newestWhere: Record<string, unknown> = config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: fingerprint }
+          : {
+              status: 'completed',
+              $or: [
+                { storageTargetFingerprint: fingerprint },
+                { storageTargetFingerprint: null },
+              ],
+            }
         // Fork to read fresh completed rows outside any stale identity map.
-        let newestCompleted = await em.fork().findOne(
+        const newestCompleted = await em.fork().findOne(
           BackupRun,
-          { status: 'completed', storageTargetFingerprint: fingerprint },
+          newestWhere,
           { fields: ['id'], orderBy: newestOrderBy },
         )
-        if (!newestCompleted && !config.multiDestination) {
-          newestCompleted = await em.fork().findOne(
-            BackupRun,
-            { status: 'completed', storageTargetFingerprint: null },
-            { fields: ['id'], orderBy: newestOrderBy },
-          )
-        }
         protectedRunIds[dest.id] = newestCompleted?.id ?? null
 
         let afterId: string | undefined
