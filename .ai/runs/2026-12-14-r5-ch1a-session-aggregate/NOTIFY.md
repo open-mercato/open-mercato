@@ -9,3 +9,10 @@
 - Prerequisites verified on origin/main 9fcc74e631: CH0b `isIdempotentCheckoutTransactionStatusConflict`, `buildEncryptionMapBackfillSql` + `Migration20261109120000` pattern, `StoreContextService.resolve(request, { fresh })` + `channel.salesChannelId`, `getCustomerAuthFromRequest`, DI `cartService`, `enforceCommandOptimisticLockWithGuards`, `findWithDecryption`. `getCheckoutView` absent as expected (CA3; RL-15).
 - Decision: spec wins over the card (R4); differences D1–D18 in PLAN.md.
 - Decision: every Step runs inline (tightly coupled slice; the main session holds the spec context).
+
+## 2026-12-14T17:35:22Z — checkpoint 1
+- Steps 1.1–1.5 landed (e906e9c4e6..0c75b14ef4); targeted validation green (checkpoint-1-checks.md).
+- Draft PR #12586 opened and claimed (atomic lock `refs/om-locks/pr-12586`, claim comment 7707817811).
+- Decision: `token_hash` uniqueness is a `@Unique` constraint; MikroORM 7 ignores `@Index({ options: { unique: true } })` (the reference's form would have generated a plain index).
+- Decision: the session privacy handler has its own DI key `checkoutSessionPrivacyHandler` (D12): data_exit calls a handler once per data class without the class id.
+- UI pass skipped: no UI in this step.
