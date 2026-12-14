@@ -6,7 +6,8 @@ const scopes = new AsyncLocalStorage<{ context: DatabaseExecutionContext; active
 const invocations: NonNullable<ReturnType<typeof scopes.getStore>>[] = []
 const findOne = jest.fn()
 const clear = jest.fn()
-const em = { findOne, clear }
+const execute = jest.fn()
+const em = { findOne, clear, getConnection: () => ({ execute }) }
 const fork = jest.fn(() => em)
 const ownerResolve = jest.fn()
 const getModules = jest.fn(() => [{ id: 'owner', workers: [{ id: 'owner:global', queue: 'global' }] }])
@@ -160,4 +161,40 @@ test.each([scheduleId, legacyScheduleId])('queue dispatcher resolves persisted s
   expect(invocations.every((invocation) => !invocation.active)).toBe(true)
   await expect(handler({ ...job, payload: { ...persistedEnvelope, tenantId: scheduleId } }, context)).rejects.toThrow('persisted scope')
   expect(createContainer).toHaveBeenCalledTimes(2)
+})
+
+test.each([
+  ['schedule_missing', null, 'missing schedule'],
+  ['schedule_scope_changed', schedule({ tenantId: scheduleId }), 'persisted scope'],
+  ['schedule_disabled', schedule({ triggerRevision: 2, isEnabled: false }), 'obsolete occurrence'],
+  ['stale_trigger_revision', schedule({ triggerRevision: 3, isEnabled: true }), 'obsolete occurrence'],
+] as const)('settles %s at the dispatcher boundary using only the obsolete occurrence authority', async (reason, persistedSchedule, message) => {
+  findOne.mockResolvedValue(persistedSchedule)
+  execute.mockImplementationOnce(async () => {
+    expect(scopes.getStore()?.context).toMatchObject({ kind: 'maintenance', operation: 'scheduler.execution-discovery' })
+    expect(scopes.getStore()?.active).toBe(true)
+  })
+  registerDatabaseModuleDeclarations([{ moduleId: 'scheduler', declarations: database }])
+  const worker = jest.fn()
+  const createContainer = jest.fn()
+  const handler = createPerJobWorkerHandler([{
+    id: 'scheduler:execute-schedule', queue: 'scheduler-execution', moduleId: 'scheduler',
+    handler: worker,
+  }], createContainer)
+  const occurrenceId = '33333333-3333-4333-8333-333333333333'
+  const scheduledAt = '2026-12-11T12:00:00.000Z'
+  const payload = { ...envelope, occurrenceId, triggerRevision: 2, scheduledAt }
+
+  await expect(handler(
+    { id: 'execution', payload, createdAt: new Date() } as QueuedJob,
+    { queueName: 'scheduler-execution', jobId: 'execution', attemptNumber: 1 } as JobContext,
+  )).rejects.toThrow(message)
+
+  expect(worker).not.toHaveBeenCalled()
+  expect(createContainer).not.toHaveBeenCalled()
+  expect(execute).toHaveBeenCalledWith(
+    expect.stringContaining('and not exists'),
+    [reason, occurrenceId, scheduleId, 'tenant', tenantId, null, 2, scheduledAt],
+  )
+  expect(invocations[0]?.active).toBe(false)
 })

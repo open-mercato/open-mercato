@@ -13,7 +13,14 @@ on:
       - 'packages/core/src/modules/customers/__integration__/TC-CRM-880*.spec.ts'
       - 'packages/core/src/modules/dictionaries/__integration__/TC-DICT-8803-*.spec.ts'
       - 'packages/core/src/modules/directory/__integration__/TC-DIR-015-*.spec.ts'
+      - 'packages/core/src/modules/wms/**'
+      - 'packages/core/src/modules/wms_customers/**'
+      - 'packages/core/src/modules/wms_sales/**'
+      - 'packages/core/src/modules/sales/__integration__/TC-SALES-9207-*.spec.ts'
+      - 'packages/cli/src/lib/resolver.ts'
+      - 'packages/cli/src/lib/testing/integration-discovery.ts'
       - 'scripts/test-create-app-integration.ts'
+      - 'scripts/test-wms-standalone.ts'
       - 'scripts/lib/standalone-preset-*.ts'
       - 'scripts/lib/packed-kernel-boot.ts'
   schedule:
@@ -24,12 +31,18 @@ on:
         description: Run all integration specs eligible for each preset
         type: boolean
         default: true
+      wms_scenario:
+        description: Run one packed WMS scenario instead of the full preset matrix
+        type: choice
+        options: [all, inventory, fulfillment, legacy]
+        default: all
 
 permissions:
   contents: read
 
 jobs:
   boot:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.wms_scenario == 'all' }}
     name: Boot ${{ matrix.preset }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -60,6 +73,35 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: preset-playwright-${{ matrix.preset }}
+          path: .ai/qa/test-results
+          include-hidden-files: true
+
+  wms-integration:
+    if: ${{ github.event_name != 'schedule' }}
+    name: WMS ${{ matrix.scenario }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.wms_scenario != 'all' && format('["{0}"]', inputs.wms_scenario) || '["inventory", "fulfillment", "legacy"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.19.0'
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
+      - name: Exercise the packed WMS app
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: yarn test:create-app:wms-presets "$SCENARIO"
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: wms-playwright-${{ matrix.scenario }}
           path: .ai/qa/test-results
           include-hidden-files: true
 

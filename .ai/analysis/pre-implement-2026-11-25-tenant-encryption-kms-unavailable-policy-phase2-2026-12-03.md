@@ -8,7 +8,7 @@
 
 Every blocker is a spec edit. Three of them need an owner decision first (listed below).
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · spec PR #11602 at `8b94cdd33a` (stacked on #11582) · audited 2026-12-03.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · spec PR #11602 at `8b94cdd33a` (stacked on #11582) · audited 2026-12-03.
 - **Code baseline:** #11582 head `351ac90fbe`, which contains current `main` with #11514.
 - **Rules applied:** `BACKWARD_COMPATIBILITY.md`; template `.ai/skills/om-spec-writing/references/spec-template.md`.
 - **Scope:** Phase 2 only. Phase 1 is on #11582. Phase 3 was not audited.

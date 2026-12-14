@@ -30,6 +30,7 @@ import {
   requestMfaEmergencyBypassNotification,
   readSecuritySetupTokenSecret,
   resetMfaEmergencyBypassStartupWarningForTests,
+  resolvePortalSecurityModuleConfigForRequest,
   resolveSecurityModuleConfigForRequest,
 } from '../security-config'
 
@@ -96,6 +97,89 @@ describe('security-config', () => {
 
     expect(resolved.webauthn.rpId).toBe('login.example.com')
     expect(resolved.webauthn.expectedOrigins).toEqual(['https://login.example.com'])
+  })
+
+  describe('portal WebAuthn relying party resolution', () => {
+    const portalEnv = {
+      APP_URL: 'https://app.example.com',
+      OM_SECURITY_WEBAUTHN_RP_ID: 'login.example.com',
+      OM_SECURITY_WEBAUTHN_ORIGIN: 'https://login.example.com',
+    }
+    const portalRequest = (host: string) => new Request(`https://${host}/api/security/portal/mfa/prepare`)
+    const activeMappings = (hostnames: string[]) => jest.fn(async (hostname: string) => hostnames.includes(hostname))
+
+    test('uses the request host when it is the app host', async () => {
+      const resolved = await resolvePortalSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('app.example.com'),
+        null,
+        portalEnv,
+      )
+
+      expect(resolved.webauthn.rpId).toBe('app.example.com')
+      expect(resolved.webauthn.expectedOrigins).toEqual(['https://app.example.com'])
+    })
+
+    test('uses the request host when it is an active domain mapping of the tenant', async () => {
+      const isTenantPortalHost = activeMappings(['shop.customer.com'])
+      const resolved = await resolvePortalSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('shop.customer.com'),
+        isTenantPortalHost,
+        portalEnv,
+      )
+
+      expect(isTenantPortalHost).toHaveBeenCalledWith('shop.customer.com')
+      expect(resolved.webauthn.rpId).toBe('shop.customer.com')
+      expect(resolved.webauthn.expectedOrigins).toEqual(['https://shop.customer.com'])
+    })
+
+    test('falls back to the explicit env RP ID for an inactive or unknown host', async () => {
+      const resolved = await resolvePortalSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('unknown.customer.com'),
+        activeMappings([]),
+        portalEnv,
+      )
+
+      expect(resolved.webauthn.rpId).toBe('login.example.com')
+      expect(resolved.webauthn.expectedOrigins).toEqual(['https://login.example.com'])
+    })
+
+    test('falls back to the env RP ID when the domain lookup fails', async () => {
+      const resolved = await resolvePortalSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('shop.customer.com'),
+        jest.fn(async () => {
+          throw new Error('lookup failed')
+        }),
+        portalEnv,
+      )
+
+      expect(resolved.webauthn.rpId).toBe('login.example.com')
+    })
+
+    test('falls back to the request host when no env RP ID is configured', async () => {
+      const resolved = await resolvePortalSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('unknown.customer.com'),
+        activeMappings([]),
+        { APP_URL: 'https://app.example.com' },
+      )
+
+      expect(resolved.webauthn.rpId).toBe('unknown.customer.com')
+    })
+
+    test('leaves backoffice resolution unchanged for the same request', () => {
+      const resolved = resolveSecurityModuleConfigForRequest(
+        defaultSecurityModuleConfig,
+        portalRequest('app.example.com'),
+        portalEnv,
+      )
+
+      expect(resolved.webauthn.rpId).toBe('login.example.com')
+      expect(resolved.webauthn.expectedOrigins).toEqual(['https://login.example.com'])
+    })
   })
 
   test('falls back to defaults for invalid values', () => {

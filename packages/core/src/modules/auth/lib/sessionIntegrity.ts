@@ -118,18 +118,19 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
   }
 
   if (!user || user.isConfirmed === false) return null
-  let canonicalEmail = auth.email
+  const sealedEmail = looksLikeEncryptedPayload(user.email)
+  const sealedClaim = looksLikeEncryptedPayload(auth.email)
+  let canonicalEmail = sealedClaim ? undefined : auth.email
   if (typeof auth.email === 'string' && auth.email !== user.email) {
-    if (looksLikeEncryptedPayload(auth.email)) {
+    if (sealedClaim) {
       if (!(await storedEmailMatches(em, user.id, auth.email))) return null
-      if (!looksLikeEncryptedPayload(user.email)) canonicalEmail = user.email
-    } else {
+      if (!sealedEmail) canonicalEmail = user.email
+    } else if (sealedEmail) {
       const emailHash = user.emailHash
-      if (
-        !looksLikeEncryptedPayload(user.email)
-        || !emailHash
-        || !emailHashLookupValues(auth.email).includes(emailHash)
-      ) return null
+      if (!emailHash || !emailHashLookupValues(auth.email).includes(emailHash)) return null
+    } else {
+      if (typeof user.email !== 'string' || auth.email.trim().toLowerCase() !== user.email.trim().toLowerCase()) return null
+      canonicalEmail = user.email
     }
   }
 

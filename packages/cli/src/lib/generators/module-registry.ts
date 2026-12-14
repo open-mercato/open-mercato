@@ -1,4 +1,5 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -81,6 +82,7 @@ import {
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
 import { databaseDeclarationsPlugin } from './database-declarations'
+import { loadModuleGeneratorPlugins, validateGeneratorPlugin } from './generator-plugin-loader'
 import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
@@ -166,6 +168,8 @@ type RuntimeApiMethodMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: {
     points: number
     duration: number
@@ -234,6 +238,7 @@ type SerializablePageMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  requireAnyFeatures?: string[]
   requireCustomerAuth?: boolean
   requireCustomerFeatures?: string[]
   title?: string
@@ -1853,6 +1858,9 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   if (Array.isArray(source.requireFeatures)) {
     normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    normalized.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
+  }
   if (source.rateLimit && typeof source.rateLimit === 'object') {
     const rateLimit = source.rateLimit as Record<string, unknown>
     if (typeof rateLimit.points === 'number' && typeof rateLimit.duration === 'number') {
@@ -1900,7 +1908,7 @@ function detectExportedHttpMethods(sourceFile: string): HttpMethod[] {
 }
 
 function buildPageRouteProps(metaExpr: string, routePath: string): string {
-  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
+  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireAnyFeatures: (${metaExpr})?.requireAnyFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
 }
 
 function buildPageRouteManifestSpread(metaExpr: string, routePath: string): WriterFunction {
@@ -1989,6 +1997,7 @@ function normalizePageMetadata(raw: unknown): SerializablePageMetadata | null {
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
   if (Array.isArray(source.requireRoles)) normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   if (Array.isArray(source.requireFeatures)) normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  if (Array.isArray(source.requireAnyFeatures)) normalized.requireAnyFeatures = source.requireAnyFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.requireCustomerAuth === 'boolean') normalized.requireCustomerAuth = source.requireCustomerAuth
   if (Array.isArray(source.requireCustomerFeatures)) normalized.requireCustomerFeatures = source.requireCustomerFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.title === 'string') normalized.title = source.title
@@ -3152,6 +3161,7 @@ function buildPageRouteEntries(metaExpr: WriterFunction, routePath: string): Gen
     { name: 'requireAuth', value: optionalPropertyAccess(meta, 'requireAuth') },
     { name: 'requireRoles', value: optionalPropertyAccess(meta, 'requireRoles') },
     { name: 'requireFeatures', value: optionalPropertyAccess(meta, 'requireFeatures') },
+    { name: 'requireAnyFeatures', value: optionalPropertyAccess(meta, 'requireAnyFeatures') },
     { name: 'requireCustomerAuth', value: optionalPropertyAccess(meta, 'requireCustomerAuth') },
     { name: 'requireCustomerFeatures', value: optionalPropertyAccess(meta, 'requireCustomerFeatures') },
     { name: 'nav', value: optionalPropertyAccess(meta, 'nav') },
@@ -3516,6 +3526,90 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
     }
   }
 
+  const unwrapExpression = (expression: ts.Expression): ts.Expression => {
+    let current = expression
+    while (
+      ts.isParenthesizedExpression(current)
+      || ts.isAsExpression(current)
+      || ts.isSatisfiesExpression(current)
+    ) {
+      current = current.expression
+    }
+    return current
+  }
+
+  const callbackPreservesCommand = (callbackArg: ts.Expression, seen: Set<string>): boolean => {
+    let callback = unwrapExpression(callbackArg)
+    if (ts.isIdentifier(callback)) {
+      if (seen.has(callback.text)) return false
+      const initializer = declarations.get(callback.text)
+      if (!initializer) return false
+      const nextSeen = new Set(seen)
+      nextSeen.add(callback.text)
+      return callbackPreservesCommand(initializer, nextSeen)
+    }
+    if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) return false
+    if (callback.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false
+    if (ts.isFunctionExpression(callback) && callback.asteriskToken) return false
+    const firstParam = callback.parameters[0]
+    if (!firstParam || !ts.isIdentifier(firstParam.name)) return false
+    const paramName = firstParam.name.text
+
+    let returnedExpression: ts.Expression | null = null
+    if (ts.isBlock(callback.body)) {
+      if (callback.body.statements.length !== 1) return false
+      const onlyStatement = callback.body.statements[0]
+      if (!ts.isReturnStatement(onlyStatement) || !onlyStatement.expression) return false
+      returnedExpression = onlyStatement.expression
+    } else {
+      returnedExpression = callback.body
+    }
+
+    const returned = unwrapExpression(returnedExpression)
+    if (ts.isIdentifier(returned)) return returned.text === paramName
+    if (!ts.isObjectLiteralExpression(returned)) return false
+
+    let preservesCommand = false
+    for (const property of returned.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const spreadTarget = unwrapExpression(property.expression)
+        preservesCommand = ts.isIdentifier(spreadTarget) && spreadTarget.text === paramName
+        continue
+      }
+      if (!property.name || ts.isComputedPropertyName(property.name)) {
+        preservesCommand = false
+        continue
+      }
+      const propertyName = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)
+        ? property.name.text
+        : null
+      if (propertyName !== 'command') continue
+      if (!ts.isPropertyAssignment(property)) {
+        preservesCommand = false
+        continue
+      }
+      const init = unwrapExpression(property.initializer)
+      const isParamCommandAccess = (
+        ts.isPropertyAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && init.name.text === 'command'
+      ) || (
+        ts.isElementAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && ts.isStringLiteralLike(init.argumentExpression)
+        && init.argumentExpression.text === 'command'
+      )
+      const isTargetLiteral = (
+        (ts.isStringLiteralLike(init) || ts.isNoSubstitutionTemplateLiteral(init))
+        && init.text === commandName
+      )
+      preservesCommand = isParamCommandAccess || isTargetLiteral
+    }
+    return preservesCommand
+  }
+
   const expressionDeclaresCommand = (expression: ts.Expression, seen = new Set<string>()): boolean => {
     if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) {
       return expressionDeclaresCommand(expression.expression, seen)
@@ -3527,6 +3621,17 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
       const nextSeen = new Set(seen)
       nextSeen.add(expression.text)
       return expressionDeclaresCommand(initializer, nextSeen)
+    }
+    if (ts.isCallExpression(expression)) {
+      if (
+        ts.isPropertyAccessExpression(expression.expression)
+        && expression.expression.name.text === 'map'
+        && expression.arguments.length >= 1
+        && callbackPreservesCommand(expression.arguments[0], seen)
+      ) {
+        return expressionDeclaresCommand(expression.expression.expression, seen)
+      }
+      return false
     }
     if (ts.isArrayLiteralExpression(expression)) {
       return expression.elements.some((element) => (
@@ -3817,21 +3922,22 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
     [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
   ])
+  const pluginEntries = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPluginEntry[]>()
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
     assertGeneratorPluginUsesTypeOnlyImports(resolved.absolutePath)
-    try {
-      const pluginMod = await import(buildCacheBustedSourceImportUrl(resolved.absolutePath))
-      const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-        pluginMod.generatorPlugins ?? pluginMod.default ?? []
-      for (const plugin of plugins) {
-        if (!pluginRegistry.has(plugin.id)) {
-          pluginRegistry.set(plugin.id, plugin)
-          pluginState.set(plugin.id, { imports: [], configs: [] })
-        }
+    const plugins = await loadModuleGeneratorPlugins({
+      moduleId: discovered.modId,
+      sourceFile: resolved.absolutePath,
+      importModule: (sourceFile) => import(buildCacheBustedSourceImportUrl(sourceFile)),
+    })
+    for (const plugin of plugins) {
+      if (!pluginRegistry.has(plugin.id)) {
+        pluginRegistry.set(plugin.id, plugin)
+        pluginState.set(plugin.id, { imports: [], configs: [] })
       }
-    } catch {}
+    }
   }
 
   const pluginOutputNames = resolveGeneratorPluginOutputNames(pluginRegistry)
@@ -3906,6 +4012,8 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     const dashboardWidgets: string[] = []
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
@@ -4004,7 +4112,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
 
     // Generator plugins: process each registered plugin's convention file
     for (const plugin of pluginRegistry.values()) {
-      processStandaloneConfig({
+      const pluginImportName = processStandaloneConfig({
         roots, imps, modId, importIdRef,
         relativePath: plugin.conventionFile,
         prefix: plugin.importPrefix,
@@ -4012,6 +4120,21 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         standaloneConfigs: pluginState.get(plugin.id)!.configs,
         configExpr: plugin.configExpr,
       })
+      const pluginFile = pluginImportName && typeof plugin.validate === 'function'
+        ? resolveModuleFile(roots, imps, plugin.conventionFile)
+        : null
+      if (pluginImportName && pluginFile) {
+        const sourceFile = pluginFile.absolutePath
+        const entries = pluginEntries.get(plugin.id) ?? []
+        entries.push({
+          moduleId: modId,
+          sourceFile,
+          importPath: sanitizeGeneratedModuleSpecifier(pluginFile.importPath),
+          importName: pluginImportName,
+          readSource: () => fs.readFileSync(sourceFile, 'utf8'),
+        })
+        pluginEntries.set(plugin.id, entries)
+      }
     }
 
     // 11. Setup: setup.ts
@@ -4024,6 +4147,16 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports, runtimeImports)
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4239,6 +4372,24 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
           members: ['default', 'defaultEncryptionMaps'],
           castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
         }),
+      })
+    }
+    if (dataExitImportName) {
+      setupAndBeyondEntries.push({
+        name: 'dataExit',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+          identifier('undefined'),
+        ]),
+      })
+    }
+    if (privacyImportName) {
+      setupAndBeyondEntries.push({
+        name: 'privacy',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
+          identifier('undefined'),
+        ]),
       })
     }
     if (upgradeActionsImportName) {
@@ -4512,6 +4663,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     }
   }
 
+  for (const plugin of pluginRegistry.values()) {
+    await validateGeneratorPlugin({ plugin, entries: pluginEntries.get(plugin.id) ?? [] })
+  }
+
   // Generator plugin outputs (registered via modules' generators.ts)
   if (selectsRegistryOutput(options, 'plugins')) {
     for (const [pluginId, plugin] of pluginRegistry) {
@@ -4607,6 +4762,8 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     const indexResolved = discovered.resolve('index.ts')
@@ -4630,6 +4787,18 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) bootstrapImports.push(buildImportStatement(`* as ${encryption.importName}`, encryption.importPath))
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4833,6 +5002,28 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
+        }),
+      })
+    }
     if (upgradeActionsImportName) {
       moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
@@ -4975,27 +5166,13 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
   const devSupervisorWorkers: DevSupervisorWorkerDescriptor[] = []
   let schedulerStartStatus: DevSupervisorSchedulerStartStatus = 'missing-module'
   let requiresFullBootstrap = selectsRegistryOutput(options, 'supervisor') && (
-    discovery.modules.some((module) => Boolean(module.resolve(databaseDeclarationsPlugin.conventionFile)))
-    || enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
+    enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
     || appDeclaresProgrammaticDevSupervisorOverrides(resolver.getAppDir())
   )
 
   for (const discovered of discovery.modules) {
     const { modId, imps, appImportBase } = discovered
     commandLoaderEntries.push(...discovered.commandLoaderEntries)
-
-    const generatorSource = discovered.resolve('generators.ts')
-    if (generatorSource) {
-      assertGeneratorPluginUsesTypeOnlyImports(generatorSource.absolutePath)
-      try {
-        const pluginModule = await import(buildCacheBustedSourceImportUrl(generatorSource.absolutePath))
-        const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-          pluginModule.generatorPlugins ?? pluginModule.default ?? []
-        requiresFullBootstrap ||= plugins.some((plugin) => Boolean(plugin.bootstrapRegistration))
-      } catch {
-        requiresFullBootstrap = true
-      }
-    }
 
     let cliImportName: string | null = null
     const translations: GeneratedObjectEntry[] = []
@@ -5010,6 +5187,8 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // Module metadata: index.ts (overrideable)
@@ -5033,6 +5212,16 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5211,6 +5400,28 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           members: ['default', 'defaultEncryptionMaps'],
           fallback: emptyArray(),
           castType: "Module['defaultEncryptionMaps']",
+        }),
+      })
+    }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
         }),
       })
     }

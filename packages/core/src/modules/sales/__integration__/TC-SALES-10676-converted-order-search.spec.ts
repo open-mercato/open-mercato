@@ -93,10 +93,12 @@ async function convertQuote(request: APIRequestContext, token: string, quoteId: 
 function hasNumberSearchTokens({ tenantId, organizationId }: SalesScope, orderId: string) {
   return withClient(async (client) => {
     const result = await client.query(
-      `select 1 from search_tokens
-         where entity_type = $1 and field = 'order_number'
-           and tenant_id = $2 and organization_id = $3 and entity_id = $4
-         limit 1`,
+      `select 1 from search_tokens st
+         join search_token_entity_types et on et.id = st.entity_type
+         join search_token_fields f on f.id = st.field
+        where et.name = $1 and f.name = 'order_number'
+          and st.tenant_id = $2 and st.organization_id = $3 and st.entity_id = $4::uuid
+        limit 1`,
       [orderEntityType, tenantId, organizationId, orderId],
     )
     return result.rowCount === 1
@@ -265,7 +267,11 @@ test('TC-SALES-10676: search and backfill keep encrypted order numbers in scope'
     }
 
     await withClient((client) => client.query(
-      "delete from search_tokens where entity_type = $1 and tenant_id = $2 and organization_id = $3 and entity_id = $4 and field = 'order_number'",
+      `delete from search_tokens st
+         using search_token_entity_types et, search_token_fields f
+        where st.entity_type = et.id and st.field = f.id
+          and et.name = $1 and st.tenant_id = $2 and st.organization_id = $3
+          and st.entity_id = $4::uuid and f.name = 'order_number'`,
       [orderEntityType, tenantId, organizationId, orderId],
     ))
     expect(await hasNumberSearchTokens(scope, orderId)).toBe(false)
