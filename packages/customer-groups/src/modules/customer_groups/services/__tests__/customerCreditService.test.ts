@@ -38,12 +38,39 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import {
   CustomerCreditServiceError,
   DefaultCustomerCreditService,
+  emitPendingCreditEvents,
   isCustomerCreditServiceError,
+  type ReserveCreditInput,
 } from '../customerCreditService'
 import type { CustomerGroupsService } from '../customerGroupsService'
 
 function buildService(em: FakeCreditEntityManager, groups: CustomerGroupsService = termsAllowing(true)) {
   return new DefaultCustomerCreditService(em.asEntityManager(), groups)
+}
+
+const CHECKOUT_SESSION_ID = '66666666-6666-4666-8666-666666666666'
+const ORDER_ID = '77777777-7777-4777-8777-777777777777'
+const OTHER_ORDER_ID = '88888888-8888-4888-8888-888888888888'
+
+function reserveInput(overrides: Partial<ReserveCreditInput> = {}): ReserveCreditInput {
+  return {
+    scope: SCOPE,
+    buyer: { customerId: COMPANY_ID },
+    amount: money('100.00'),
+    sourceType: 'checkout',
+    sourceId: CHECKOUT_SESSION_ID,
+    idempotencyKey: 'checkout:attempt-1',
+    ...overrides,
+  }
+}
+
+function emittedEventIds(): string[] {
+  return mockEmitCustomerGroupsEvent.mock.calls.map((call) => String(call[0]))
+}
+
+function hideKeyLookupOnce(service: DefaultCustomerCreditService) {
+  const lookup = service as unknown as { findEntryByKey: (...args: unknown[]) => Promise<unknown> }
+  return jest.spyOn(lookup, 'findEntryByKey').mockResolvedValueOnce(null)
 }
 
 function expectMoney(actual: Money | null | undefined, amount: string, decimalPlaces = 2) {
@@ -326,6 +353,491 @@ describe('customerCreditService', () => {
 
       expect(views.size).toBe(0)
       expect(em.executedSql).toHaveLength(0)
+    })
+  })
+
+  describe('reserveCredit', () => {
+    test('appends a reserve entry under the lock and emits credit.reserved after commit', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em, { creditLimit: '500.00' })
+      seedEntry(em, account, { amount: '50.00' })
+
+      const result = await buildService(em).reserveCredit(reserveInput())
+
+      expect(result).toMatchObject({ reserved: true, released: false })
+      expect(result.check).toMatchObject({ allowed: true, reason: 'ok', creditAccountId: account.id, customerId: COMPANY_ID })
+      expectMoney(result.check.exposure, '150')
+      expectMoney(result.check.available, '350')
+      expect(em.lockedAccountReads).toEqual([account])
+      expect(em.savepoints).toBe(1)
+      const stored = em.entries.find((entry) => entry.idempotencyKey === 'checkout:attempt-1')!
+      expect(stored).toMatchObject({
+        id: result.entry?.entryId,
+        creditAccountId: account.id,
+        entryType: 'reserve',
+        amount: { amount: '100', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        balanceAfter: { amount: '150', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        sourceType: 'checkout',
+        sourceId: CHECKOUT_SESSION_ID,
+        createdByActorType: 'system',
+      })
+      expect(typeof stored.id).toBe('string')
+      expect(mockEmitCustomerGroupsEvent).toHaveBeenCalledTimes(1)
+      expect(mockEmitCustomerGroupsEvent).toHaveBeenCalledWith(
+        'customer_groups.credit.reserved',
+        {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          creditAccountId: account.id,
+          customerId: COMPANY_ID,
+          currencyCode: 'USD',
+          entryId: stored.id,
+          amount: { amount: '100', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+          exposureAfter: { amount: '150', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+          sourceType: 'checkout',
+          sourceId: CHECKOUT_SESSION_ID,
+          relatedEntryId: null,
+          linkedOrderId: null,
+        },
+        { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+    })
+
+    test.each([
+      ['0.005', 3, '0.01'],
+      ['10.0049', 4, '10'],
+      ['10.0050', 4, '10.01'],
+    ])('rescales %s (dp %i) half-up to the account precision before storing', async (amount, decimalPlaces, stored) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      const result = await buildService(em).reserveCredit(reserveInput({ amount: money(amount, 'USD', decimalPlaces) }))
+
+      expect(result.reserved).toBe(true)
+      expectMoney(result.entry?.amount, stored)
+      expect(em.entries[0].amount).toEqual({ amount: stored, currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    })
+
+    test.each([['0'], ['-1'], ['-0.01']])('refuses an amount of %s with invalid_amount before any lock', async (amount) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      await expect(buildService(em).reserveCredit(reserveInput({ amount: money(amount) }))).rejects.toMatchObject({
+        code: 'invalid_amount',
+      })
+      expect(em.lockedAccountReads).toHaveLength(0)
+      expect(em.entries).toHaveLength(0)
+    })
+
+    test('refuses an amount that rescales to zero with invalid_amount and writes nothing', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      await expect(
+        buildService(em).reserveCredit(reserveInput({ amount: money('0.004', 'USD', 3) })),
+      ).rejects.toMatchObject({ code: 'invalid_amount' })
+      expect(em.entries).toHaveLength(0)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('accepts only the checkout and order source types', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+
+      await expect(
+        // @ts-expect-error reserveCredit narrows sourceType to 'checkout' | 'order'
+        service.reserveCredit(reserveInput({ sourceType: 'invoice' })),
+      ).rejects.toThrow('[internal] reserveCredit: unsupported sourceType invoice')
+      await expect(
+        service.reserveCredit(reserveInput({ sourceType: 'order', sourceId: ORDER_ID, idempotencyKey: 'reinstate:checkout:attempt-1' })),
+      ).resolves.toMatchObject({ reserved: true })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('on_hold refuses without writing or emitting', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { isOnHold: true, creditLimit: '1000.00' })
+
+      const result = await buildService(em).reserveCredit(reserveInput())
+
+      expect(result).toMatchObject({ reserved: false, released: false, entry: null, check: { allowed: false, reason: 'on_hold' } })
+      expect(em.entries).toHaveLength(0)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('limit_exceeded refuses without writing and emits credit.limit_exceeded with the rescaled amount', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em, { creditLimit: '100.00' })
+      seedEntry(em, account, { amount: '60.00' })
+
+      const result = await buildService(em).reserveCredit(reserveInput({ amount: money('40.005', 'USD', 3) }))
+
+      expect(result).toMatchObject({ reserved: false, entry: null, check: { allowed: false, reason: 'limit_exceeded' } })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).toHaveBeenCalledTimes(1)
+      expect(mockEmitCustomerGroupsEvent).toHaveBeenCalledWith(
+        'customer_groups.credit.limit_exceeded',
+        {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          creditAccountId: account.id,
+          customerId: COMPANY_ID,
+          currencyCode: 'USD',
+          requestedAmount: { amount: '40.01', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+          exposure: { amount: '60', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+          creditLimit: { amount: '100', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+          sourceType: 'checkout',
+          sourceId: CHECKOUT_SESSION_ID,
+        },
+        { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+    })
+
+    test('not_permitted refuses before any lock and emits nothing', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+
+      const result = await buildService(em, termsAllowing(false)).reserveCredit(reserveInput())
+
+      expect(result.check).toMatchObject({ allowed: false, reason: 'not_permitted', creditAccountId: account.id })
+      expect(em.lockedAccountReads).toHaveLength(0)
+      expect(em.isInTransaction()).toBe(false)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('no_account when the buyer has no live account in the currency', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { currencyCode: 'EUR' })
+
+      const result = await buildService(em).reserveCredit(reserveInput())
+
+      expect(result).toMatchObject({ reserved: false, entry: null, check: { allowed: false, reason: 'no_account', currencyCode: 'USD' } })
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('resolves the company account when customerIds carries the person and the company', async () => {
+      const em = new FakeCreditEntityManager()
+      seedCustomer(em, PERSON_ID, 'person')
+      seedCustomer(em, COMPANY_ID, 'company')
+      seedAccount(em, { customerId: PERSON_ID })
+      const companyAccount = seedAccount(em, { customerId: COMPANY_ID })
+
+      const result = await buildService(em).reserveCredit(reserveInput({ buyer: { customerIds: [PERSON_ID, COMPANY_ID] } }))
+
+      expect(result.entry?.creditAccountId).toBe(companyAccount.id)
+      expect(result.check.customerId).toBe(COMPANY_ID)
+    })
+
+    test('rule 1: the same key with the same amount, currency and source returns the original entry', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const first = await service.reserveCredit(reserveInput({ amount: money('10.00') }))
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const replay = await service.reserveCredit(reserveInput({ amount: money('10.004', 'USD', 3) }))
+
+      expect(replay).toMatchObject({ reserved: true, released: false, entry: { entryId: first.entry?.entryId } })
+      expect(replay.check).toMatchObject({ allowed: true, reason: 'ok' })
+      expectMoney(replay.check.exposure, '10')
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['another amount', { amount: money('11.00') }],
+      ['another source id', { sourceId: ORDER_ID }],
+      ['another source type', { sourceType: 'order' as const }],
+    ])('rule 2: the same key with %s answers idempotency_key_mismatch', async (_label, change) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      await service.reserveCredit(reserveInput({ amount: money('10.00') }))
+
+      await expect(service.reserveCredit(reserveInput({ amount: money('10.00'), ...change }))).rejects.toMatchObject({
+        name: 'CustomerCreditServiceError',
+        code: 'idempotency_key_mismatch',
+      })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('rule 2: a key already used by another entry type answers idempotency_key_mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      seedEntry(em, account, { idempotencyKey: 'checkout:attempt-1', entryType: 'adjust' })
+
+      await expect(buildService(em).reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+    })
+
+    test('a key of another organization is never replayed as this reservation', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const foreign = seedAccount(em, { organizationId: OTHER_ORG_ID })
+      seedEntry(em, foreign, {
+        entryType: 'reserve',
+        amount: '100.00',
+        idempotencyKey: 'checkout:attempt-1',
+        sourceType: 'checkout',
+        sourceId: CHECKOUT_SESSION_ID,
+      })
+
+      await expect(buildService(em).reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('rule 3: a released key is not reusable, and the check describes the account now', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { creditLimit: '500.00' })
+      const service = buildService(em)
+      const first = await service.reserveCredit(reserveInput())
+      await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'payment failed' })
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const replay = await service.reserveCredit(reserveInput())
+
+      expect(replay).toMatchObject({ reserved: false, released: true, entry: { entryId: first.entry?.entryId } })
+      expect(replay.check).toMatchObject({ allowed: true, reason: 'ok' })
+      expectMoney(replay.check.exposure, '0')
+      expect(em.entries).toHaveLength(2)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('a replay check reports a hold placed after the reservation; reason ok only with allowed', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const service = buildService(em)
+      await service.reserveCredit(reserveInput())
+      account.isOnHold = true
+
+      const replay = await service.reserveCredit(reserveInput())
+
+      expect(replay).toMatchObject({ reserved: true, released: false })
+      expect(replay.check).toMatchObject({ allowed: false, reason: 'on_hold' })
+    })
+
+    test('a lost unique-key race resolves in the live transaction as a replay', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const first = await service.reserveCredit(reserveInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+      hideKeyLookupOnce(service)
+
+      const replay = await service.reserveCredit(reserveInput())
+
+      expect(replay).toMatchObject({ reserved: true, entry: { entryId: first.entry?.entryId } })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('a lost unique-key race against another organization answers idempotency_key_mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const foreign = seedAccount(em, { organizationId: OTHER_ORG_ID })
+      seedEntry(em, foreign, {
+        entryType: 'reserve',
+        amount: '100.00',
+        idempotencyKey: 'checkout:attempt-1',
+        sourceType: 'checkout',
+        sourceId: CHECKOUT_SESSION_ID,
+      })
+      const service = buildService(em)
+      hideKeyLookupOnce(service)
+
+      await expect(service.reserveCredit(reserveInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('releaseCredit', () => {
+    async function reserved(em: FakeCreditEntityManager, amount = '100.00') {
+      const service = buildService(em)
+      const reservation = await service.reserveCredit(reserveInput({ amount: money(amount) }))
+      mockEmitCustomerGroupsEvent.mockClear()
+      return { service, reservation }
+    }
+
+    test('releases the open amount under release:<key> and emits credit.released once', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const { service, reservation } = await reserved(em)
+
+      const first = await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'payment failed' })
+      const second = await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'again' })
+
+      expect(first.released).toBe(true)
+      expect(second).toEqual({ released: false, entryId: first.entryId })
+      const release = em.entries.find((entry) => entry.id === first.entryId)!
+      expect(release).toMatchObject({
+        entryType: 'release',
+        idempotencyKey: 'release:checkout:attempt-1',
+        relatedEntryId: reservation.entry?.entryId,
+        amount: { amount: '-100', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        balanceAfter: { amount: '0', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        sourceType: 'checkout',
+        sourceId: CHECKOUT_SESSION_ID,
+        createdByActorType: 'system',
+        note: 'payment failed',
+      })
+      expect(em.lockedAccountReads.at(-1)).toBe(account)
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.released'])
+    })
+
+    test('releases only the open amount after a partial settle', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const { service, reservation } = await reserved(em)
+      seedEntry(em, account, { entryType: 'settle', amount: '-40.00', relatedEntryId: reservation.entry?.entryId })
+
+      const result = await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'cancelled' })
+
+      expect(result.released).toBe(true)
+      expect(em.entries.find((entry) => entry.id === result.entryId)?.amount).toEqual({
+        amount: '-60',
+        currencyCode: 'USD',
+        currencyDecimalPlaces: 2,
+      })
+    })
+
+    test('writes nothing after a full settle', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const { service, reservation } = await reserved(em)
+      seedEntry(em, account, { entryType: 'settle', amount: '-100.00', relatedEntryId: reservation.entry?.entryId })
+
+      const result = await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'cancelled' })
+
+      expect(result).toEqual({ released: false, entryId: null })
+      expect(em.entries).toHaveLength(2)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('an unknown key, or a key of another organization, is a no-op without a lock', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const { service } = await reserved(em)
+      const locksBefore = em.lockedAccountReads.length
+
+      await expect(
+        service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:unknown', reason: 'x' }),
+      ).resolves.toEqual({ released: false, entryId: null })
+      await expect(
+        service.releaseCredit({
+          scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+          reserveIdempotencyKey: 'checkout:attempt-1',
+          reason: 'x',
+        }),
+      ).resolves.toEqual({ released: false, entryId: null })
+      expect(em.lockedAccountReads).toHaveLength(locksBefore)
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('a release key held by an unrelated entry answers idempotency_key_mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const { service } = await reserved(em)
+      seedEntry(em, account, { idempotencyKey: 'release:checkout:attempt-1', entryType: 'adjust' })
+
+      await expect(
+        service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'x' }),
+      ).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+    })
+  })
+
+  describe('linkCreditReservationToOrder', () => {
+    test('links once; the same order again is a no-op; another order is a mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const reservation = await service.reserveCredit(reserveInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const linked = await service.linkCreditReservationToOrder({ scope: SCOPE, idempotencyKey: 'checkout:attempt-1', orderId: ORDER_ID })
+      const again = await service.linkCreditReservationToOrder({ scope: SCOPE, idempotencyKey: 'checkout:attempt-1', orderId: ORDER_ID })
+
+      expect(linked).toEqual({ linked: true, entryId: reservation.entry?.entryId })
+      expect(again).toEqual({ linked: false, entryId: reservation.entry?.entryId })
+      expect(em.entries[0].linkedOrderId).toBe(ORDER_ID)
+      await expect(
+        service.linkCreditReservationToOrder({ scope: SCOPE, idempotencyKey: 'checkout:attempt-1', orderId: OTHER_ORDER_ID }),
+      ).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries[0].linkedOrderId).toBe(ORDER_ID)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('an unknown key answers { linked: false, entryId: null } and writes nothing', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      const result = await buildService(em).linkCreditReservationToOrder({
+        scope: SCOPE,
+        idempotencyKey: 'checkout:unknown',
+        orderId: ORDER_ID,
+      })
+
+      expect(result).toEqual({ linked: false, entryId: null })
+      expect(em.lockedAccountReads).toHaveLength(0)
+    })
+
+    test('another organization linking this key is a no-op', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      await service.reserveCredit(reserveInput())
+
+      const result = await service.linkCreditReservationToOrder({
+        scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+        idempotencyKey: 'checkout:attempt-1',
+        orderId: OTHER_ORDER_ID,
+      })
+
+      expect(result).toEqual({ linked: false, entryId: null })
+      expect(em.entries[0].linkedOrderId ?? null).toBeNull()
+    })
+  })
+
+  describe('events on a joined transaction', () => {
+    test('queues the events of a call that joins an open transaction until the caller drains them', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { creditLimit: '150.00' })
+      const service = buildService(em)
+      await em.begin()
+
+      await service.reserveCredit(reserveInput())
+      await service.reserveCredit(reserveInput({ idempotencyKey: 'checkout:attempt-2' }))
+      await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'compensation' })
+      await em.commit()
+
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+      const drained = service.drainPendingEvents()
+      expect(drained.map((event) => event.eventId)).toEqual([
+        'customer_groups.credit.reserved',
+        'customer_groups.credit.limit_exceeded',
+        'customer_groups.credit.released',
+      ])
+      for (const event of drained) {
+        expect(event.options).toEqual({ persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID })
+        expect(event.payload).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
+      }
+      expect(service.drainPendingEvents()).toEqual([])
+
+      await emitPendingCreditEvents(drained)
+      expect(mockEmitCustomerGroupsEvent.mock.calls).toEqual(
+        drained.map((event) => [event.eventId, event.payload, event.options]),
+      )
+    })
+
+    test('a call that opened its own transaction leaves nothing to drain', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+
+      await service.reserveCredit(reserveInput())
+
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.reserved'])
+      expect(service.drainPendingEvents()).toEqual([])
     })
   })
 })
