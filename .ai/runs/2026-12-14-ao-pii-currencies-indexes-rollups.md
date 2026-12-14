@@ -89,8 +89,8 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 5: SQL-Aggregated Metric Rollups & Per-Currency Totals
 
-- [ ] 5.1 Rewrite metricRollupService to SQL aggregation, per-currency totals, window_key reads, and ON CONFLICT upsert
-- [ ] 5.2 Update metrics API routes, validators, and rollup/metrics unit tests
+- [x] 5.1 Rewrite metricRollupService to SQL aggregation, per-currency totals, window_key reads, and ON CONFLICT upsert — 37999f8c96f
+- [x] 5.2 Update metrics API routes, validators, and rollup/metrics unit tests — 6a930fb1e4e
 
 ### Phase 6: Verification, Validation Gate & Review
 
