@@ -21,8 +21,8 @@
 | 1 | 1.4 | Session status machine, token and redacted session-event writer | inline | done | bce745c673 |
 | 1 | 1.5 | Session events, ACL features and grants | inline | done | 0c75b14ef4 |
 | 2 | 2.1 | Strict session validators | inline | done | f0ec2c0dd4 |
-| 2 | 2.2 | Cart checkout-view reader, buyer identity, consistency and sales-channel checks | inline | done | pending |
-| 2 | 2.3 | Session create, update and cancel commands | inline | todo | — |
+| 2 | 2.2 | Cart checkout-view reader, buyer identity, consistency and sales-channel checks | inline | done | d1d13dd634 |
+| 2 | 2.3 | Session create, update and cancel commands | inline | done | pending |
 | 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | todo | — |
 | 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | todo | — |
 
