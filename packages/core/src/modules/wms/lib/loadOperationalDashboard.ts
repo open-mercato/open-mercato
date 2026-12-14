@@ -43,6 +43,7 @@ export type OperationalDashboardKpi = {
 
 export type OperationalDashboardTrendPoint = {
   month: string
+  monthStart?: string
   receive: number
   allocate: number
 }
@@ -120,8 +121,52 @@ export function toOperationalDashboardNumber(value: string | number | null | und
 
 export { addUtcDays, startOfUtcDay } from './expiry'
 
-function formatMonthKey(date: Date): string {
+function formatMonthBucketKey(date: Date): string {
+  const year = date.getUTCFullYear()
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  return `${year}-${month}`
+}
+
+function formatEnglishMonthShort(date: Date): string {
   return date.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
+}
+
+export function buildMonthlyMovementTrends(
+  rows: ReadonlyArray<{ month_start: Date | string; type: string; count: string | number }>,
+  now: Date,
+  months = MONTHLY_TREND_MONTHS,
+): OperationalDashboardTrendPoint[] {
+  const monthlyTrendMap = new Map<
+    string,
+    { month: string; monthStart: string; receive: number; allocate: number }
+  >()
+  for (let index = 0; index < months; index += 1) {
+    const monthDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1 - index), 1),
+    )
+    monthlyTrendMap.set(formatMonthBucketKey(monthDate), {
+      month: formatEnglishMonthShort(monthDate),
+      monthStart: monthDate.toISOString(),
+      receive: 0,
+      allocate: 0,
+    })
+  }
+
+  for (const row of rows) {
+    const monthDate = row.month_start instanceof Date ? row.month_start : new Date(row.month_start)
+    if (Number.isNaN(monthDate.getTime())) continue
+    const key = formatMonthBucketKey(monthDate)
+    const bucket = monthlyTrendMap.get(key)
+    if (!bucket) continue
+    if (row.type === 'receipt' || row.type === 'return_receive') {
+      bucket.receive += toOperationalDashboardNumber(row.count)
+    }
+    if (row.type === 'pick' || row.type === 'pack') {
+      bucket.allocate += toOperationalDashboardNumber(row.count)
+    }
+  }
+
+  return Array.from(monthlyTrendMap.values())
 }
 
 export function buildDailyBuckets(days: number, now: Date): Date[] {
@@ -504,32 +549,7 @@ async function loadMonthlyMovementTrends(
   sql += ' group by 1, 2 order by 1'
 
   const rows = await em.getConnection().execute<MonthlyTrendRow[]>(sql, params)
-  const monthlyTrendMap = new Map<string, { receive: number; allocate: number }>()
-  for (let index = 0; index < MONTHLY_TREND_MONTHS; index += 1) {
-    const monthDate = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (MONTHLY_TREND_MONTHS - 1 - index), 1),
-    )
-    monthlyTrendMap.set(formatMonthKey(monthDate), { receive: 0, allocate: 0 })
-  }
-
-  for (const row of rows) {
-    const monthDate = row.month_start instanceof Date ? row.month_start : new Date(row.month_start)
-    const key = formatMonthKey(monthDate)
-    const bucket = monthlyTrendMap.get(key)
-    if (!bucket) continue
-    if (row.type === 'receipt' || row.type === 'return_receive') {
-      bucket.receive += toOperationalDashboardNumber(row.count)
-    }
-    if (row.type === 'pick' || row.type === 'pack') {
-      bucket.allocate += toOperationalDashboardNumber(row.count)
-    }
-  }
-
-  return Array.from(monthlyTrendMap.entries()).map(([month, values]) => ({
-    month,
-    receive: values.receive,
-    allocate: values.allocate,
-  }))
+  return buildMonthlyMovementTrends(rows, now)
 }
 
 async function loadExpiringSoonDailyCounts(

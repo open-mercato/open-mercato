@@ -276,6 +276,7 @@ export function createPostgresSchedulerTriggerProvider(
     capabilities: Object.freeze({
       activeClock: true,
       requiredExecutionBaseline: 'async',
+      executionTransport: 'routed-queue',
       supportsNativeInspection: false,
       supportsExecutionHistory: true,
     }),
@@ -368,6 +369,7 @@ export const postgresSchedulerTriggerProvider: SchedulerTriggerProviderDefinitio
   capabilities: Object.freeze({
     activeClock: true,
     requiredExecutionBaseline: 'async',
+    executionTransport: 'routed-queue',
     supportsNativeInspection: false,
     supportsExecutionHistory: true,
   }),
