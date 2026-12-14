@@ -3,6 +3,7 @@ import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { EntityManager, LockMode } from '@mikro-orm/postgresql'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
 import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
@@ -19,6 +20,7 @@ type CreateRequestOptions = {
 }
 
 const RESEND_WINDOW_MS = 10 * 60 * 1000
+const EMAIL_HASH_UNIQUE_CONSTRAINT = 'onboarding_requests_email_hash_unique'
 
 export class OnboardingService {
   constructor(private readonly em: EntityManager) {}
@@ -100,6 +102,9 @@ export class OnboardingService {
       })
       em.persist(request)
       return { request, token }
+    }).catch((error: unknown) => {
+      if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) throw new Error('PENDING_REQUEST:1')
+      throw error
     })
   }
 

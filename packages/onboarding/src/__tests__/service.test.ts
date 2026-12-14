@@ -223,6 +223,23 @@ describe('OnboardingService', () => {
     })
   })
 
+  describe('concurrent first signups', () => {
+    it('treats a lost insert race on the email hash as a pending request', async () => {
+      const raceError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_email_hash_unique"'), { code: '23505' })
+      const em = createMockEm({ transactional: jest.fn().mockRejectedValue(raceError) })
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput()))
+        .rejects.toThrow('PENDING_REQUEST:1')
+    })
+
+    it('rethrows other unique violations', async () => {
+      const otherError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_token_hash_unique"'), { code: '23505' })
+      const em = createMockEm({ transactional: jest.fn().mockRejectedValue(otherError) })
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput())).rejects.toBe(otherError)
+    })
+  })
+
   describe('terms snapshot', () => {
     const termsSnapshot = {
       termsDocumentId: 'doc-2',
