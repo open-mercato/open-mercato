@@ -1,4 +1,5 @@
 import { Migration } from '@mikro-orm/migrations'
+import { buildEncryptionMapBackfillSql } from '@open-mercato/shared/lib/encryption/migration-backfill'
 
 export class Migration20261214120000_agent_orchestrator_currencies_rollups_indexes extends Migration {
   override name = 'Migration20261214120000_agent_orchestrator_currencies_rollups_indexes'
@@ -6,6 +7,13 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
   override up(): void {
     // ── process_instances: separate subject_currency and cost_currency, partial idempotency & filter indexes ──
     this.addSql(`alter table "process_instances" add column "subject_currency" varchar(3) null, add column "cost_currency" varchar(3) null;`)
+    this.addSql(`
+      update "process_instances"
+      set
+        "cost_currency" = case when "cost_minor" is not null then "currency" else null end,
+        "subject_currency" = case when "subject_value_minor" is not null then "currency" else null end
+      where "currency" is not null;
+    `)
     this.addSql(`alter table "process_instances" drop column "currency";`)
     this.addSql(`drop index if exists "process_instances_idempotency_uq";`)
     this.addSql(
@@ -97,6 +105,18 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
     )
     this.addSql(`drop index if exists "agent_run_sessions_token_idx";`)
     this.addSql(`create index "agent_run_sessions_tenant_org_idx" on "agent_run_sessions" ("tenant_id", "organization_id");`)
+
+    // ── Encryption maps: existing tenants only get map rules at creation, so add the newly encrypted fields ──
+    this.addSql(buildEncryptionMapBackfillSql({ entityId: 'agent_orchestrator:agent_run', fields: [{ field: 'error_message' }] }))
+    this.addSql(buildEncryptionMapBackfillSql({ entityId: 'agent_orchestrator:agent_proposal', fields: [{ field: 'disposition_reason' }] }))
+    this.addSql(
+      buildEncryptionMapBackfillSql({
+        entityId: 'agent_orchestrator:agent_correction',
+        fields: [{ field: 'proposed_value' }, { field: 'corrected_value' }, { field: 'reason' }],
+      }),
+    )
+    this.addSql(buildEncryptionMapBackfillSql({ entityId: 'agent_orchestrator:agent_run_session', fields: [{ field: 'outcome' }] }))
+    this.addSql(buildEncryptionMapBackfillSql({ entityId: 'agent_orchestrator:agent_tool_call', fields: [{ field: 'error_message' }] }))
   }
 
   override down(): void {
@@ -138,6 +158,7 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
       `create unique index "process_instances_idempotency_uq" on "process_instances" ("organization_id", "process_definition_id", "idempotency_key") where "idempotency_key" is not null;`,
     )
     this.addSql(`alter table "process_instances" add column "currency" varchar(3) null;`)
+    this.addSql(`update "process_instances" set "currency" = coalesce("cost_currency", "subject_currency");`)
     this.addSql(`alter table "process_instances" drop column "subject_currency", drop column "cost_currency";`)
   }
 }

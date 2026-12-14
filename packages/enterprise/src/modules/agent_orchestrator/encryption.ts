@@ -15,10 +15,12 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
   },
   {
     // Proposal payload is the agent's drafted action (e.g. an email body, a
-    // deal-stage change) — sensitive customer data.
+    // deal-stage change) — sensitive customer data. The disposition reason is
+    // the operator's free text, the same value stored as agent_correction.reason.
     entityId: 'agent_orchestrator:agent_proposal',
     fields: [
       { field: 'payload' },
+      { field: 'disposition_reason' },
     ],
   },
   {

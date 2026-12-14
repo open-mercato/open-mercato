@@ -123,6 +123,9 @@ describe('agent_orchestrator encryption maps', () => {
     expect(fieldsOf('agent_orchestrator:agent_tool_call')).toEqual(
       expect.arrayContaining(['request_summary', 'response_summary', 'error_message']),
     )
+    expect(fieldsOf('agent_orchestrator:agent_proposal')).toEqual(
+      expect.arrayContaining(['payload', 'disposition_reason']),
+    )
   })
 
   describe('real TenantDataEncryptionService round-trip for newly covered PII fields', () => {
@@ -226,6 +229,22 @@ describe('agent_orchestrator encryption maps', () => {
         ORG_ID,
       )
       expect(decToolCall.error_message).toBe(toolCall.error_message)
+
+      const proposal = { disposition_reason: 'Customer Alice asked to hold the renewal' }
+      const encProposal = await service.encryptEntityPayload(
+        'agent_orchestrator:agent_proposal',
+        proposal,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(String(encProposal.disposition_reason)).not.toContain('Alice')
+      const decProposal = await service.decryptEntityPayload(
+        'agent_orchestrator:agent_proposal',
+        encProposal,
+        TENANT_ID,
+        ORG_ID,
+      )
+      expect(decProposal.disposition_reason).toBe(proposal.disposition_reason)
     })
   })
 })

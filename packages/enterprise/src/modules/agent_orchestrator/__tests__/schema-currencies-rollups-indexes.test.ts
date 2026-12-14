@@ -101,6 +101,26 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
     expect(upSql).toContain('add column "subject_currency" varchar(3) null, add column "cost_currency" varchar(3) null')
     expect(upSql).toContain('alter table "process_instances" drop column "currency"')
     expect(downSql).toContain('drop column "subject_currency", drop column "cost_currency"')
+    expect(upSql).toMatch(/"cost_currency" = case when "cost_minor" is not null then "currency"/)
+    expect(upSql).toMatch(/"subject_currency" = case when "subject_value_minor" is not null then "currency"/)
+    expect(upSql.indexOf('"cost_currency" = case')).toBeLessThan(upSql.indexOf('drop column "currency"'))
+    expect(downSql).toContain('set "currency" = coalesce("cost_currency", "subject_currency")')
+  })
+
+  it('backfills existing tenant encryption maps with every newly encrypted field', () => {
+    const expected: Array<[string, string[]]> = [
+      ['agent_orchestrator:agent_run', ['error_message']],
+      ['agent_orchestrator:agent_proposal', ['disposition_reason']],
+      ['agent_orchestrator:agent_correction', ['proposed_value', 'corrected_value', 'reason']],
+      ['agent_orchestrator:agent_run_session', ['outcome']],
+      ['agent_orchestrator:agent_tool_call', ['error_message']],
+    ]
+    for (const [entityId, fields] of expected) {
+      expect(upSql).toContain(`"entity_id" = '${entityId}'`)
+      for (const field of fields) {
+        expect(upSql).toContain(`where rule->>'field' = '${field}'`)
+      }
+    }
   })
 
   it('widens agent_eval_case_runs.cost_minor to bigint and adds nullable currency', () => {
