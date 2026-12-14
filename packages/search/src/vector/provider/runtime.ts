@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { reportSearchError } from '../../lib/debug'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -549,6 +550,7 @@ function toBinding(
         return normalizeVectorStoreHealthSnapshot(snapshot)
       } catch (error) {
         const reasonCode = isVectorStoreProviderError(error) ? error.code : 'health_check_failed'
+        reportSearchError('vector-store-provider', new Error('[internal] Vector store health check failed'), 'search.vector_store_health_failed', { providerId: instance.id })
         return { status: 'unavailable', reasonCode }
       }
     },
@@ -735,6 +737,7 @@ async function bootstrapRuntime(
           code: error.code,
         })
       } else {
+        reportSearchError('vector-store-provider', new Error('[internal] Vector store initialization failed'), 'search.vector_store_initialization_failed', { providerId: entry.registration.id })
         logger.warn('Failed to pre-initialize non-selected vector store provider', {
           providerId: entry.registration.id,
           code: isVectorStoreProviderError(error) ? error.code : 'load_failed',

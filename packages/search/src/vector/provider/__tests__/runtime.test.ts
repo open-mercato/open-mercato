@@ -16,6 +16,12 @@ import {
   type VectorStoreProviderId,
 } from '../index'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 function makeFakeDriver(id: VectorDriverId, overrides: Partial<VectorDriver> = {}): VectorDriver {
   return {
     id,
@@ -125,6 +131,42 @@ describe('vector store provider runtime and resolver', () => {
 
   afterEach(async () => {
     await resetVectorStoreProvidersForTests()
+  })
+
+  it('reports provider failures without leaking vendor data or losing the active store', async () => {
+    const primary = makeProviderFixture({
+      id: 'open-mercato/pgvector', packageName: '@open-mercato/vector-store-pgvector', driverId: 'pgvector',
+    })
+    const secondary = makeProviderFixture({
+      id: 'open-mercato/qdrant', packageName: '@open-mercato/vector-store-qdrant', driverId: 'qdrant',
+    })
+    const failure = new Error('https://private.example.test/vendor-body')
+    const failingHealth = {
+      ...primary.registration,
+      load: async () => ({
+        ...primary.definition,
+        create: async (...args: Parameters<typeof primary.definition.create>) => ({
+          ...await primary.definition.create(...args),
+          getHealth: async () => { throw failure },
+        }),
+      }),
+    }
+    const failingCreation = {
+      ...secondary.registration,
+      load: async () => ({ ...secondary.definition, create: async () => { throw failure } }),
+    }
+    await initializeVectorStoreProviders([failingHealth, failingCreation], { env: {} })
+    const resolver = getActiveVectorStoreResolver()!
+    expect(resolver.resolveByDriverId('qdrant')).toBeNull()
+    await expect(resolver.getActiveStoreDescriptor()).resolves.toMatchObject({ status: 'unavailable' })
+    expect(mockReportError.mock.calls.map(([, meta]) => meta.code)).toEqual([
+      'search.vector_store_initialization_failed', 'search.vector_store_health_failed',
+    ])
+    for (const [error, meta] of mockReportError.mock.calls) {
+      expect(error.message).not.toContain('private.example.test')
+      expect(error.cause).toBeUndefined()
+      expect(JSON.stringify(meta)).not.toContain('vendor-body')
+    }
   })
 
   it('closes a provider that finishes creating during shutdown', async () => {

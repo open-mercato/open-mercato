@@ -273,20 +273,37 @@ export class QdrantRestClient {
       orderBy?: { key: string; direction: 'asc' | 'desc' }
     },
   ): Promise<QdrantPointRecord[]> {
+    return (await this.scrollPage(collection, params)).points
+  }
+
+  async scrollPage(
+    collection: string,
+    params: {
+      filter: QdrantFilter
+      limit: number
+      orderBy?: { key: string; direction: 'asc' | 'desc' }
+      offset?: string
+    },
+  ): Promise<{ points: QdrantPointRecord[]; nextOffset?: string }> {
     const encoded = encodeURIComponent(collection)
-    const res = await this.request<{ result?: { points?: QdrantPointRecord[] } }>(
+    const res = await this.request<{ result?: { points?: QdrantPointRecord[]; next_page_offset?: unknown } }>(
       'POST',
       `/collections/${encoded}/points/scroll`,
       {
         filter: params.filter,
         limit: params.limit,
         ...(params.orderBy ? { order_by: params.orderBy } : {}),
+        ...(params.offset !== undefined ? { offset: params.offset } : {}),
         with_payload: true,
         with_vector: false,
       },
     )
     const points = res.data?.result?.points
-    return Array.isArray(points) ? points : []
+    const cursor = res.data?.result?.next_page_offset
+    if (cursor != null && (typeof cursor !== 'string' || !cursor || cursor === params.offset)) {
+      throw new QdrantClientError('invalid_response')
+    }
+    return { points: Array.isArray(points) ? points : [], nextOffset: cursor ?? undefined }
   }
 
   async countPoints(collection: string, filter: QdrantFilter): Promise<number> {

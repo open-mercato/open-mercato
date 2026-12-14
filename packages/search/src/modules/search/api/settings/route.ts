@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { reportSearchError } from '../../../../lib/debug'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -142,6 +143,7 @@ export async function GET(req: Request) {
         vectorStoreStatus = await resolver.getActiveStoreDescriptor()
       }
     } catch {
+      reportSearchError('settings', new Error('[internal] Vector store status unavailable'), 'search.vector_store_status_failed')
       vectorStoreStatus = null
     }
     const vectorStrategyStatus = strategies.find((strategy) => strategy.id === 'vector')

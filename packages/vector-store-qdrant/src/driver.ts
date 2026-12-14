@@ -3,6 +3,7 @@ import {
   QdrantClientError,
   QdrantRestClient,
   type QdrantFilter,
+  type QdrantPointRecord,
   type QdrantFilterCondition,
 } from './client'
 import { computeQdrantPointId } from './uuidv5'
@@ -162,7 +163,7 @@ const DRIVER_ID = 'qdrant' as const
 const DEFAULT_HEALTH_CACHE_TTL_MS = 15_000
 const MAX_LIST_LIMIT = 200
 const LIST_TIE_BUFFER = 64
-const MAX_SCROLL_WINDOW = 10_000
+const SCROLL_BATCH_SIZE = 1024
 
 function normalizeOrganizationId(value?: string | null): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -486,14 +487,7 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
       }
     }
 
-    const windowSize = Math.min(offset + limit + LIST_TIE_BUFFER, MAX_SCROLL_WINDOW)
-    const points = await client.scrollPoints(collection, {
-      filter: { must },
-      limit: windowSize,
-      orderBy: { key: orderKey, direction: 'desc' },
-    })
-
-    const mapped = points
+    const mapPoints = (points: QdrantPointRecord[]) => points
       .map((point) => {
         const pointPayload = point.payload
         if (!pointPayload) return null
@@ -534,15 +528,56 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
       })
       .filter((item): item is { sortMs: number; entry: QdrantIndexEntry } => item !== null)
 
-    mapped.sort((left, right) => {
-      if (right.sortMs !== left.sortMs) return right.sortMs - left.sortMs
-      if (left.entry.entityId !== right.entry.entityId) {
-        return left.entry.entityId.localeCompare(right.entry.entityId)
-      }
-      return left.entry.recordId.localeCompare(right.entry.recordId)
-    })
+    type Row = ReturnType<typeof mapPoints>[number]
+    const compare = (left: Row, right: Row) =>
+      right.sortMs - left.sortMs ||
+      left.entry.entityId.localeCompare(right.entry.entityId) ||
+      left.entry.recordId.localeCompare(right.entry.recordId)
 
-    return mapped.slice(offset, offset + limit).map((item) => item.entry)
+    const result: QdrantIndexEntry[] = []
+    let skip = offset
+    function append(rows: Row[]) {
+      const remaining = limit - result.length
+      result.push(...rows.sort(compare).slice(skip, skip + remaining).map((row) => row.entry))
+      skip = Math.max(0, skip - rows.length)
+    }
+
+    let before: number | undefined
+    while (result.length < limit) {
+      const batchSize = Math.min(skip + limit + LIST_TIE_BUFFER, SCROLL_BATCH_SIZE)
+      const points = await client.scrollPoints(collection, {
+        filter: { must: before === undefined ? must : [...must, { key: orderKey, range: { lt: before } }] },
+        limit: batchSize,
+        orderBy: { key: orderKey, direction: 'desc' },
+      })
+      const rows = mapPoints(points)
+      if (points.length < batchSize) {
+        append(rows)
+        break
+      }
+      const boundary = points.at(-1)?.payload?.[orderKey]
+      if (typeof boundary !== 'number' || !Number.isFinite(boundary) || (before !== undefined && boundary >= before)) {
+        throw new QdrantClientError('invalid_response')
+      }
+      append(rows.filter((row) => row.sortMs > boundary))
+      if (result.length === limit) break
+
+      before = boundary
+      const tied: Row[] = []
+      let cursor: string | undefined
+      do {
+        const page = await client.scrollPage(collection, {
+          filter: { must: [...must, { key: orderKey, range: { gte: boundary, lte: boundary } }] },
+          limit: SCROLL_BATCH_SIZE,
+          offset: cursor,
+        })
+        tied.push(...mapPoints(page.points))
+        if (tied.length > skip + limit) tied.sort(compare).splice(skip + limit)
+        cursor = page.nextOffset
+      } while (cursor !== undefined)
+      append(tied)
+    }
+    return result
   }
 
   const count = async (params: QdrantDriverCountParams): Promise<number> => {

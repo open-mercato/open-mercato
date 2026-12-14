@@ -1,3 +1,9 @@
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 const mockAuth = jest.fn()
 const mockContainer = jest.fn()
 
@@ -154,6 +160,26 @@ describe('vector-store-aware search API routes', () => {
     const serialized = JSON.stringify(body)
     expect(serialized).not.toContain('qdrant-secret-token-never-leak')
     expect(serialized).not.toContain('qdrant.internal')
+  })
+
+  it('reports resolver failures safely and preserves the aggregate settings fallback', async () => {
+    mockContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'vectorStoreResolver') throw new Error('https://vendor.test/private')
+        if (name === 'em') return { getKysely: () => ({}) }
+        if (name === 'searchService') return { getDefaultStrategies: () => ['tokens'] }
+        if (name === 'searchStrategies') return []
+        throw new Error(`Unexpected ${name}`)
+      },
+      dispose: jest.fn(),
+    })
+    const response = await settingsGET(new Request('http://localhost/api/search/settings'))
+    expect(response.status).toBe(200)
+    expect((await response.json()).settings.vectorStoreStatus).toBeNull()
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Vector store status unavailable' }),
+      expect.objectContaining({ code: 'search.vector_store_status_failed' }),
+    )
   })
 
   it('GET /api/search/settings composes vectorAvailable with vectorStoreStatus while preserving vectorConfigured', async () => {

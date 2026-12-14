@@ -12,6 +12,65 @@ import {
 } from '../index'
 
 describe('@open-mercato/vector-store-qdrant', () => {
+  it('keeps scoped, ordered pages across the 10,000 row boundary and timestamp ties', async () => {
+    const points = Array.from({ length: 10_002 }, (_, index) => ({
+      id: String(index),
+      payload: {
+        tenant_id: 'tenant-a',
+        organization_id: 'org-a',
+        entity_id: 'customers:person',
+        record_id: String(index < 8000 ? index : 18001 - index).padStart(5, '0'),
+        updated_at_ms: Math.max(8000 - index, 0),
+        presenter: null,
+        links: null,
+      },
+    }))
+    let continued = false
+    const fetchImpl: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith('/points/scroll')) return Response.json({})
+      const request = JSON.parse(String(init?.body))
+      expect(request.limit).toBeLessThanOrEqual(1024)
+      expect(request.filter.must.slice(0, 3)).toEqual([
+        { key: 'tenant_id', match: { value: 'tenant-a' } },
+        { key: 'organization_id', match: { value: 'org-a' } },
+        { should: [{ must: [
+          { key: 'organization_id', match: { value: 'org-a' } },
+          { key: 'entity_id', match: { any: ['customers:person'] } },
+        ] }] },
+      ])
+      const range = request.filter.must[3]?.range
+      const eligible = points.filter(({ payload }) =>
+        payload.updated_at_ms < (range?.lt ?? Infinity) &&
+        payload.updated_at_ms >= (range?.gte ?? 0) &&
+        payload.updated_at_ms <= (range?.lte ?? Infinity),
+      )
+      const start = Number(request.offset ?? 0)
+      if (start > 0) continued = true
+      const end = start + request.limit
+      return Response.json({ result: {
+        points: eligible.slice(start, end),
+        next_page_offset: !request.order_by && end < eligible.length ? String(end) : null,
+      } })
+    }
+    const driver = createQdrantVectorDriver({
+      url: 'https://example.test', collection: 'vectors', dimension: 8,
+      distance: 'Cosine', timeoutMs: 2000, fetchImpl,
+    })
+    try {
+      const scope = {
+        tenantId: 'tenant-a', organizationId: 'org-a',
+        entityAccess: [{ organizationId: 'org-a', entityIds: ['customers:person'] }],
+      }
+      const crossing = await driver.list({ ...scope, offset: 9999, limit: 3 })
+      expect(crossing.map((entry) => entry.recordId)).toEqual(['09999', '10000', '10001'])
+      const next = await driver.list({ ...scope, offset: 10000, limit: 1 })
+      expect(next.map((entry) => entry.recordId)).toEqual(['10000'])
+      expect(continued).toBe(true)
+    } finally {
+      await driver.close()
+    }
+  })
+
   it('removes only trailing slashes from long base paths', async () => {
     const base = 'https://example.test/' + '/'.repeat(50000) + 'prefix'
     const fetchImpl = jest.fn(async () => new Response('{}'))
