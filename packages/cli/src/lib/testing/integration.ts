@@ -324,8 +324,11 @@ export const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET = 'whsec_b3Blbi1tZXJjYXRvLW
  * inherited, so a developer's real `RESEND_API_KEY` can never reach an ephemeral environment.
  * `INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS` is the D19 opt-out, honored only next to
  * `OM_ENABLE_RESEND_STUB`, because enterprise CI enables `agent_orchestrator`.
+ * A preview deployment (`OM_PREVIEW_DEPLOYMENT`) gets none of them, like every other test-only
+ * flag: the stub key and signing secret are published, and the operator's `RESEND_*` must win.
  */
-export function buildResendStubEnvironment(baseUrl: string): NodeJS.ProcessEnv {
+export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (isPreviewDeploymentEnvironment(env)) return {}
   return {
     OM_ENABLE_RESEND_STUB: 'true',
     INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS: 'true',

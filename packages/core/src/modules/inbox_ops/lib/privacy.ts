@@ -1,3 +1,4 @@
+import { raw } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -109,15 +110,18 @@ function proposalMatchesSubject(
   return false
 }
 
+// Files inbox_ops still owns: stored ledger parts and the mirror of a live email. A released
+// part's file is gone or was re-pointed to another owner by the release, so it is never ours.
 function collectAttachmentIds(records: ResolvedInboxOpsRecords): string[] {
   const ids = new Set<string>()
   for (const email of records.emails) {
+    if (email.deletedAt) continue
     for (const attId of email.attachmentIds ?? []) {
       if (attId) ids.add(attId)
     }
   }
   for (const part of records.attachmentParts) {
-    if (part.attachmentId) ids.add(part.attachmentId)
+    if (part.status === 'stored' && part.attachmentId) ids.add(part.attachmentId)
   }
   return Array.from(ids)
 }
@@ -426,6 +430,7 @@ export function createInboxOpsPrivacyHandler(
             actionType: a.actionType,
             description: a.description,
             payload: a.payload,
+            sourceRefs: a.sourceRefs ?? null,
             status: a.status,
             createdAt: toIso(a.createdAt),
           })),
@@ -514,6 +519,22 @@ export function createInboxOpsPrivacyHandler(
           }
         }
 
+        // Fence a running attachment ingest before anything else is written, so a claim the worker
+        // took after the scan is invalidated too and its next claim-conditional write fails.
+        const erasedEmailIds = records.emails.map((email) => email.id)
+        if (erasedEmailIds.length > 0) {
+          await ownerEm.nativeUpdate(
+            InboxEmail,
+            { ...scopeWhere(request.scope), id: { $in: erasedEmailIds } },
+            {
+              attachmentsClaimToken: null,
+              attachmentIds: null,
+              status: raw(`case when "status" = 'received' and "attachments_status" in ('pending', 'processing') then 'failed' else "status" end`),
+              attachmentsStatus: raw(`case when "attachments_status" is null then null else 'completed' end`),
+            },
+          )
+        }
+
         // Preserve messageId and contentHash for inbound deduplication
         for (const email of records.emails) {
           email.forwardedByAddress = ''
@@ -530,12 +551,6 @@ export function createInboxOpsPrivacyHandler(
           email.attachmentIds = null
           email.processingError = null
           email.metadata = null
-        }
-
-        for (const part of records.attachmentParts) {
-          part.fileName = null
-          part.contentId = null
-          part.extractedText = null
         }
 
         for (const proposal of records.proposals) {
@@ -567,6 +582,30 @@ export function createInboxOpsPrivacyHandler(
         }
 
         await ownerEm.flush()
+
+        if (erasedEmailIds.length > 0) {
+          const ledgerScope = { ...scopeWhere(request.scope), inboxEmailId: { $in: erasedEmailIds } }
+          const storedParts = await ownerEm.find(
+            InboxEmailAttachment,
+            { ...ledgerScope, status: 'stored', attachmentId: { $ne: null } },
+            { fields: ['id', 'attachmentId'] },
+          )
+          const knownFiles = new Set(filesToDelete)
+          for (const part of storedParts) {
+            if (part.attachmentId && !knownFiles.has(part.attachmentId)) {
+              knownFiles.add(part.attachmentId)
+              filesToDelete.push(part.attachmentId)
+            }
+          }
+          await ownerEm.nativeUpdate(InboxEmailAttachment, ledgerScope, {
+            status: 'released',
+            fileName: null,
+            contentId: null,
+            extractedText: null,
+            inFlightAt: null,
+            updatedAt: new Date(),
+          })
+        }
 
         if (records.emails.length > 0 && messagesPrivacyService?.clearBySource) {
           const clearedMessages = await messagesPrivacyService.clearBySource(

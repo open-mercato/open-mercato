@@ -393,7 +393,7 @@ export async function persistInboundPart(input: PersistInboundPartInput): Promis
         inboxEmailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
-        status: { $ne: 'stored' },
+        status: 'pending',
       },
       {
         status: 'stored',

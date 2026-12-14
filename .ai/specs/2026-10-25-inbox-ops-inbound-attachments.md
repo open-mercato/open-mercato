@@ -290,6 +290,10 @@ System-written, not user-editable, so no optimistic-lock surface; `updated_at` f
 - `inbox_ops/encryption.ts` gains `inbox_ops:inbox_email_attachment` with `file_name` and `extracted_text`, and adds `source_refs` to `inbox_ops:inbox_proposal_action`; reads go through `findWithDecryption`; the migration backfills the map rows for existing tenants.
 - `Attachment.content` stays empty for inbound files (D5). `Attachment.file_name` is plaintext in the attachments module (Open Question 1); the resolver keeps it away from users who may not read the email.
 
+### Personal data (GDPR export and erasure)
+- `inbox_ops/privacy.ts` claims `inbox_email_attachments` in the `inbox_ops.emails` data class. The subject export lists the ledger parts of matched emails (name, MIME type, size, status, reason, attachment id; never the extracted text), each action's `sourceRefs`, and the files inbox_ops still owns: ledger parts in `stored` and the attachment ids of emails that are not deleted. A released part's file is gone or was re-pointed to another owner, so it is neither exported nor deleted by an erase, and never makes the export incomplete.
+- Erasure first fences a running ingest the way the email delete does, in one explicit update before anything else is written: it clears `attachments_claim_token` and `attachment_ids`, sets a non-null `attachments_status` to `completed` and moves an email still `received` behind an open ingest to `failed`, so a worker's next `persistLink` or finish loses its claim and rolls back. After that commit point it marks every ledger row of the erased emails `released` with name, content id and text cleared, and adds every attachment id of a part then `stored` to the files deleted after the erase, including a part a worker stored just before the fence. `sourceRefs` is cleared with the rest of the action. The worker only marks a `pending` ledger row stored and reads the sender and subject for its emit after mirroring the attachment ids, so a released row is never revived and an erasure that commits before that read is not emitted with the old values; an erasure committing between that read and the emit (milliseconds) can still reach the queued `inbox_ops.email.received` payload, which keeps its fields for backward compatibility.
+
 ### AttachmentPartition (existing, attachments module, Phase 1)
 - New nullable column `library_excluded_entities` (jsonb array of owner entity ids), maintained as described under the access resolver.
 
@@ -731,6 +735,10 @@ Ready for implementation after #10772 (`2026-11-03-attachment-direct-reader-owne
 - The prerequisite is #10772, which carries #7989 forward; the ingestion PR merges after it.
 - `releaseOwnedScoped` gives a deleted row the same cleanup as `releaseScoped`: its document structure is purged in the release transaction, and section search entries, cached thumbnails and the attachment `deleted` CRUD side effects follow after commit, each best-effort.
 - Rows stored with `textExtraction: 'return'` or `'none'` record the mode in `storage_metadata.textExtraction` and are excluded from document structure extraction (the creation subscriber, the worker, the backfill and on-demand requests), so inbound files never reach its OCR or section index (D5).
+
+### 2026-12-14
+- GDPR subject export and erasure (upstream #12398) cover the ledger, `sourceRefs` and the stored files, and erasure fences a running ingest (Data Models → Personal data).
+- Upgrade notes and the compatibility record live in `upgrade-notes/` fragments.
 
 ## Implementation Status
 

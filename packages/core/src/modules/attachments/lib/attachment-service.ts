@@ -157,6 +157,11 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
    * In `'return'` mode a `null` text is ambiguous: the file has no extractable
    * text, or the extractor failed (logged, never thrown, so the upload still
    * succeeds). Callers that need to tell them apart must not rely on `content`.
+   *
+   * `skipTextExtraction` applies only to `'partition'` mode; `'return'` and
+   * `'none'` ignore it. Unlike `skipTextExtraction`, both of them mark the row
+   * owner-managed, which keeps document-structure extraction, its OCR and
+   * section indexing off it.
    */
   textExtraction?: AttachmentTextExtractionMode
 }

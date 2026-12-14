@@ -188,6 +188,22 @@ describe('ingest: acquisition', () => {
     await expect(harness.run()).resolves.toMatchObject({ outcome: 'completed' })
   })
 
+  it('emits the sender and subject as they are after the mirror, not as the run first read them', async () => {
+    const harness = createHarness()
+    harness.db.beforeUpdate = (entity, _where, data) => {
+      if (entity === 'email' && 'attachmentIds' in data) {
+        const row = harness.db.email(harness.email.id)
+        row.forwardedByAddress = ''
+        row.subject = ''
+      }
+    }
+    await expect(harness.run()).resolves.toMatchObject({ outcome: 'completed' })
+    expect(harness.emitReceived).toHaveBeenCalledWith(
+      expect.objectContaining({ forwardedByAddress: '', subject: '' }),
+      expect.anything(),
+    )
+  })
+
   it('takes a fresh URL from get when the listed one is about to expire', async () => {
     const harness = createHarness({ parts: [{ id: 'a' }] })
     harness.api.list.mockResolvedValueOnce({

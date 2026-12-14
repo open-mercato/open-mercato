@@ -583,7 +583,7 @@ async function retryLater(run: IngestRunContext, claim: Claim, reason: InboundAt
 }
 
 /** Step 4: mirror, emit the unchanged event, then complete conditional on the claim token. */
-async function finish(run: IngestRunContext, claim: Claim, email: InboxEmail): Promise<InboundAttachmentIngestRunResult> {
+async function finish(run: IngestRunContext, claim: Claim): Promise<InboundAttachmentIngestRunResult> {
   const stored = await loadLedger(run, 'stored')
   const attachmentIds = stored
     .map((row) => row.attachmentId)
@@ -594,6 +594,8 @@ async function finish(run: IngestRunContext, claim: Claim, email: InboxEmail): P
     { attachmentIds, attachmentsClaimedAt: run.now() },
   )
   if (mirrored === 0) return { outcome: 'claim_lost' }
+  const current = await loadEmail(run.em, claim)
+  if (!current || current.deletedAt || current.attachmentsClaimToken !== claim.token) return { outcome: 'claim_lost' }
 
   try {
     await (run.deps.emitReceived ?? emitInboxEmailReceived)(
@@ -601,8 +603,8 @@ async function finish(run: IngestRunContext, claim: Claim, email: InboxEmail): P
         emailId: claim.id,
         tenantId: claim.tenantId,
         organizationId: claim.organizationId,
-        forwardedByAddress: email.forwardedByAddress,
-        subject: email.subject,
+        forwardedByAddress: current.forwardedByAddress,
+        subject: current.subject,
         attachmentCount: stored.length,
       },
       { persistent: true, tenantId: claim.tenantId, organizationId: claim.organizationId },
@@ -667,7 +669,7 @@ async function openPartSource(
  */
 async function deferWhileAccessRegistryInvalid(run: IngestRunContext, claim: Claim, email: InboxEmail): Promise<InboundAttachmentIngestRunResult> {
   const pending = (await loadLedger(run)).filter((row) => row.status === 'pending')
-  if (pending.length === 0) return finish(run, claim, email)
+  if (pending.length === 0) return finish(run, claim)
   logger.error('Inbound attachment ingest deferred: the attachments access registry is invalid', {
     emailId: run.ref.id,
     parts: pending.length,
@@ -703,7 +705,7 @@ async function retryTransientParts(run: IngestRunContext, claim: Claim, email: I
   if (!clockStarted) return { outcome: 'claim_lost' }
 
   if (await finalizeIfTimedOut(run, claim)) {
-    const result = await finish(run, claim, email)
+    const result = await finish(run, claim)
     return result.outcome === 'completed' ? { ...result, outcome: 'finalized' } : result
   }
   return retryLater(run, claim, 'transient_parts')
@@ -722,22 +724,22 @@ async function ingestClaimed(run: IngestRunContext, claim: Claim, email: InboxEm
       logger.warn('Failed to check stored inbound attachments against unguarded readers', { err: error })
     }
     if (!await resolveAllPending(run, claim, 'skipped', 'unguarded_reader')) return { outcome: 'claim_lost' }
-    return finish(run, claim, email)
+    return finish(run, claim)
   }
 
   const pending = (await loadLedger(run)).filter((row) => row.status === 'pending')
-  if (pending.length === 0) return finish(run, claim, email)
+  if (pending.length === 0) return finish(run, claim)
 
   if (!run.deps.attachmentService) {
     if (!await resolveAllPending(run, claim, 'failed', 'store_failed')) return { outcome: 'claim_lost' }
-    return finish(run, claim, email)
+    return finish(run, claim)
   }
 
   const source = await openPartSource(run, claim, email, pending)
   if (source.kind === 'claim_lost') return { outcome: 'claim_lost' }
   if (source.kind === 'unfetchable') {
     if (!await resolveAllPending(run, claim, 'failed', 'fetch_failed')) return { outcome: 'claim_lost' }
-    return finish(run, claim, email)
+    return finish(run, claim)
   }
 
   let transientParts = 0
@@ -750,7 +752,7 @@ async function ingestClaimed(run: IngestRunContext, claim: Claim, email: InboxEm
       if (outcome === 'transient') transientParts += 1
     }
   }
-  if (transientParts === 0) return finish(run, claim, email)
+  if (transientParts === 0) return finish(run, claim)
   return retryTransientParts(run, claim, email)
 }
 

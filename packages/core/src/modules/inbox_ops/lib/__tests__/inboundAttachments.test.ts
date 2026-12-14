@@ -456,7 +456,7 @@ describe('persistInboundPart', () => {
     expect(claim.where).toEqual({ id: EMAIL_ID, tenantId: TENANT, organizationId: ORG, attachmentsClaimToken: CLAIM_TOKEN, deletedAt: null })
     expect(claim.data).toEqual({ attachmentsClaimedAt: new Date('2026-11-08T12:00:00.000Z') })
     expect(mark.entity).toBe(InboxEmailAttachment)
-    expect(mark.where).toEqual({ id: PART_ROW_ID, inboxEmailId: EMAIL_ID, tenantId: TENANT, organizationId: ORG, status: { $ne: 'stored' } })
+    expect(mark.where).toEqual({ id: PART_ROW_ID, inboxEmailId: EMAIL_ID, tenantId: TENANT, organizationId: ORG, status: 'pending' })
     expect(mark.data).toMatchObject({ status: 'stored', reason: null, attachmentId: ATTACHMENT_ID })
   })
 
