@@ -64,15 +64,12 @@ it('preserves existing ownership, keeps unrelated customers apart and requires c
 })
 
 describe('due dates of all-day follow-ups', () => {
-  const originalTimezone = process.env.TZ
-
   afterEach(() => {
-    process.env.TZ = originalTimezone
+    jest.restoreAllMocks()
   })
 
-  it('shows the calendar day the task is due on to a viewer in another timezone', async () => {
-    process.env.TZ = 'America/New_York'
-    expect(new Date('2027-01-15T00:00:00.000Z').getDate()).toBe(14)
+  it('shows the calendar day the task is due on whatever the viewer timezone', async () => {
+    const formatDate = jest.spyOn(Date.prototype, 'toLocaleDateString')
     const orders = [{ id: 'one', orderNumber: 'SO-1', customerId: 'A' }]
     mockApi.mockResolvedValue({ ok: true, result: { canCreate: false, orderIds: ['one'], assignments: [
       { orderId: 'one', taskId: 'task', owner: 'Alex', dueDate: '2027-01-15', allDay: true },
@@ -81,6 +78,7 @@ describe('due dates of all-day follow-ups', () => {
     render(<OrderWatchTasks orders={orders} />)
 
     const due = await screen.findByText('1/15/2027')
+    expect(formatDate).toHaveBeenCalledWith('en', { timeZone: 'UTC' })
     expect(due.tagName).toBe('TIME')
     expect(due).toHaveAttribute('dateTime', '2027-01-15')
   })
