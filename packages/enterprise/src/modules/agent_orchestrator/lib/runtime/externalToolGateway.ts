@@ -1,0 +1,702 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { z } from 'zod'
+import { executeTool as executeRegisteredTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-executor'
+import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader'
+import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
+import { resolveMcpExposureConfig } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-exposure'
+import {
+  isMutationTool,
+  mapToolResultToAuditOutcome,
+  recordMcpToolCall,
+  type McpToolCallAuditEntry,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-audit'
+import {
+  EXTERNAL_RUNTIME_DEFAULT_TIMEOUT_MS,
+  resolveExternalRuntimeTimeoutMs,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/external-runtime-exposure'
+import type {
+  McpToolContext,
+  McpToolDefinition,
+  ToolExecutionResult,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { AgentSpan, AgentToolCall } from '../../data/entities'
+import { emitAgentOrchestratorEvent } from '../../events'
+import { withAgentActor, withRuntimeAuditWrite } from '../identity/agentWriteScope'
+import { registerAgentKindNoBypassSubscriber } from '../identity/agentNoBypassSubscriber'
+import { loadPrincipalAcl } from '../identity/resolveEffectiveToolAcl'
+import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
+import { GEN_AI_ATTRIBUTES } from '../trace/genAiAttributes'
+import { redactSecrets } from '../trace/redactToolSummary'
+import { SUMMARY_CHAR_LIMIT } from '../trace/traceIngestionService'
+import {
+  isExternalToolRunCallable,
+  loadExternalToolRun,
+  type ExternalToolRun,
+  type ExternalToolRunScope,
+} from './externalToolRunAccess'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'external-tool-gateway' })
+
+const IN_FLIGHT_KEY = Symbol.for('@open-mercato/agent_orchestrator/external-tool-gateway/in-flight')
+
+function resolveInFlightCalls(): Map<string, Promise<AgentExternalToolResult>> {
+  const registry = globalThis as typeof globalThis & {
+    [IN_FLIGHT_KEY]?: Map<string, Promise<AgentExternalToolResult>>
+  }
+  return (registry[IN_FLIGHT_KEY] ??= new Map())
+}
+
+export const AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY = 'agentExternalToolGateway'
+export const EXTERNAL_TOOL_SPAN_ID_PREFIX = 'external-tool:'
+export const EXTERNAL_TOOL_CHANNEL = 'external-runtime'
+
+const REPLAYABLE_ATTRIBUTE = 'om.external_tool.replayable'
+const ERROR_CODE_ATTRIBUTE = 'om.external_tool.error_code'
+const CHANNEL_ATTRIBUTE = 'om.tool.channel'
+const RUNTIME_ATTRIBUTE = 'om.external_tool.runtime'
+
+export type AgentExternalToolSubject = { entityType: string; id: string }
+
+export type AgentExternalToolScope = {
+  tenantId: string
+  organizationId: string
+  subject?: AgentExternalToolSubject | null
+}
+
+export type AgentExternalToolRequest = {
+  runId: string
+  toolName: string
+  args: unknown
+  allowedTools: readonly string[]
+  idempotencyKey: string
+  scope: AgentExternalToolScope
+}
+
+export type AgentExternalToolGatewayErrorCode =
+  | 'invalid_request'
+  | 'run_not_found'
+  | 'run_not_active'
+  | 'tool_not_allowed'
+  | 'agent_principal_missing'
+  | 'duplicate_call'
+  | 'unavailable'
+
+export type AgentExternalToolExecutorErrorCode = NonNullable<ToolExecutionResult['errorCode']>
+
+export type AgentExternalToolErrorCode = AgentExternalToolGatewayErrorCode | AgentExternalToolExecutorErrorCode
+
+export type AgentExternalToolResult =
+  | { ok: true; result: unknown; replayed?: boolean }
+  | { ok: false; error: AgentExternalToolErrorCode }
+
+export interface AgentExternalToolGateway {
+  execute(request: AgentExternalToolRequest): Promise<AgentExternalToolResult>
+}
+
+export type ExternalToolPrincipal = {
+  userId: string
+  onBehalfOfUserId: string | null
+  features: string[]
+  isSuperAdmin: boolean
+}
+
+export type StoredExternalToolCall = {
+  replayable: boolean
+  result: unknown
+}
+
+export type ExternalToolCallRecord = {
+  run: ExternalToolRun
+  externalSpanId: string
+  toolName: string
+  args: unknown
+  result: unknown
+  replayable: boolean
+  status: 'ok' | 'error'
+  errorCode: string | null
+  startedAt: Date
+  endedAt: Date
+  idempotencyKeyHash: string
+}
+
+export type ExternalToolProgressEvent = {
+  run: ExternalToolRun
+  toolName: string
+  callId: string
+  phase: 'started' | 'finished'
+  status: 'running' | 'ok' | 'error'
+}
+
+type ExecuteToolFn = typeof executeRegisteredTool
+
+export type AgentExternalToolGatewayDeps = {
+  loadRun?: (runId: string, scope: ExternalToolRunScope) => Promise<ExternalToolRun | null>
+  resolvePrincipal?: (run: ExternalToolRun) => Promise<ExternalToolPrincipal | null>
+  executeTool?: ExecuteToolFn
+  loadTools?: () => Promise<void>
+  getTool?: (toolName: string) => McpToolDefinition | undefined
+  findStoredCall?: (run: ExternalToolRun, externalSpanId: string) => Promise<StoredExternalToolCall | null>
+  recordCall?: (record: ExternalToolCallRecord) => Promise<'written' | 'duplicate'>
+  recordAudit?: (entry: McpToolCallAuditEntry) => Promise<void>
+  emitProgress?: (event: ExternalToolProgressEvent) => Promise<void>
+  env?: Record<string, string | undefined>
+  now?: () => number
+  generateId?: () => string
+}
+
+const requestSchema = z.object({
+  runId: z.string().uuid(),
+  toolName: z.string().min(1).max(200),
+  allowedTools: z.array(z.string().min(1).max(200)).max(500),
+  idempotencyKey: z.string().min(1).max(1024),
+  scope: z.object({
+    tenantId: z.string().uuid(),
+    organizationId: z.string().uuid(),
+    subject: z
+      .object({ entityType: z.string().min(1).max(200), id: z.string().min(1).max(200) })
+      .nullable()
+      .optional(),
+  }),
+})
+
+type GatewayAuditInput = {
+  run: ExternalToolRun | null
+  scope: ExternalToolRunScope
+  toolName: string
+  args: unknown
+  principalUserId: string | null
+  outcome: McpToolCallAuditEntry['outcome']
+  errorCode: string | null
+  durationMs: number
+  isMutation: boolean
+  correlationId: string
+}
+
+type PreparedCall = {
+  run: ExternalToolRun
+  principal: ExternalToolPrincipal
+  tool: McpToolDefinition | undefined
+  request: AgentExternalToolRequest
+  externalSpanId: string
+  idempotencyKeyHash: string
+}
+
+function reportFailure(error: unknown, code: string, attributes: Record<string, string>): void {
+  logger.warn('External tool gateway step failed', {
+    code,
+    ...attributes,
+    err: error instanceof Error ? error.message : String(error),
+  })
+  getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code, attributes })
+}
+
+export function hashExternalToolIdempotencyKey(toolName: string, idempotencyKey: string): string {
+  return createHash('sha256').update(`${toolName}\n${idempotencyKey}`).digest('hex')
+}
+
+export function externalToolSpanId(idempotencyKeyHash: string): string {
+  return `${EXTERNAL_TOOL_SPAN_ID_PREFIX}${idempotencyKeyHash}`
+}
+
+function isReplayableValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  try {
+    return JSON.stringify(value).length <= SUMMARY_CHAR_LIMIT
+  } catch {
+    return false
+  }
+}
+
+function toStoredSummary(value: unknown): unknown {
+  if (value === undefined || value === null) return null
+  try {
+    const serialized = JSON.stringify(value)
+    if (serialized.length <= SUMMARY_CHAR_LIMIT) return value
+    return { _truncated: true, preview: serialized.slice(0, SUMMARY_CHAR_LIMIT) }
+  } catch {
+    return { _unserializable: true }
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function forkEm(container: AwilixContainer): EntityManager {
+  return (container.resolve('em') as EntityManager).fork()
+}
+
+/**
+ * Appends one `tool` span plus its `AgentToolCall` to the run, in one flush
+ * under the runtime-audit write scope. The span id is unique per run, so a
+ * second write with the same id reports `duplicate` instead of a second row.
+ */
+export async function writeExternalToolCallRecord(
+  em: EntityManager,
+  record: ExternalToolCallRecord,
+): Promise<'written' | 'duplicate'> {
+  const scope = {
+    agentRunId: record.run.id,
+    tenantId: record.run.tenantId,
+    organizationId: record.run.organizationId,
+  }
+  const existing = await em.count(AgentSpan, { ...scope, externalSpanId: record.externalSpanId })
+  if (existing > 0) return 'duplicate'
+  const sequence = await em.count(AgentSpan, scope)
+  const spanId = randomUUID()
+  const durationMs = Math.max(0, record.endedAt.getTime() - record.startedAt.getTime())
+  em.persist(
+    em.create(AgentSpan, {
+      ...scope,
+      id: spanId,
+      externalSpanId: record.externalSpanId,
+      sequence,
+      name: record.toolName,
+      kind: 'tool',
+      startedAt: record.startedAt,
+      endedAt: record.endedAt,
+      durationMs,
+      status: record.status,
+      attributes: {
+        [GEN_AI_ATTRIBUTES.toolName]: record.toolName,
+        [GEN_AI_ATTRIBUTES.toolCallId]: record.idempotencyKeyHash,
+        [CHANNEL_ATTRIBUTE]: EXTERNAL_TOOL_CHANNEL,
+        [RUNTIME_ATTRIBUTE]: record.run.runtime ?? 'external',
+        [REPLAYABLE_ATTRIBUTE]: record.replayable,
+        ...(record.errorCode ? { [ERROR_CODE_ATTRIBUTE]: record.errorCode } : {}),
+      },
+    }),
+  )
+  em.persist(
+    em.create(AgentToolCall, {
+      ...scope,
+      id: randomUUID(),
+      spanId,
+      toolName: record.toolName,
+      requestSummary: toStoredSummary(redactSecrets(record.args)),
+      responseSummary: record.status === 'ok' ? toStoredSummary(redactSecrets(record.result)) : null,
+      status: record.status,
+      latencyMs: durationMs,
+      errorMessage: record.errorCode,
+    }),
+  )
+  try {
+    await withRuntimeAuditWrite(() => em.flush())
+  } catch (error) {
+    if (error instanceof UniqueConstraintViolationException) return 'duplicate'
+    throw error
+  }
+  return 'written'
+}
+
+/**
+ * Reads the stored result of a completed call by its deterministic span id.
+ * Only successful calls carry the deterministic id, so a hit is always a
+ * result that may be replayed (unless it was too large to store whole).
+ */
+export async function findStoredExternalToolCall(
+  em: EntityManager,
+  run: ExternalToolRun,
+  externalSpanId: string,
+): Promise<StoredExternalToolCall | null> {
+  const scope = { tenantId: run.tenantId, organizationId: run.organizationId }
+  const span = await em.findOne(AgentSpan, { ...scope, agentRunId: run.id, externalSpanId })
+  if (!span) return null
+  const attributes = isRecord(span.attributes) ? span.attributes : {}
+  const toolCall = await findOneWithDecryption(
+    em,
+    AgentToolCall,
+    { ...scope, agentRunId: run.id, spanId: span.id },
+    undefined,
+    scope,
+  )
+  return {
+    replayable: attributes[REPLAYABLE_ATTRIBUTE] === true && toolCall !== null,
+    result: toolCall?.responseSummary ?? null,
+  }
+}
+
+async function resolvePrincipalFromContainer(
+  container: AwilixContainer,
+  run: ExternalToolRun,
+): Promise<ExternalToolPrincipal | null> {
+  const ctx = { tenantId: run.tenantId, organizationId: run.organizationId, userId: '' }
+  let runAs: Awaited<ReturnType<typeof resolveRunAsForAgent>> = null
+  try {
+    runAs = await resolveRunAsForAgent(container, { agentId: run.agentId, ctx })
+  } catch {
+    return null
+  }
+  if (!runAs) return null
+  const acl = await loadPrincipalAcl(container, run.agentId, runAs.agentUserId, ctx)
+  return {
+    userId: runAs.agentUserId,
+    onBehalfOfUserId: runAs.onBehalfOfUserId ?? null,
+    features: [...acl.features],
+    isSuperAdmin: acl.isSuperAdmin,
+  }
+}
+
+function buildAuditEntry(input: GatewayAuditInput): McpToolCallAuditEntry {
+  return {
+    toolName: input.toolName,
+    tenantId: input.run?.tenantId ?? input.scope.tenantId,
+    organizationId: input.run?.organizationId ?? input.scope.organizationId,
+    sessionUserId: input.principalUserId,
+    channel: EXTERNAL_TOOL_CHANNEL,
+    mcpServer: null,
+    apiKeyId: null,
+    sessionKeyId: null,
+    principal: 'external_runtime',
+    outcome: input.outcome,
+    errorCode: input.errorCode,
+    durationMs: input.durationMs,
+    isMutation: input.isMutation,
+    agentId: input.run?.agentId ?? null,
+    agentRunId: input.run?.id ?? null,
+    correlationId: input.correlationId,
+    args: input.args,
+  }
+}
+
+function toGatewayResult(result: ToolExecutionResult): AgentExternalToolResult {
+  if (result.success) return { ok: true, result: result.result ?? null }
+  return { ok: false, error: result.errorCode ?? 'EXECUTION_ERROR' }
+}
+
+function buildRunCorrelation(run: ExternalToolRun, correlationId: string): Record<string, string> {
+  const correlation: Record<string, string> = { agentRunId: run.id, agentId: run.agentId, correlationId }
+  if (run.parentRunId) correlation.parentAgentRunId = run.parentRunId
+  if (run.workflowInstanceId) correlation.workflowInstanceId = run.workflowInstanceId
+  return correlation
+}
+
+/**
+ * The AO external tool gateway: runs one allow-listed, externally exposed AI
+ * tool for an external-runtime run (e.g. an ElevenLabs server-tool call).
+ *
+ * The gateway owns what the shared executor cannot know: the binding
+ * allow-list, the run (same tenant/org, still `waiting_external`), the agent
+ * principal the tool runs as, idempotent replay, the per-tool time budget and
+ * the run trace. Exposure, ACL, subject pinning, validation, write opt-in,
+ * destructive refusal and mutation mode stay in `executeTool`
+ * (`channel: 'external-runtime'`). Tenant, organization and subject come only
+ * from the run and the caller's stored scope, never from tool arguments.
+ */
+export function createAgentExternalToolGateway(
+  container: AwilixContainer,
+  deps: AgentExternalToolGatewayDeps = {},
+): AgentExternalToolGateway {
+  const loadRun = deps.loadRun ?? ((runId, scope) => loadExternalToolRun(forkEm(container), runId, scope))
+  const resolvePrincipal = deps.resolvePrincipal ?? ((run) => resolvePrincipalFromContainer(container, run))
+  const executeTool = deps.executeTool ?? executeRegisteredTool
+  const loadTools = deps.loadTools ?? loadAllModuleTools
+  const getTool = deps.getTool ?? ((toolName: string) => getToolRegistry().getTool(toolName))
+  const findStoredCall =
+    deps.findStoredCall ?? ((run, externalSpanId) => findStoredExternalToolCall(forkEm(container), run, externalSpanId))
+  const recordCall = deps.recordCall ?? ((record) => writeExternalToolCallRecord(forkEm(container), record))
+  const recordAudit = deps.recordAudit ?? ((entry) => recordMcpToolCall(container, entry))
+  const emitProgress =
+    deps.emitProgress ??
+    (async (event: ExternalToolProgressEvent) => {
+      await emitAgentOrchestratorEvent('agent_orchestrator.run.progress', {
+        id: event.run.id,
+        runId: event.run.id,
+        agentId: event.run.agentId,
+        tenantId: event.run.tenantId,
+        organizationId: event.run.organizationId,
+        callId: event.callId,
+        tool: event.toolName,
+        phase: event.phase,
+        status: event.status,
+        channel: EXTERNAL_TOOL_CHANNEL,
+      })
+    })
+  const env = deps.env ?? process.env
+  const now = deps.now ?? Date.now
+  const generateId = deps.generateId ?? randomUUID
+
+  async function safeAudit(input: GatewayAuditInput): Promise<void> {
+    try {
+      await recordAudit(buildAuditEntry(input))
+    } catch (error) {
+      reportFailure(error, 'agent_orchestrator.external_tool_audit_failed', { toolName: input.toolName })
+    }
+  }
+
+  async function safeRecord(record: ExternalToolCallRecord): Promise<void> {
+    try {
+      const outcome = await recordCall(record)
+      if (outcome === 'duplicate' && record.status === 'ok') {
+        logger.warn('External tool call executed twice for one idempotency key', {
+          runId: record.run.id,
+          toolName: record.toolName,
+        })
+      }
+    } catch (error) {
+      reportFailure(error, 'agent_orchestrator.external_tool_trace_failed', {
+        runId: record.run.id,
+        toolName: record.toolName,
+      })
+    }
+  }
+
+  function safeProgress(event: ExternalToolProgressEvent): void {
+    void emitProgress(event).catch((error: unknown) => {
+      logger.warn('run.progress emit failed', {
+        runId: event.run.id,
+        err: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
+  async function refuse(
+    run: ExternalToolRun,
+    request: AgentExternalToolRequest,
+    errorCode: AgentExternalToolGatewayErrorCode,
+    idempotencyKeyHash: string,
+    principalUserId: string | null,
+  ): Promise<AgentExternalToolResult> {
+    const startedAt = new Date(now())
+    await safeRecord({
+      run,
+      externalSpanId: `${externalToolSpanId(idempotencyKeyHash)}:${generateId()}`,
+      toolName: request.toolName,
+      args: request.args,
+      result: null,
+      replayable: false,
+      status: 'error',
+      errorCode,
+      startedAt,
+      endedAt: startedAt,
+      idempotencyKeyHash,
+    })
+    await safeAudit({
+      run,
+      scope: request.scope,
+      toolName: request.toolName,
+      args: request.args,
+      principalUserId,
+      outcome: 'denied',
+      errorCode,
+      durationMs: 0,
+      isMutation: false,
+      correlationId: generateId(),
+    })
+    return { ok: false, error: errorCode }
+  }
+
+  async function runCall(prepared: PreparedCall): Promise<AgentExternalToolResult> {
+    const { run, principal, tool, request, externalSpanId, idempotencyKeyHash } = prepared
+    const correlationId = generateId()
+    const startedAtMs = now()
+    const isMutation = isMutationTool(tool)
+    const exposure = resolveMcpExposureConfig(env)
+    safeProgress({ run, toolName: request.toolName, callId: idempotencyKeyHash, phase: 'started', status: 'running' })
+
+    const context: McpToolContext = {
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+      userId: principal.userId,
+      container,
+      userFeatures: principal.features,
+      isSuperAdmin: principal.isSuperAdmin,
+    }
+    const invoke = () =>
+      executeTool(request.toolName, request.args, context, {
+        channel: 'external-runtime',
+        mutationMode: exposure.mutationMode,
+        explicitDirectMode: exposure.explicitDirectMode === true,
+        externalScope: {
+          runId: run.id,
+          runtimeKey: run.runtime ?? 'external',
+          ...(request.scope.subject ? { subject: request.scope.subject } : {}),
+        },
+        requester: { userId: principal.onBehalfOfUserId ?? principal.userId, apiKeyId: null },
+        correlationId,
+      })
+    const invokeAsPrincipal = (): Promise<ToolExecutionResult> => {
+      if (isMutation) return invoke()
+      try {
+        registerAgentKindNoBypassSubscriber(container.resolve('em') as EntityManager)
+      } catch {
+        logger.debug('No-bypass subscriber registration skipped for external tool call')
+      }
+      return withAgentActor({ agentUserId: principal.userId, onBehalfOfUserId: principal.onBehalfOfUserId }, invoke)
+    }
+
+    let execution: ToolExecutionResult
+    try {
+      execution = await withAuditCorrelation(buildRunCorrelation(run, correlationId), invokeAsPrincipal)
+    } catch (error) {
+      reportFailure(error, 'agent_orchestrator.external_tool_execution_failed', {
+        runId: run.id,
+        toolName: request.toolName,
+      })
+      execution = { success: false, errorCode: 'EXECUTION_ERROR' }
+    }
+
+    const endedAtMs = now()
+    const result = toGatewayResult(execution)
+    const replayable = result.ok && isReplayableValue(result.result)
+    await safeRecord({
+      run,
+      externalSpanId: result.ok ? externalSpanId : `${externalSpanId}:${generateId()}`,
+      toolName: request.toolName,
+      args: request.args,
+      result: result.ok ? result.result : null,
+      replayable,
+      status: result.ok ? 'ok' : 'error',
+      errorCode: result.ok ? null : result.error,
+      startedAt: new Date(startedAtMs),
+      endedAt: new Date(endedAtMs),
+      idempotencyKeyHash,
+    })
+    await safeAudit({
+      run,
+      scope: request.scope,
+      toolName: request.toolName,
+      args: request.args,
+      principalUserId: principal.userId,
+      outcome: mapToolResultToAuditOutcome(execution),
+      errorCode: execution.errorCode ?? null,
+      durationMs: Math.max(0, endedAtMs - startedAtMs),
+      isMutation,
+      correlationId,
+    })
+    safeProgress({
+      run,
+      toolName: request.toolName,
+      callId: idempotencyKeyHash,
+      phase: 'finished',
+      status: result.ok ? 'ok' : 'error',
+    })
+    return result
+  }
+
+  function withinBudget(
+    call: Promise<AgentExternalToolResult>,
+    timeoutMs: number,
+    run: ExternalToolRun,
+    toolName: string,
+  ): Promise<AgentExternalToolResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<AgentExternalToolResult>((resolve) => {
+      timer = setTimeout(() => {
+        logger.warn('External tool call exceeded its time budget', { runId: run.id, toolName, timeoutMs })
+        resolve({ ok: false, error: 'unavailable' })
+      }, timeoutMs)
+    })
+    return Promise.race([call, timeout]).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
+  }
+
+  return {
+    async execute(rawRequest: AgentExternalToolRequest): Promise<AgentExternalToolResult> {
+      const parsed = requestSchema.safeParse(rawRequest)
+      if (!parsed.success) {
+        logger.warn('External tool call refused: invalid request', { toolName: rawRequest?.toolName })
+        return { ok: false, error: 'invalid_request' }
+      }
+      const request: AgentExternalToolRequest = {
+        runId: parsed.data.runId,
+        toolName: parsed.data.toolName,
+        args: rawRequest.args,
+        allowedTools: parsed.data.allowedTools,
+        idempotencyKey: parsed.data.idempotencyKey,
+        scope: {
+          tenantId: parsed.data.scope.tenantId,
+          organizationId: parsed.data.scope.organizationId,
+          subject: parsed.data.scope.subject ?? null,
+        },
+      }
+      const idempotencyKeyHash = hashExternalToolIdempotencyKey(request.toolName, request.idempotencyKey)
+      const externalSpanId = externalToolSpanId(idempotencyKeyHash)
+
+      let run: ExternalToolRun | null
+      try {
+        run = await loadRun(request.runId, request.scope)
+      } catch (error) {
+        reportFailure(error, 'agent_orchestrator.external_tool_run_load_failed', { toolName: request.toolName })
+        return { ok: false, error: 'unavailable' }
+      }
+      if (!run) {
+        await safeAudit({
+          run: null,
+          scope: request.scope,
+          toolName: request.toolName,
+          args: request.args,
+          principalUserId: null,
+          outcome: 'denied',
+          errorCode: 'run_not_found',
+          durationMs: 0,
+          isMutation: false,
+          correlationId: generateId(),
+        })
+        return { ok: false, error: 'run_not_found' }
+      }
+      if (!isExternalToolRunCallable(run)) {
+        await safeAudit({
+          run,
+          scope: request.scope,
+          toolName: request.toolName,
+          args: request.args,
+          principalUserId: null,
+          outcome: 'denied',
+          errorCode: 'run_not_active',
+          durationMs: 0,
+          isMutation: false,
+          correlationId: generateId(),
+        })
+        return { ok: false, error: 'run_not_active' }
+      }
+      if (!request.allowedTools.includes(request.toolName)) {
+        return refuse(run, request, 'tool_not_allowed', idempotencyKeyHash, null)
+      }
+
+      try {
+        await loadTools()
+      } catch (error) {
+        reportFailure(error, 'agent_orchestrator.external_tool_registry_failed', { toolName: request.toolName })
+        return { ok: false, error: 'unavailable' }
+      }
+      const tool = getTool(request.toolName)
+      const timeoutMs = tool ? resolveExternalRuntimeTimeoutMs(tool) : EXTERNAL_RUNTIME_DEFAULT_TIMEOUT_MS
+
+      const inFlight = resolveInFlightCalls()
+      const inFlightKey = `${run.id}:${externalSpanId}`
+      const pending = inFlight.get(inFlightKey)
+      if (pending) return withinBudget(pending, timeoutMs, run, request.toolName)
+
+      const activeRun = run
+      const call = (async (): Promise<AgentExternalToolResult> => {
+        let stored: StoredExternalToolCall | null
+        try {
+          stored = await findStoredCall(activeRun, externalSpanId)
+        } catch (error) {
+          reportFailure(error, 'agent_orchestrator.external_tool_replay_lookup_failed', { runId: activeRun.id })
+          return { ok: false, error: 'unavailable' }
+        }
+        if (stored) {
+          if (!stored.replayable) return { ok: false, error: 'duplicate_call' }
+          return { ok: true, result: stored.result, replayed: true }
+        }
+        const principal = await resolvePrincipal(activeRun)
+        if (!principal) return refuse(activeRun, request, 'agent_principal_missing', idempotencyKeyHash, null)
+        return runCall({ run: activeRun, principal, tool, request, externalSpanId, idempotencyKeyHash })
+      })().finally(() => {
+        inFlight.delete(inFlightKey)
+      })
+      inFlight.set(inFlightKey, call)
+      return withinBudget(call, timeoutMs, run, request.toolName)
+    },
+  }
+}

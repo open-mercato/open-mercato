@@ -712,6 +712,12 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - Workflow step sub-statuses and enforced `WAIT_FOR_SIGNAL` timeout (not needed here: AO sweeper bounds the wait).
 - Inbound phone, batch calling, WhatsApp.
 
+## Implementation Status
+
+| Phase / step | Status | Notes |
+|---|---|---|
+| Phase 1 step 5 - `agentExternalToolGateway` | Done (2026-12-14) | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no AO DDL. Callable only in `waiting_external` (`lib/runtime/externalToolRunAccess.ts`). Per-conversation rate limit left to the provider tool route. |
+
 ## Changelog
 
 - 2026-12-10 - Skeleton, gap map and open questions.
@@ -736,3 +742,5 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   retry; tools and the post-call webhook (with its HMAC secret) can be provisioned through the API.
 - 2026-12-14 - D7 renamed from `@open-mercato/elevenlabs-integration` to `@open-mercato/enterprise-elevenlabs` (`packages/enterprise-elevenlabs`) to follow the
   repo rule for separate enterprise packages.
+- 2026-12-14 - Phase 1 step 5: `agentExternalToolGateway` (allow-list, run scope, agent principal, executor
+  pass-through, idempotent replay from the run's tool span, per-tool time budget, audit + tool span + progress).
