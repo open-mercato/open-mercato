@@ -24,11 +24,13 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 }))
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { renderToString } from 'react-dom/server'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { Input } from '@open-mercato/ui/primitives/input'
 
 describe('CrudForm SSR render', () => {
   it('renders base fields', () => {
@@ -77,6 +79,148 @@ describe('CrudForm initialValues', () => {
     })
 
     expect(getInput(container).value).toBe('Bob')
+  })
+
+  it('associates visible labels with their form controls', async () => {
+    const fields: CrudField[] = [
+      { id: 'title', label: 'Title', type: 'text' },
+      { id: 'notes', label: 'Notes', type: 'textarea' },
+      { id: 'body', label: 'Body', type: 'richtext' },
+      { id: 'amount', label: 'Amount', type: 'number' },
+      { id: 'date', label: 'Date', type: 'date' },
+      { id: 'time', label: 'Time', type: 'time' },
+      { id: 'tags', label: 'Tags', type: 'tags' },
+      { id: 'owner', label: 'Owner', type: 'combobox' },
+      {
+        id: 'team',
+        label: 'Team',
+        type: 'relation',
+        options: [{ value: 'team-1', label: 'Team 1' }],
+      },
+      {
+        id: 'status',
+        label: 'Status',
+        type: 'select',
+        options: [{ value: 'active', label: 'Active' }],
+      },
+      { id: 'enabled', label: 'Enabled', type: 'checkbox' },
+    ]
+
+    renderWithProviders(
+      <CrudForm title="Form" fields={fields} disableInitialFocus onSubmit={() => {}} />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+          'ui.forms.select.emptyOption': '-',
+        },
+      },
+    )
+
+    const titleLabel = screen.getByText('Title')
+    const titleInput = screen.getByLabelText('Title')
+    expect(titleInput).toHaveAttribute('id')
+    expect(titleLabel).toHaveAttribute('for', titleInput.id)
+
+    const notesInput = screen.getByLabelText('Notes')
+    expect(notesInput).toHaveAttribute('id')
+
+    const bodyInput = screen.getByLabelText('Body')
+    expect(bodyInput).toHaveAttribute('id')
+
+    const amountInput = screen.getByLabelText('Amount')
+    expect(amountInput).toHaveAttribute('id')
+
+    const dateInput = screen.getByLabelText('Date')
+    expect(dateInput).toHaveAttribute('id')
+
+    const timeInput = screen.getByLabelText('Time')
+    expect(timeInput).toHaveAttribute('id')
+
+    const tagsInput = screen.getByLabelText('Tags')
+    expect(tagsInput).toHaveAttribute('id')
+
+    const ownerInput = screen.getByLabelText('Owner')
+    expect(ownerInput).toHaveAttribute('id')
+
+    const teamInput = screen.getByLabelText('Team')
+    expect(teamInput).toHaveAttribute('id')
+
+    const statusInput = screen.getByLabelText('Status')
+    expect(statusInput).toHaveAttribute('id')
+
+    const checkbox = screen.getByLabelText('Enabled')
+    expect(checkbox).toHaveAttribute('id')
+  })
+
+  it('scopes label targets when two forms share field ids', () => {
+    const fields: CrudField[] = [{ id: 'displayName', label: 'Display name', type: 'text' }]
+
+    const { container } = renderWithProviders(
+      <>
+        <CrudForm title="Company" fields={fields} disableInitialFocus onSubmit={() => {}} />
+        <CrudForm title="Person" fields={fields} disableInitialFocus onSubmit={() => {}} />
+      </>,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+        },
+      },
+    )
+
+    const fieldNodes = Array.from(container.querySelectorAll('[data-crud-field-id="displayName"]'))
+    expect(fieldNodes).toHaveLength(2)
+
+    const firstLabel = fieldNodes[0].querySelector('label') as HTMLLabelElement
+    const secondLabel = fieldNodes[1].querySelector('label') as HTMLLabelElement
+    const firstInput = fieldNodes[0].querySelector('input') as HTMLInputElement
+    const secondInput = fieldNodes[1].querySelector('input') as HTMLInputElement
+
+    expect(firstInput.id).toBeTruthy()
+    expect(secondInput.id).toBeTruthy()
+    expect(firstInput.id).not.toBe(secondInput.id)
+    expect(firstLabel.htmlFor).toBe(firstInput.id)
+    expect(secondLabel.htmlFor).toBe(secondInput.id)
+    expect(firstLabel.control).toBe(firstInput)
+    expect(secondLabel.control).toBe(secondInput)
+  })
+
+  it('does not emit orphan label targets for field types without a single labelable control', () => {
+    const fields: CrudField[] = [
+      {
+        id: 'permissions',
+        label: 'Permissions',
+        type: 'select',
+        multiple: true,
+        options: [
+          { value: 'read', label: 'Read' },
+          { value: 'write', label: 'Write' },
+        ],
+      },
+      {
+        id: 'industry',
+        label: 'Industry',
+        type: 'custom',
+        component: () => <div data-testid="industry-field">Industry picker</div>,
+      },
+    ]
+
+    renderWithProviders(
+      <CrudForm title="Form" fields={fields} disableInitialFocus onSubmit={() => {}} />,
+      {
+        dict: {
+          'ui.forms.actions.save': 'Save',
+        },
+      },
+    )
+
+    const permissionsLabel = screen.getByText('Permissions')
+    const industryLabel = screen.getByText('Industry')
+
+    expect(permissionsLabel).not.toHaveAttribute('for')
+    expect(industryLabel).not.toHaveAttribute('for')
+    expect(screen.getByLabelText('Read')).toBeInTheDocument()
+    expect(screen.getByLabelText('Write')).toBeInTheDocument()
+    expect(screen.getByTestId('industry-field')).toBeInTheDocument()
   })
 
   it('shows the selected label when select options arrive after the saved value', async () => {
@@ -245,6 +389,74 @@ describe('CrudForm initialValues', () => {
     expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
   })
 
+  it('shows disabled fields without an overlay in fields-only read-only mode', () => {
+    const onSubmit = jest.fn()
+    const { container, getByRole, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Alice' }}
+        readOnly
+        readOnlyDisplay="fields"
+        readOnlyOverlay={<div>Locked overlay</div>}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    const name = getByRole('textbox', { name: 'Name' })
+    expect(name).toBeVisible()
+    expect(name).toHaveValue('Alice')
+    expect(name).toBeDisabled()
+    expect(queryByText('Locked overlay')).not.toBeInTheDocument()
+    const form = container.querySelector('form')
+    if (!form) throw new Error('[internal] expected form')
+    fireEvent.submit(form)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each(['form', 'fields'])('sets rich-text editors read-only when the %s become read-only', (mode) => {
+    const fields: CrudField[] = [
+      { id: 'html', label: 'HTML', type: 'richtext', editor: 'html' },
+      { id: 'markdown', label: 'Markdown', type: 'richtext' },
+      { id: 'simple', label: 'Simple Markdown', type: 'richtext', editor: 'simple' },
+    ]
+    const form = (readOnly: boolean) => (
+      <CrudForm
+        fields={mode === 'fields' ? fields.map((field) => ({ ...field, readOnly })) : fields}
+        initialValues={{ html: '<p>HTML value</p>', markdown: 'Markdown value', simple: 'Simple value' }}
+        readOnly={mode === 'form' && readOnly}
+        readOnlyDisplay="fields"
+        onSubmit={() => {}}
+      />
+    )
+    const { container, getByTestId, rerender } = renderWithProviders(form(false))
+    const html = () => container.querySelector('[data-crud-field-id="html"] [contenteditable]')
+    const markdown = () => getByTestId('markdown-field')
+    const simple = () => container.querySelector('[data-crud-field-id="simple"] textarea')
+
+    expect(html()).toHaveAttribute('contenteditable', 'true')
+    expect(markdown()).not.toHaveAttribute('readonly')
+    expect(simple()).not.toHaveAttribute('readonly')
+
+    rerender(form(true))
+
+    expect(html()).toHaveAttribute('contenteditable', 'false')
+    expect(html()).toHaveTextContent('HTML value')
+    expect(html()).toHaveAccessibleName('HTML')
+    expect(markdown()).toHaveAttribute('readonly')
+    expect(markdown()).toHaveValue('Markdown value')
+    expect(markdown()).toHaveAccessibleName('Markdown')
+    expect(simple()).toHaveAttribute('readonly')
+    expect(simple()).toHaveValue('Simple value')
+    expect(simple()).toHaveAccessibleName('Simple Markdown')
+
+    rerender(form(false))
+
+    expect(html()).toHaveAttribute('contenteditable', 'true')
+    expect(markdown()).not.toHaveAttribute('readonly')
+    expect(simple()).not.toHaveAttribute('readonly')
+  })
+
   it('autofocuses the first combobox without opening suggestions on mount', async () => {
     jest.useFakeTimers()
 
@@ -324,6 +536,37 @@ describe('CrudForm initialValues', () => {
     await waitFor(() => {
       expect(document.activeElement).not.toBe(titleInput)
     })
+  })
+
+  it.each([false, true])('preserves focus in a portaled field when deferred autofocus runs (grouped: %s)', async (grouped) => {
+    jest.useFakeTimers()
+    try {
+      const fields: CrudField[] = [
+        { id: 'title', label: 'Title', type: 'text' },
+        {
+          id: 'parent', label: 'Parent company', type: 'custom',
+          component: () => createPortal(<Input aria-label="Parent company search" />, document.body),
+        },
+      ]
+      const props = {
+        fields,
+        groups: grouped ? [{ id: 'details', title: 'Details', fields: ['title', 'parent'] }] : undefined,
+        onSubmit: () => {},
+      }
+      const { rerender } = renderWithProviders(<CrudForm {...props} disableInitialFocus />)
+      const search = screen.getByRole('textbox', { name: 'Parent company search' })
+      search.focus()
+      expect(search.closest('form')).toBeNull()
+
+      await act(async () => {
+        rerender(<CrudForm {...props} />)
+        await Promise.resolve()
+      })
+      await act(async () => { jest.advanceTimersByTime(250) })
+      expect(search).toHaveFocus()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('can autofocus the first combobox after initial loading is finished', async () => {

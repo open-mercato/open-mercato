@@ -1,12 +1,21 @@
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import type { AwilixContainer } from 'awilix'
-import { createAttachmentAccessContext } from '../access-runner'
+import { createAttachmentAccessContext, type AttachmentAccessContext } from '../access-runner'
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import type { AttachmentAccessDecision, AttachmentAccessInput } from '../access-types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { AttachmentStorageConfigurationError } from '../drivers/storageValidation'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { Attachment, AttachmentPartition } from '../../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../../data/entities'
 import { DefaultAttachmentService } from '../attachment-service'
+import { attachmentCrudEvents, attachmentCrudIndexer } from '../crud'
+import { clearAttachmentThumbnailCache } from '../thumbnailCache'
+import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../documentStructure/purge'
+import type { DocumentSectionSearchEventBus } from '../documentStructure/sectionSearchSync'
 import type { StorageDriverFactory } from '../drivers'
 import type { AttachmentQuotaService } from '../quota-service'
 import { ScopedAttachmentUploadService } from '../scoped-upload-service'
@@ -42,9 +51,18 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 
 jest.mock('../ocrQueue', () => ({ requestOcrProcessing: jest.fn(async () => undefined) }))
 
+jest.mock('../thumbnailCache', () => ({ clearAttachmentThumbnailCache: jest.fn(async () => undefined) }))
+
+jest.mock('../documentStructure/purge', () => ({
+  purgeDocumentStructure: jest.fn(async () => ({ extractionCount: 0, sectionCount: 0, indexedSectionIds: [] })),
+  enqueuePurgedSectionSearchDelete: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (em: { findOne: (...args: unknown[]) => unknown }, ...args: unknown[]) =>
     em.findOne(...args),
+  findWithDecryption: async (em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) =>
+    em.find(...args),
 }))
 
 const scopedAuth = {
@@ -105,9 +123,14 @@ function createHarness(options: {
   withoutScopedUpload?: boolean
   /** Ids of the attachment rows the storage-reference lock finds for the stored object. */
   storageReferenceIds?: string[]
+  dataEngine?: { markOrmEntityChange: jest.Mock; flushOrmEntityChanges: jest.Mock } | null
+  sectionSearchEventBus?: DocumentSectionSearchEventBus
+  /** Rows a batched lookup can find; defaults to the single `attachment`. */
+  attachments?: Attachment[]
 } = {}) {
   const selectedPartition = options.partition ?? partition()
   const selectedAttachment = options.attachment === undefined ? attachment() : options.attachment
+  const attachmentRows = options.attachments ?? (selectedAttachment ? [selectedAttachment] : [])
   const driver = {
     key: 'test',
     store: jest.fn(async () => {
@@ -142,6 +165,16 @@ function createHarness(options: {
       if (options.unscopedAttachmentLookup) return selectedAttachment
       return matchesScopedWhere(selectedAttachment, where) ? selectedAttachment : null
     }),
+    find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === AttachmentPartition) {
+        const codes = (where.code as { $in: string[] }).$in
+        return codes.includes(selectedPartition.code) ? [selectedPartition] : []
+      }
+      if (entity !== Attachment) return []
+      const { id, ...scope } = where
+      const ids = (id as { $in: string[] }).$in
+      return attachmentRows.filter((row) => ids.includes(row.id) && matchesScopedWhere(row, scope))
+    }),
     getKysely: () => db,
     create: jest.fn((_entity: unknown, data: unknown) => data),
     persist: jest.fn(),
@@ -153,7 +186,10 @@ function createHarness(options: {
     isInTransaction: jest.fn(() => inTransaction),
   }
   em.transactional = jest.fn(async (callback: (tx: typeof em) => unknown) => callback(em))
-  const factory: any = { resolveForPartition: jest.fn(async () => driver) }
+  const factory = {
+    resolveForPartition: jest.fn(async () => driver),
+    resolveForAttachment: jest.fn(() => driver),
+  }
   // `createScoped` delegates the whole upload to the platform's scoped upload
   // service; the double records what it was handed and can fail with any of the
   // service's machine codes.
@@ -164,7 +200,14 @@ function createHarness(options: {
       return attachment({ fileName: 'stored.txt', mimeType: 'text/plain', fileSize: 4 })
     }),
   }
-  const service = new DefaultAttachmentService(em, factory, () => (options.withoutScopedUpload ? null : scopedUpload))
+  const service = new DefaultAttachmentService(
+    em,
+    factory as unknown as StorageDriverFactory,
+    () => (options.withoutScopedUpload ? null : scopedUpload),
+    null,
+    () => (options.dataEngine ?? null) as never,
+    () => options.sectionSearchEventBus ?? null,
+  )
   return { service, em, driver, factory, scopedUpload, lockedStorageReferences, lockQuery: query.forUpdate }
 }
 
@@ -181,6 +224,7 @@ function createDelegatingHarness() {
     store: jest.fn(async () => ({ storagePath: 'tenant-1/org-1/upload.txt' })),
     deleteStrict: jest.fn(async () => undefined),
     delete: jest.fn(async () => undefined),
+    toLocalPath: jest.fn(),
   }
   const transactionEm = {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => values),
@@ -210,8 +254,122 @@ function createDelegatingHarness() {
     attachmentQuotaRecoveryScheduler: jest.fn(async () => undefined),
   })
   const service = new DefaultAttachmentService(em, factory, () => uploadService)
-  return { service, driver, quota, em }
+  return { service, driver, quota, em, transactionEm, factory }
 }
+
+describe('scoped attachment storage', () => {
+  const uploadOwner = { entityId: 'sync_excel:upload', recordId: 'upload-1' }
+  const readInput = {
+    attachmentId: 'attachment-1',
+    expectedOwner: uploadOwner,
+    expectedPartitionCode: 'privateAttachments',
+    requirePrivatePartition: true,
+    auth: { ...scopedAuth, sub: 'user-1' },
+  }
+
+  it('stores a domain-named PDF through the scoped upload service', async () => {
+    const { service, driver } = createDelegatingHarness()
+
+    await expect(service.createScoped(createInput({
+      fileName: 'pitch.app.pdf',
+      declaredMimeType: 'application/octet-stream',
+      buffer: Buffer.from('%PDF-1.7\n'),
+    }))).resolves.toMatchObject({
+      fileName: 'pitch_app.pdf',
+      mimeType: 'application/pdf',
+    })
+    expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'pitch_app.pdf' }))
+  })
+
+  it('stores the upload using its configured driver and commits its link in the attachment transaction', async () => {
+    const { service, driver, factory, transactionEm, em } = createDelegatingHarness()
+    const key = 'privateAttachments/org_org-1/tenant_tenant-1/leads.csv'
+    driver.key = 's3'
+    driver.prepareStoragePath.mockReturnValue(key)
+    driver.store.mockResolvedValue({ storagePath: key })
+    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3', requiresOcr: true }))
+    const persistLink = jest.fn()
+
+    const created = await service.createScoped(createInput({
+      ...uploadOwner,
+      fileName: 'leads.csv',
+      declaredMimeType: 'text/csv',
+      buffer: Buffer.from('name\nAda\n'),
+      requireConfiguredDriver: true,
+      skipTextExtraction: true,
+      persistLink,
+    }))
+
+    expect(factory.resolveForPartition).toHaveBeenCalledWith('privateAttachments', {
+      tenantId: 'tenant-1', organizationId: 'org-1',
+    })
+    expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ storagePath: key }))
+    expect(driver.toLocalPath).not.toHaveBeenCalled()
+    expect(transactionEm.create).toHaveBeenCalledWith(Attachment, expect.objectContaining({
+      storageDriver: 's3', storagePath: key, content: null, ...uploadOwner,
+    }))
+    expect(persistLink).toHaveBeenCalledWith(transactionEm, created.id)
+  })
+
+  it('refuses to write locally when the configured driver could not be resolved', async () => {
+    const { service, driver, quota, em } = createDelegatingHarness()
+    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3' }))
+
+    await expectStatus(service.createScoped(createInput({ ...uploadOwner, requireConfiguredDriver: true })), 503)
+    expect(driver.store).not.toHaveBeenCalled()
+    expect(quota.reserve).not.toHaveBeenCalled()
+  })
+
+  it('opens the exact scoped remote object once for both CSV parser passes', async () => {
+    const key = 'privateAttachments/org_org-1/tenant_tenant-1/leads.csv'
+    const { service, driver, factory } = createHarness({
+      attachment: attachment({ ...uploadOwner, storagePath: key, storageDriver: 's3' }),
+    })
+    const directory = await fs.mkdtemp(join(tmpdir(), 'scoped-csv-test-'))
+    const filePath = join(directory, 'leads.csv')
+    const cleanup = jest.fn(async () => undefined)
+    await fs.writeFile(filePath, 'name\nAda\n')
+    driver.key = 's3'
+    driver.toLocalPath.mockResolvedValue({ filePath, cleanup })
+    try {
+      const source = await service.openScoped(readInput)
+      await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+      await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+      await source.release()
+      expect(factory.resolveForPartition).toHaveBeenCalledWith('privateAttachments', {
+        tenantId: 'tenant-1', organizationId: 'org-1',
+      })
+      expect(driver.toLocalPath).toHaveBeenCalledTimes(1)
+      expect(driver.toLocalPath).toHaveBeenCalledWith('privateAttachments', key)
+      expect(cleanup).toHaveBeenCalledTimes(1)
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the recorded local path and legacy inline CSV only for the matching private upload', async () => {
+    const legacy = attachment({
+      ...uploadOwner,
+      storageDriver: 's3',
+      storagePath: 'org_org-1/tenant_tenant-1/1700000000000_123456abcdef_leads.csv',
+      storageMetadata: {
+        module: 'sync_excel', temporary: true, uploadId: 'upload-1',
+        inlineCsvBase64: Buffer.from('name\nAda\n').toString('base64'),
+      },
+    })
+    const { service, factory, driver } = createHarness({ attachment: legacy })
+    driver.toLocalPath.mockRejectedValue(new Error('[internal] Legacy file missing'))
+
+    await expectStatus(service.openScoped({ ...readInput, expectedOwner: { ...uploadOwner, recordId: 'other' } }), 404)
+    await expectStatus(service.openScoped({ ...readInput, auth: { ...readInput.auth, orgId: 'other' } }), 404)
+    expect(driver.toLocalPath).not.toHaveBeenCalled()
+
+    const source = await service.openScoped(readInput)
+    await expect(text(source.openStream())).resolves.toBe('name\nAda\n')
+    expect(factory.resolveForAttachment).toHaveBeenCalledWith('local')
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+})
 
 function createInput(overrides: Record<string, unknown> = {}) {
   return {
@@ -232,7 +390,46 @@ async function expectStatus(promise: Promise<unknown>, status: number) {
   await expect(promise).rejects.toMatchObject<Partial<CrudHttpError>>({ status })
 }
 
+beforeEach(() => {
+  jest.mocked(purgeDocumentStructure).mockClear()
+  jest.mocked(enqueuePurgedSectionSearchDelete).mockClear()
+})
+
+function purgeWithIndexedSections(sectionIds: string[]) {
+  jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+    extractionCount: 1,
+    sectionCount: sectionIds.length,
+    indexedSectionIds: sectionIds,
+  })
+}
+
 describe('DefaultAttachmentService', () => {
+  it.each([['strict', 503], ['legacy', 500]] as const)('%s preserves its missing-partition response', async (policy, status) => {
+    const priorPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
+    process.env.OM_ATTACHMENT_STORAGE_POLICY = policy
+    const { service, em, factory } = createHarness()
+    em.findOne.mockImplementation(async (entity: unknown) => entity === Attachment ? attachment() : null)
+    try {
+      await expectStatus(service.readScoped({
+        attachmentId: 'attachment-1', auth: scopedAuth,
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      }), status)
+      expect(factory.resolveForPartition).not.toHaveBeenCalled()
+    } finally {
+      if (priorPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
+      else process.env.OM_ATTACHMENT_STORAGE_POLICY = priorPolicy
+    }
+  })
+
+  it('preserves a typed storage error raised during a scoped provider read', async () => {
+    const error = new AttachmentStorageConfigurationError('invalid_config')
+    const { service } = createHarness({ readError: error })
+    await expect(service.readScoped({
+      attachmentId: 'attachment-1', auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+    })).rejects.toBe(error)
+  })
+
   afterEach(() => {
     delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
     delete process.env.OM_ATTACHMENT_TENANT_QUOTA_MB
@@ -464,6 +661,122 @@ describe('DefaultAttachmentService', () => {
     expect(factory.resolveForPartition).not.toHaveBeenCalled()
   })
 
+  it('describes a readable attachment without reading its bytes', async () => {
+    const { service, factory } = createHarness()
+
+    await expect(service.describeScoped({
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+    })).resolves.toEqual({
+      id: 'attachment-1',
+      fileName: 'file.txt',
+      mimeType: 'text/plain',
+      fileSize: 4,
+      partitionCode: 'privateAttachments',
+    })
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('applies the readScoped checks when describing an attachment', async () => {
+    const foreign = createHarness({ attachment: attachment({ tenantId: 'tenant-2', organizationId: 'org-2' }) })
+    await expectStatus(foreign.service.describeScoped({
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+    }), 404)
+
+    const otherOwner = createHarness()
+    await expectStatus(otherOwner.service.describeScoped({
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-2' },
+    }), 404)
+
+    const publicPartition = createHarness({ partition: partition({ isPublic: true }) })
+    await expectStatus(publicPartition.service.describeScoped({
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      requirePrivatePartition: true,
+    }), 403)
+  })
+
+  it('describes several attachments with one query for the rows and one for their partitions', async () => {
+    const { service, em, factory } = createHarness({
+      attachments: [
+        attachment(),
+        attachment({ id: 'attachment-2', fileName: 'invoice.pdf', mimeType: 'application/pdf', fileSize: 9 }),
+      ],
+    })
+
+    await expect(service.describeManyScoped({
+      auth: scopedAuth,
+      items: [
+        { attachmentId: 'attachment-2', expectedOwner: { entityId: 'documents:document', recordId: 'document-1' } },
+        { attachmentId: 'attachment-1', expectedOwner: { entityId: 'documents:document', recordId: 'document-1' } },
+      ],
+    })).resolves.toEqual([
+      { id: 'attachment-2', fileName: 'invoice.pdf', mimeType: 'application/pdf', fileSize: 9, partitionCode: 'privateAttachments' },
+      { id: 'attachment-1', fileName: 'file.txt', mimeType: 'text/plain', fileSize: 4, partitionCode: 'privateAttachments' },
+    ])
+    expect(em.find).toHaveBeenCalledTimes(2)
+    expect(em.find).toHaveBeenCalledWith(
+      Attachment,
+      { id: { $in: ['attachment-2', 'attachment-1'] }, tenantId: 'tenant-1', organizationId: 'org-1' },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
+  it('applies the describeScoped checks to every item of a batch', async () => {
+    const owner = { entityId: 'documents:document', recordId: 'document-1' }
+    const foreign = createHarness({
+      attachments: [attachment(), attachment({ id: 'attachment-2', tenantId: 'tenant-2', organizationId: 'org-2' })],
+    })
+    await expectStatus(foreign.service.describeManyScoped({
+      auth: scopedAuth,
+      items: [{ attachmentId: 'attachment-1', expectedOwner: owner }, { attachmentId: 'attachment-2', expectedOwner: owner }],
+    }), 404)
+
+    const otherOwner = createHarness({ attachments: [attachment(), attachment({ id: 'attachment-2', recordId: 'document-2' })] })
+    await expectStatus(otherOwner.service.describeManyScoped({
+      auth: scopedAuth,
+      items: [{ attachmentId: 'attachment-1', expectedOwner: owner }, { attachmentId: 'attachment-2', expectedOwner: owner }],
+    }), 404)
+
+    const publicPartition = createHarness({ partition: partition({ isPublic: true }) })
+    await expectStatus(publicPartition.service.describeManyScoped({
+      auth: scopedAuth,
+      items: [{ attachmentId: 'attachment-1', expectedOwner: owner, requirePrivatePartition: true }],
+    }), 403)
+  })
+
+  it('resolves the access context once per batch', async () => {
+    const { em, factory } = createHarness({
+      attachments: [attachment(), attachment({ id: 'attachment-2' })],
+    })
+    const resolveAccessContext = jest.fn(() => undefined as unknown as AttachmentAccessContext)
+    const service = new DefaultAttachmentService(em, factory, () => null, resolveAccessContext)
+    const owner = { entityId: 'documents:document', recordId: 'document-1' }
+
+    await service.describeManyScoped({
+      auth: scopedAuth,
+      items: [{ attachmentId: 'attachment-1', expectedOwner: owner }, { attachmentId: 'attachment-2', expectedOwner: owner }],
+    })
+
+    expect(resolveAccessContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('describes an empty batch without querying', async () => {
+    const { service, em } = createHarness()
+
+    await expect(service.describeManyScoped({ auth: scopedAuth, items: [] })).resolves.toEqual([])
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
   it('maps storage read failures to a not-found response', async () => {
     const { service } = createHarness({ readError: new Error('provider unavailable') })
 
@@ -526,6 +839,14 @@ describe('DefaultAttachmentService', () => {
     expect(em.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'attachment-1' }))
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(driver.delete.mock.invocationCallOrder[0])
+    expect(purgeDocumentStructure).toHaveBeenCalledWith(
+      em,
+      { attachmentId: 'attachment-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { flush: false },
+    )
+    expect(jest.mocked(purgeDocumentStructure).mock.invocationCallOrder[0]).toBeLessThan(
+      em.flush.mock.invocationCallOrder[0],
+    )
   })
 
   it('keeps provider bytes another attachment row still references', async () => {
@@ -547,7 +868,7 @@ describe('DefaultAttachmentService', () => {
     expect(driver.delete).not.toHaveBeenCalled()
   })
 
-  it('returns no deferred provider cleanup while another row references the bytes', async () => {
+  it('keeps provider bytes in the deferred cleanup while another row references them', async () => {
     const { service, driver, em, lockQuery } = createHarness({
       storageReferenceIds: ['attachment-1', 'attachment-copy'],
     })
@@ -565,7 +886,8 @@ describe('DefaultAttachmentService', () => {
 
     expect(lockQuery).toHaveBeenCalledTimes(1)
     expect(em.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'attachment-1' }))
-    expect(cleanup).toBeUndefined()
+    expect(cleanup).toEqual(expect.any(Function))
+    await cleanup()
     expect(driver.delete).not.toHaveBeenCalled()
   })
 
@@ -606,6 +928,7 @@ describe('DefaultAttachmentService', () => {
 
     expect(driver.delete).not.toHaveBeenCalled()
     expect(em.remove).not.toHaveBeenCalled()
+    expect(purgeDocumentStructure).not.toHaveBeenCalled()
   })
 
   // `expectedAssignment` is a required field, but this service is resolved
@@ -650,6 +973,11 @@ describe('DefaultAttachmentService', () => {
         expectedAssignment: { type: 'documents:document', id: 'document-1' },
       }, { em, flush: false })
       expect(driver.delete).not.toHaveBeenCalled()
+      expect(purgeDocumentStructure).toHaveBeenCalledWith(
+        em,
+        { attachmentId: 'attachment-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+        { flush: false },
+      )
     }], { transaction: true, label: 'attachments.release' })
 
     expect(em.commit).toHaveBeenCalledTimes(1)
@@ -702,7 +1030,8 @@ describe('DefaultAttachmentService', () => {
     expect(lockQuery).not.toHaveBeenCalled()
     expect(em.remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'attachment-1' }))
     expect(em.flush).not.toHaveBeenCalled()
-    expect(cleanup).toBeUndefined()
+    expect(cleanup).toEqual(expect.any(Function))
+    await cleanup!()
     expect(driver.delete).not.toHaveBeenCalled()
   })
 
@@ -742,6 +1071,141 @@ describe('DefaultAttachmentService', () => {
     expect(em.remove).not.toHaveBeenCalled()
     expect(driver.delete).not.toHaveBeenCalled()
   })
+  it('queues section search cleanup only after its own release transaction commits', async () => {
+    const { service, driver, em } = createHarness()
+    purgeWithIndexedSections(['section-1', 'section-2'])
+
+    await service.releaseScoped({
+      attachmentId: 'attachment-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+    })
+
+    expect(enqueuePurgedSectionSearchDelete).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      ['section-1', 'section-2'],
+    )
+    expect(em.commit.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(enqueuePurgedSectionSearchDelete).mock.invocationCallOrder[0],
+    )
+    expect(driver.delete).toHaveBeenCalledTimes(1)
+  })
+
+  it('queues section search cleanup from the deferred callback after the owning transaction commits', async () => {
+    const { service, driver, em } = createHarness({
+      storageReferenceIds: ['attachment-1', 'attachment-copy'],
+    })
+    purgeWithIndexedSections(['section-1'])
+    let cleanup: (() => Promise<void>) | void = undefined
+
+    await withAtomicFlush(em, [async () => {
+      cleanup = await service.releaseScoped({
+        attachmentId: 'attachment-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+        expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      }, { em, flush: false })
+    }], { transaction: true, label: 'attachments.release' })
+
+    expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
+    expect(cleanup).toEqual(expect.any(Function))
+    await cleanup!()
+    expect(enqueuePurgedSectionSearchDelete).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      ['section-1'],
+    )
+    expect(driver.delete).not.toHaveBeenCalled()
+  })
+
+  it('never queues section search cleanup when the owning transaction rolls back', async () => {
+    const { service, em } = createHarness()
+    purgeWithIndexedSections(['section-1'])
+
+    await expect(withAtomicFlush(em, [
+      async () => { await service.releaseScoped({
+        attachmentId: 'attachment-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+        expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      }, { em, flush: false }) },
+      () => { throw new Error('later document mutation failed') },
+    ], { transaction: true, label: 'attachments.release' })).rejects.toThrow('later document mutation failed')
+
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
+  })
+
+  it('emits the attachment deleted CRUD side effect once after its own release commits', async () => {
+    const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn(async () => undefined) }
+    const { service, em } = createHarness({ dataEngine })
+
+    await service.releaseScoped({
+      attachmentId: 'attachment-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+    })
+
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledTimes(1)
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'deleted',
+      entity: expect.objectContaining({ id: 'attachment-1' }),
+      identifiers: { id: 'attachment-1', organizationId: 'org-1', tenantId: 'tenant-1' },
+      events: attachmentCrudEvents,
+      indexer: attachmentCrudIndexer,
+    }))
+    expect(dataEngine.flushOrmEntityChanges).toHaveBeenCalledTimes(1)
+    expect(em.commit.mock.invocationCallOrder[0]).toBeLessThan(
+      dataEngine.markOrmEntityChange.mock.invocationCallOrder[0],
+    )
+    expect(clearAttachmentThumbnailCache).toHaveBeenCalledWith('privateAttachments', 'attachment-1')
+  })
+
+  it('emits the attachment deleted CRUD side effect only from the deferred cleanup after commit', async () => {
+    const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn(async () => undefined) }
+    const { service, em, driver } = createHarness({ dataEngine })
+    let cleanup: (() => Promise<void>) | void = undefined
+
+    await withAtomicFlush(em, [async () => {
+      cleanup = await service.releaseScoped({
+        attachmentId: 'attachment-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+        expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      }, { em, flush: false })
+    }], { transaction: true, label: 'attachments.release' })
+
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    await cleanup!()
+    expect(driver.delete).toHaveBeenCalledTimes(1)
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledTimes(1)
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted' }))
+    expect(dataEngine.flushOrmEntityChanges).toHaveBeenCalledTimes(1)
+  })
+
+  it('never emits the attachment deleted side effect when the owning transaction rolls back', async () => {
+    const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn(async () => undefined) }
+    const { service, em } = createHarness({ dataEngine })
+
+    await expect(withAtomicFlush(em, [
+      async () => { await service.releaseScoped({
+        attachmentId: 'attachment-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+        expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      }, { em, flush: false }) },
+      () => { throw new Error('later document mutation failed') },
+    ], { transaction: true, label: 'attachments.release' })).rejects.toThrow('later document mutation failed')
+
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
 })
 
 describe('DefaultAttachmentService owner policy boundary', () => {
@@ -756,8 +1220,8 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expectedAssignment: { type: 'documents:document', id: 'document-1' },
   }
 
-  function harness(withContext = true) {
-    const base = createHarness({ partition: partition({
+  function harness(withContext = true, attachments?: Attachment[]) {
+    const base = createHarness({ attachments, partition: partition({
       accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
     }) })
     const container = { resolve: () => ({
@@ -786,6 +1250,115 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(driver.read).not.toHaveBeenCalled()
   })
 
+  it('checks metadata authorization for descriptions that include owner metadata', async () => {
+    const { service, driver } = harness()
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'metadata_denied' },
+    )
+
+    await expectStatus(service.describeScoped({ ...readInput, access: 'metadata-and-read' }), 403)
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'metadata' }))
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('evaluates and persists the destination assignments together with the new owner', async () => {
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const destination = { entityId: 'documents:document', recordId: 'document-2' }
+    resolveOwner.mockImplementation(async ({ attachment: candidate, targets }) => (
+      targets.every((target) => target.recordId === candidate.recordId)
+        ? { ok: true }
+        : { ok: false, status: 403, reason: 'unexpected_assignment' }
+    ))
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+        moveAssignments: true,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+    expect(row).toMatchObject({
+      ...destination,
+      storageMetadata: { assignments: [{ type: destination.entityId, id: destination.recordId }] },
+    })
+  })
+
+  it('loads a shared partition once when moving multiple attachments', async () => {
+    const first = attachment()
+    const second = attachment({ id: 'attachment-2' })
+    const { service, em } = harness(true, [first, second])
+    const destination = { entityId: 'messages:message', recordId: 'sent-message' }
+    resolveOwner.mockResolvedValue({ ok: true })
+
+    await withAtomicFlush(em, [async () => {
+      await expect(service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [first.id, second.id],
+        expectedOwner: readInput.expectedOwner,
+        destination,
+      }, em)).resolves.toBe(true)
+    }], { transaction: true })
+
+    expect(em.find.mock.calls.filter(([entity]: [unknown]) => entity === AttachmentPartition)).toHaveLength(1)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(first).toMatchObject(destination)
+    expect(second).toMatchObject(destination)
+  })
+
+  it('leaves the attachment with its owner when read is allowed and reassignment is denied', async () => {
+    resolveOwner.mockImplementation(async ({ action }) =>
+      action === 'read' ? { ok: true } : { ok: false, status: 403, reason: 'reassign_denied' },
+    )
+    const { service, em } = harness()
+    await expect(service.describeScoped(readInput)).resolves.toMatchObject({ id: readInput.attachmentId })
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [readInput.attachmentId],
+        expectedOwner: readInput.expectedOwner,
+        destination: { entityId: 'messages:message', recordId: 'sent-message' },
+      }, em)
+    }], { transaction: true }), 403)
+    await expect(service.describeScoped(readInput)).resolves.toMatchObject({ id: readInput.attachmentId })
+    expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign' }))
+  })
+
+  it('uses the protected organization partition when another partition has the same code', async () => {
+    registerAttachmentAccessResolvers([])
+    const row = attachment()
+    const { service, em } = harness(true, [row])
+    const organizationPartition = partition({
+      tenantId: row.tenantId,
+      organizationId: row.organizationId,
+      accessResolverRequirements: [{ resolverId, targetEntity: 'documents:document' }],
+    })
+    const sharedPartition = partition({ tenantId: null, organizationId: null })
+    em.find.mockResolvedValueOnce([row]).mockResolvedValueOnce([organizationPartition, sharedPartition])
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: readInput.expectedOwner,
+        destination: { entityId: 'messages:message', recordId: 'sent-message' },
+      }, em)
+    }], { transaction: true }), 403)
+
+    expect(em.find).toHaveBeenCalledWith(AttachmentPartition, {
+      code: { $in: ['privateAttachments'] },
+      $or: [
+        { tenantId: null, organizationId: null },
+        { tenantId: row.tenantId, organizationId: null },
+        { tenantId: row.tenantId, organizationId: row.organizationId },
+      ],
+    }, undefined, { tenantId: row.tenantId, organizationId: row.organizationId })
+    expect(row).toMatchObject(readInput.expectedOwner)
+  })
+
   it.each(['missing-context', 'missing-provider'])('fails closed with %s for a protected read', async (failure) => {
     if (failure === 'missing-provider') registerAttachmentAccessResolvers([])
     const { service, factory, driver } = harness(failure !== 'missing-context')
@@ -809,5 +1382,87 @@ describe('DefaultAttachmentService owner policy boundary', () => {
       expectedAssignment: { type: 'documents:document', id: 'another-document' },
     }), 404)
     expect(driver.read).not.toHaveBeenCalled()
+  })
+})
+
+describe('DefaultAttachmentService privacy deletion retries', () => {
+  it.each(['search', 'storage'])('retries the saved cleanup after the attachment row is gone and %s deletion fails', async (failure) => {
+    const row = attachment()
+    const rows = [row]
+    const emitEvent = jest.fn(async () => undefined)
+    const { service, em, driver, lockedStorageReferences } = createHarness({
+      attachments: rows,
+      sectionSearchEventBus: { emitEvent },
+    })
+    lockedStorageReferences.mockResolvedValueOnce([{ id: row.id }]).mockResolvedValue([])
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    const attachmentFind = em.findOne.getMockImplementation()
+    em.findOne.mockImplementation(async (entity: unknown, where: { id: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id) ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return attachmentFind(entity, where)
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      if (entry === row) rows.pop()
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+      extractionCount: 1,
+      sectionCount: 1,
+      indexedSectionIds: ['section-1'],
+    })
+    let rejectSearch!: (error: Error) => void
+    let startSearch!: () => void
+    const searchStarted = new Promise<void>((resolve) => { startSearch = resolve })
+    const searchAcknowledgement = new Promise<undefined>((_resolve, reject) => { rejectSearch = reject })
+    if (failure === 'search') {
+      emitEvent.mockImplementationOnce(() => {
+        startSearch()
+        return searchAcknowledgement
+      })
+    } else {
+      driver.delete.mockRejectedValueOnce(new Error('storage unavailable'))
+    }
+    const scope = { tenantId: 'tenant-1' }
+
+    const first = service.deleteByIds(scope, [row.id])
+    if (failure === 'search') {
+      await searchStarted
+      expect(pending.get(row.id)?.indexedSectionIds).toEqual(['section-1'])
+      expect(driver.delete).not.toHaveBeenCalled()
+      expect(enqueuePurgedSectionSearchDelete).not.toHaveBeenCalled()
+      rejectSearch(new Error('search unavailable'))
+    }
+    await expect(first).resolves.toEqual({
+      deleted: 0, skippedShared: [], failedIds: [row.id],
+    })
+    expect(rows).toHaveLength(0)
+    expect(pending.get(row.id)).toMatchObject({
+      storagePath: row.storagePath,
+      partitionCode: row.partitionCode,
+      indexedSectionIds: ['section-1'],
+    })
+
+    await expect(service.deleteByIds(scope, [row.id])).resolves.toEqual({
+      deleted: 1, skippedShared: [], failedIds: [],
+    })
+    expect(pending.size).toBe(0)
+    expect(driver.delete).toHaveBeenCalledTimes(failure === 'storage' ? 2 : 1)
+    expect(driver.delete).toHaveBeenLastCalledWith(row.partitionCode, row.storagePath)
+    expect(emitEvent).toHaveBeenCalledTimes(2)
+    expect(emitEvent).toHaveBeenLastCalledWith(
+      'query_index.delete_one',
+      {
+        entityType: 'attachments:attachment_document_section',
+        recordId: 'section-1',
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        propagateSearchDeleteFailure: true,
+        coverageBaseDelta: 0,
+      },
+      { rethrowHandlerErrors: true },
+    )
   })
 })

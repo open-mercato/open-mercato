@@ -6,6 +6,8 @@ import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type Membership = { id: string; entityId: string; createdAt: string }
 type Scope = { tenantId: string; organizationId: string }
 

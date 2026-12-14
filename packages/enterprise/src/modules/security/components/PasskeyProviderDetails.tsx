@@ -2,9 +2,10 @@
 
 import * as React from 'react'
 import { browserSupportsWebAuthn, startRegistration } from '@simplewebauthn/browser'
-import { formatDistanceToNow } from 'date-fns'
+import { formatDistanceToNow, type Locale as DateFnsLocale } from 'date-fns'
 import { Eye, EyeOff, Loader2, Shield, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -13,6 +14,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import type { MfaMethod } from '../types'
 import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type RegisterOptionsResponse = {
   setupId: string
@@ -48,11 +50,11 @@ type PasskeyProviderDetailsProps = {
   onMethodAdded?: () => Promise<void> | void
 }
 
-function formatRelative(value: string | null, fallback: string): string {
+function formatRelative(value: string | null, fallback: string, locale?: DateFnsLocale): string {
   if (!value) return fallback
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return fallback
-  return formatDistanceToNow(parsed, { addSuffix: true })
+  return formatDistanceToNow(parsed, { addSuffix: true, locale })
 }
 
 export default function PasskeyProviderDetails({
@@ -62,6 +64,8 @@ export default function PasskeyProviderDetails({
   onMethodAdded,
 }: PasskeyProviderDetailsProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
+  const dateLocale = useDateFnsLocale()
   const [label, setLabel] = React.useState('')
   const [loading, setLoading] = React.useState(false)
 
@@ -77,7 +81,7 @@ export default function PasskeyProviderDetails({
     setLoading(true)
     try {
       const optionsResult = await readApiResultOrThrow<RegisterOptionsResponse>(
-        '/api/security/mfa/provider/passkey',
+        buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -92,7 +96,7 @@ export default function PasskeyProviderDetails({
       })
 
       await readApiResultOrThrow<RegisterResponse>(
-        '/api/security/mfa/provider/passkey',
+        buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -116,7 +120,7 @@ export default function PasskeyProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [label, onMethodAdded, t])
+  }, [apiBase, label, onMethodAdded, t])
 
   const configuredCount = methods.length
   const keysLabel = configuredCount === 1
@@ -160,9 +164,9 @@ export default function PasskeyProviderDetails({
                   {method.label ?? t('security.profile.mfa.providers.passkey.title', 'Security key')}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {t('ui.table.registeredAt', 'Registered')}: {formatRelative(method.createdAt, t('security.profile.mfa.method.unknownTime', 'Unknown'))}
+                  {t('ui.table.registeredAt', 'Registered')}: {formatRelative(method.createdAt, t('security.profile.mfa.method.unknownTime', 'Unknown'), dateLocale)}
                   {' '}|{' '}
-                  {t('security.profile.mfa.method.lastUsed', 'Last used')}: {formatRelative(method.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'))}
+                  {t('security.profile.mfa.method.lastUsed', 'Last used')}: {formatRelative(method.lastUsedAt, t('security.profile.mfa.method.neverUsed', 'Never used'), dateLocale)}
                 </p>
               </div>
               {onRemoveMethod ? (

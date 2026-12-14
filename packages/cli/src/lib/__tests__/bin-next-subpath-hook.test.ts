@@ -16,10 +16,11 @@ describe('bin.ts next/<subpath> resolve hook', () => {
   })
 
   it('installs the hook before bootstrapping or loading the mercato entry', () => {
-    const installCall = binSource.indexOf('installNextSubpathResolveHook()')
+    const mainSource = binSource.slice(binSource.indexOf('async function main()'))
+    const installCall = mainSource.indexOf('installNextSubpathResolveHook()')
     expect(installCall).toBeGreaterThan(-1)
-    expect(installCall).toBeLessThan(binSource.indexOf('await loadAppEnv()'))
-    expect(installCall).toBeLessThan(binSource.indexOf('await tryBootstrap(bootstrapMode)'))
-    expect(installCall).toBeLessThan(binSource.indexOf("const { run } = await import('./mercato.js')"))
+    expect(installCall).toBeLessThan(mainSource.indexOf('await loadAppEnv()'))
+    expect(installCall).toBeLessThan(mainSource.indexOf('await tryBootstrap(bootstrapMode)'))
+    expect(installCall).toBeLessThan(mainSource.indexOf("await import('./mercato.js')"))
   })
 })

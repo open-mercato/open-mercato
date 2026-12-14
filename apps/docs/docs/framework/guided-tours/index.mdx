@@ -1,0 +1,20 @@
+---
+title: Guided Tours
+description: Overview of the guided tours module, its anchor contract, and the embedded tutorial host protocol
+---
+
+# Guided Tours
+
+The `guided_tours` module (`@open-mercato/guided-tours`) highlights real UI elements in the backend and walks users through them. It is an optional package and is off by default.
+
+Tours attach to stable **anchors**: named identifiers that a module declares in `tour-anchors.ts` and marks on elements with `data-tour` attributes. Anchors keep tours working when labels or layouts change, and they are part of the module's public contract.
+
+## Modes
+
+- **Embedded** - an external host page (for example a product demo or a tutorial site) embeds the Open Mercato backend in an iframe and drives highlights, navigation and blocking over `postMessage`. See [Embedded Mode](./embedded).
+- **Standalone** - in-app tours shown to users inside the backend. This mode is controlled by the `guided_tours.standalone` feature toggle and the `guided_tours.view` feature.
+
+## Where to Go Next
+
+- [**Standalone Mode**](./standalone) - enabling, authoring anchors and tours, launchers, progress, the coverage gate and troubleshooting
+- [**Embedded Mode**](./embedded) - enabling, security model, protocol reference, host snippet, troubleshooting and the list of shipped anchors

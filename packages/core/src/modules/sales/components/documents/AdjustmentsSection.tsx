@@ -8,6 +8,8 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -27,6 +29,8 @@ import { AdjustmentDialog, type AdjustmentRowData, type AdjustmentSubmitPayload 
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { extractCustomFieldValues } from './customFieldHelpers'
+import { toExactAmount } from './lineItemUtils'
+import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -83,6 +87,9 @@ export function SalesDocumentAdjustmentsSection({
   const t = useT()
   const runDocumentMutation = useSalesDocumentMutation(kind, documentId)
   const locale = useLocale()
+  const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const canManage = chromeReady && hasFeature(chromePayload?.grantedFeatures, kind === 'order' ? 'sales.orders.manage' : 'sales.quotes.manage')
+  const writesReadOnly = amountsReadOnly || !canManage
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const resolvedOrganizationId = orgFromProps ?? organizationId ?? null
   const resolvedTenantId = tenantFromProps ?? tenantId ?? null
@@ -93,6 +100,7 @@ export function SalesDocumentAdjustmentsSection({
   const [activeAdjustment, setActiveAdjustment] = React.useState<AdjustmentRow | null>(null)
   const [kindOptions, setKindOptions] = React.useState<DictionaryOption[]>([])
   const kindLoadingRef = React.useRef(false)
+  const skipNextSelfRefreshRef = React.useRef(false)
 
   const apiResourcePath = React.useMemo(
     () => (kind === 'order' ? '/api/sales/order-adjustments' : '/api/sales/quote-adjustments'),
@@ -188,13 +196,11 @@ export function SalesDocumentAdjustmentsSection({
         .map((item) => {
           const id = typeof item.id === 'string' ? item.id : null
           if (!id) return null
-          const amountNet = normalizeNumber(
-            (item as any).amount_net ?? (item as any).amountNet ?? (item as any).amount_net_amount,
-            NaN
+          const amountNet = toExactAmount(
+            (item as any).amount_net ?? (item as any).amountNet ?? (item as any).amount_net_amount
           )
-          const amountGross = normalizeNumber(
-            (item as any).amount_gross ?? (item as any).amountGross ?? (item as any).amount_gross_amount,
-            NaN
+          const amountGross = toExactAmount(
+            (item as any).amount_gross ?? (item as any).amountGross ?? (item as any).amount_gross_amount
           )
           const rateRaw = normalizeNumber((item as any).rate, NaN)
           const kindValue =
@@ -230,8 +236,10 @@ export function SalesDocumentAdjustmentsSection({
                   ? (item as any).calculatorKey
                   : null,
             rate: Number.isFinite(rateRaw) ? rateRaw : null,
-            amountNet: Number.isFinite(amountNet) ? amountNet : null,
-            amountGross: Number.isFinite(amountGross) ? amountGross : null,
+            amountNet: amountNet === null ? null : decimalToNumber(amountNet),
+            amountGross: amountGross === null ? null : decimalToNumber(amountGross),
+            amountNetExact: amountNet,
+            amountGrossExact: amountGross,
             currencyCode: currency,
             position:
               typeof item.position === 'number'
@@ -265,6 +273,10 @@ export function SalesDocumentAdjustmentsSection({
       subscribeSalesDocumentTotalsRefresh((detail) => {
         if (detail.documentId !== documentId) return
         if (detail.kind && detail.kind !== kind) return
+        if (skipNextSelfRefreshRef.current) {
+          skipNextSelfRefreshRef.current = false
+          return
+        }
         void loadAdjustments()
       }),
     [documentId, kind, loadAdjustments],
@@ -280,17 +292,18 @@ export function SalesDocumentAdjustmentsSection({
   )
 
   const handleOpenCreate = React.useCallback(() => {
+    if (writesReadOnly) return
     setActiveAdjustment(null)
     setDialogOpen(true)
-  }, [])
+  }, [writesReadOnly])
 
   const handleEdit = React.useCallback(
     (row: AdjustmentRow) => {
-      if (amountsReadOnly) return
+      if (writesReadOnly) return
       setActiveAdjustment(row)
       setDialogOpen(true)
     },
-    [amountsReadOnly]
+    [writesReadOnly]
   )
 
   const handleCloseDialog = React.useCallback(() => {
@@ -300,13 +313,17 @@ export function SalesDocumentAdjustmentsSection({
 
   React.useEffect(() => {
     if (!onActionChange) return
+    if (!canManage) {
+      onActionChange(null)
+      return
+    }
     onActionChange({
       label: t('sales.documents.adjustments.add', 'Add adjustment'),
       onClick: handleOpenCreate,
       disabled: amountsReadOnly,
     })
     return () => onActionChange(null)
-  }, [amountsReadOnly, handleOpenCreate, onActionChange, t])
+  }, [amountsReadOnly, canManage, handleOpenCreate, onActionChange, t])
 
   const handleFormSubmit = React.useCallback(
     async (values: AdjustmentSubmitPayload) => {
@@ -325,8 +342,8 @@ export function SalesDocumentAdjustmentsSection({
         label: values.label ?? undefined,
         calculatorKey: values.calculatorKey ?? undefined,
         rate: Number.isFinite(values.rate) ? values.rate : undefined,
-        amountNet: Number.isFinite(values.amountNet) ? values.amountNet : undefined,
-        amountGross: Number.isFinite(values.amountGross) ? values.amountGross : undefined,
+        amountNet: values.amountNetExact ?? values.amountNet ?? undefined,
+        amountGross: values.amountGrossExact ?? values.amountGross ?? undefined,
         currencyCode: (values.currencyCode ?? currencyCode ?? '').toUpperCase(),
         position: Number.isFinite(values.position) ? values.position : undefined,
         customFields: values.customFields ?? undefined,
@@ -351,18 +368,13 @@ export function SalesDocumentAdjustmentsSection({
         ), values.id ? { id: values.id, ...payload } : payload)
         if (result.ok) {
           await loadAdjustments()
+          skipNextSelfRefreshRef.current = true
           emitSalesDocumentTotalsRefresh({ documentId, kind })
           setDialogOpen(false)
           setActiveAdjustment(null)
         }
       } catch (err) {
-        if (
-          handleSectionMutationError(err, t, () => void loadAdjustments())
-        ) {
-          setDialogOpen(false)
-          setActiveAdjustment(null)
-          return
-        }
+        handleSectionMutationError(err, t, () => void loadAdjustments())
         throw err
       }
     },
@@ -399,6 +411,7 @@ export function SalesDocumentAdjustmentsSection({
         ), { id: row.id, [documentKey]: documentId })
         if (result.ok) {
           await loadAdjustments()
+          skipNextSelfRefreshRef.current = true
           emitSalesDocumentTotalsRefresh({ documentId, kind })
         }
       } catch (err) {
@@ -431,14 +444,14 @@ export function SalesDocumentAdjustmentsSection({
         id: 'amountNet',
         header: t('sales.documents.adjustments.amountNet', 'Net amount'),
         cell: ({ row }) => (
-          <PriceWithCurrency amount={row.original.amountNet} currency={row.original.currencyCode ?? currencyCode} className="font-mono text-sm" />
+          <PriceWithCurrency amount={row.original.amountNetExact ?? row.original.amountNet} currency={row.original.currencyCode ?? currencyCode} className="font-mono text-sm" />
         ),
       },
       {
         id: 'amountGross',
         header: t('sales.documents.adjustments.amountGross', 'Gross amount'),
         cell: ({ row }) => (
-          <PriceWithCurrency amount={row.original.amountGross} currency={row.original.currencyCode ?? currencyCode} className="font-mono text-sm" />
+          <PriceWithCurrency amount={row.original.amountGrossExact ?? row.original.amountGross} currency={row.original.currencyCode ?? currencyCode} className="font-mono text-sm" />
         ),
       },
       {
@@ -459,7 +472,7 @@ export function SalesDocumentAdjustmentsSection({
 
   const renderRowActions = React.useCallback(
     (row: AdjustmentRow) =>
-      amountsReadOnly ? null : (
+      writesReadOnly ? null : (
         <RowActions
           items={[
             {
@@ -476,7 +489,7 @@ export function SalesDocumentAdjustmentsSection({
           ]}
         />
       ),
-    [amountsReadOnly, handleDelete, handleEdit, t]
+    [writesReadOnly, handleDelete, handleEdit, t]
   )
 
   return (
@@ -495,14 +508,14 @@ export function SalesDocumentAdjustmentsSection({
           columns={columns}
           isLoading={loading && rows.length > 0}
           embedded
-          onRowClick={amountsReadOnly ? undefined : handleEdit}
+          onRowClick={writesReadOnly ? undefined : handleEdit}
           rowActions={renderRowActions}
           emptyState={
             <TabEmptyState
               title={t('sales.documents.empty.adjustments.title', 'No adjustments yet.')}
               description={t('sales.documents.empty.adjustments.description', 'Add discounts, fees, or taxes to refine totals.')}
-              actionLabel={t('sales.documents.adjustments.add', 'Add adjustment')}
-              onAction={handleOpenCreate}
+              actionLabel={canManage ? t('sales.documents.adjustments.add', 'Add adjustment') : undefined}
+              onAction={canManage ? handleOpenCreate : undefined}
               disabled={amountsReadOnly}
             />
           }
@@ -510,7 +523,7 @@ export function SalesDocumentAdjustmentsSection({
       )}
 
       <AdjustmentDialog
-        open={dialogOpen}
+        open={dialogOpen && canManage}
         onOpenChange={(open) => {
           if (!open) {
             handleCloseDialog()

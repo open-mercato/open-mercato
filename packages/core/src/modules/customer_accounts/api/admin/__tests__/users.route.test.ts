@@ -4,12 +4,24 @@ import {
   CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuth = jest.fn()
 const mockRbac = { userHasAllFeatures: jest.fn() }
 const mockEmFind = jest.fn()
 const mockEmFindAndCount = jest.fn()
 const mockEmFindOne = jest.fn()
+const mockFindMetadata = jest.fn()
 const mockEmCreate = jest.fn()
 const mockEmPersist = jest.fn()
 const mockEmFlush = jest.fn()
@@ -39,6 +51,7 @@ const mockEm: Record<string, unknown> = {
   find: mockEmFind,
   findAndCount: mockEmFindAndCount,
   findOne: mockEmFindOne,
+  getMetadata: () => ({ find: mockFindMetadata }),
   create: mockEmCreate,
   persist: mockEmPersist,
   flush: mockEmFlush,
@@ -398,17 +411,9 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
       (call) => call[0] === 'entity_type' && call[1] === '=' && call[2] === 'customer_accounts:customer_user',
     )
     expect(entityTypeCall).toBeDefined()
-    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find((call) => {
-      const clause = call[0] as { toOperationNode?: () => { sqlFragments?: string[]; parameters?: Array<{ value?: unknown }> } } | undefined
-      const node = clause && typeof clause === 'object' && typeof clause.toOperationNode === 'function'
-        ? clause.toOperationNode()
-        : null
-      if (!node || !Array.isArray(node.sqlFragments)) return false
-      const joined = node.sqlFragments.join('?')
-      if (!joined.includes('tenant_id is not distinct from')) return false
-      const params = Array.isArray(node.parameters) ? node.parameters : []
-      return params.some((p) => p && typeof p === 'object' && 'value' in p && p.value === tenantId)
-    })
+    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find(
+      (call) => call[0] === 'tenant_id' && call[1] === '=' && call[2] === tenantId,
+    )
     expect(tenantScopeCall).toBeDefined()
 
     const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, any>
@@ -460,6 +465,48 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
     expect(whereArg.$or).toEqual([expect.objectContaining({ emailHash: { $in: expect.arrayContaining([expect.any(String)]) } })])
     expect(body.total).toBe(0)
   })
+
+  it('uses tokenizeStrictQuery via findEntityIdsBySearchTokensCompat: Lina sends 1 hash and lin lina adapts to enablePartials', async () => {
+    const prevPartial = process.env.OM_SEARCH_ENABLE_PARTIAL
+    try {
+      process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+      const partialCfg = resolveSearchConfig()
+      const linaHash = hashToken('lina', partialCfg)
+      const linHash = hashToken('lin', partialCfg)
+
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=Lina'))
+      const linaHashCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linaHashCall?.[2]).toEqual([linaHash])
+      expect(linaHashCall?.[2]).not.toContain(linHash)
+
+      mockSearchTokenWhere.mockClear()
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=lin%20lina'))
+      const linLinaPartialCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linLinaPartialCall?.[2]).toEqual([linaHash])
+
+      process.env.OM_SEARCH_ENABLE_PARTIAL = 'false'
+      const exactCfg = resolveSearchConfig()
+      mockSearchTokenWhere.mockClear()
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=lin%20lina'))
+      const linLinaExactCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linLinaExactCall?.[2]).toEqual([
+        hashToken('lin', exactCfg),
+        hashToken('lina', exactCfg),
+      ])
+    } finally {
+      if (prevPartial === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartial
+    }
+  })
 })
 
 describe('admin /api/customer_accounts/admin/users — POST role validation', () => {
@@ -475,6 +522,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     })
     mockEmCreate.mockImplementation((_entity: unknown, data: unknown) => data)
     mockEmFind.mockResolvedValue([])
+    mockFindMetadata.mockImplementation((entity: unknown) => ({ class: entity }))
   })
 
   it('validates all requested roles via a single $in query scoped to tenant AND organization', async () => {
@@ -490,7 +538,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, roleBeta.id],
     }
@@ -532,7 +580,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const crossOrgRoleId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       roleIds: [roleAlpha.id, crossOrgRoleId],
     }
@@ -561,7 +609,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const foreignCompanyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: foreignCompanyId,
     }
@@ -591,6 +639,27 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     expect(mockCreateUser).not.toHaveBeenCalled()
   })
 
+  it('rejects a CRM company link without querying CRM when customers is disabled', async () => {
+    mockFindMetadata.mockReturnValue(undefined)
+    const req = buildRequest('http://localhost/api/customer_accounts/admin/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        password: 'Secret12345!',
+        displayName: 'New User',
+        customerEntityId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      }),
+    })
+
+    const res = await POST(req)
+
+    expect(res.status).toBe(400)
+    await expect(res.json()).resolves.toEqual({ ok: false, error: 'Company not found' })
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockCreateUser).not.toHaveBeenCalled()
+  })
+
   it('persists a customerEntityId that is an owned company in the caller scope', async () => {
     mockEmFind.mockResolvedValue([])
     const ownedCompanyId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -598,7 +667,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
 
     const body = {
       email: 'new@example.com',
-      password: 'Secret123!',
+      password: 'Secret12345!',
       displayName: 'New User',
       customerEntityId: ownedCompanyId,
     }
@@ -628,7 +697,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         email: 'new@example.com',
-        password: 'Secret123!',
+        password: 'Secret12345!',
         displayName: 'New User',
         ...body,
       }),
@@ -672,7 +741,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(roleFinds[0][1]).toMatchObject({ tenantId, organizationId: targetOrgId })
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: targetOrgId },
     )
@@ -731,7 +800,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     )
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: targetOrgId },
     )
@@ -746,7 +815,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )
@@ -767,7 +836,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )
@@ -781,7 +850,7 @@ describe('admin /api/customer_accounts/admin/users — POST target organization 
     expect(res.status).toBe(201)
     expect(mockCreateUser).toHaveBeenCalledWith(
       'new@example.com',
-      'Secret123!',
+      'Secret12345!',
       'New User',
       { tenantId, organizationId: orgId },
     )
