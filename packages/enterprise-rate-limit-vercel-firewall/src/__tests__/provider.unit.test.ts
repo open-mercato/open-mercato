@@ -193,6 +193,10 @@ describe('@open-mercato/enterprise-rate-limit-vercel-firewall', () => {
         },
       })
 
+      expect(provider.excludesPath?.('/.well-known/vercel/rate-limit-api')).toBe(true)
+      expect(provider.excludesPath?.('/prefix/.well-known/vercel/rate-limit-api/rule')).toBe(true)
+      expect(provider.excludesPath?.('/prefix/.well-known/vercel/rate-limit-api-other')).toBe(false)
+
       const subject = { scope: 'tenant' as const, tenantId: 'tenant-12345' }
 
       // 204 -> allowed

@@ -71,6 +71,7 @@ describe('API dispatcher and custom-route rate-limit admission integration', () 
 
   function registerTestProvider(checkMock: jest.Mock): void {
     const provider: RateLimitAdmissionProvider = {
+      excludesPath: (pathname) => pathname.includes('/.well-known/vercel/rate-limit-api/'),
       id: 'open-mercato/vercel-firewall',
       capabilities: {
         consistency: 'regional',

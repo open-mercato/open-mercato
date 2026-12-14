@@ -217,8 +217,6 @@ describe('rate-limit admission contract (@open-mercato/shared)', () => {
     expect(validateAdmissionPolicyRequirements({ requireShared: true })).toBe('require_shared_unsupported')
     expect(validateAdmissionPolicyRequirements({ weight: 1 })).toBeNull()
 
-    expect(isAdmissionExcludedPath('/.well-known/vercel/rate-limit-api/rule-1')).toBe(true)
-    expect(isAdmissionExcludedPath('/prefix/.well-known/vercel/rate-limit-api/rule-1')).toBe(true)
     expect(isAdmissionExcludedPath('/api/healthz')).toBe(true)
     expect(isAdmissionExcludedPath('/readyz')).toBe(true)
     expect(isAdmissionExcludedPath('/api/customers/people')).toBe(false)
@@ -260,6 +258,13 @@ describe('rate-limit admission contract (@open-mercato/shared)', () => {
     }
 
     const auth: AuthContext = { sub: 'u1', tenantId: 't1', orgId: 'o1' }
+
+    const excluded = await evaluateRateLimitAdmissionGuard(
+      new Request('https://app.example.com/provider/internal', { method: 'POST' }),
+      { provider: { ...provider, excludesPath: (pathname) => pathname === '/provider/internal' }, auth, policyId: 'api.customers.write' },
+    )
+    expect(excluded.action).toBe('skip')
+    expect(check).not.toHaveBeenCalled()
 
     // 1) Allowed + deduplicated across dispatcher & custom route on same Request
     check.mockResolvedValueOnce({

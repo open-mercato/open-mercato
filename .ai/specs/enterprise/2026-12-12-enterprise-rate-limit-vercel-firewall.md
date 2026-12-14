@@ -64,7 +64,7 @@ In the API dispatcher (`apps/mercato/src/app/api/[...slug]/route.ts`):
 2. Route manifest match & `beforeAuth`
 3. `resolveAuthFromRequestDetailed` (verified `AuthContext`)
 4. `checkAuthorization` (RBAC / organization scope / tenant selection — 401/403/409 rejected before consuming admission quota)
-5. **Opt-in Rate-Limit Admission Guard (`guardRateLimitAdmission`)** — runs only when `OM_RATE_LIMIT_ADMISSION_PROVIDER` is active, `readRateLimitEnabled()` is `true`, the path is not excluded (`/.well-known/vercel/rate-limit-api*`, `/api/healthz`, `/healthz`, `/api/readyz`, `/readyz`, `/api/livez`, `/livez`), and an opted-in policy matches the route/method (or `metadata.rateLimitAdmissionPolicy`).
+5. **Opt-in Rate-Limit Admission Guard (`guardRateLimitAdmission`)** — runs only when `OM_RATE_LIMIT_ADMISSION_PROVIDER` is active, `readRateLimitEnabled()` is `true`, the path is not excluded by the host (health probes) or the selected provider (its own infrastructure endpoints), and an opted-in policy matches the route/method (or `metadata.rateLimitAdmissionPolicy`).
    - `limited` → `429` JSON using localized `RATE_LIMIT_ERROR_KEY` with **no fabricated `Retry-After` or `X-RateLimit-*` headers**.
    - `unavailable` → sanitized telemetry report + `503` JSON using localized `RATE_LIMIT_UNAVAILABLE_KEY` when `failClosed !== false` (default `true`).
    - Actual `limited` denials never become allows.
@@ -93,6 +93,7 @@ Inspected against pinned `@vercel/firewall@1.2.6` (`packages/firewall/src/rate-l
 - Package: `packages/enterprise-rate-limit-vercel-firewall` (`@open-mercato/enterprise-rate-limit-vercel-firewall`)
 - `"private": true`, `"license": "SEE LICENSE IN LICENSE.md"`, `"publishConfig": { "access": "restricted" }`, `LICENSE.md`, `README.md`.
 - Exports ONLY `./registration` (zero `@vercel/firewall` import) and `.` (gated factory re-checking both Enterprise flags).
+- The Enterprise adapter owns the `/.well-known/vercel/rate-limit-api` recursion exclusion, including prefixed paths. The shared admission host delegates provider exclusions without importing Vercel code.
 - Zero `@open-mercato/enterprise-rate-limit-vercel-firewall` or `@vercel/firewall` dependency in OSS packages, `apps/mercato` defaults, `packages/create-app/template`, or browser bundles.
 
 ## Verification & Live Qualification

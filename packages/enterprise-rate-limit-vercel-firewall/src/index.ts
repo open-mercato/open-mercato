@@ -2,6 +2,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   deriveAdmissionBucketKey,
   matchAdmissionRoute,
+  normalizeAdmissionPathname,
   RATE_LIMIT_ADMISSION_PROVIDER_CONTRACT_VERSION,
   validateAdmissionPolicyRequirements,
   type RateLimitAdmissionCheckInput,
@@ -190,6 +191,12 @@ export async function createVercelFirewallAdmissionProvider(
   return {
     id: VERCEL_FIREWALL_ADMISSION_PROVIDER_ID,
     capabilities: CAPABILITIES,
+
+    excludesPath(pathname) {
+      const normalized = normalizeAdmissionPathname(pathname).toLowerCase()
+      const endpoint = '/.well-known/vercel/rate-limit-api'
+      return normalized.endsWith(endpoint) || normalized.includes(`${endpoint}/`)
+    },
 
     getPolicy(policyId: string) {
       return config.policies.get(policyId) ?? null

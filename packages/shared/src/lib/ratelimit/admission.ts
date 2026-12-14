@@ -117,6 +117,8 @@ export interface RateLimitAdmissionProvider {
   readonly capabilities: RateLimitAdmissionProviderCapabilities
   getPolicy(policyId: string): RateLimitAdmissionPolicyDefinition | null
   matchRoutePolicy(input: { method: string; pathname: string }): RateLimitAdmissionPolicyDefinition | null
+  /** Skip admission for provider-owned infrastructure endpoints before resolving a policy. */
+  excludesPath?(pathname: string): boolean
   check(input: RateLimitAdmissionCheckInput): Promise<RateLimitAdmissionDecision>
   close?(): Promise<void>
 }
@@ -614,8 +616,6 @@ const EXCLUDED_EXACT_PATHS = new Set<string>([
   '/api/livez',
 ])
 
-const VERCEL_FIREWALL_WELL_KNOWN_SEGMENT = '/.well-known/vercel/rate-limit-api'
-
 export function normalizeAdmissionPathname(pathname: string): string {
   const trimmed = pathname.trim()
   if (!trimmed) return '/'
@@ -626,23 +626,8 @@ export function normalizeAdmissionPathname(pathname: string): string {
   return withSlash
 }
 
-/**
- * Exclude the Vercel Firewall SDK's own rate-limit endpoint (including with any
- * configured path prefix) and internal probe/health paths from admission checks
- * to prevent recursion and probe lockouts.
- */
 export function isAdmissionExcludedPath(pathname: string): boolean {
-  const normalized = normalizeAdmissionPathname(pathname).toLowerCase()
-  if (EXCLUDED_EXACT_PATHS.has(normalized)) return true
-  if (
-    normalized === VERCEL_FIREWALL_WELL_KNOWN_SEGMENT
-    || normalized.startsWith(`${VERCEL_FIREWALL_WELL_KNOWN_SEGMENT}/`)
-    || normalized.includes(`${VERCEL_FIREWALL_WELL_KNOWN_SEGMENT}/`)
-    || normalized.endsWith(VERCEL_FIREWALL_WELL_KNOWN_SEGMENT)
-  ) {
-    return true
-  }
-  return false
+  return EXCLUDED_EXACT_PATHS.has(normalizeAdmissionPathname(pathname).toLowerCase())
 }
 
 export function matchAdmissionRoute(
@@ -717,7 +702,7 @@ function resolvePathnameFromRequest(req: Request, explicitPathname?: string): st
  * Evaluate the active opt-in rate-limit admission provider for an incoming request.
  *
  * - Returns `{ action: 'skip' }` when rate limiting is globally disabled, no admission
- *   provider is active, the path is excluded (`.well-known/vercel/rate-limit-api`, health probes),
+ *   provider is active, the path is excluded by the host or provider,
  *   or no policy applies to the request.
  * - Deduplicates `(req, policyId)` via a request-local `WeakMap` so dispatcher + custom-route
  *   guards never double-consume quota for the same request.
@@ -740,7 +725,7 @@ export async function evaluateRateLimitAdmissionGuard(
   }
 
   const pathname = resolvePathnameFromRequest(req, options.pathname)
-  if (isAdmissionExcludedPath(pathname)) {
+  if (isAdmissionExcludedPath(pathname) || provider.excludesPath?.(pathname)) {
     return { action: 'skip' }
   }
 
