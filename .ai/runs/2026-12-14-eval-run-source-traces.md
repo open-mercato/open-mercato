@@ -53,8 +53,8 @@ Expose `AgentRun.source` (`'runtime' | 'eval'`) on `GET /api/agent_orchestrator/
 
 ### Phase 1: Runs API & Facet Scope
 
-- [ ] 1.1 Add runSourceSchema, runListQuerySchema source param, and facet scope source filter
-- [ ] 1.2 Expose and filter source in GET /api/agent_orchestrator/runs and OpenAPI schema
+- [x] 1.1 Add runSourceSchema, runListQuerySchema source param, and facet scope source filter — 75c81dbebbc
+- [x] 1.2 Expose and filter source in GET /api/agent_orchestrator/runs and OpenAPI schema — 6a243d7884a
 
 ### Phase 2: Traces UI, Detail Header & Translations
 
