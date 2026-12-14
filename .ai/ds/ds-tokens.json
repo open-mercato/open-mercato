@@ -775,6 +775,21 @@
       },
       "note": "Brand yellow — mid stop of the OM brand gradient (lime -> yellow -> violet), theme-invariant."
     },
+    "canvas": {
+      "kind": "color",
+      "light": "oklch(0.967 0.002 247)",
+      "dark": "oklch(0.145 0 0)",
+      "hex": {
+        "light": "#f3f4f5",
+        "dark": "#0a0a0a"
+      },
+      "themeInvariant": false,
+      "themeAlias": "color-canvas",
+      "figma": {
+        "name": "canvas",
+        "type": "COLOR"
+      }
+    },
     "card": {
       "kind": "color",
       "light": "oklch(1 0 0)",
@@ -807,11 +822,11 @@
     },
     "chart-1": {
       "kind": "color",
-      "light": "oklch(0.646 0.222 41.116)",
-      "dark": "oklch(0.488 0.243 264.376)",
+      "light": "oklch(0.511 0.262 276.966)",
+      "dark": "oklch(0.585 0.233 277.117)",
       "hex": {
-        "light": "#f54900",
-        "dark": "#1447e6"
+        "light": "#4f39f6",
+        "dark": "#615fff"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-1",
@@ -822,13 +837,13 @@
     },
     "chart-2": {
       "kind": "color",
-      "light": "oklch(0.6 0.118 184.704)",
-      "dark": "oklch(0.696 0.17 162.48)",
+      "light": "oklch(0.627 0.134 175.001)",
+      "dark": "oklch(0.627 0.134 175.001)",
       "hex": {
-        "light": "#009689",
-        "dark": "#00bc7d"
+        "light": "#00a284",
+        "dark": "#00a284"
       },
-      "themeInvariant": false,
+      "themeInvariant": true,
       "themeAlias": "color-chart-2",
       "figma": {
         "name": "chart/2",
@@ -837,11 +852,11 @@
     },
     "chart-3": {
       "kind": "color",
-      "light": "oklch(0.398 0.07 227.392)",
-      "dark": "oklch(0.769 0.188 70.08)",
+      "light": "oklch(0.705 0.213 47.604)",
+      "dark": "oklch(0.646 0.222 41.116)",
       "hex": {
-        "light": "#104e64",
-        "dark": "#fe9a00"
+        "light": "#ff6900",
+        "dark": "#f54900"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-3",
@@ -852,11 +867,11 @@
     },
     "chart-4": {
       "kind": "color",
-      "light": "oklch(0.828 0.189 84.429)",
-      "dark": "oklch(0.627 0.265 303.9)",
+      "light": "oklch(0.715 0.143 215.221)",
+      "dark": "oklch(0.609 0.126 221.723)",
       "hex": {
-        "light": "#ffb900",
-        "dark": "#ad46ff"
+        "light": "#00b8db",
+        "dark": "#0092b8"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-4",
@@ -867,13 +882,13 @@
     },
     "chart-5": {
       "kind": "color",
-      "light": "oklch(0.769 0.188 70.08)",
+      "light": "oklch(0.645 0.246 16.439)",
       "dark": "oklch(0.645 0.246 16.439)",
       "hex": {
-        "light": "#fe9a00",
+        "light": "#ff2056",
         "dark": "#ff2056"
       },
-      "themeInvariant": false,
+      "themeInvariant": true,
       "themeAlias": "color-chart-5",
       "figma": {
         "name": "chart/5",
@@ -1799,10 +1814,10 @@
     },
     "sidebar": {
       "kind": "color",
-      "light": "oklch(0.985 0 0)",
+      "light": "oklch(1 0 0)",
       "dark": "oklch(0.205 0 0)",
       "hex": {
-        "light": "#fafafa",
+        "light": "#ffffff",
         "dark": "#171717"
       },
       "themeInvariant": false,
@@ -1814,10 +1829,10 @@
     },
     "sidebar-accent": {
       "kind": "color",
-      "light": "oklch(0.97 0 0)",
+      "light": "oklch(0.955 0.002 247)",
       "dark": "oklch(0.269 0 0)",
       "hex": {
-        "light": "#f5f5f5",
+        "light": "#eff0f1",
         "dark": "#262626"
       },
       "themeInvariant": false,
