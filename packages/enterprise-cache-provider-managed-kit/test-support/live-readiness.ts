@@ -132,6 +132,42 @@ export function defineLiveHarnessReadinessSuite(options: { packageDir: string; p
         expect(classifyLiveProbeFailure(failure)).toEqual({ status: 'blocked', reason: 'credentials:unavailable' })
       })
 
+      it('fails instead of blocking when a module-loader or dynamic-import callback error occurs', async () => {
+        const dynamicImportError = Object.assign(
+          new TypeError('A dynamic import callback was invoked without --experimental-vm-modules'),
+          { code: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG' },
+        )
+        const gaxiosWrapped = Object.assign(
+          new Error('Unexpected Gaxios Error', { cause: dynamicImportError }),
+          { code: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG' },
+        )
+        const fromCredentials = await createCachedCredentialsProvider(async () => {
+          throw gaxiosWrapped
+        }, { providerId: 'open-mercato/x', sourceLabel: 'Google Application Default Credentials', refreshSkewMs: 0 })().catch((error: unknown) => error)
+        expect(classifyLiveProbeFailure(fromCredentials)).toEqual({
+          status: 'failed',
+          reason: 'error:ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG',
+        })
+
+        const codelessFromCredentials = await createCachedCredentialsProvider(async () => {
+          throw new TypeError('A dynamic import callback was invoked without --experimental-vm-modules')
+        }, { providerId: 'open-mercato/x', sourceLabel: 'Google Application Default Credentials', refreshSkewMs: 0 })().catch((error: unknown) => error)
+        expect(classifyLiveProbeFailure(codelessFromCredentials)).toEqual({
+          status: 'failed',
+          reason: 'error:ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG',
+        })
+
+        expect(classifyLiveProbeFailure(wrapped(withCode('A dynamic import callback was not specified.', 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING')))).toEqual({
+          status: 'failed',
+          reason: 'error:ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING',
+        })
+
+        expect(classifyLiveProbeFailure(new CacheProviderError('load_failed', 'provider failed to load', { providerId: 'open-mercato/x' }))).toEqual({
+          status: 'failed',
+          reason: 'cache-provider:load_failed',
+        })
+      })
+
       it.each([
         ['ENOTFOUND', 'network:dns'],
         ['EAI_AGAIN', 'network:dns'],

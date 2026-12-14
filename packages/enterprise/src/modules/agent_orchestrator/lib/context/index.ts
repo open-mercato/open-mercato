@@ -34,6 +34,8 @@ export {
 export type { RedactionResult } from './redactor'
 export { readRetrievalSource } from './retrievalSource'
 export type { SearchServiceLike, SearchHit, RetrievalScope } from './retrievalSource'
+export { buildRetrievalSearchViewer, createEffectiveAclViewerContainer } from './retrievalViewer'
+export type { ContextViewerInput } from './retrievalViewer'
 export {
   OpenAiVisionOcrProvider,
   resolveDefaultOcrProvider,

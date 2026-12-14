@@ -52,7 +52,7 @@ const test = base.extend<{
     setFeatures: (actor: Actor, features: string[]) => Promise<void>
   }
 }>({
-  fixtures: async ({ request }, use) => {
+  fixtures: async ({ request }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     test.skip(!await isChannelSeedingAvailable(request, adminToken), 'Channel test seeding is disabled.')
 
@@ -99,7 +99,7 @@ const test = base.extend<{
     }
 
     try {
-      await use({
+      await provideFixture({
         createScope,
         setFeatures,
         purgeMessage: async (actor, thread) => {
@@ -305,7 +305,7 @@ test('resolves an off-page assignee on cold loads and changes only the assignmen
 test('recovers from a failed selected lookup and preserves localized narrow and threadless states', async ({ page, request, fixtures, baseURL }) => {
   test.slow()
   const scope = await fixtures.createScope()
-  const operator = await fixtures.createActor(scope, 'operator', directoryAssigner)
+  const operator = await fixtures.createActor(scope, 'operator', [...directoryAssigner, 'messages.compose'])
   await loginAs(page, operator)
   const { offPageUser } = await fixtures.createDirectory(operator, page)
   const thread = await fixtures.seedMessage(operator)

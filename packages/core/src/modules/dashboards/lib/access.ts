@@ -1,14 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DashboardRoleWidgets, DashboardUserWidgets } from '../data/entities'
 import { UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { authorizeFeaturesWithLegacy } from '@open-mercato/shared/security/featurePolicy'
+import type { DashboardWidgetMetadata } from '@open-mercato/shared/modules/dashboard/widgets'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 type LoadedWidget = {
-  metadata: {
-    id: string
-    features?: string[]
-  }
+  metadata: Pick<DashboardWidgetMetadata, 'id' | 'features' | 'legacyFeatures'>
 }
 
 type AccessContext = {
@@ -16,6 +14,8 @@ type AccessContext = {
   tenantId: string | null
   organizationId: string | null
   features: string[]
+  /** @deprecated Load scoped grants before wildcard expansion for bridged widgets. earliest-removal=0.13.0 */
+  loadLegacyGrants?: () => Promise<string[]>
   isSuperAdmin: boolean
 }
 
@@ -95,13 +95,19 @@ export async function resolveAllowedWidgetIds(
 
   if (baseSet.size === 0) return []
 
-  const filtered = widgets.filter((widget) => {
-    if (!baseSet.has(widget.metadata.id)) return false
-    return authorizeFeatures(widget.metadata.features ?? [], {
-      grantedFeatures: ctx.features,
-      unrestricted: ctx.isSuperAdmin,
-    })
-  })
-
-  return filtered.map((widget) => widget.metadata.id)
+  const allowed: string[] = []
+  let scopedGrants: string[] | undefined
+  for (const { metadata } of widgets) {
+    if (!baseSet.has(metadata.id)) continue
+    const canView = (grantedFeatures: string[]) => authorizeFeaturesWithLegacy(
+      metadata.features ?? [], metadata.legacyFeatures, { grantedFeatures, unrestricted: ctx.isSuperAdmin },
+    )
+    let visible = canView(ctx.features)
+    if (!visible && metadata.legacyFeatures?.length && ctx.loadLegacyGrants) {
+      scopedGrants ??= await ctx.loadLegacyGrants()
+      visible = canView(scopedGrants)
+    }
+    if (visible) allowed.push(metadata.id)
+  }
+  return allowed
 }

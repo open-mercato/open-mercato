@@ -179,4 +179,47 @@ describe('attachments OCR service hardening', () => {
     expect(error?.message).toMatch(/aborted/i)
     expect(error?.message).not.toContain('OPENAI_API_KEY')
   })
+
+  it('characterizes unset-selector legacy precedence (opts.model -> OCR_MODEL -> gpt-4o), OCR_DEFAULT_PROMPT, and missing-key behavior', async () => {
+    const previousModel = process.env.OCR_MODEL
+    const previousPrompt = process.env.OCR_DEFAULT_PROMPT
+    try {
+      const { OcrService } = await import('../ocrService')
+      const unavailable = new OcrService()
+      expect(unavailable.available).toBe(false)
+      await expect(
+        unavailable.processImageBuffer({ imageBuffer: Buffer.from([1, 2, 3]) }),
+      ).rejects.toThrow(/Missing OPENAI_API_KEY/)
+
+      process.env.OCR_MODEL = 'gpt-4o-mini'
+      process.env.OCR_DEFAULT_PROMPT = 'Custom OCR prompt'
+      mockGenerateText.mockResolvedValueOnce({ text: '  extracted text  ' })
+      const envService = new OcrService({ apiKey: 'test-key' })
+      const text = await envService.processImageBuffer({ imageBuffer: Buffer.from([1, 2, 3]) })
+      expect(text).toBe('extracted text')
+      expect(mockClientFactory).toHaveBeenCalledWith('gpt-4o-mini')
+      expect(mockGenerateText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messages: [
+            expect.objectContaining({
+              content: expect.arrayContaining([
+                expect.objectContaining({ type: 'text', text: 'Custom OCR prompt' }),
+              ]),
+            }),
+          ],
+        }),
+      )
+
+      const unsupported = await envService.processFile({
+        filePath: '/tmp/archive.zip',
+        mimeType: 'application/zip',
+      })
+      expect(unsupported).toBeNull()
+    } finally {
+      if (previousModel === undefined) delete process.env.OCR_MODEL
+      else process.env.OCR_MODEL = previousModel
+      if (previousPrompt === undefined) delete process.env.OCR_DEFAULT_PROMPT
+      else process.env.OCR_DEFAULT_PROMPT = previousPrompt
+    }
+  })
 })

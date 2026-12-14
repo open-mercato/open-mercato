@@ -66,6 +66,23 @@ try {
   await assert.rejects(client.query('SELECT $1::text', ['pii-sentinel-value']))
   stage('inlined-query')
   await assert.rejects(client.query('select "s0".* from "sessions" as "s0" where "s0"."id" = \\'pii-sentinel-value\\' limit 1'))
+  stage('in-and-array-query')
+  await assert.rejects(
+    client.query(
+      'select "i0".* from "items" as "i0" where "i0"."id" in (1, 2, 3) and "i0"."tag" = ANY(ARRAY[\\'a\\', \\'pii-sentinel-value\\', \\'c\\'])',
+    ),
+  )
+  stage('multi-row-values-query')
+  await assert.rejects(
+    client.query(
+      'insert into "items" ("id", "name") values (1, \\'pii-sentinel-value\\'), (2, \\'second-row\\'), (3, \\'third-row\\') returning "id"',
+    ),
+  )
+  stage('oversized-query')
+  const clause = ' and "c" = \\'pii-sentinel-value-0123456789\\''
+  const oversizedQuery =
+    'select * from "oversized_items" where "id" = 1' + clause.repeat(Math.ceil((65536 + 4096) / clause.length))
+  await assert.rejects(client.query(oversizedQuery))
   stage('flush-spans')
   await processor.forceFlush()
   const spans = exporter.getFinishedSpans().map((span) => ({ name: span.name, attributes: span.attributes }))
@@ -200,9 +217,36 @@ describe('OTLP provider pg instrumentation', () => {
       // enhancedDatabaseReporting must stay off in the provider's default wiring,
       // and values inlined into the SQL text (as MikroORM sends every query) must
       // be sanitized out: the statement shape may appear, the values must not.
-      expect(JSON.stringify(spans)).not.toContain('pii-sentinel-value')
+      const serialized = JSON.stringify(spans)
+      expect(serialized).not.toContain('pii-sentinel-value')
+      expect(serialized).not.toContain('second-row')
+      expect(serialized).not.toContain('third-row')
+
       const statements = spans.flatMap((span) => [span.attributes['db.query.text'], span.attributes['db.statement']])
       expect(statements).toContain('select "s0".* from "sessions" as "s0" where "s0"."id" = ? limit ?')
+
+      const inAndArrayExpected =
+        'select "i0".* from "items" as "i0" where "i0"."id" in (?) and "i0"."tag" = ANY(ARRAY[?])'
+      const inAndArraySpan = spans.find((span) => span.attributes['db.query.text'] === inAndArrayExpected)
+      expect(inAndArraySpan).toBeDefined()
+      expect(inAndArraySpan?.attributes['db.statement']).toBe(inAndArrayExpected)
+
+      const valuesExpected = 'insert into "items" ("id", "name") values (?, ?), ... returning "id"'
+      const valuesSpan = spans.find((span) => span.attributes['db.query.text'] === valuesExpected)
+      expect(valuesSpan).toBeDefined()
+      expect(valuesSpan?.attributes['db.statement']).toBe(valuesExpected)
+
+      const oversizedSpan = spans.find(
+        (span) =>
+          typeof span.attributes['db.query.text'] === 'string' &&
+          span.attributes['db.query.text'].startsWith('select * from "oversized_items" where "id" = ?'),
+      )
+      expect(oversizedSpan).toBeDefined()
+      const oversizedText = oversizedSpan!.attributes['db.query.text'] as string
+      expect(oversizedText).not.toBe('[redacted]')
+      expect(oversizedText.endsWith(' /* truncated */')).toBe(true)
+      expect(Buffer.byteLength(oversizedText, 'utf8')).toBeLessThanOrEqual(65_536 + ' /* truncated */'.length)
+      expect(oversizedSpan!.attributes['db.statement']).toBe(oversizedText)
     },
     PROBE_TIMEOUT_MS + 10_000,
   )

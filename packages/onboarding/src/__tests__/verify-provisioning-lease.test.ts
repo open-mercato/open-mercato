@@ -212,11 +212,13 @@ function verifyRequest() {
 }
 
 describe('onboarding verify provisioning lease', () => {
-  const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING_ENABLED
-
   beforeEach(() => {
     jest.useFakeTimers({ advanceTimers: true })
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      JWT_SECRET: 'onboarding-unit-test-signing-secret',
+    })
     events.length = 0
     leaseRenewals = 0
     leaseRenewalsAtCompletion = null
@@ -251,14 +253,7 @@ describe('onboarding verify provisioning lease', () => {
     releaseSeedDefaults()
     jest.clearAllTimers()
     jest.useRealTimers()
-  })
-
-  afterAll(() => {
-    if (originalSelfServiceOnboardingEnabled === undefined) {
-      delete process.env.SELF_SERVICE_ONBOARDING_ENABLED
-    } else {
-      process.env.SELF_SERVICE_ONBOARDING_ENABLED = originalSelfServiceOnboardingEnabled
-    }
+    jest.restoreAllMocks()
   })
 
   it('does not let a duplicate verify complete the request while the original seedDefaults loop is running', async () => {

@@ -1,20 +1,29 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
   normalizePrivacyIdentifierValue,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEntitySubjectLink,
+  type PrivacyEraseBlocker,
+  type PrivacyEraseOptions,
+  type PrivacyEraseResult,
+  type PrivacyEraseTableBreakdown,
   type PrivacyExportFileRef,
   type PrivacyExportResult,
   type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
   type PrivacyLookup,
+  type PrivacyRecordRef,
   type PrivacyRequest,
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { AttachmentService } from '../../attachments/lib/attachment-service'
 import {
   CustomerActivity,
@@ -22,7 +31,9 @@ import {
   CustomerComment,
   CustomerCompanyProfile,
   CustomerDeal,
+  CustomerDealCompanyLink,
   CustomerDealPersonLink,
+  CustomerDealStageTransition,
   CustomerEmailConversationShare,
   CustomerEntity,
   CustomerEntityRole,
@@ -121,11 +132,12 @@ export const customerPersonProfilePrivacyLink: PrivacyEntitySubjectLink = {
 export function createCustomersPrivacyHandler(
   em: EntityManager,
   attachmentService?: AttachmentService | null,
+  cache?: CacheStrategy | null,
 ): PrivacyHandler {
-  const findScopedPerson = async (scope: PrivacyScope, personId: string): Promise<CustomerEntity | null> => {
+  const findScopedPerson = async (scope: PrivacyScope, personId: string, targetEm: EntityManager = em): Promise<CustomerEntity | null> => {
     if (!UUID_RE.test(personId)) return null
     return findOneWithDecryption(
-      em,
+      targetEm,
       CustomerEntity,
       { id: personId, kind: 'person', ...scopeWhere(scope) },
       undefined,
@@ -733,6 +745,348 @@ export function createCustomersPrivacyHandler(
       }
 
       return { sections, files: files.length > 0 ? files : undefined }
+    },
+
+    async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
+        const ownerEm = ownerTx ?? em
+        const emptyResult: PrivacyEraseResult = {
+          deleted: 0,
+          anonymized: 0,
+          retained: [],
+          touched: [],
+          filesToDelete: [],
+          deletedRefs: [],
+          anonymizedRefs: [],
+          blockers: [],
+          tableBreakdown: [],
+        }
+
+        if (!request.subject || request.subject.kind !== 'customers:person') {
+          return emptyResult
+        }
+        const person = await findScopedPerson(request.scope, request.subject.id, ownerEm)
+        if (!person) return emptyResult
+
+        const mode = resolveEffectiveEraseMode(opts, 'delete')
+        const fallbackToAnonymize = opts.fallbackToAnonymize === true
+        const base = scopeWhere(request.scope)
+        const orgId = person.organizationId ?? null
+
+        const [
+          profiles,
+          addresses,
+          comments,
+          activities,
+          interactions,
+          tagAssignments,
+          labelAssignments,
+          companyLinks,
+          companyRoles,
+          entityRoles,
+          todoLinks,
+          conversationShares,
+          dealLinks,
+        ] = await Promise.all([
+          ownerEm.find(CustomerPersonProfile, { entity: person.id, ...base }),
+          ownerEm.find(CustomerAddress, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerComment, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerActivity, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerInteraction, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerTagAssignment, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerLabelAssignment, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerPersonCompanyLink, { person: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerPersonCompanyRole, { personEntity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerEntityRole, { entityId: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerTodoLink, { entity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerEmailConversationShare, { personEntity: person.id, ...base }, { fields: ['id'] }),
+          ownerEm.find(CustomerDealPersonLink, { person: person.id }),
+        ])
+
+        const linkedDealIds = Array.from(
+          new Set(
+            dealLinks
+              .map((link) => (typeof link.deal === 'string' ? link.deal : link.deal?.id))
+              .filter((id): id is string => Boolean(id)),
+          ),
+        )
+
+        const soleDealIds: string[] = []
+        const sharedDealIds: string[] = []
+
+        if (linkedDealIds.length > 0) {
+          const scopedDeals = await ownerEm.find(CustomerDeal, { id: { $in: linkedDealIds }, ...base }, { fields: ['id'] })
+          const validDealIds = scopedDeals.map((d) => d.id)
+          if (validDealIds.length > 0) {
+            const [otherPeople, linkedCompanies] = await Promise.all([
+              ownerEm.find(CustomerDealPersonLink, { deal: { $in: validDealIds }, person: { $ne: person.id } }, { fields: ['deal'] }),
+              ownerEm.find(CustomerDealCompanyLink, { deal: { $in: validDealIds } }, { fields: ['deal'] }),
+            ])
+            const sharedIds = new Set(
+              [...otherPeople, ...linkedCompanies].map((link) => typeof link.deal === 'string' ? link.deal : link.deal.id),
+            )
+            for (const dealId of validDealIds) {
+              (sharedIds.has(dealId) ? sharedDealIds : soleDealIds).push(dealId)
+            }
+          }
+        }
+
+        const filesToDelete: string[] = []
+        if (attachmentService?.listByRecordRefs) {
+          const attachmentRefs = [
+            { entityType: 'customers:customer_entity', recordId: person.id },
+            ...profiles.map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
+            ...soleDealIds.map((dealId) => ({ entityType: 'customers:customer_deal', recordId: dealId })),
+          ]
+          const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
+          for (const item of attachments) {
+            filesToDelete.push(item.attachmentId)
+          }
+        }
+
+        const blockers: PrivacyEraseBlocker[] = []
+        if (mode === 'hard_delete' && sharedDealIds.length > 0 && !fallbackToAnonymize) {
+          blockers.push({
+            table: 'customer_deals',
+            count: sharedDealIds.length,
+            reason: 'other_party',
+            subject: request.subject,
+            retainedUntil: null,
+            canFallbackAnonymize: true,
+            requiresRootRef: request.subject,
+            detailKey: 'data_exit.erasure.blockers.sharedDeals',
+          })
+        }
+
+        const effectiveRootMode =
+          mode === 'hard_delete' && sharedDealIds.length > 0 && fallbackToAnonymize
+            ? 'anonymize'
+            : mode
+
+        const childCounts: Array<[string, number]> = [
+          ['customer_addresses', addresses.length],
+          ['customer_comments', comments.length],
+          ['customer_activities', activities.length],
+          ['customer_interactions', interactions.length],
+          ['customer_tag_assignments', tagAssignments.length],
+          ['customer_label_assignments', labelAssignments.length],
+          ['customer_person_company_links', companyLinks.length],
+          ['customer_person_company_roles', companyRoles.length],
+          ['customer_entity_roles', entityRoles.length],
+          ['customer_todo_links', todoLinks.length],
+          ['customer_email_conversation_shares', conversationShares.length],
+        ]
+
+        const childDeletedCount = childCounts.reduce((sum, [, count]) => sum + count, 0)
+        const tableBreakdown: PrivacyEraseTableBreakdown[] = []
+
+        for (const [table, count] of childCounts) {
+          if (count > 0) tableBreakdown.push({ table, action: 'delete', count })
+        }
+
+        const retained: PrivacyEraseResult['retained'] = []
+        if (sharedDealIds.length > 0) {
+          if (blockers.length > 0) {
+            tableBreakdown.push({
+              table: 'customer_deals',
+              action: 'blocked',
+              count: sharedDealIds.length,
+              reason: 'other_party',
+            })
+          } else {
+            retained.push({
+              table: 'customer_deals',
+              count: sharedDealIds.length,
+              reason: 'other_party',
+              retainedUntil: null,
+              subject: request.subject,
+              disposition: 'retained_personal_data',
+              requiresRootRef: request.subject,
+            })
+            tableBreakdown.push({
+              table: 'customer_deals',
+              action: 'retain',
+              count: sharedDealIds.length,
+              reason: 'other_party',
+            })
+          }
+        }
+
+        const personRef: PrivacyRecordRef = {
+          entityType: 'customers:customer_entity',
+          recordId: person.id,
+          organizationId: orgId,
+        }
+        const profileRefs: PrivacyRecordRef[] = profiles.map((profile) => ({
+          entityType: 'customers:customer_person_profile',
+          recordId: profile.id,
+          organizationId: orgId,
+        }))
+        const soleDealRefs: PrivacyRecordRef[] = soleDealIds.map((dealId) => ({
+          entityType: 'customers:customer_deal',
+          recordId: dealId,
+          organizationId: orgId,
+        }))
+        const childDeletedRefs: PrivacyRecordRef[] = [
+          ...addresses.map((row) => ({ entityType: 'customers:customer_address', recordId: row.id, organizationId: orgId })),
+          ...comments.map((row) => ({ entityType: 'customers:customer_comment', recordId: row.id, organizationId: orgId })),
+          ...activities.map((row) => ({ entityType: 'customers:customer_activity', recordId: row.id, organizationId: orgId })),
+          ...interactions.map((row) => ({ entityType: 'customers:customer_interaction', recordId: row.id, organizationId: orgId })),
+        ]
+
+        let deletedTotal = childDeletedCount
+        let anonymizedTotal = 0
+        const deletedRefs: PrivacyRecordRef[] = [...childDeletedRefs]
+        const anonymizedRefs: PrivacyRecordRef[] = []
+
+        if (effectiveRootMode === 'hard_delete') {
+          if (dealLinks.length > 0) {
+            tableBreakdown.push({ table: 'customer_deal_people', action: 'delete', count: dealLinks.length })
+            deletedTotal += dealLinks.length
+          }
+          if (soleDealIds.length > 0) {
+            tableBreakdown.push({ table: 'customer_deals', action: 'delete', count: soleDealIds.length })
+            deletedTotal += soleDealIds.length
+            deletedRefs.push(...soleDealRefs)
+          }
+          if (profiles.length > 0) {
+            tableBreakdown.push({ table: 'customer_people', action: 'delete', count: profiles.length })
+            deletedTotal += profiles.length
+            deletedRefs.push(...profileRefs)
+          }
+          tableBreakdown.push({ table: 'customer_entities', action: 'delete', count: 1 })
+          deletedTotal += 1
+          deletedRefs.push(personRef)
+        } else {
+          if (soleDealIds.length > 0) {
+            tableBreakdown.push({ table: 'customer_deals', action: 'anonymize', count: soleDealIds.length })
+            anonymizedTotal += soleDealIds.length
+            anonymizedRefs.push(...soleDealRefs)
+          }
+          if (profiles.length > 0) {
+            tableBreakdown.push({ table: 'customer_people', action: 'anonymize', count: profiles.length })
+            anonymizedTotal += profiles.length
+            anonymizedRefs.push(...profileRefs)
+          }
+          tableBreakdown.push({ table: 'customer_entities', action: 'anonymize', count: 1 })
+          anonymizedTotal += 1
+          anonymizedRefs.push(personRef)
+        }
+
+        const touched = [...deletedRefs, ...anonymizedRefs]
+
+        if (opts.dryRun || blockers.length > 0) {
+          return {
+            deleted: blockers.length > 0 ? 0 : deletedTotal,
+            anonymized: blockers.length > 0 ? 0 : anonymizedTotal,
+            retained,
+            touched,
+            filesToDelete,
+            deletedRefs,
+            anonymizedRefs,
+            blockers,
+            tableBreakdown,
+          }
+        }
+
+        const now = new Date()
+        const mutate = async (tx: EntityManager) => {
+          await tx.nativeDelete(CustomerAddress, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerComment, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerActivity, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerInteraction, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerTagAssignment, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerLabelAssignment, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerPersonCompanyRole, { personEntity: person.id, ...base })
+          await tx.nativeDelete(CustomerPersonCompanyLink, { person: person.id, ...base })
+          await tx.nativeDelete(CustomerEntityRole, { entityId: person.id, ...base })
+          await tx.nativeDelete(CustomerTodoLink, { entity: person.id, ...base })
+          await tx.nativeDelete(CustomerEmailConversationShare, { personEntity: person.id, ...base })
+
+          if (effectiveRootMode === 'hard_delete') {
+            await tx.nativeDelete(CustomerDealPersonLink, { person: person.id })
+            if (soleDealIds.length > 0) {
+              await tx.nativeDelete(CustomerDealStageTransition, { deal: { $in: soleDealIds }, ...base })
+              await tx.nativeDelete(CustomerActivity, { deal: { $in: soleDealIds }, ...base })
+              await tx.nativeDelete(CustomerComment, { deal: { $in: soleDealIds }, ...base })
+              await tx.nativeDelete(CustomerDeal, { id: { $in: soleDealIds }, ...base })
+            }
+            await tx.nativeDelete(CustomerPersonProfile, { entity: person.id, ...base })
+            await tx.nativeDelete(CustomerEntity, { id: person.id, kind: 'person', ...base })
+          } else {
+            if (soleDealIds.length > 0) {
+              const soleDeals = await tx.find(CustomerDeal, { id: { $in: soleDealIds }, ...base })
+              for (const deal of soleDeals) {
+                deal.title = 'Anonymized deal'
+                deal.description = null
+                deal.lossNotes = null
+              }
+            }
+            const managedProfiles = await tx.find(CustomerPersonProfile, { entity: person.id, ...base })
+            for (const profile of managedProfiles) {
+              profile.firstName = null
+              profile.lastName = null
+              profile.preferredName = null
+              profile.jobTitle = null
+              profile.department = null
+              profile.seniority = null
+              profile.timezone = null
+              profile.linkedInUrl = null
+              profile.twitterUrl = null
+              profile.company = null
+            }
+            const managedEntity = await tx.findOne(CustomerEntity, { id: person.id, kind: 'person', ...base })
+            if (managedEntity) {
+              managedEntity.displayName = 'Anonymized person'
+              managedEntity.description = null
+              managedEntity.primaryEmail = null
+              managedEntity.primaryEmailHash = null
+              managedEntity.primaryPhone = null
+              managedEntity.primaryPhoneDigitsHash = null
+              managedEntity.nextInteractionName = null
+              managedEntity.nextInteractionRefId = null
+              managedEntity.isActive = false
+              managedEntity.anonymizedAt = now
+            }
+            await tx.flush()
+          }
+        }
+        if (ownerTx) await mutate(ownerTx)
+        else await em.fork().transactional(mutate)
+
+        return {
+          deleted: deletedTotal,
+          anonymized: anonymizedTotal,
+          retained,
+          touched,
+          filesToDelete,
+          deletedRefs,
+          anonymizedRefs,
+          blockers: [],
+          tableBreakdown,
+        }
+      }
+      const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
+      const result = withReceipt ? await withReceipt('erase', erase) : await erase()
+      const rootRef = opts.dryRun || request.subject?.kind !== 'customers:person'
+        ? undefined
+        : result.touched.find((ref) => ref.entityType === 'customers:customer_entity' && ref.recordId === request.subject?.id)
+      if (cache && rootRef && !result.blockers?.length) {
+        await invalidateCrudCache(
+          { resolve: () => cache } as never,
+          'customers.people',
+          { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
+          request.scope.tenantId,
+          'privacy_erase',
+        ).catch((error: unknown) => {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'customers',
+            code: 'customers.privacy_cache_invalidation_failed',
+          })
+        })
+      }
+
+      return result
     },
   }
 }

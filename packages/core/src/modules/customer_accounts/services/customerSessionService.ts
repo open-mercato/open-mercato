@@ -47,6 +47,9 @@ function readableIdentityValue(value: string | null | undefined): string {
 export class CustomerSessionService {
   constructor(private em: EntityManager) {}
 
+  /**
+   * @internal — use issueCustomerSessionResponse
+   */
   async createSession(
     user: CustomerUser,
     resolvedFeatures: string[],
@@ -212,6 +215,18 @@ export class CustomerSessionService {
     await em.nativeUpdate(
       CustomerUserSession,
       { id: { $in: oldestIds } },
+      { deletedAt: new Date() },
+    )
+  }
+
+  async revokeOtherUserSessions(userId: string, keepSessionId: string | null): Promise<void> {
+    await this.em.nativeUpdate(
+      CustomerUserSession,
+      {
+        user: { id: userId },
+        deletedAt: null,
+        ...(keepSessionId ? { id: { $ne: keepSessionId } } : {}),
+      },
       { deletedAt: new Date() },
     )
   }

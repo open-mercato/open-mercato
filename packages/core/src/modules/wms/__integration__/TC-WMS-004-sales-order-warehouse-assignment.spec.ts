@@ -14,7 +14,7 @@ import {
 import { ensureBooleanFeatureToggle } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['wms', 'sales'],
+  dependsOnModules: ['wms', 'sales', 'wms_sales', 'feature_toggles'],
 }
 
 type RolesResponse = {
