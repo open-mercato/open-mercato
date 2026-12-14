@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning'
 import { isPreparationClaimActive } from '@open-mercato/onboarding/modules/onboarding/lib/preparation-claim'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { ONBOARDING_STATUS_COOKIE, resolveAuthorizedOnboardingRequestId } from '../../../lib/status-authorization'
 
 const logger = createLogger('onboarding').child({ component: 'status' })
 
@@ -22,8 +23,6 @@ export const metadata = {
     requireAuth: false,
   },
 }
-
-const ONBOARDING_LOGIN_TENANT_COOKIE = 'om_login_tenant'
 
 const onboardingStatusQuerySchema = z.object({
   tenantId: z.string().uuid(),
@@ -58,8 +57,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid tenant id.' }, { status: 400 })
   }
 
+<<<<<<< HEAD
   const loginTenantCookie = readCookie(req, ONBOARDING_LOGIN_TENANT_COOKIE)
   if (!loginTenantCookie || loginTenantCookie !== parsed.data.tenantId) {
+=======
+  const requestedTenantId = parsed.data.tenantId
+  const statusCookie = readCookie(req, ONBOARDING_STATUS_COOKIE)
+  const requestId = statusCookie ? resolveAuthorizedOnboardingRequestId(statusCookie, requestedTenantId) : null
+  if (!requestId) {
+>>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
     return NextResponse.json({ ok: false, error: 'Not authorized for this tenant.' }, { status: 403 })
   }
 
@@ -77,6 +83,7 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const service = new OnboardingService(em)
+<<<<<<< HEAD
   const request = await service.findLatestByTenantId(parsed.data.tenantId)
   if (!request) {
     return NextResponse.json({ ok: false, error: 'Onboarding request not found.' }, { status: 404 })
@@ -85,6 +92,11 @@ export async function GET(req: Request) {
   const provisioningIds = resolveProvisioningIds(request)
   if (provisioningIds && request.status === 'processing') {
     await service.markCompleted(request, provisioningIds)
+=======
+  const request = await service.findById(requestId)
+  if (!request || request.tenantId !== requestedTenantId || !await hasPersistedWorkspace(em, request)) {
+    return NextResponse.json({ ok: false, error: 'Onboarding request not found.' }, { status: 404 })
+>>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
   }
   // Schedule deferred provisioning only while no runner holds a fresh claim —
   // otherwise every ~1s poll piles another full seed + reindex chain onto the
@@ -154,7 +166,7 @@ const onboardingStatusErrorSchema = z.object({
 
 const onboardingStatusDoc: OpenApiMethodDoc = {
   summary: 'Get onboarding preparation status',
-  description: 'Resolves whether a tenant workspace finished deferred onboarding preparation and can be opened.',
+  description: 'Resolves whether a verified onboarding request has finished preparing its workspace. Requires the status cookie issued by verification.',
   tags: [onboardingTag],
   query: onboardingStatusQuerySchema,
   responses: [
