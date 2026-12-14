@@ -278,6 +278,8 @@
   "promotions.operators.lt": "Menor que",
   "promotions.operators.lte": "Menor o igual que",
   "promotions.operators.neq": "Distinto de",
+  "promotions.optionalRequires.notifications": "Notificaciones de rechazo de la restauración del uso de promociones",
+  "promotions.optionalRequires.sales": "Enlaces a pedidos para rechazos de restauración del uso de promociones",
   "promotions.rules.delete": "Eliminar regla",
   "promotions.rules.typeLabel": "Tipo de regla",
   "promotions.rules.typePlaceholder": "Selecciona un tipo de regla...",
