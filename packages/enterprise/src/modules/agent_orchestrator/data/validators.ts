@@ -1011,7 +1011,12 @@ export const agentMetricRollupMetricsSchema = z.object({
   overrides: z.number().int().nonnegative(),
   overrideRate: z.number().min(0).max(1).nullable(),
   avgLatencyMs: z.number().nonnegative().nullable(),
-  costMinorTotal: z.number().nonnegative(),
+  /** Null when runs in the window span multiple currencies; see `costMinorByCurrency`. */
+  costMinorTotal: z.number().nonnegative().nullable(),
+  /** Per-ISO-currency minor-unit spend totals (never sums across distinct currencies). */
+  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()).optional(),
+  /** Unambiguous ISO currency code when all priced runs share one currency; else null. */
+  currency: z.string().length(3).nullable().optional(),
   disposedProposals: z.number().int().nonnegative(),
   approveUnchangedRate: z.number().min(0).max(1).nullable(),
   // Additive observability keys (UX data-honesty pass). Optional so rollup rows
