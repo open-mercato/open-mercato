@@ -1,5 +1,6 @@
 {
   "values": {
+    "ai_assistant.audit.resources.mcp_tool_call.context.channel.mcp": "MCP",
     "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
     "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",

@@ -1157,6 +1157,8 @@
   "workflows.inputDataPanel.rowHint": "Przeciągnij do pola lub kliknij, aby skopiować",
   "workflows.inputDataPanel.title": "Dane wejściowe",
   "workflows.inspector.close": "Zamknij inspektora",
+  "workflows.instance.step.externalAgentRunId": "ID zewnętrznego uruchomienia",
+  "workflows.instance.step.waitingExternalAgent": "Oczekiwanie na zewnętrznego agenta",
   "workflows.instances.actions.backToList": "Powrót do instancji",
   "workflows.instances.actions.cancel": "Anuluj",
   "workflows.instances.actions.retry": "Ponów",
