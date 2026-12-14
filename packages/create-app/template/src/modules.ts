@@ -348,6 +348,10 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
   enabledModules.push({ id: 'agent_examples', from: '@app' })
 }
 
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS, false)) {
+  enabledModules.push({ id: 'elevenlabs', from: '@open-mercato/enterprise-elevenlabs' })
+}
+
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
   enabledModules.push({ id: 'backups', from: '@open-mercato/enterprise' })
 }
