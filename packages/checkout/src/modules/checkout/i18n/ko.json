@@ -93,6 +93,7 @@
   "checkout.admin.transactions.title": "거래",
   "checkout.audit.links.create": "결제 링크 생성",
   "checkout.audit.links.delete": "결제 링크 삭제",
+  "checkout.audit.links.releaseReservations": "미결제 결제 링크 예약 해제",
   "checkout.audit.links.update": "결제 링크 업데이트",
   "checkout.audit.templates.create": "결제 링크 템플릿 생성",
   "checkout.audit.templates.delete": "결제 링크 템플릿 삭제",

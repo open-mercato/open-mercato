@@ -93,6 +93,7 @@
   "checkout.admin.transactions.title": "Transactions",
   "checkout.audit.links.create": "Create pay link",
   "checkout.audit.links.delete": "Delete pay link",
+  "checkout.audit.links.releaseReservations": "Unbezahlte Zahlungslink-Reservierungen freigeben",
   "checkout.audit.links.update": "Update pay link",
   "checkout.audit.templates.create": "Create pay-link template",
   "checkout.audit.templates.delete": "Delete pay-link template",
