@@ -1056,9 +1056,18 @@ const rotateEncryptionKey: ModuleCli = {
       return updated
     }
 
+    const tenantTables = new Map<string, { entityId: string; meta: any; tenantId: string; fields: Map<string, EncryptionMapMeta['fields'][number]> }>()
     let total = 0
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
+      if (resolveProperty(meta, 'tenant_id').columnName && !resolveProperty(meta, 'organization_id').columnName) {
+        if (organizationIdArg) continue
+        const key = JSON.stringify([meta.schema ?? 'public', meta.tableName, tenantId])
+        const tenantTable = tenantTables.get(key) ?? { entityId, meta, tenantId, fields: new Map() }
+        for (const rule of fields) tenantTable.fields.set(resolveProperty(meta, rule.field).columnName ?? rule.field, rule)
+        tenantTables.set(key, tenantTable)
+        continue
+      }
       const scopes = await resolveScopes(tenantId, organizationIdArg ?? (map.organizationId ? String(map.organizationId) : null))
       for (const scope of scopes) {
         await maintenance.assertLive()
@@ -1071,6 +1080,17 @@ const rotateEncryptionKey: ModuleCli = {
         }
         total += updated
       }
+    }
+
+    for (const { entityId, meta, tenantId, fields } of tenantTables.values()) {
+      await maintenance.assertLive()
+      const operationId = JSON.stringify(['tenant-table-v1', meta.schema ?? 'public', meta.tableName, tenantId])
+      const scope: MaintenanceScope = { tenantId, organizationId: null, withoutOrganizationColumn: true }
+      const updated = await processScope(operationId, entityId, meta, Array.from(fields.values()), scope, tenantId)
+      if (updated > 0) {
+        console.log(`${dryRun ? '[dry-run] ' : ''}Encrypted ${updated} record(s) for ${entityId} org=null`)
+      }
+      total += updated
     }
 
     for (const { entityId, fields, meta, keyId, scopes } of systems) {

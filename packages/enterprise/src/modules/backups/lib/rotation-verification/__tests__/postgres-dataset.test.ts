@@ -60,6 +60,7 @@ native('native PostgreSQL persisted verification', () => {
       onboarding: { onboarding_request: 'onboarding:onboarding_request' },
       integrations: { integration_credentials: 'integrations:integration_credentials' },
       customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
+      auth: { consent_subject: 'auth:consent_subject' },
     })
   })
   afterEach(async () => {
@@ -91,6 +92,7 @@ native('native PostgreSQL persisted verification', () => {
         { className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } },
         { className: 'IntegrationCredentials', tableName: 'integration_credentials', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, credentials: { name: 'credentials', fieldNames: ['credentials'] } } },
         { className: 'OnboardingRequest', tableName: 'onboarding_requests', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, firstName: { name: 'firstName', fieldNames: ['first_name'] } } },
+        { className: 'ConsentSubject', tableName: 'consent_subjects', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] }, subjectSalt: { name: 'subjectSalt', fieldNames: ['subject_salt'] } } },
         { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
       ] }),
       getConnection: () => ({ close: async () => { await connection.end() }, execute: async (query: string, parameters: unknown[]) => {
@@ -159,6 +161,23 @@ native('native PostgreSQL persisted verification', () => {
     await client.query('UPDATE api_keys SET session_secret_encrypted=$1 WHERE tenant_id=$2', [envelope, tenantId])
     const targetOnly = await dataset()
     await expect((async () => { for await (const _row of targetOnly.targetRows()) {} })()).rejects.toThrow('ROTATION_DATA_MISMATCH')
+  })
+
+  test('verifies a tenant table without an organization column under the target key', async () => {
+    await client.query('CREATE TABLE consent_subjects(id uuid PRIMARY KEY, user_id uuid, tenant_id uuid, subject_salt text)')
+    for (const organizationId of [randomUUID(), randomUUID()]) {
+      await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,$4,$5,true,NULL)', [randomUUID(), 'auth:consent_subject', tenantId, organizationId, JSON.stringify([{ field: 'subject_salt' }])])
+    }
+    await client.query('INSERT INTO consent_subjects VALUES ($1,$2,$3,$4)', [randomUUID(), randomUUID(), tenantId, encryptWithAesGcm('synthetic salt', source).raw])
+    const reader = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+    await rotate()
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+    await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('synthetic salt', target).raw])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '20' })
+    await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('tampered salt', target).raw])
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
   })
 
   test('includes tenantless system records in unscoped protected rotation and requires the target system key', async () => {
