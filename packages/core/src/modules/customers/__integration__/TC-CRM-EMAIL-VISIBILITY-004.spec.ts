@@ -23,6 +23,8 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-VISIBILITY-004: whole-channel sharing (the "team mailbox" flag).
  *

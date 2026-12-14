@@ -5,11 +5,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
-import { perspectiveSaveSchema } from '@open-mercato/core/modules/perspectives/data/validators'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { perspectiveSaveSchema, rolePerspectiveSaveSchema } from '@open-mercato/core/modules/perspectives/data/validators'
 import {
   loadPerspectivesState,
   saveUserPerspective,
@@ -47,6 +44,11 @@ function buildScope(auth: NonNullable<Awaited<ReturnType<typeof getAuthFromReque
     tenantId: auth.tenantId ?? null,
     organizationId: auth.orgId ?? null,
   }
+}
+
+async function invalidGuardPayload(error: z.ZodError) {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({ error: translate('api.errors.invalidPayload'), details: error.flatten() }, { status: 400 })
 }
 
 export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
@@ -218,46 +220,64 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
     }
   }
 
+  const guardAuth = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null, userId: auth.sub }
   const guardResourceId = parsed.data.perspectiveId ?? tableId
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId ?? '',
-    organizationId: auth.orgId ?? null,
-    userId: auth.sub,
-    resourceKind: 'perspectives.perspective',
-    resourceId: guardResourceId,
-    operation: 'custom',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { ...parsed.data, tableId },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: guardAuth,
+    legacyOperation: 'custom',
+    input: {
+      resourceKind: 'perspectives.perspective',
+      resourceId: guardResourceId,
+      operation: parsed.data.createOnly && !parsed.data.perspectiveId ? 'create' : 'update',
+      mutationPayload: { ...parsed.data, tableId },
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-  }
+  if (!guardResult.ok) return guardResult.response
 
-  let roleGuardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> | null = null
+  const perspective = perspectiveSaveSchema.safeParse({
+    ...parsed.data,
+    ...guardResult.modifiedPayload,
+    perspectiveId: parsed.data.perspectiveId,
+    createOnly: parsed.data.createOnly,
+  })
+  if (!perspective.success) return invalidGuardPayload(perspective.error)
+  const rolePayload = {
+    tableId,
+    applyToRoles,
+    clearRoleIds,
+    name: perspective.data.name,
+    settings: perspective.data.settings,
+    setRoleDefault: parsed.data.setRoleDefault ?? false,
+  }
+  let roleGuardResult: Awaited<ReturnType<typeof runRouteMutationGuards>> | null = null
   if (hasRoleOps) {
-    roleGuardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId ?? '',
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub,
-      resourceKind: 'perspectives.role_perspective',
-      resourceId: targetRoleIds.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: {
-        tableId,
-        applyToRoles,
-        clearRoleIds,
-        name: parsed.data.name,
-        settings: parsed.data.settings,
-        setRoleDefault: parsed.data.setRoleDefault ?? false,
+    roleGuardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: guardAuth,
+      legacyOperation: 'custom',
+      input: {
+        resourceKind: 'perspectives.role_perspective',
+        resourceId: targetRoleIds.join(','),
+        operation: 'custom',
+        mutationPayload: rolePayload,
       },
     })
   }
   if (roleGuardResult && !roleGuardResult.ok) {
-    return NextResponse.json(roleGuardResult.body, { status: roleGuardResult.status })
+    return roleGuardResult.response
   }
+
+  const roleData = { ...rolePayload, ...roleGuardResult?.modifiedPayload }
+  const roleInput = applyToRoles.length ? rolePerspectiveSaveSchema.safeParse({
+    roleIds: applyToRoles,
+    name: roleData.name,
+    settings: roleData.settings,
+    setDefault: roleData.setRoleDefault,
+  }) : null
+  if (roleInput && !roleInput.success) return invalidGuardPayload(roleInput.error)
 
   let saved: Awaited<ReturnType<typeof saveUserPerspective>> | null = null
   let updatedRolePerspectives: Awaited<ReturnType<typeof saveRolePerspectives>> | null = null
@@ -269,25 +289,21 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
         saved = await saveUserPerspective(em, cache, {
           scope,
           tableId,
-          input: parsed.data,
+          input: perspective.data,
           request: req,
         })
       },
       async () => {
-        if (applyToRoles.length) {
+        if (roleInput?.success) {
           updatedRolePerspectives = await saveRolePerspectives(em, cache, {
             tableId,
             tenantId: auth.tenantId ?? null,
             organizationId: auth.orgId ?? null,
-            input: {
-              roleIds: applyToRoles,
-              name: parsed.data.name,
-              settings: parsed.data.settings,
-              setDefault: parsed.data.setRoleDefault ?? false,
-            },
+            input: roleInput.data,
             expectedUpdatedAtByRoleId: parsed.data.roleExpectedUpdatedAtByRoleId,
             expectedUpdatedAtByPerspectiveId: parsed.data.roleExpectedUpdatedAtByPerspectiveId,
             request: req,
+            createOnly: parsed.data.createOnly === true,
           })
         }
       },
@@ -326,34 +342,10 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
     throw err
   }
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId ?? '',
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub,
-      resourceKind: 'perspectives.perspective',
-      resourceId: guardResourceId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   const didWriteRolePerspectives = applyToRoles.length > 0 || clearedRolePerspectiveCount > 0
-  if (didWriteRolePerspectives && roleGuardResult?.ok && roleGuardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId ?? '',
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub,
-      resourceKind: 'perspectives.role_perspective',
-      resourceId: targetRoleIds.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: roleGuardResult.metadata ?? null,
-    })
-  }
+  if (didWriteRolePerspectives && roleGuardResult?.ok) await roleGuardResult.runAfterSuccess()
 
   return NextResponse.json({
     perspective: saved,

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { ATTACHMENT_STORAGE_ERROR_DESCRIPTION, attachmentStorageErrorResponse, attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -7,7 +8,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
 import {
@@ -22,10 +23,16 @@ import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isRuntimeOverrideDisabledError,
 } from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
-import { callSettingsUnsupportedErrorSchema } from '../../../../lib/runtime/agentRunHttp'
+import {
+  callSettingsUnsupportedErrorSchema,
+  parseAgentRunRequest,
+  runtimeOverrideDisabledErrorSchema,
+  runtimeOverrideDisabledResponse,
+} from '../../../../lib/runtime/agentRunHttp'
 import {
   invokerFromAuth,
   invokeDeniedBody,
@@ -80,7 +87,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       { status: 422 },
     )
   }
-  const callSettings = body.data.callSettings
 
   const container = await createRequestContainer()
 
@@ -108,19 +114,24 @@ export async function POST(req: Request, ctx: RouteContext) {
   )
   if (!sourceRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: sourceRun.agentId,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: sourceRun.agentId,
+      operation: 'create',
+      mutationPayload: { input: sourceRun.input, ...body.data },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
+
+  const guarded = parseAgentRunRequest(guardResult.modifiedPayload ?? { input: sourceRun.input, ...body.data })
+  if (!guarded.ok) return guarded.response
 
   const runCtx: AgentRunCtx = {
     tenantId: auth.tenantId,
@@ -128,14 +139,16 @@ export async function POST(req: Request, ctx: RouteContext) {
     userId: auth.sub,
     invoker: invokerFromAuth(auth),
     entryPoint: 'rerun',
-    ...(callSettings ? { callSettings } : {}),
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   const startedAt = new Date()
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, sourceRun.input, runCtx))
+    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, guarded.input, runCtx))
   } catch (err) {
+    const storageResponse = await attachmentStorageErrorResponse(err)
+    if (storageResponse) return storageResponse
     if (err instanceof AgentNotFoundError) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
     }
@@ -151,6 +164,7 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 422 },
       )
     }
+    if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
     // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
     // the typed reason (kind/phase/set version) must reach the client instead
     // of the generic invalid-output message (data-honesty spec §3.6).
@@ -183,19 +197,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     throw err
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: sourceRun.agentId,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   const newRun = await em.fork().findOne(
     AgentRun,
@@ -226,7 +228,12 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [{ status: 200, description: 'The new run id', schema: resultSchema }],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,
@@ -248,6 +255,7 @@ export const openApi: OpenApiRouteDoc = {
           schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
+        { status: 503, description: ATTACHMENT_STORAGE_ERROR_DESCRIPTION, schema: attachmentStorageErrorSchema },
       ],
     },
   },

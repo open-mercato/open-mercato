@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import WmsAsnsListPage from '../WmsAsnsListPage'
@@ -18,6 +18,7 @@ jest.mock('next/link', () => ({
 }))
 
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend',
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -28,11 +29,28 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageHeader: () => null,
 }))
 
+let dataTableMountCount = 0
+
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { isLoading?: boolean; data: unknown[]; emptyState?: React.ReactNode }) => {
+  DataTable: (props: {
+    isLoading?: boolean
+    data: unknown[]
+    emptyState?: React.ReactNode
+    onSortingChange?: (sorting: Array<{ id: string; desc: boolean }>) => void
+  }) => {
+    React.useEffect(() => {
+      dataTableMountCount += 1
+    }, [])
     dataTableLoadingStates.push(Boolean(props.isLoading))
     return (
       <div data-testid="data-table" data-loading={props.isLoading ? 'true' : 'false'}>
+        <button
+          type="button"
+          data-testid="trigger-sort"
+          onClick={() => props.onSortingChange?.([{ id: 'status', desc: true }])}
+        >
+          Sort
+        </button>
         {props.isLoading ? 'Loading table' : props.data.length === 0 ? props.emptyState : null}
       </div>
     )
@@ -95,6 +113,7 @@ describe('WMS list pages background refetch', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     dataTableLoadingStates.length = 0
+    dataTableMountCount = 0
   })
 
   it.each(pages)('$name keeps the table out of the loading state during a background refetch', async ({ Component }) => {
@@ -127,5 +146,35 @@ describe('WMS list pages background refetch', () => {
 
     expect(dataTableLoadingStates).not.toContain(true)
     expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'false')
+  })
+
+  it.each(pages)('$name keeps DataTable mounted during an uncached sort query (#11465)', async ({ Component }) => {
+    apiCallMock.mockResolvedValue(emptyPage)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    renderWithProviders(<Component />, { queryClient })
+
+    await screen.findByTestId('data-table')
+    expect(dataTableMountCount).toBe(1)
+
+    const pendingSortQuery = createDeferred()
+    apiCallMock.mockImplementation(() => pendingSortQuery.promise)
+
+    fireEvent.click(screen.getByTestId('trigger-sort'))
+
+    await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0))
+    expect(screen.getByTestId('data-table')).toBeInTheDocument()
+    expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'true')
+    expect(dataTableMountCount).toBe(1)
+
+    await act(async () => {
+      pendingSortQuery.resolve(emptyPage)
+      await pendingSortQuery.promise
+    })
+
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect(screen.getByTestId('data-table')).toBeInTheDocument()
+    expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'false')
+    expect(dataTableMountCount).toBe(1)
   })
 })

@@ -70,6 +70,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
   findOneWithDecryption: (manager: MockEntityManager, entity: unknown, where: MockRecord) => manager.findOne(entity, where),
 }))
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
 jest.mock('../../../../events', () => ({
   emitWebhooksEvent: (...args: unknown[]) => emitWebhooksEvent(...args),
 }))
@@ -78,7 +82,7 @@ jest.mock('../../../../lib/queue', () => ({
   ensureLocalInboundQueueWorkerStarted: () => ensureLocalInboundQueueWorkerStarted(),
 }))
 
-import { POST } from '../route'
+import { POST, openApi } from '../route'
 import { clearWebhookSources, registerWebhookSource } from '../../../../lib/inbound-registry'
 
 function makeSource(overrides: Partial<WebhookSourceConfig> = {}): WebhookSourceConfig {
@@ -392,4 +396,69 @@ it('persists the scope selected by each source delivery own credentials', async 
     )
   }
   expect(enqueueInboundDispatch).toHaveBeenCalledTimes(scopes.length)
+})
+
+class CredentialsUnavailableDouble extends Error {
+  readonly code = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+  constructor(readonly reason: string) {
+    super('[internal] credentials cannot be opened')
+  }
+}
+
+it('skips a config whose credentials no key opens, reports that tenant and verifies the others (D17)', async () => {
+  reportError.mockReset()
+  findWithDecryption.mockResolvedValue([
+    { tenantId: 'tenant-1', organizationId: 'org-1', sourceKey: 'stripe', isActive: true },
+    { tenantId: 'tenant-2', organizationId: 'org-2', sourceKey: 'stripe', isActive: true },
+  ])
+  credentialsResolve.mockImplementation(async (_integrationId: string, scope: { tenantId: string; organizationId: string }) => {
+    if (scope.tenantId === 'tenant-1') throw new CredentialsUnavailableDouble('undecryptable')
+    return { webhookSigningSecret: 'tenant-2-secret' }
+  })
+  const verifier = jest.fn(async (_request: unknown, credentials: Record<string, string>) => (
+    credentials.webhookSigningSecret === 'tenant-2-secret'
+  ))
+  registerWebhookSource(makeSource({ verifier }))
+
+  const response = await postTo('stripe')
+
+  await expect(response.json()).resolves.toEqual({ ok: true })
+  expect(verifier).toHaveBeenCalledTimes(1)
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-2', organizationId: 'org-2' }))
+  expect(reportError).toHaveBeenCalledWith(
+    expect.any(CredentialsUnavailableDouble),
+    expect.objectContaining({
+      code: 'webhooks.inbound_credentials_unavailable',
+      attributes: expect.objectContaining({ tenantId: 'tenant-1', reason: 'undecryptable' }),
+    }),
+  )
+})
+
+it('treats a config with unopenable credentials as not verified', async () => {
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('undecryptable'))
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(401)
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('answers a retryable 503 when no config verifies and one was skipped because its key is unavailable', async () => {
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('no-dek'))
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(503)
+  expect(response.headers.get('Retry-After')).toBe('30')
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('documents the key-outage meaning of the 503 next to the disabled integration', () => {
+  const unavailable = openApi.methods.POST?.errors?.find((entry) => entry.status === 503)
+
+  expect(unavailable?.description).toContain('Webhook integration disabled')
+  expect(unavailable?.description).toContain('temporarily unavailable')
+  expect(unavailable?.description).toContain('Retry-After')
 })

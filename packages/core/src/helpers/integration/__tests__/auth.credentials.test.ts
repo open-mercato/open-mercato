@@ -94,7 +94,8 @@ describe('native role credentials', () => {
     const post = jest.fn().mockResolvedValue({
       ok: () => true, status: () => 200, text: async () => JSON.stringify({ token: 'synthetic-token' }),
     })
-    await expect(getAuthToken({ post } as unknown as APIRequestContext, role)).resolves.toBe('synthetic-token')
+    const storageState = jest.fn().mockResolvedValue({ cookies: [], origins: [] })
+    await expect(getAuthToken({ post, storageState } as unknown as APIRequestContext, role)).resolves.toBe('synthetic-token')
     const [requestUrl, options] = post.mock.calls[0] as [string, { data: string }]
     expect(requestUrl).toMatch(/\/api\/auth\/login$/)
     const form = new URLSearchParams(options.data)
@@ -109,8 +110,33 @@ describe('native role credentials', () => {
     const post = jest.fn().mockResolvedValue({
       ok: () => true, status: () => 200, text: async () => JSON.stringify({ token: 'synthetic-token' }),
     })
-    await getAuthToken({ post } as unknown as APIRequestContext, 'admin', 'synthetic-explicit-password')
+    const storageState = jest.fn().mockResolvedValue({ cookies: [], origins: [] })
+    await getAuthToken({ post, storageState } as unknown as APIRequestContext, 'admin', 'synthetic-explicit-password')
     const options = post.mock.calls[0][1] as { data: string }
     expect(new URLSearchParams(options.data).get('password')).toBe('synthetic-explicit-password')
+  })
+
+  it('sets auth, tenant, organization, locale, and notice cookies directly without navigating', async () => {
+    const { setAuthSessionCookies } = loadAuth()
+    const payload = Buffer.from(JSON.stringify({ tenantId: 'tenant-1', orgId: 'org-1' })).toString('base64url')
+    const token = `header.${payload}.sig`
+    const addCookies = jest.fn().mockResolvedValue(undefined)
+    const page = { context: () => ({ addCookies }) } as unknown as import('@playwright/test').Page
+
+    await setAuthSessionCookies(page, token, { baseUrl: 'http://127.0.0.1:5001', locale: 'pl' })
+
+    expect(addCookies).toHaveBeenCalledTimes(2)
+    expect(addCookies.mock.calls[0][0]).toEqual([
+      { name: 'auth_token', value: token, url: 'http://127.0.0.1:5001', sameSite: 'Lax' },
+      { name: 'om_selected_tenant', value: 'tenant-1', url: 'http://127.0.0.1:5001', sameSite: 'Lax' },
+      { name: 'om_selected_org', value: 'org-1', url: 'http://127.0.0.1:5001', sameSite: 'Lax' },
+      { name: 'locale', value: 'pl', url: 'http://127.0.0.1:5001', sameSite: 'Lax' },
+    ])
+    expect(addCookies.mock.calls[1][0].map((cookie: { name: string }) => cookie.name)).toEqual([
+      'om_demo_notice_ack',
+      'om_cookie_notice_ack',
+      'om_feedback_suppress',
+      'om_feedback_shown',
+    ])
   })
 })

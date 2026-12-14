@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
 import type { PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
@@ -163,7 +163,7 @@ export function CustomerTodosTable(): React.JSX.Element {
     },
   ], [t])
 
-  const viewExportColumns = React.useMemo(() => {
+  const fullExportColumns = React.useMemo(() => {
     return columns
       .map((col) => {
         const accessorKey = (col as any).accessorKey
@@ -229,15 +229,10 @@ export function CustomerTodosTable(): React.JSX.Element {
     router.replace(query ? `${pathname}?${query}` : pathname)
   }, [pathname, router, searchParams])
 
-  const exportConfig = React.useMemo(() => ({
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => ({
     view: viewRowsAreCurrent ? {
       description: t('customers.workPlan.customerTodos.table.export.view'),
-      prepare: async (): Promise<{ prepared: PreparedExport; filename: string }> => {
-        return {
-          prepared: buildPreparedExport(rows, viewExportColumns),
-          filename: 'customer_todos_view',
-        }
-      },
+      prepare: (_format, view) => view ? { prepared: view, filename: 'customer_todos_view' } : null,
     } : undefined,
     full: {
       description: t('customers.workPlan.customerTodos.table.export.full'),
@@ -250,12 +245,12 @@ export function CustomerTodosTable(): React.JSX.Element {
           all: true,
         }))
         return {
-          prepared: buildPreparedExport(fullData.items, viewExportColumns),
+          prepared: buildPreparedExport(fullData.items, fullExportColumns),
           filename: 'customer_todos_full',
         }
       },
     },
-  }), [buildPreparedExport, customerId, fetchTasks, pageSize, rows, search, t, viewExportColumns, viewRowsAreCurrent])
+  }), [buildPreparedExport, customerId, fetchTasks, pageSize, search, t, fullExportColumns, viewRowsAreCurrent])
 
   const handleRefresh = React.useCallback(async () => {
     try {

@@ -1,7 +1,8 @@
 import type { AwilixContainer } from 'awilix'
 import { raw } from '@mikro-orm/core'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { createModuleQueue, type Queue } from '@open-mercato/queue'
+import { createModuleQueue, createRoutedQueueProducer, type Queue } from '@open-mercato/queue'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -656,7 +657,10 @@ export async function publishTodoBulkOperation(params: {
   scope: TodoBulkScope
 }): Promise<boolean> {
   try {
-    await getExampleTodoBulkQueue(EXAMPLE_TODO_BULK_COMPLETE_QUEUE).enqueue({
+    const queue = isExternalQueueSelected(EXAMPLE_TODO_BULK_COMPLETE_QUEUE)
+      ? createRoutedQueueProducer(EXAMPLE_TODO_BULK_COMPLETE_QUEUE)
+      : getExampleTodoBulkQueue(EXAMPLE_TODO_BULK_COMPLETE_QUEUE)
+    await queue.enqueue({
       operationId: params.operationId,
       scope: params.scope,
     })

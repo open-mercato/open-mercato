@@ -43,7 +43,11 @@ test('dev splash renders a structured runtime incident preview', () => {
 
   assert.match(source, /<section class="incident-box" id="incident-box" hidden>/)
   assert.match(source, /id="incident-badge"/)
-  assert.match(source, /id="incident-title"/)
+  assert.match(source, /translateMessage\(incident\?\.title \|\| state\?\.phase/)
+  const diagnostics = source.match(/<details id="diagnostic-preview">([\s\S]*?)<\/details>/)?.[1] ?? ''
+  for (const id of ['incident-details-label', 'incident-meta', 'failure-lines', 'diagnostic-report']) {
+    assert.ok(diagnostics.includes('id="' + id + '"'))
+  }
   assert.match(source, /id="incident-detail"/)
   assert.match(source, /id="incident-meta"/)
   assert.match(source, /id="incident-hint"/)
@@ -166,7 +170,6 @@ function createBuildingHarness() {
     buildingButton: element(),
     buildingStatus: element(),
     buildingActionInFlight: false,
-    codingActionInFlight: false,
     splashBootstrap: { codingFlow: { enabled: true, actionToken: 'token' } },
     translations: {
       en: {
@@ -195,7 +198,7 @@ test('dev splash renders the Start building button inside the shared status card
   assert.match(source, /<div class="building-shell" id="building-shell" hidden>/)
   assert.match(source, /<button class="button secondary building-button" id="building-button" type="button">/)
   assert.match(source, /id="building-status" role="status" aria-live="polite" hidden/)
-  assert.match(source, /renderBuildingFlow\(state\)\s*\n\s*renderCodingFlow\(state\)/)
+  assert.match(source, /renderBuildingFlow\(state\)\s*\n\s*renderGitRepoFlow\(state\)/)
 })
 
 test('dev splash posts Start building without any command, path, or URL', () => {
@@ -205,7 +208,7 @@ test('dev splash posts Start building without any command, path, or URL', () => 
   assert.match(startBuilding, /fetch\('\/actions\/start-building', {/)
   assert.match(startBuilding, /'x-om-dev-splash-token': codingBootstrap\.actionToken \|\| ''/)
   assert.match(startBuilding, /body: '\{\}',/)
-  assert.match(startBuilding, /if \(buildingActionInFlight \|\| codingActionInFlight \|\| lastState\?\.codingFlow\?\.busy === true\) return/)
+  assert.match(startBuilding, /if \(buildingActionInFlight \|\| lastState\?\.codingFlow\?\.busy === true\) return/)
 })
 
 test('dev splash shows Start building while the app is still starting', () => {
@@ -280,120 +283,47 @@ test('dev runtimes resolve the Start building project directory from their own l
   assert.match(read('scripts/dev-ephemeral.ts'), /projectDir: projectRootDirectory,/)
 })
 
-function createAgentMenuHarness() {
+test('dev splash offers Cezar as the only build entry, without a menu of other coding tools', () => {
   const source = read('scripts/dev-splash.html')
-  const context = createBuildingHarness()
-  const listeners = new Map()
-  const element = (name) => ({
-    hidden: false,
-    disabled: false,
-    dataset: {},
-    attributes: {},
-    innerHTML: '',
-    setAttribute(key, value) { this.attributes[key] = value },
-    addEventListener(event, handler) { listeners.set(`${name}:${event}`, handler) },
-    contains(target) { return [context.buildingButton, context.codingSummary, context.agentButton].includes(target) },
-    focus() { context.document.activeElement = this },
-  })
-  context.codingShell = element('shell')
-  context.codingMenu = element('menu')
-  context.codingSummary = element('summary')
-  context.codingMenuPanel = element('panel')
-  context.codingMenuPanel.hidden = true
-  context.agentButton = element('agent')
-  context.codingMenuPanel.querySelector = () => context.agentButton
-  context.codingStatus = element('status')
-  context.document = element('document')
-  context.buildingShell.hidden = false
-  context.codingMenuMarkup = ''
-  context.scheduleCodingMenuLayout = () => {}
-  context.escapeHtml = (value) => String(value)
-  context.t = (key) => key
-  context.startCoding = (toolId) => { context.selectedToolId = toolId }
-  const eventStart = source.indexOf('      function setCodingMenuOpen(')
-  const eventEnd = source.indexOf("      window.addEventListener('resize'", eventStart)
-  vm.runInContext(source.slice(eventStart, eventEnd) + extractFunctionSource(source, 'renderCodingFlow'), context)
-  context.dispatch = (target, event, payload = {}) => listeners.get(`${target}:${event}`)(payload)
-  return context
-}
 
-function readyCodingState(overrides = {}) {
-  return {
-    ready: true,
-    codingFlow: {
-      enabled: true,
-      busy: false,
-      tools: [{ id: 'codex', label: 'Codex', description: 'Open Codex' }],
-      building: { available: true },
-      ...overrides,
-    },
+  assert.doesNotMatch(source, /id="coding-summary"|id="coding-menu-panel"/)
+  assert.doesNotMatch(source, /\/actions\/start-coding/)
+  assert.doesNotMatch(source, /function renderCodingFlow|function startCoding/)
+})
+
+test('the agent report copies classified error evidence without copying free-form fields', () => {
+  const source = read('scripts/dev-splash.html')
+  const context = vm.createContext({ disconnected: false })
+  vm.runInContext(extractFunctionSource(source, 'resolveActiveIncident') + extractFunctionSource(source, 'diagnosticExcerpts') + extractFunctionSource(source, 'diagnosticSummary'), context)
+  const privateText = 'private-sentinel'
+  const state = {
+    ready: false, failed: true, phase: 'Database: ' + privateText, mode: privateText,
+    progressPercent: 52, loginUrl: privateText, failureCommand: privateText,
+    failureLines: [
+      'EACCES ' + privateText,
+      "error TS2307: Cannot find module '@open-mercato/ui'",
+      'SQLSTATE 42P01, ' + privateText,
+      'Process exited with code 2',
+    ], activities: [privateText],
+    runtime: { health: 'unavailable', generation: 2, issueSummary: {
+      generation: 2, code: 'db_auth_failed', source: 'log', detail: privateText, path: privateText, occurrences: 3,
+    } },
   }
-}
-
-test('combined agent menu opens on mouse hover, closes on leave and supports touch toggle', () => {
-  const harness = createAgentMenuHarness()
-  harness.renderCodingFlow(readyCodingState())
-  harness.dispatch('menu', 'pointerenter', { pointerType: 'touch' })
-  assert.equal(harness.codingMenuPanel.hidden, true)
-  harness.dispatch('menu', 'pointerenter', { pointerType: 'mouse' })
-  assert.equal(harness.codingMenuPanel.hidden, false)
-  assert.equal(harness.codingSummary.attributes['aria-expanded'], 'true')
-  harness.dispatch('menu', 'pointerleave')
-  assert.equal(harness.codingMenuPanel.hidden, true)
-  harness.dispatch('summary', 'click')
-  assert.equal(harness.codingMenuPanel.hidden, false)
-  harness.dispatch('summary', 'click')
-  assert.equal(harness.codingMenuPanel.hidden, true)
-})
-
-test('combined agent menu supports keyboard access, escape and outside dismissal', () => {
-  const harness = createAgentMenuHarness()
-  harness.renderCodingFlow(readyCodingState())
-  const keyEvent = { key: 'ArrowDown', target: harness.buildingButton, preventDefault() {} }
-  harness.dispatch('menu', 'keydown', keyEvent)
-  assert.equal(harness.codingMenuPanel.hidden, false)
-  assert.equal(harness.document.activeElement, harness.agentButton)
-  harness.dispatch('menu', 'pointerleave')
-  assert.equal(harness.codingMenuPanel.hidden, false)
-  harness.dispatch('menu', 'keydown', { key: 'Escape', preventDefault() {} })
-  assert.equal(harness.codingMenuPanel.hidden, true)
-  assert.equal(harness.document.activeElement, harness.codingSummary)
-  harness.dispatch('summary', 'click')
-  harness.dispatch('document', 'click', { target: {} })
-  assert.equal(harness.codingMenuPanel.hidden, true)
-  harness.dispatch('summary', 'click')
-  harness.dispatch('menu', 'focusout', { relatedTarget: {} })
-  assert.equal(harness.codingMenuPanel.hidden, true)
-})
-
-test('other agents wait for readiness and cannot open while busy or empty', () => {
-  const harness = createAgentMenuHarness()
-  harness.renderCodingFlow({ ...readyCodingState(), ready: false })
-  harness.setCodingMenuOpen(true)
-  assert.equal(harness.codingSummary.hidden, true)
-  assert.equal(harness.codingMenuPanel.hidden, true)
-  for (const overrides of [{ busy: true }, { tools: [] }, { enabled: false }]) {
-    harness.renderCodingFlow(readyCodingState(overrides))
-    harness.setCodingMenuOpen(true)
-    assert.equal(harness.codingMenuPanel.hidden, true)
-  }
-  harness.renderCodingFlow(readyCodingState())
-  harness.buildingActionInFlight = true
-  harness.renderCodingFlow(readyCodingState())
-  assert.equal(harness.codingSummary.disabled, true)
-  harness.buildingActionInFlight = false
-  harness.codingActionInFlight = true
-  harness.renderBuildingFlow(readyCodingState())
-  assert.equal(harness.buildingButton.disabled, true)
-})
-
-test('status polling preserves agent buttons and selection launches only the chosen agent', () => {
-  const harness = createAgentMenuHarness()
-  harness.renderCodingFlow(readyCodingState())
-  let writes = 0
-  Object.defineProperty(harness.codingMenuPanel, 'innerHTML', { set() { writes += 1 } })
-  harness.renderCodingFlow(readyCodingState())
-  assert.equal(writes, 0)
-  harness.dispatch('panel', 'click', { target: { closest: () => ({ disabled: false, getAttribute: () => 'codex' }) } })
-  assert.equal(harness.selectedToolId, 'codex')
+  const result = context.diagnosticSummary(state)
+  assert.equal(result.includes(privateText), false)
+  const report = JSON.parse(result)
+  assert.equal(report.stage, 'database')
+  assert.deepEqual(report.issue, { code: 'db_auth_failed', source: 'log', occurrences: 3 })
+  assert.deepEqual(report.failureOutput, [
+    'EACCES',
+    'TS2307 · Cannot find module · @open-mercato/ui',
+    'SQLSTATE 42P01',
+    'exited with code 2',
+  ])
+  state.runtime.issueSummary.code = privateText
+  assert.equal(JSON.parse(context.diagnosticSummary(state)).issue.code, 'unclassified')
+  state.runtime.generation = 3
+  assert.equal(JSON.parse(context.diagnosticSummary(state)).issue, undefined)
+  context.disconnected = true
+  assert.equal(JSON.parse(context.diagnosticSummary(null)).connection, 'unreachable')
 })

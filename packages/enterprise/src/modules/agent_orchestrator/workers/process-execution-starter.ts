@@ -1,5 +1,6 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -7,10 +8,19 @@ import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import { emitAgentOrchestratorEvent } from '../events'
 import { AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE } from '../lib/queue'
 import { parseProcessTriggers, scheduleTriggers } from '../lib/tasks/triggers'
+import { isWorkflowExecutorAvailable } from '../lib/processes/workflowsAvailability'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('agent_orchestrator').child({ worker: 'process-execution-starter' })
+const rejectedStarts = new Set([
+  'DEFINITION_NOT_FOUND',
+  'DEFINITION_DISABLED',
+  'ENGINE_VERSION_TOO_OLD',
+  'INVALID_DEFINITION',
+  'START_PRE_CONDITIONS_FAILED',
+])
 
 /**
  * Starts the ONE durable execution a business process has: its `WorkflowInstance`.
@@ -33,9 +43,8 @@ const logger = createLogger('agent_orchestrator').child({ worker: 'process-execu
  * converted into a real execution via the start command, which then enqueues the
  * normal `{ executionId }` job.
  *
- * Idempotent per packages/queue/AGENTS.md: a retried job re-checks the row and
- * skips one that already has an instance. Tenant/org scope is re-resolved from
- * the row itself — never trusted from the payload.
+ * A retried job reuses the committed workflow link and asks the engine to
+ * advance only its initial execution. Tenant/org scope comes from the row.
  */
 export const metadata: WorkerMeta = {
   queue: AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE,
@@ -62,7 +71,7 @@ function parseTriggeredByUser(triggeredBy: ProcessInstance['triggeredBy']): stri
 function tryResolveWorkflowExecutor(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
 ): WorkflowExecutorLike | null {
-  if (!container.hasRegistration('workflowExecutor')) return null
+  if (!isWorkflowExecutorAvailable(container)) return null
   return (container.resolve('workflowExecutor') as WorkflowExecutorLike | null) ?? null
 }
 
@@ -71,16 +80,15 @@ function tryResolveWorkflowExecutor(
  * worker may write. Once an instance exists the instance owns the lifecycle and
  * the workflow-lifecycle subscribers own the projection.
  */
-async function failBeforeStart(
-  em: EntityManager,
-  execution: ProcessInstance,
-  failureReason: string,
-): Promise<void> {
+function markFailedBeforeStart(execution: ProcessInstance, failureReason: string): { failed: ProcessInstance } {
   execution.status = 'failed'
   execution.failureReason = failureReason
   execution.completedAt = new Date()
   execution.lastActivityAt = new Date()
-  await em.flush()
+  return { failed: execution }
+}
+
+async function emitFailedBeforeStart(execution: ProcessInstance): Promise<void> {
   await emitAgentOrchestratorEvent(
     'agent_orchestrator.process.execution.failed',
     {
@@ -115,6 +123,7 @@ async function handleScheduledTick(
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as CommandRuntimeContext['container'],
     auth: null,
+    tenantId: definition.tenantId,
     organizationScope: null,
     selectedOrganizationId: definition.organizationId,
     organizationIds: [definition.organizationId],
@@ -134,6 +143,10 @@ async function handleScheduledTick(
       processDefinitionId: definition.id,
       error: error instanceof Error ? error.message : String(error),
     })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.scheduled_process_start_failed',
+    })
   }
 }
 
@@ -145,16 +158,17 @@ type WorkflowExecutorLike = {
       initialContext?: Record<string, unknown>
       correlationKey?: string
       metadata?: { initiatedBy?: string }
+      deferLifecycleEventsUntilCommit?: boolean
       tenantId?: string
       organizationId?: string
     },
     container?: Awaited<ReturnType<typeof createRequestContainer>>,
-  ) => Promise<{ id: string; workflowId?: string; version?: number }>
+  ) => Promise<{ id: string; currentStepId?: string; version?: number }>
   executeWorkflow: (
     em: EntityManager,
     container: unknown,
     instanceId: string,
-    context?: { userId?: string },
+    context?: { userId?: string; initialExecutionOnly?: boolean },
   ) => Promise<unknown>
 }
 
@@ -169,77 +183,69 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   }
   if (!payload.executionId) return
 
-  const execution = await em.findOne(ProcessInstance, { id: payload.executionId })
-  if (!execution) return
-  // A row whose instance already started must not start a second one on queue
-  // retry — the workflow-lifecycle subscribers own its resolution from there.
-  if (execution.workflowInstanceId) return
-  if (execution.status === 'failed' || execution.status === 'cancelled') return
-
-  const scope = { tenantId: execution.tenantId, organizationId: execution.organizationId }
-  const decrypted = await findOneWithDecryption(em, ProcessInstance, { id: execution.id, ...scope }, undefined, scope)
-  if (!decrypted) return
-
-  const definition = decrypted.processDefinitionId
-    ? await em.findOne(ProcessDefinition, { id: decrypted.processDefinitionId, ...scope })
-    : null
-  if (!definition) {
-    await failBeforeStart(em, decrypted, 'Process definition missing')
-    return
-  }
-
+  const target = await em.findOne(ProcessInstance, { id: payload.executionId, deletedAt: null }, {
+    fields: ['id', 'tenantId', 'organizationId'],
+  })
+  if (!target) return
+  const scope = { tenantId: target.tenantId, organizationId: target.organizationId }
   const workflowExecutor = tryResolveWorkflowExecutor(container)
-  if (!workflowExecutor) {
-    const { t } = await resolveTranslations()
-    await failBeforeStart(
-      em,
-      decrypted,
-      t('agent_orchestrator.errors.workflowsModuleDisabled', 'Workflows module is not enabled'),
-    )
+  const start = await em.transactional(async (trx) => {
+    const execution = await findOneWithDecryption(trx, ProcessInstance, {
+      id: target.id, ...scope, deletedAt: null, status: 'running',
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+    if (!execution) return null
+
+    const initiatedBy = parseTriggeredByUser(execution.triggeredBy)
+    if (execution.workflowInstanceId) {
+      if (!execution.startEventPublishedAt) return null
+      return { instanceId: execution.workflowInstanceId, initiatedBy }
+    }
+
+    const definition = execution.processDefinitionId
+      ? await findOneWithDecryption(trx, ProcessDefinition, { id: execution.processDefinitionId, ...scope }, undefined, scope)
+      : null
+    if (!definition) return markFailedBeforeStart(execution, 'Process definition missing')
+    if (!workflowExecutor) {
+      const { t } = await resolveTranslations()
+      return markFailedBeforeStart(
+        execution,
+        t('agent_orchestrator.errors.workflowsModuleDisabled', 'Workflows module is not enabled'),
+      )
+    }
+
+    let instance: Awaited<ReturnType<WorkflowExecutorLike['startWorkflow']>>
+    try {
+      instance = await workflowExecutor.startWorkflow(trx, {
+        workflowId: definition.workflowId,
+        initialContext: (execution.input ?? {}) as Record<string, unknown>,
+        correlationKey: `process_execution:${execution.id}`,
+        ...(initiatedBy ? { metadata: { initiatedBy } } : {}),
+        deferLifecycleEventsUntilCommit: true,
+        ...scope,
+      }, container)
+    } catch (error) {
+      if (
+        error instanceof Error && error.name === 'WorkflowExecutionError'
+        && 'code' in error && typeof error.code === 'string' && rejectedStarts.has(error.code)
+      ) return markFailedBeforeStart(execution, error.message)
+      throw error
+    }
+
+    execution.workflowInstanceId = instance.id
+    if (instance.version != null) execution.workflowVersion = String(instance.version)
+    if (instance.currentStepId) execution.currentStage = instance.currentStepId
+    execution.lastActivityAt = new Date()
+    return { instanceId: instance.id, initiatedBy }
+  })
+
+  if (!start) return
+  if ('failed' in start) {
+    await emitFailedBeforeStart(start.failed)
     return
   }
-
-  // The workflow definition owns the EXECUTION identity: core provisions a
-  // least-privilege principal from its `grantedFeatures` and every run acts as
-  // that principal regardless of who started it. `initiatedBy` here is the
-  // INVOKER — provenance for the audit trail, never an ACL identity, and null for
-  // a schedule or event entry which has no human behind it.
-  const initiatedBy = parseTriggeredByUser(decrypted.triggeredBy)
-
-  let instanceId: string
-  let instanceVersion: number | undefined
-  try {
-    const instance = await workflowExecutor.startWorkflow(em, {
-      workflowId: definition.workflowId,
-      initialContext: (decrypted.input ?? {}) as Record<string, unknown>,
-      // Ties the instance back to the execution that claimed the idempotency key,
-      // so the pair can be reconciled without a temporal lookup in either direction.
-      correlationKey: `process_execution:${decrypted.id}`,
-      ...(initiatedBy ? { metadata: { initiatedBy } } : {}),
-      tenantId: decrypted.tenantId,
-      organizationId: decrypted.organizationId,
-    }, container)
-    instanceId = instance.id
-    instanceVersion = instance.version
-  } catch (error) {
-    await failBeforeStart(em, decrypted, error instanceof Error ? error.message : 'Workflow start failed')
-    return
-  }
-
-  decrypted.workflowInstanceId = instanceId
-  if (instanceVersion != null) decrypted.workflowVersion = String(instanceVersion)
-  decrypted.lastActivityAt = new Date()
-  await em.flush()
-
-  try {
-    await workflowExecutor.executeWorkflow(em, container, instanceId, initiatedBy ? { userId: initiatedBy } : undefined)
-  } catch (error) {
-    // The executor persists instance failure itself and emits
-    // workflows.instance.failed — the subscriber owns the projection flip.
-    logger.warn('workflow execution error (instance state is authoritative)', {
-      executionId: decrypted.id,
-      instanceId,
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
+  if (!workflowExecutor) throw new Error('[internal] Cannot advance linked process without the workflow executor')
+  await workflowExecutor.executeWorkflow(em.fork(), container, start.instanceId, {
+    initialExecutionOnly: true,
+    ...(start.initiatedBy ? { userId: start.initiatedBy } : {}),
+  })
 }
