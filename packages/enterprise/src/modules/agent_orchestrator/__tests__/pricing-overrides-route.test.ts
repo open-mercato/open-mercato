@@ -1,65 +1,89 @@
+import { beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DELETE, POST } from '../api/pricing/overrides/route'
 
-const mockExecute = jest.fn()
+const overrideId = '33333333-3333-4333-8333-333333333333'
+const executeMock = jest.fn(async () => ({ result: { id: overrideId } }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({
-    resolve: (name: string) => name === 'commandBus' ? { execute: mockExecute } : undefined,
-  }),
+  createRequestContainer: async () => ({ resolve: () => ({ execute: executeMock }) }),
 }))
 
 jest.mock('../lib/requestOrganization', () => ({
-  resolveRequestOrganizationId: async () => 'org-1',
+  resolveRequestOrganizationId: async () => '22222222-2222-4222-8222-222222222222',
 }))
 
 jest.mock('../commands/pricing', () => ({
-  CREATE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.overrides.create',
-  RETIRE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.overrides.retire',
+  CREATE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.create',
+  RETIRE_PRICING_OVERRIDE_COMMAND_ID: 'agent_orchestrator.pricing.override.retire',
 }))
 
-const context = { auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' } }
-const url = 'http://localhost/api/agent_orchestrator/pricing/overrides'
-const override = {
-  provider: 'example',
-  model: 'test-model',
-  rules: [
-    { meter: 'input', usdPerMillion: '2' },
-    { meter: 'output', usdPerMillion: '4' },
-  ],
+const auth = {
+  sub: '44444444-4444-4444-8444-444444444444',
+  tenantId: '11111111-1111-4111-8111-111111111111',
+  orgId: '22222222-2222-4222-8222-222222222222',
 }
 
-describe.each(['POST', 'DELETE'])('pricing overrides %s', (method) => {
-  function request() {
-    return method === 'POST'
-      ? POST(new Request(url, { method, body: JSON.stringify(override) }), context)
-      : DELETE(new Request(url + '?id=44444444-4444-4444-8444-444444444444', { method }), context)
-  }
+const handlers = [
+  {
+    method: 'POST',
+    invoke: () => POST(new Request('https://merchant.example/api/agent_orchestrator/pricing/overrides', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'openai',
+        model: 'gpt-test',
+        rules: [
+          { meter: 'input', usdPerMillion: '1.00' },
+          { meter: 'output', usdPerMillion: '2.00' },
+        ],
+      }),
+    }), { auth }),
+  },
+  {
+    method: 'DELETE',
+    invoke: () => DELETE(new Request(`https://merchant.example/api/agent_orchestrator/pricing/overrides?id=${overrideId}`, {
+      method: 'DELETE',
+    }), { auth }),
+  },
+]
 
-  it('returns the explicit interceptor status and body', async () => {
-    const body = { error: 'Price rejected', code: 'pricing_policy' }
-    mockExecute.mockRejectedValueOnce(new CommandInterceptorError('Rejected', { status: 422, body }))
+beforeEach(() => executeMock.mockReset())
 
-    const response = await request()
+describe.each(handlers)('$method pricing override error mapping', ({ invoke }) => {
+  it('preserves an interceptor rejection status and body', async () => {
+    const body = { error: 'Price policy refused the operation', code: 'pricing_policy' }
+    executeMock.mockRejectedValueOnce(new CommandInterceptorError('Blocked', { status: 422, body }))
+
+    const response = await invoke()
+
     expect(response.status).toBe(422)
     expect(await response.json()).toEqual(body)
+    expect(executeMock).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves CRUD errors', async () => {
-    const body = { error: 'Conflict', code: 'version_conflict' }
-    mockExecute.mockRejectedValueOnce(new CrudHttpError(409, body))
+  it('preserves the existing CRUD error response', async () => {
+    const body = { error: 'Override changed' }
+    executeMock.mockRejectedValueOnce(new CrudHttpError(409, body))
 
-    const response = await request()
+    const response = await invoke()
+
     expect(response.status).toBe(409)
     expect(await response.json()).toEqual(body)
   })
 
-  it.each([
-    new CommandInterceptorError('No explicit status'),
-    new Error('Unexpected failure'),
-  ])('rethrows %s unchanged', async (error) => {
-    mockExecute.mockRejectedValueOnce(error)
-    await expect(request()).rejects.toBe(error)
+  it('propagates an interceptor error without a transport status', async () => {
+    const error = new CommandInterceptorError('Unclassified refusal')
+    executeMock.mockRejectedValueOnce(error)
+
+    await expect(invoke()).rejects.toBe(error)
+  })
+
+  it('propagates unrelated command errors unchanged', async () => {
+    const error = new Error('Unexpected failure')
+    executeMock.mockRejectedValueOnce(error)
+
+    await expect(invoke()).rejects.toBe(error)
   })
 })
