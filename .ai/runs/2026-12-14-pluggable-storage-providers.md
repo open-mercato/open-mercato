@@ -100,3 +100,9 @@ PR: #12513
 - [x] 5.2 Wire 3-stage Dockerfile copies and update env templates, docs, enterprise README, BACKWARD_COMPATIBILITY, and UPGRADE_NOTES — 7f2d55c0b4
 - [x] 5.3 Refresh module-facts, monorepo AGENTS.md, and standalone agent harness — 2cd4bf6ce8
 - [x] 5.4 Archive Delta into .ai/specs/capabilities/storage-providers.md — 7f2d55c0b4
+
+### Phase 6: Example Module Usage, Official Developer Docs & Browser QA Documentation
+
+- [x] 6.1 Add example module storage providers API route, backend demo UI, 5-locale i18n, unit & integration tests, and create-app template sync — 31c774fa78
+- [x] 6.2 Add official storage providers developer docs, sidebar entry, and cross-links — ad88d8bc8b
+- [ ] 6.3 Document and verify the live flow with om-auto-qa-pr browser QA and screenshot evidence on PR #12513
