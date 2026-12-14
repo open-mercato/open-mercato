@@ -1,5 +1,6 @@
 {
   "auth.acl.modules.promotions": "Promocje",
+  "notifications.categories.promotions": "Promocje",
   "promotions.audit.code.create": "Create promotional code",
   "promotions.audit.code.delete": "Delete promotional code",
   "promotions.audit.code.update": "Update promotional code",
@@ -268,6 +269,9 @@
   "promotions.list.searchPlaceholder": "Szukaj promocji...",
   "promotions.list.title": "Promocje",
   "promotions.nav.group": "Promocje",
+  "promotions.notifications.usageReinstateBlocked.bodyCancelled": "Zamówienie {orderId} zostało przywrócone, ale wykorzystania promocji lub kodu nie dało się odtworzyć bez przekroczenia limitu. Zamówienie zostało ponownie anulowane.",
+  "promotions.notifications.usageReinstateBlocked.bodyNotCancelled": "Zamówienie {orderId} zostało przywrócone, ale wykorzystania promocji lub kodu nie dało się odtworzyć bez przekroczenia limitu. Nie udało się anulować zamówienia, więc pozostaje aktywne z rabatem, którego nie pokrywa żadne wykorzystanie. Sprawdź je.",
+  "promotions.notifications.usageReinstateBlocked.title": "Nie udało się przywrócić wykorzystania promocji",
   "promotions.operators.eq": "Równe",
   "promotions.operators.gt": "Większe niż",
   "promotions.operators.gte": "Większe lub równe",

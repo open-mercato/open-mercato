@@ -90,12 +90,14 @@ async function fetchAccountStatus(personEntityId: string): Promise<AccountStatus
 }
 
 function InviteForm({
+  canInvite,
   personEntityId,
   personData,
   isLoadingPerson,
   onSuccess,
   readsBlocked,
 }: {
+  canInvite: boolean
   personEntityId: string
   personData: PersonData | null
   isLoadingPerson: boolean
@@ -109,6 +111,12 @@ function InviteForm({
   const [availableRoles, setAvailableRoles] = React.useState<RoleOption[]>([])
   const [isLoadingRoles, setIsLoadingRoles] = React.useState(true)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const canInviteRef = React.useRef(canInvite)
+
+  React.useEffect(() => {
+    canInviteRef.current = canInvite
+    return () => { canInviteRef.current = false }
+  }, [canInvite])
 
   const { runMutation } = useGuardedMutation<{ entityType: string }>({
     contextId: 'customer_accounts:account-status-invite',
@@ -158,7 +166,7 @@ function InviteForm({
   }
 
   async function handleSubmit() {
-    if (readsBlocked) return
+    if (!canInviteRef.current || readsBlocked) return
     const trimmedEmail = email.trim()
     if (!trimmedEmail) {
       flash(t('customer_accounts.widgets.invite.error.emailRequired', 'Email is required'), 'error')
@@ -175,6 +183,7 @@ function InviteForm({
         context: { entityType: 'customer_accounts:user' },
         mutationPayload: { personEntityId, roleIds: selectedRoleIds },
         operation: async () => {
+          if (!canInviteRef.current) return
           // optimistic-lock-exempt: creates a new portal invitation, not a concurrent record edit
           const call = await apiCall<{ ok: boolean; error?: string }>(
             '/api/customer_accounts/admin/users-invite',
@@ -496,7 +505,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
                 ? t('customer_accounts.widgets.invite.resend', 'Resend invitation')
                 : t('customer_accounts.widgets.invite.button', 'Invite to Portal')}
             </Button>
-            {pendingInvitation && (
+            {pendingInvitation && canInvite && (
               <Button
                 type="button"
                 variant="destructive"
@@ -511,6 +520,7 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
         )}
         {canInvite && showInviteForm && personEntityId && (
           <InviteForm
+            canInvite={canInvite}
             personEntityId={personEntityId}
             personData={personData ?? null}
             isLoadingPerson={isLoadingPerson}

@@ -16,7 +16,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { CustomerInteraction, CustomerTodoLink } from '../../data/entities'
-import { todoLinkWithTodoCreateSchema } from '../../data/validators'
+import { interactionInjectedFieldsSchema, todoLinkWithTodoCreateSchema } from '../../data/validators'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
 import { resolveCustomersRequestContext } from '../../lib/interactionRequestContext'
@@ -53,7 +53,7 @@ const querySchema = z.object({
 const todoCreateBodySchema = todoLinkWithTodoCreateSchema.omit({
   tenantId: true,
   organizationId: true,
-}).passthrough()
+}).extend({ injectedFields: interactionInjectedFieldsSchema }).passthrough()
 
 const todoUpdateBodySchema = z
   .object({
@@ -62,6 +62,7 @@ const todoUpdateBodySchema = z
     title: z.string().trim().min(1).max(200).optional(),
     isDone: z.boolean().optional(),
     is_done: z.boolean().optional(),
+    injectedFields: interactionInjectedFieldsSchema,
     customFields: z.record(z.string(), z.unknown()).optional(),
     customValues: z.record(z.string(), z.unknown()).optional(),
   })
@@ -412,6 +413,7 @@ export async function POST(request: Request): Promise<Response> {
         title: body.title,
         status: body.is_done === true || body.isDone === true ? 'done' : 'planned',
         source: CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(customValues ? {
           customValues,
           priority: typeof customValues.priority === 'number' ? customValues.priority : null,
@@ -524,6 +526,7 @@ export async function PUT(request: Request): Promise<Response> {
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
+        ...(body.injectedFields !== undefined ? { injectedFields: body.injectedFields } : {}),
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(nextDone !== undefined ? { status: nextDone ? 'done' : 'planned' } : {}),
         ...(customValues ? {

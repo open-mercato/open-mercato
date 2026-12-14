@@ -3,6 +3,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { AGENT_ICON_NAMES } from './agentIcons'
 import { AGENT_TAG_MAX_LENGTH, AGENT_TAGS_MAX_COUNT } from './agentTags'
 import { isValidIntegrityPath } from '../lib/guardrails/integrity/paths'
+import { KPI_INDICATORS, KPI_STATISTICS, KPI_WINDOWS, VALUE_MODEL_KINDS } from '../lib/processes/kpis/indicators'
 import { aiAgentHttpCallSettingsSchema } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
@@ -278,6 +279,8 @@ export const runListQuerySchema = z
     flagged: z.coerce.boolean().optional(),
     /** Only runs created strictly before this instant (ISO 8601) — the "previous run" lookup. */
     createdBefore: z.string().datetime({ offset: true }).optional(),
+    /** Only runs that belong to this workflow / process instance. */
+    workflowInstanceId: z.string().uuid().optional(),
     // Trace facets + window (trace-eval overlay).
     filter: runFilterFacet.optional(),
     window: runWindow.optional(),
@@ -1265,8 +1268,19 @@ const integrityOnViolationWithoutRepair = z.enum(['drop', 'flag', 'block'])
 export const integrityNormalizeMode = z.enum(['exact', 'ws', 'nfkc_ws'])
 export type IntegrityNormalizeMode = z.infer<typeof integrityNormalizeMode>
 
+/**
+ * Optional, human-facing metadata every integrity rule may carry: a short name
+ * and a sentence on what it protects. Shown in the agent workspace; part of the
+ * declaration, so it is covered by the integrity set version like any field.
+ */
+const integrityRuleDisplayShape = {
+  label: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().min(1).max(600).optional(),
+}
+
 export const evidenceQuoteRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('evidence_quote'),
   /** Items to check, relative to the result. */
   items: integrityPathSchema,
@@ -1290,6 +1304,7 @@ export const evidenceQuoteRuleSchema = z.object({
 
 export const referenceExistsRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('reference_exists'),
   /** The cited references (strings or `{ id, version }` objects), relative to the result. */
   ids: integrityPathSchema,
@@ -1311,6 +1326,7 @@ export const referenceExistsRuleSchema = z.object({
 
 export const toolConsultedRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('tool_consulted'),
   /** The cited values, relative to the result. */
   cites: integrityPathSchema,
@@ -1325,6 +1341,7 @@ export const toolConsultedRuleSchema = z.object({
 
 export const customIntegrityRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('custom'),
   /** Id passed to `registerIntegrityChecker`. */
   checker: z.string().min(1).max(200),
@@ -1384,6 +1401,7 @@ export const abstainOrReviewNeedsReviewSchema = z
 
 export const abstainOrReviewRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('abstain_or_review'),
   notApplicable: abstainOrReviewNotApplicableSchema.optional(),
   needsReview: abstainOrReviewNeedsReviewSchema.optional(),
@@ -2015,6 +2033,50 @@ export const processSingleAgentSchema = z.object({
 })
 export type ProcessSingleAgent = z.infer<typeof processSingleAgentSchema>
 
+export const processKpiSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64).regex(/^[a-z0-9_-]+$/i),
+    indicator: z.enum(KPI_INDICATORS),
+    target: z.number().finite().min(0),
+    warnAt: z.number().finite().min(0).nullable().optional(),
+    direction: z.enum(['min', 'max']).nullable().optional(),
+    statistic: z.enum(KPI_STATISTICS).nullable().optional(),
+    slaHours: z.number().finite().positive().max(24 * 365).nullable().optional(),
+    label: z.string().trim().max(120).nullable().optional(),
+  })
+export type ProcessKpiInput = z.infer<typeof processKpiSchema>
+
+export const processKpisSchema = z
+  .array(processKpiSchema)
+  .max(20)
+  .refine((kpis) => new Set(kpis.map((kpi) => kpi.id)).size === kpis.length, { message: 'agent_orchestrator.kpi.errors.duplicateId' })
+
+export const processValueModelSchema = z
+  .object({
+    kind: z.enum(VALUE_MODEL_KINDS),
+    amountMinor: z.number().int().min(0).max(1_000_000_000_000).nullable().optional(),
+    percent: z.number().finite().min(0).max(1000).nullable().optional(),
+    currency: z.string().trim().length(3).toUpperCase().nullable().optional(),
+    label: z.string().trim().max(120).nullable().optional(),
+  })
+  .refine((value) => value.kind !== 'fixed_per_case' || value.amountMinor != null, { message: 'agent_orchestrator.kpi.errors.amountRequired', path: ['amountMinor'] })
+  .refine((value) => value.kind !== 'percent_of_subject' || value.percent != null, { message: 'agent_orchestrator.kpi.errors.percentRequired', path: ['percent'] })
+
+export const processKpiQuerySchema = z.object({
+  window: z.enum(KPI_WINDOWS).default('30d'),
+})
+
+export const COST_STATS_GROUP_BY = ['agent', 'process', 'model', 'day'] as const
+export type CostStatsGroupBy = (typeof COST_STATS_GROUP_BY)[number]
+
+export const costStatsQuerySchema = z.object({
+  window: z.enum(KPI_WINDOWS).default('30d'),
+  groupBy: z.enum(COST_STATS_GROUP_BY).default('agent'),
+  agentId: z.string().min(1).max(200).optional(),
+  processDefinitionId: z.string().uuid().optional(),
+})
+export type CostStatsQuery = z.infer<typeof costStatsQuerySchema>
+
 const processDefinitionShape = {
   name: z.string().min(1).max(255),
   description: z.string().max(4000).nullable().optional(),
@@ -2039,6 +2101,9 @@ const processDefinitionShape = {
   grantedFeatures: z.array(z.string().min(1).max(200)).max(200).optional(),
   triggers: processTriggersSchema.optional(),
   milestones: processMilestonesSchema.optional(),
+  goal: z.string().trim().max(2000).nullable().optional(),
+  kpis: processKpisSchema.optional(),
+  valueModel: processValueModelSchema.nullable().optional(),
   uiMetadata: z.record(z.string(), z.unknown()).nullable().optional(),
   enabled: z.boolean().optional(),
 }
@@ -2353,3 +2418,85 @@ export const evalCaseUpdateSchema = z
   .object({ id: z.string().uuid() })
   .merge(evalCaseCreateSchema.partial())
 export type EvalCaseUpdateInput = z.infer<typeof evalCaseUpdateSchema>
+
+// ── Model pricing (spec 2026-12-10 cost accounting) ──────────────────────────
+
+const priceDecimalSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,6}(\.\d{1,9})?$/, 'agent_orchestrator.pricing.errors.invalidPrice')
+
+export const priceRuleSchema = z.object({
+  meter: z.enum(['input', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'output', 'reasoning', 'input_audio', 'output_audio', 'request']),
+  usdPerMillion: priceDecimalSchema,
+  when: z
+    .object({
+      minPromptTokens: z.number().int().positive().max(100_000_000).optional(),
+      serviceTier: z.enum(['standard', 'batch', 'flex', 'priority']).optional(),
+      region: z.string().trim().min(1).max(64).optional(),
+    })
+    .optional(),
+})
+export type PriceRuleInput = z.infer<typeof priceRuleSchema>
+
+const pricingModelIdSchema = z.string().trim().min(1).max(256).regex(/^[A-Za-z0-9._:@/-]+$/, 'agent_orchestrator.pricing.errors.invalidModel')
+const pricingProviderIdSchema = z.string().trim().min(1).max(64).regex(/^[a-z0-9._-]+$/, 'agent_orchestrator.pricing.errors.invalidProvider')
+
+export const pricingOverrideCreateSchema = z
+  .object({
+    provider: pricingProviderIdSchema,
+    model: pricingModelIdSchema,
+    rules: z.array(priceRuleSchema).min(1).max(100),
+    effectiveFrom: z.string().datetime({ offset: true }).optional(),
+    contextWindow: z.number().int().positive().max(100_000_000).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .refine((value) => value.rules.some((rule) => rule.meter === 'input' && !rule.when), {
+    message: 'agent_orchestrator.pricing.errors.inputRequired',
+    path: ['rules'],
+  })
+  .refine((value) => value.rules.some((rule) => rule.meter === 'output' && !rule.when), {
+    message: 'agent_orchestrator.pricing.errors.outputRequired',
+    path: ['rules'],
+  })
+export type PricingOverrideCreateInput = z.infer<typeof pricingOverrideCreateSchema>
+
+export const pricingCatalogQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  provider: pricingProviderIdSchema.optional(),
+  onlyAvailable: queryBooleanSchema,
+  onlyUsed: queryBooleanSchema,
+  refresh: queryBooleanSchema,
+  scope: z.enum(['tracked', 'all', 'available', 'used']).optional(),
+  model: pricingModelIdSchema.optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+})
+
+export const pricingWatchedModelSchema = z.object({
+  provider: pricingProviderIdSchema,
+  model: pricingModelIdSchema,
+})
+export type PricingWatchedModelInput = z.infer<typeof pricingWatchedModelSchema>
+
+export const PRICING_DISCREPANCY_STATUSES = ['open', 'accepted', 'dismissed', 'outdated'] as const
+export type PricingDiscrepancyStatus = (typeof PRICING_DISCREPANCY_STATUSES)[number]
+
+export const pricingDiscrepancyListQuerySchema = z.object({
+  status: z.enum([...PRICING_DISCREPANCY_STATUSES, 'all']).default('open'),
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export const PRICING_DISCREPANCY_REVIEW_STATUSES = ['accepted', 'dismissed'] as const
+export type PricingDiscrepancyReviewStatus = (typeof PRICING_DISCREPANCY_REVIEW_STATUSES)[number]
+
+export const pricingDiscrepancyUpdateSchema = z.object({
+  status: z.enum(['open', ...PRICING_DISCREPANCY_REVIEW_STATUSES]),
+  updatedAt: z.string().datetime({ offset: true }).optional(),
+})
+
+export const pricingHistoryQuerySchema = z.object({
+  provider: z.string().trim().min(1).max(64),
+  model: pricingModelIdSchema,
+})
