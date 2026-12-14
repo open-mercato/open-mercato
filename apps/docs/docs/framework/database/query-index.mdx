@@ -61,6 +61,14 @@ Goal: make querying base entities together with custom fields fast and simple by
   - Sorting: base fields and `cf:*` using casted expressions when possible.
   - Paging and multi-tenant scoping (`organization_id`, `tenant_id`) and soft-delete exclusion by default.
 
+## Exclude entity types from the query index
+
+Set `OM_QUERY_INDEX_ENTITY_BLOCKLIST` to a comma-separated list of exact entity IDs, for example `communication_channels:message_channel_link`. Use the same setting in the app, workers, and CLI. Leaving it empty keeps the existing behavior.
+
+Blocked types are skipped by the query-index rebuild and reindex commands. When an ordinary indexing event revisits a blocked record, the query index removes the projection and PostgreSQL search tokens for that record in its resolved scope. Blocking a type may remove support for list fields and filters that use its projection.
+
+Configuration alone does not clear historical rows. Use the existing scoped `mercato query_index purge` command for stored projections. Existing tokens are removed for each record revisited by index maintenance. The setting affects query-index projections and PostgreSQL search tokens. External full-text and vector strategies use their own policies.
+
 ## Backfill
 - CLI: `mercato query_index rebuild --entity <module:entity>` reindexes existing rows with a live progress bar.
   - All orgs/tenants: `mercato query_index rebuild --entity example:todo --global`
