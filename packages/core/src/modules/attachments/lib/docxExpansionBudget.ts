@@ -22,64 +22,44 @@ function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0
 }
 
-function isXmlEntryName(entryName: string): boolean {
-  const lower = entryName.toLowerCase()
-  return lower.endsWith('.xml') || lower.endsWith('.rels')
-}
-
-function isAsciiWhitespace(byte: number): boolean {
-  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d
-}
-
-function startsLikeXml(buffer: Buffer): boolean {
-  const length = buffer.length
-  if (length === 0) return false
-  // UTF-16LE BOM (FF FE)
-  if (length >= 4 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    let i = 2
-    while (i + 1 < length && buffer[i + 1] === 0x00 && isAsciiWhitespace(buffer[i])) i += 2
-    return i + 1 < length && buffer[i] === 0x3c && buffer[i + 1] === 0x00
-  }
-  // UTF-16BE BOM (FE FF)
-  if (length >= 4 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    let i = 2
-    while (i + 1 < length && buffer[i] === 0x00 && isAsciiWhitespace(buffer[i + 1])) i += 2
-    return i + 1 < length && buffer[i] === 0x00 && buffer[i + 1] === 0x3c
-  }
-  // Optional UTF-8 BOM (EF BB BF)
-  let i = length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0
-  while (i < length && isAsciiWhitespace(buffer[i])) i += 1
-  return i < length && buffer[i] === 0x3c
+function isXmlNameStartByte(byte: number): boolean {
+  return (
+    (byte >= 0x41 && byte <= 0x5a) // A-Z
+    || (byte >= 0x61 && byte <= 0x7a) // a-z
+    || byte === 0x5f // _
+    || byte === 0x3a // :
+    || byte >= 0x80 // non-ASCII UTF-8 lead byte
+  )
 }
 
 function countXmlOpenTags(buffer: Buffer, remainingBudget: number): number {
   const length = buffer.length
   let count = 0
   if (length >= 4 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    for (let i = 2; i + 1 < length; i += 2) {
+    for (let i = 2; i + 3 < length; i += 2) {
       if (buffer[i] !== 0x3c || buffer[i + 1] !== 0x00) continue
-      const nextLo = i + 3 < length && buffer[i + 3] === 0x00 ? buffer[i + 2] : 0
-      if (nextLo === 0x2f || nextLo === 0x21 || nextLo === 0x3f) continue
+      const nextLo = buffer[i + 2]
+      const nextHi = buffer[i + 3]
+      if (nextHi === 0x00 && !isXmlNameStartByte(nextLo)) continue
       count += 1
       if (count > remainingBudget) return count
     }
     return count
   }
   if (length >= 4 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    for (let i = 2; i + 1 < length; i += 2) {
+    for (let i = 2; i + 3 < length; i += 2) {
       if (buffer[i] !== 0x00 || buffer[i + 1] !== 0x3c) continue
-      const nextLo = i + 3 < length && buffer[i + 2] === 0x00 ? buffer[i + 3] : 0
-      if (nextLo === 0x2f || nextLo === 0x21 || nextLo === 0x3f) continue
+      const nextHi = buffer[i + 2]
+      const nextLo = buffer[i + 3]
+      if (nextHi === 0x00 && !isXmlNameStartByte(nextLo)) continue
       count += 1
       if (count > remainingBudget) return count
     }
     return count
   }
-  for (let i = 0; i < length; i += 1) {
+  for (let i = 0; i + 1 < length; i += 1) {
     if (buffer[i] !== 0x3c) continue // '<'
-    const next = i + 1 < length ? buffer[i + 1] : 0
-    // Skip closing tags '</', declarations/comments '<!', and processing instructions '<?'
-    if (next === 0x2f || next === 0x21 || next === 0x3f) continue
+    if (!isXmlNameStartByte(buffer[i + 1])) continue
     count += 1
     if (count > remainingBudget) return count
   }
@@ -171,12 +151,9 @@ export async function fitsDocxExpansionBudget(
       return false
     }
 
-    const entryName = archive.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
-    if (isXmlEntryName(entryName) || startsLikeXml(content)) {
-      const elementCount = countXmlOpenTags(content, remainingXmlElements)
-      if (elementCount > remainingXmlElements) return false
-      remainingXmlElements -= elementCount
-    }
+    const elementCount = countXmlOpenTags(content, remainingXmlElements)
+    if (elementCount > remainingXmlElements) return false
+    remainingXmlElements -= elementCount
 
     remaining -= expandedSize
     remainingCompressed -= compressedSize

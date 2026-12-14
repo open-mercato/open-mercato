@@ -203,7 +203,7 @@ describe('createDocxStructureEngine expansion budget enforcement', () => {
     ])
   })
 
-  it('rejects XML-element amplification hidden in a non-.xml relationship target (e.g. word/document.bin)', async () => {
+  it('rejects XML-element amplification hidden in a non-.xml relationship target (even with leading bytes)', async () => {
     const renamedXml = `<?xml version="1.0"?><w:document>${'<w:p/>'.repeat(1_200)}</w:document>`
     const archive = await buildZip(
       [
@@ -213,6 +213,17 @@ describe('createDocxStructureEngine expansion budget enforcement', () => {
     )
     await expect(
       fitsDocxExpansionBudget(archive, 10 * 1024 * 1024, { maxXmlElements: 500 }),
+    ).resolves.toBe(false)
+
+    // Leading garbage byte before root element (accepted by @xmldom/xmldom) is also rejected
+    const prefixedArchive = await buildZip(
+      [
+        { name: 'word/document.bin', content: `x<w:document>${'<w:p/>'.repeat(1_200)}</w:document>` },
+      ],
+      'STORE',
+    )
+    await expect(
+      fitsDocxExpansionBudget(prefixedArchive, 10 * 1024 * 1024, { maxXmlElements: 500 }),
     ).resolves.toBe(false)
 
     // Binary media (PNG header containing '<' bytes later) must still pass without false positive
