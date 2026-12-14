@@ -5,9 +5,9 @@ import { createModuleConfigService } from './lib/module-config-service'
 export function register(container: AppContainer) {
   container.register({
     moduleConfigService: asFunction(({ scope }: { scope: AppContainer }) => createModuleConfigService(scope))
+      .proxy()
       .inject((scope) => ({ scope }))
-      .scoped()
-      .proxy(),
+      .scoped(),
   })
 }
 
