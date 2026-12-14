@@ -5,7 +5,9 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import EnforcementDeadlineEmail from '../emails/enforcement-deadline'
-import { MfaEnforcementPolicy, UserMfaMethod } from '../data/entities'
+import { EnforcementAudience, MfaEnforcementPolicy, PrincipalType, UserMfaMethod } from '../data/entities'
+import { inAppNotificationsAvailable } from '../lib/inAppNotifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 import { notificationTypes } from '../notifications'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -23,6 +25,7 @@ export const metadata = {
 
 type EnforcementLifecyclePayload = {
   policyId: string
+  audience?: string | null
 }
 
 type ResolverContext = {
@@ -145,13 +148,16 @@ export async function notifyEnforcementPolicyChange(
   payload: EnforcementLifecyclePayload,
   ctx: ResolverContext,
 ) {
+  if (targetsPortalPrincipal(payload)) return
+
   const typeDef = notificationTypes.find((type) => type.type === 'security.mfa.enforcement_deadline')
   if (!typeDef) return
 
   const em = ctx.resolve<EntityManager>('em').fork()
-  const notificationService = resolveNotificationService(ctx)
+  const notificationService = inAppNotificationsAvailable(ctx) ? resolveNotificationService(ctx) : null
   const policy = await em.findOne(MfaEnforcementPolicy, {
     id: payload.policyId,
+    audience: EnforcementAudience.BACKOFFICE,
     deletedAt: null,
   })
   if (!policy?.isEnforced) return
@@ -160,6 +166,7 @@ export async function notifyEnforcementPolicyChange(
   if (users.length === 0) return
 
   const methods = await em.find(UserMfaMethod, {
+    principalType: PrincipalType.USER,
     userId: { $in: users.map((user) => user.id) },
     isActive: true,
     deletedAt: null,
@@ -174,26 +181,28 @@ export async function notifyEnforcementPolicyChange(
   for (const user of users) {
     if (enrolledUserIds.has(user.id)) continue
 
-    const notificationInput = buildNotificationFromType(typeDef, {
-      recipientUserId: user.id,
-      bodyVariables: message.bodyVariables,
-      sourceEntityType: 'security:mfa_enforcement_policy',
-      sourceEntityId: policy.id,
-      linkHref: '/backend/profile/security/mfa',
-      groupKey: `security.mfa.enforcement_deadline:${policy.id}`,
-    })
+    if (notificationService) {
+      const notificationInput = buildNotificationFromType(typeDef, {
+        recipientUserId: user.id,
+        bodyVariables: message.bodyVariables,
+        sourceEntityType: 'security:mfa_enforcement_policy',
+        sourceEntityId: policy.id,
+        linkHref: '/backend/profile/security/mfa',
+        groupKey: `security.mfa.enforcement_deadline:${policy.id}`,
+      })
 
-    await notificationService.create(
-      {
-        ...notificationInput,
-        bodyKey: message.bodyKey,
-        body: message.bodyKey,
-      },
-      {
-        tenantId: user.tenantId,
-        organizationId: user.organizationId,
-      },
-    )
+      await notificationService.create(
+        {
+          ...notificationInput,
+          bodyKey: message.bodyKey,
+          body: message.bodyKey,
+        },
+        {
+          tenantId: user.tenantId,
+          organizationId: user.organizationId,
+        },
+      )
+    }
 
     if (user.email) {
       await sendEmail({

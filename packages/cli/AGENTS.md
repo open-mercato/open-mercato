@@ -8,6 +8,7 @@
 2. Run `yarn generate` after changing generator discovery or output.
 3. Keep `.snapshot-open-mercato.json` in sync with intended module entity changes.
 4. Keep standalone app generator contracts aligned across `packages/create-app`, template package scripts, and CLI testing paths.
+5. Keep dev generator watchers event-gated and bounded: stat-keyed snapshot caches may keep only the fingerprint and extracted facts (imports, page/plugin/supervisor flags), never source text or ASTs; preserve originating generator categories through transitive helpers; watch module source roots recursively, but package scan roots (`node_modules`, `packages/`, `@scope` folders) only without recursion, never one watcher per manifest.
 
 ## Ask First
 
@@ -37,12 +38,16 @@ packages/cli/src/
 └── __tests__/    # Tests for generator output
 ```
 
+`mercato module list` and `mercato module doctor` inspect app source without bootstrapping. See the [module dependency guide](../../apps/docs/docs/architecture/module-dependencies.mdx).
+
 ## Generator System
 
 The CLI auto-discovers module files across all packages and `apps/mercato/src/modules/`. It scans for:
 
 - `index.ts` (metadata), `cli.ts`, `di.ts`, `acl.ts`, `setup.ts`, `runtime.ts`, `encryption.ts`, `ce.ts`
 - `search.ts`, `events.ts`, `notifications.ts`, `ai-tools.ts`
+- `tour-anchors.ts` (`tourAnchors` via `defineTourAnchors`, `default` fallback), `guided-tours.ts` (`guidedTours` via `defineGuidedTours`, `default` fallback)
+- `form-sections.ts` (`crudFormSections`) — paired server facts and lazy browser runtimes
 - `generators.ts` — module-level generator plugin declarations (see below)
 - `data/entities.ts`, `data/extensions.ts`
 - `api/`, `subscribers/`, `workers/`, `widgets/`
@@ -61,6 +66,8 @@ Generated output goes to `apps/mercato/.mercato/generated/`.
 - `search.generated.ts` — search configurations
 - `dashboard-widgets.generated.ts`, `injection-widgets.generated.ts`, `injection-tables.generated.ts`
 - `ai-tools.generated.ts` — AI tool definitions
+- `tour-anchors.generated.ts` (`tourAnchorEntries`), `guided-tours.generated.ts` (`guidedTourEntries`) — standalone `{ moduleId, anchors|tours }[]` registries; import lazily, never from bootstrap registries
+- `crud-form-section-facts.generated.ts`, `crud-form-section-runtime.generated.ts` — paired registries from one enabled-module graph. Only server output imports `form-sections.ts`. Commit each authored module's `form-sections.runtime-revisions.json` after generation. See the [section policy recipe](../../.ai/docs/module-development.md#crudform-section-policies).
 
 ### Running Generators
 
@@ -148,6 +155,7 @@ Rules:
 - MUST only use `import type` (no runtime imports) so the file is safe to execute at generation time
 - The `id` is deduped across modules; the first registered definition wins
 - If a module is disabled, its `generators.ts` is never loaded, so its output files are not written
+- Optional `validate({ pluginId, entries })` runs before plugin outputs are written; entries carry `moduleId`, `sourceFile`, `importPath`, `importName`, `readSource()` (never imported). A throw fails `yarn generate` for `required: true` plugins and only warns otherwise
 
 ## Testing Generator Changes
 

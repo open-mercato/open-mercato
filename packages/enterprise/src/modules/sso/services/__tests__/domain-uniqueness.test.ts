@@ -7,6 +7,7 @@ import type { SsoProviderRegistry } from '../../lib/registry'
 import { HrdService } from '../hrdService'
 import { SsoConfigError, SsoConfigService, type SsoAdminScope } from '../ssoConfigService'
 import { SsoService } from '../ssoService'
+import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -72,6 +73,7 @@ function createConfigServiceContext(config: SsoConfig) {
       em as unknown as EntityManager,
       {} as unknown as TenantDataEncryptionService,
       registry as unknown as SsoProviderRegistry,
+      { assertConfiguration: jest.fn().mockResolvedValue('tenant-1') } as unknown as SsoAuthorizationService,
     ),
     em,
     txEm,
@@ -79,6 +81,15 @@ function createConfigServiceContext(config: SsoConfig) {
     lock,
   }
 }
+
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
 
 describe('SSO active domain uniqueness', () => {
   beforeEach(() => {

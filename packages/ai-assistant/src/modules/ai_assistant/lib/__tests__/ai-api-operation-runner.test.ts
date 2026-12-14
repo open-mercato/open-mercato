@@ -147,6 +147,33 @@ describe('createAiApiOperationRunner', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
+  it('accepts a legacy tool declaration only on the method that declares the complete alternative', async () => {
+    const handler = jest.fn(async () => Response.json({ items: [] }))
+    const apiRoutes = [makeManifestEntry({
+      path: '/customers/todos',
+      methods: ['GET', 'POST'],
+      load: async () => ({
+        GET: handler,
+        POST: handler,
+        openApi: { methods: { GET: {}, POST: {} } },
+        metadata: {
+          GET: { requireFeatures: ['customers.interactions.view'], legacyRequireFeatures: [['customers.view', 'customers.people.view']] },
+          POST: { requireFeatures: ['customers.interactions.manage'] },
+        },
+      }),
+    })]
+    const run = (requiredFeatures: string[], method: 'GET' | 'POST') => createAiApiOperationRunner(
+      makeCtx(makeTool({ name: 'customers.list_todos', requiredFeatures })),
+      { apiRoutes },
+    ).run({ method, path: '/customers/todos' })
+
+    await expect(run(['customers.view', 'customers.people.view'], 'GET')).resolves.toMatchObject({ statusCode: 200 })
+    await expect(run(['customers.interactions.view'], 'GET')).resolves.toMatchObject({ statusCode: 200 })
+    await expect(run(['customers.view'], 'GET')).resolves.toMatchObject({ statusCode: 403 })
+    await expect(run(['customers.view', 'customers.people.view'], 'POST')).resolves.toMatchObject({ statusCode: 403 })
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
+
   it('rejects when the manifest entry does not declare the requested method', async () => {
     const handler = jest.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const apiRoutes: ApiRouteManifestEntry[] = [
@@ -228,7 +255,18 @@ describe('createAiApiOperationRunner', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
-  it('propagates the AI tool auth context onto the synthetic Request and the shared resolver short-circuits to it', async () => {
+  it.each([
+    {
+      userId: 'user-1',
+      isSuperAdmin: true,
+      expectedIdentity: { userId: 'user-1' },
+    },
+    {
+      userId: 'api_key:10000000-0000-4000-8000-000000000001',
+      isSuperAdmin: false,
+      expectedIdentity: { isApiKey: true, keyId: '10000000-0000-4000-8000-000000000001' },
+    },
+  ])('propagates the trusted in-process auth context for $userId', async ({ userId, isSuperAdmin, expectedIdentity }) => {
     let resolved: AuthContext = null
     const handler = jest.fn(async (req: Request) => {
       resolved = (await resolveAuthFromRequestDetailed(req)).auth
@@ -253,17 +291,19 @@ describe('createAiApiOperationRunner', () => {
     ]
 
     const tool = makeTool({ name: 'customers.list_people', requiredFeatures: ['customers.people.view'] })
-    const runner = createAiApiOperationRunner(makeCtx(tool), { apiRoutes })
+    const runner = createAiApiOperationRunner({ ...makeCtx(tool), userId, isSuperAdmin }, { apiRoutes })
 
     const result = await runner.run({ method: 'GET', path: '/customers/people' })
 
     expect(result.success).toBe(true)
-    expect(resolved).not.toBeNull()
-    expect(resolved?.tenantId).toBe('tenant-1')
-    expect(resolved?.orgId).toBe('org-1')
-    expect(resolved?.userId).toBe('user-1')
-    expect(resolved?.sub).toBe('user-1')
-    expect(resolved?.isSuperAdmin).toBe(true)
+    expect(resolved).toEqual({
+      sub: userId,
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: [],
+      isSuperAdmin,
+      ...expectedIdentity,
+    })
   })
 
   it('normalizes a 4xx JSON error response into { success: false, statusCode, error, details }', async () => {

@@ -5,6 +5,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { SearchResult } from '@open-mercato/shared/modules/search'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { createPresenterEnricher } from '../lib/presenter-enricher'
 
 jest.mock('@open-mercato/shared/lib/encryption/indexDoc', () => ({
@@ -88,6 +89,27 @@ describe('createPresenterEnricher', () => {
     const [enriched] = await enrich([createResult()], 'tenant-1', 'org-1')
     expect(enriched.presenter?.title).toBe('Safe display name')
     expect(JSON.stringify(enriched.presenter)).not.toContain('private-')
+  })
+
+  it('answers EncryptionUnavailableError instead of the stored doc when no read key is available (D37)', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    try {
+      const unavailable = new EncryptionUnavailableError({ cause: new Error('driver down') })
+      mockedDecryptIndexDocForSearch.mockRejectedValue(unavailable)
+      const config = createConfig({ formatResult: async (ctx) => ({ title: String(ctx.record.name) }) })
+      const enrich = createPresenterEnricher(
+        createKyselyMock([{ entity_type: config.entityId, entity_id: 'person-1', doc: { id: 'person-1', name: 'enc:v1:name' } }]),
+        new Map([[config.entityId, config]]),
+        undefined,
+        { getReadDeks: async () => [] } as never,
+      )
+
+      await expect(enrich([createResult()], 'tenant-1', 'org-1')).rejects.toBe(unavailable)
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
   })
 
   it('uses search config presenters and the stored organization scope for doc decryption', async () => {
@@ -277,6 +299,45 @@ describe('createPresenterEnricher', () => {
 
     const [enriched] = await enrich(results, 'tenant-1', null)
     expect(enriched.presenter?.title).toBe('Stored')
+  })
+
+  it('does not fall back to the stored presenter under a field projection when no doc is indexed', async () => {
+    const db = createKyselyMock([])
+    const enrich = createPresenterEnricher(db, new Map(), undefined)
+    const projectDocs = jest.fn(async (_entityId: EntityId, docs: Record<string, unknown>[]) => docs)
+    const results: SearchResult[] = [{
+      entityId: 'unknown:thing' as EntityId,
+      recordId: 'rec-9',
+      score: 1,
+      source: 'fulltext',
+      presenter: { title: 'Stored', subtitle: 'secret@example.com' },
+      url: '/y',
+    }]
+
+    const [enriched] = await enrich(results, 'tenant-1', null, { projectDocs })
+    expect(enriched.presenter).toBeUndefined()
+    expect(enriched.url).toBe('/y')
+  })
+
+  it('renders an unconfigured stored presenter from the projected doc under a field projection', async () => {
+    const doc = { id: 'rec-9', display_name: 'Ada', email: 'secret@example.com' }
+    mockedDecryptIndexDocForSearch.mockResolvedValue(doc)
+    const db = createKyselyMock([{ entity_type: 'unknown:thing', entity_id: 'rec-9', doc }])
+    const enrich = createPresenterEnricher(db, new Map(), undefined)
+    const projectDocs = jest.fn(async (_entityId: EntityId, docs: Record<string, unknown>[]) =>
+      docs.map(({ email: _email, ...rest }) => rest))
+    const results: SearchResult[] = [{
+      entityId: 'unknown:thing' as EntityId,
+      recordId: 'rec-9',
+      score: 1,
+      source: 'fulltext',
+      presenter: { title: 'Stored', subtitle: 'secret@example.com' },
+      url: '/y',
+    }]
+
+    const [enriched] = await enrich(results, 'tenant-1', null, { projectDocs })
+    expect(projectDocs).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(enriched.presenter ?? null)).not.toContain('secret@example.com')
   })
 
   it('merges person and company profile hits into their matching customer entities', async () => {

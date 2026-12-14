@@ -59,7 +59,7 @@
               "commandId": "customers.deals.update",
               "input": {
                 "id": "{{deal.id}}",
-                "pipelineStage": "{{context.proposalPayload.actions.0.payload.stage}}"
+                "pipelineStage": "{{context.proposalPayload.options.0.actions.0.payload.stage}}"
               }
             }
           }

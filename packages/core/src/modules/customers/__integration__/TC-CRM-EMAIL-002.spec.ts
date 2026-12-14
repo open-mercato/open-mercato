@@ -19,6 +19,8 @@ import {
   drainAndListEmailInteractions,
 } from './helpers/inboundEmail';
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-002: Inbound auto-link by From address.
  *
@@ -79,7 +81,7 @@ test.describe('TC-CRM-EMAIL-002: inbound auto-link by From address', () => {
 
         // The channel owner — authorUserId on the resulting interaction.
         const userEmail = `qa-crm-email-002-${stamp}@acme.com`;
-        const userPassword = 'Valid1!Pass';
+        const userPassword = 'QaValid1!Pass';
         userId = await createUserFixture(request, adminToken, {
           email: userEmail,
           password: userPassword,

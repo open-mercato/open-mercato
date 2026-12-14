@@ -38,6 +38,11 @@ const EXEMPT_SEGMENTS = ['/migrations/', '/i18n/', '/dist/', '/node_modules/']
  */
 const EXEMPT_FILES = ['agent-taxonomy-rename.test.ts', 'agent-taxonomy.test.ts']
 
+function isExemptPath(file: string): boolean {
+  const normalized = file.replace(/\\/g, '/')
+  return EXEMPT_SEGMENTS.some((segment) => normalized.includes(segment))
+}
+
 function walk(dir: string, found: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name)
@@ -47,7 +52,7 @@ function walk(dir: string, found: string[] = []): string[] {
       continue
     }
     if (!SCANNED_EXTENSIONS.has(path.extname(entry.name))) continue
-    if (EXEMPT_SEGMENTS.some((segment) => full.includes(segment))) continue
+    if (isExemptPath(full)) continue
     if (EXEMPT_FILES.includes(entry.name)) continue
     found.push(full)
   }
@@ -66,6 +71,11 @@ function offendingLines(dir: string): string[] {
 }
 
 describe('no retired wire value survives the rename', () => {
+  test('exempts migration paths on Windows', () => {
+    expect(isExemptPath(path.win32.join('C:\\repo', 'migrations', 'Migration.ts'))).toBe(true)
+    expect(isExemptPath(path.win32.join('C:\\repo', 'migrations_backup', 'Migration.ts'))).toBe(false)
+  })
+
   test('agent_orchestrator speaks only researcher/proposal', () => {
     expect(offendingLines(MODULE_DIR)).toEqual([])
   })

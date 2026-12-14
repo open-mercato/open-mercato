@@ -18,6 +18,8 @@
  *   The handler's own transaction boundary (typically a command) is the
  *   unit of atomicity for the underlying data change.
  */
+import { AiPendingActionStateError } from './pending-action-types'
+import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
@@ -25,8 +27,12 @@ import { emitAiAssistantEvent } from '../events'
 import type { AiActionConfirmedPayload } from '../events'
 import type { AiAgentDefinition } from './ai-agent-definition'
 import type { AiToolDefinition, McpToolContext } from './types'
+import {
+  clearPendingActionNotifications,
+  isPendingActionNotifiable,
+} from './pending-action-notify'
 import { hasRequiredFeatures } from './auth'
-import { resolveToolFeaturesDeniedMessage } from './pending-action-messages'
+import { resolvePendingActionAlreadyResolvedMessage, resolveToolFeaturesDeniedMessage } from './pending-action-messages'
 import type {
   AiPendingActionExecutionResult,
   AiPendingActionFailedRecord,
@@ -51,7 +57,8 @@ export interface PendingActionExecuteContext {
 
 export interface PendingActionExecuteInput {
   action: AiPendingAction
-  agent: AiAgentDefinition
+  /** Null for raw MCP / tools-api rows, which carry no registered agent. */
+  agent: AiAgentDefinition | null
   tool: AiToolDefinition
   ctx: PendingActionExecuteContext
   /** Carried over from the re-check; written onto the row with status=confirmed. */
@@ -296,10 +303,30 @@ function mergeFailedRecords(
   return Array.from(seen.values())
 }
 
+function addCorrelationField(
+  target: Record<string, string>,
+  key: string,
+  value: unknown,
+): void {
+  if (typeof value !== 'string') return
+  const trimmed = value.trim()
+  if (trimmed.length > 0) target[key] = trimmed
+}
+
+function buildPendingActionAmbientCorrelation(action: AiPendingAction): Record<string, string> {
+  const correlation: Record<string, string> = {}
+  addCorrelationField(correlation, 'correlationId', action.correlationId)
+  addCorrelationField(correlation, 'apiKeyId', action.apiKeyId)
+  addCorrelationField(correlation, 'pendingActionId', action.id)
+  addCorrelationField(correlation, 'requestedByUserId', action.createdByUserId)
+  addCorrelationField(correlation, 'channel', action.channel)
+  return correlation
+}
+
 function toToolHandlerContext(
   ctx: PendingActionExecuteContext,
   tool: AiToolDefinition,
-  approvedPendingActionId: string,
+  action: AiPendingAction,
   expectedRecordVersions: Record<string, string>,
 ): McpToolContext {
   return {
@@ -310,9 +337,26 @@ function toToolHandlerContext(
     userFeatures: ctx.userFeatures,
     isSuperAdmin: ctx.isSuperAdmin,
     tool,
-    approvedPendingActionId,
+    approvedPendingActionId: action.id,
     expectedRecordVersions,
+    auditCorrelation: {
+      correlationId: action.correlationId ?? null,
+      apiKeyId: action.apiKeyId ?? null,
+      pendingActionId: action.id,
+      requestedByUserId: action.createdByUserId,
+    },
   }
+}
+
+async function clearNotificationsForResolvedRow(
+  ctx: PendingActionExecuteContext,
+  row: AiPendingAction,
+): Promise<void> {
+  if (!isPendingActionNotifiable(row)) return
+  await clearPendingActionNotifications(ctx.container, row.id, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId ?? null,
+  })
 }
 
 /**
@@ -333,6 +377,7 @@ export async function executePendingActionConfirm(
   input: PendingActionExecuteInput,
 ): Promise<PendingActionExecuteResult> {
   const { action, agent, tool, ctx, failedRecords, now } = input
+  const agentId = agent?.id ?? action.agentId
   const repo = input.repo ?? new AiPendingActionRepository(ctx.container.resolve('em'))
   const scope = {
     tenantId: ctx.tenantId,
@@ -411,18 +456,38 @@ export async function executePendingActionConfirm(
   const blockedFailedRecords = mergeFailedRecords(partialFailedRecords, notPreviewedFailedRecords)
   const preExecutionFailedRecords = mergeFailedRecords(blockedFailedRecords, droppedDuplicateFailedRecords)
 
-  const confirmedRow = await repo.setStatus(action.id, 'confirmed', scope, {
-    resolvedByUserId: ctx.userId,
-    now: clock,
-    ...(preExecutionFailedRecords ? { failedRecords: preExecutionFailedRecords } : {}),
-  })
+  let confirmedRow: AiPendingAction
+  try {
+    confirmedRow = await repo.setStatus(action.id, 'confirmed', scope, {
+      expectedStatus: 'pending',
+      resolvedByUserId: ctx.userId,
+      now: clock,
+      ...(preExecutionFailedRecords ? { failedRecords: preExecutionFailedRecords } : {}),
+    })
+  } catch (error) {
+    if (!(error instanceof AiPendingActionStateError)) throw error
+    const current = await repo.getById(action.id, scope)
+    if (!current) throw error
+    if (current.status === 'confirmed' || current.status === 'executing') {
+      return { ok: true, action: current, executionResult: current.executionResult ?? {} }
+    }
+    return {
+      ok: false,
+      action: current,
+      executionResult: current.executionResult ?? {
+        error: { code: 'invalid_status', message: await resolvePendingActionAlreadyResolvedMessage() },
+      },
+      cause: error,
+    }
+  }
   const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { now: clock })
 
+  const ambientCorrelation = buildPendingActionAmbientCorrelation(action)
+  const handlerContext = toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions)
   let handlerOutput: unknown
   try {
-    handlerOutput = await tool.handler(
-      plan.input as never,
-      toToolHandlerContext(ctx, tool, action.id, plan.expectedRecordVersions),
+    handlerOutput = await withAuditCorrelation(ambientCorrelation, () =>
+      tool.handler(plan.input as never, handlerContext),
     )
   } catch (error) {
     const failureResult: AiPendingActionExecutionResult = {
@@ -434,7 +499,7 @@ export async function executePendingActionConfirm(
     })
     await emitConfirmed(emitter, {
       pendingActionId: failedRow.id,
-      agentId: agent.id,
+      agentId,
       toolName: tool.name,
       status: failedRow.status,
       tenantId: ctx.tenantId,
@@ -444,6 +509,7 @@ export async function executePendingActionConfirm(
       resolvedAt: (failedRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString(),
       executionResult: failureResult,
     })
+    await clearNotificationsForResolvedRow(ctx, failedRow)
     return {
       ok: false,
       action: failedRow,
@@ -475,7 +541,7 @@ export async function executePendingActionConfirm(
       : null
   await emitConfirmed(emitter, {
     pendingActionId: confirmedFinal.id,
-    agentId: agent.id,
+    agentId,
     toolName: tool.name,
     status: confirmedFinal.status,
     tenantId: ctx.tenantId,
@@ -486,6 +552,7 @@ export async function executePendingActionConfirm(
     executionResult: successResult,
     ...(emitFailedRecordsPayload ? { failedRecords: emitFailedRecordsPayload } : {}),
   })
+  await clearNotificationsForResolvedRow(ctx, confirmedFinal)
   return { ok: true, action: confirmedFinal, executionResult: successResult }
 }
 

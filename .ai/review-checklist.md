@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search
@@ -53,6 +54,9 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Scalar changes flushed BEFORE relation syncs that query on same `EntityManager`
 - [ ] No `em.find`/`em.findOne` between scalar mutations and `em.flush()` without `withAtomicFlush`
 - [ ] Transactions are atomic — all-or-nothing semantics
+- [ ] **New monetary values use the Money shapes** (`@open-mercato/shared/lib/money`): `Money` in domain code (service signatures, command internals, calculations), `MoneyInput` (`moneyInputSchema`, resolved with `resolveMoney`) in validated request and response payloads, `MoneySnapshot` (`snapshotMoney`/`restoreMoney`) in trusted messages (queues, caches, events, JSON state), and `MoneyColumns` for persisted fields (`@open-mercato/shared/lib/db/moneyColumns`) — no new `number` or bare decimal-string money fields and no new `<field>Exact` pairs. Code that only touches existing money fields is exempt. `yarn money:check-new-code` lists likely misses (advisory; exceptions in `.ai/money-allowlist.json`)
+- [ ] A `Currency` comes only from `resolveCurrency(container, { code, tenantId, organizationId })` — never built by hand or from the ISO table; `restoreMoney` / `moneyFromColumns` read only snapshots the system wrote itself (request input goes through `moneyInputSchema` + `resolveMoney`, and a field that must be in minor units rejects `!fitsCurrencyPrecision(money)` with a 400)
+- [ ] Every `divideMoney`, `convertMoney`, `rescaleMoney`, `roundMoney` and `allocateMoney` call passes an explicit rounding / `decimalPlaces`; a `CurrencyMismatchError` is not swallowed by a `try`/`catch`
 
 ## 4. API Routes
 
@@ -95,6 +99,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Side effects (`emitCrudSideEffects`) called OUTSIDE `withAtomicFlush`
 - [ ] Both `emitCrudSideEffects` and `emitCrudUndoSideEffects` include `indexer: { entityType, cacheAliases }`
 - [ ] Availability/uniqueness decisions that race use a database constraint, lock, compare-and-swap, or one atomic claim seam; no read/check followed by an unguarded create
+- [ ] Upsert/settings pages (row created by the first save) send `buildUpsertOptimisticLockHeader(updatedAt)` (or `optimisticLockUpdatedAt={updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}`); the server checks before create and maps a unique violation to the standard 409 (`optimisticLockConflictFromUniqueViolation`)
 - [ ] Idempotency retries return the original outcome and concurrent contenders have a deterministic single winner
 
 ## 7. Search Configuration
@@ -321,9 +326,9 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 - [ ] No required fields removed from `BootstrapData`
 
 ### Deprecation Protocol (when changing any of the above)
-- [ ] `@deprecated` JSDoc added with migration guidance and target removal version
+- [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
-- [ ] Documented in UPGRADE_NOTES.md
+- [ ] Documented in `upgrade-notes/unreleased/` (plus `upgrade-notes/compatibility-records/` for contract-surface records or `upgrade-notes/security-exceptions/` for Emergency Security Exceptions; never edit `UPGRADE_NOTES.md` directly or append dated entries / manual index links to `BACKWARD_COMPATIBILITY.md` in feature/fix PRs)
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
 
 ## 23. Observability & Error Reporting
@@ -342,6 +347,7 @@ Flag any of these patterns as violations:
 | Anti-Pattern | Severity | Fix |
 |---|---|---|
 | Removed/renamed event ID without deprecation bridge | Critical | Keep old ID, emit both, deprecate after one minor version |
+| New money field as `number`, bare decimal string or `<field>Exact` pair | High | Use the Money shapes from `@open-mercato/shared/lib/money`: `Money` in domain code, `MoneyInput` in payloads, `MoneySnapshot` in messages, `MoneyColumns` in entities |
 | Removed/renamed widget spot ID | Critical | Keep old spot ID, add new one additively |
 | Removed field from API response schema | Critical | Keep field (set to null/default if no longer meaningful), deprecate |
 | Renamed/removed DB column or table | Critical | Keep old column, add new one, backfill, deprecate old |
@@ -364,3 +370,20 @@ Flag any of these patterns as violations:
 | One-letter variable name | Low | Use descriptive name |
 | Inline comment on self-explanatory code | Low | Remove comment |
 | Added docstring on unchanged function | Low | Remove docstring |
+| `getAuthFromRequest` / `getAuthFromCookies` in a handler that receives `ctx.auth` | High | Use `ctx.auth` from the dispatcher |
+| `createRequestContainer()` in a `lib/` helper, a loop or a per-item callback | High | Create it once per handler and pass the container or services down |
+| Query awaited per item inside a loop | High | One `$in` query or the ORM dataloader |
+| `pbkdf2Sync` / `scryptSync` / `readFileSync` on a request path | High | Async API; memoize deterministic results |
+| Database query, timer or `bus.on` inside a DI registrar | High | Do it once per process, where the service is created |
+| Runtime `information_schema` probe | Medium | ORM metadata (`em.getMetadata()`) or a process memo keyed by schema version |
+| `em.getKysely<any>()` or `'column' as any` | Medium | A typed table interface for the tables the module touches |
+
+## 25. Request-Path Performance
+
+- [ ] Handlers use `ctx.auth`; auth is resolved once per request
+- [ ] At most one `createRequestContainer()` per handler; none in `lib/` helpers, loops or callbacks
+- [ ] The request `em` is reused; every `em.fork()` states why
+- [ ] No query per item in a loop; related records load in one batched query
+- [ ] No database query, timer or event subscription inside a DI registrar
+- [ ] No `*Sync` crypto or filesystem calls on request paths
+- [ ] New or changed list, detail and write routes state their statement count

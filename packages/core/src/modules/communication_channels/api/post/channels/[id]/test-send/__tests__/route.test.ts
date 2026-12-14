@@ -21,7 +21,7 @@ class ChannelAccessDeniedErrorMock extends Error {}
 
 const em = { fork: () => em }
 
-let credentialsService: { resolve: jest.Mock } | null = null
+let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -62,6 +62,13 @@ jest.mock('../../../../../../lib/route-mutation-guard', () => ({
   validateRouteMutationGuard: (...args: unknown[]) => validateRouteMutationGuardMock(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ t: (_key: string, fallback: string) => fallback })),
+}))
+
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polish from '../../../../../../i18n/pl.json'
 import { POST } from '../route'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -234,7 +241,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
   beforeEach(() => {
     jest.clearAllMocks()
-    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS) }
+    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS), resolveById: jest.fn(async () => SMTP_CREDENTIALS) }
     getAuthFromRequestMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
@@ -292,6 +299,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
     await invoke('qa@example.com')
 
     expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).not.toHaveBeenCalled()
     expect(adapter.sendMessage.mock.calls[0][0].credentials).toEqual({})
   })
 
@@ -301,10 +309,28 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
     await invoke('qa@example.com')
 
-    expect(credentialsService?.resolve).toHaveBeenCalledWith('channel_gmail', {
+    expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).toHaveBeenCalledWith('cred-1', 'channel_gmail', {
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
       userId: USER_ID,
+    })
+  })
+
+  it('localizes 409 responses when the channel is disabled or not connected', async () => {
+    const t = createTranslator(polish)
+    jest.mocked(resolveTranslations).mockResolvedValue({ locale: 'pl', dict: polish, t, translate: t })
+
+    mockChannel({ isActive: false, status: 'connected' })
+    const disabledResponse = await invoke('qa@example.com')
+    expect(disabledResponse.status).toBe(409)
+    await expect(disabledResponse.json()).resolves.toEqual({ error: 'Kanał jest wyłączony.' })
+
+    mockChannel({ isActive: true, status: 'error' })
+    const errorStatusResponse = await invoke('qa@example.com')
+    expect(errorStatusResponse.status).toBe(409)
+    await expect(errorStatusResponse.json()).resolves.toEqual({
+      error: 'Kanał ma status „Błąd” i nie jest połączony.',
     })
   })
 })
