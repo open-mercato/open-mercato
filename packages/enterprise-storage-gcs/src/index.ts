@@ -128,10 +128,54 @@ function trimTrailingSlashes(value: string): string {
 function isValidHttpUrl(value: string): boolean {
   try {
     const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (value.includes('?') || value.includes('#') || parsed.search || parsed.hash) return false
+    return true
   } catch {
     return false
   }
+}
+
+function assertStaticallySafeGcsEndpoint(
+  rawEndpoint: string,
+  options: {
+    readonly allowInternal?: boolean
+    readonly env?: Record<string, string | undefined>
+  } = {},
+): void {
+  const allowInternal =
+    options.allowInternal ?? isAllowInternalStorageEndpointsEnabled(options.env)
+  let parsed: URL
+  try {
+    parsed = new URL(rawEndpoint)
+  } catch {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Google Cloud Storage endpoint must be a valid URL.',
+    )
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Google Cloud Storage endpoint must use http: or https: protocol.',
+    )
+  }
+  if (rawEndpoint.includes('?') || rawEndpoint.includes('#') || parsed.search || parsed.hash) {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Google Cloud Storage endpoint must not contain query string or fragment.',
+    )
+  }
+  if (allowInternal !== true && parsed.protocol !== 'https:') {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Google Cloud Storage custom endpoint must use https:// unless OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true.',
+    )
+  }
+  assertStaticallySafeStorageEndpoint(rawEndpoint, {
+    allowInternal,
+    env: options.env,
+  })
 }
 
 const bucketSchema = z
@@ -168,7 +212,10 @@ export const gcsSettingsSchema = z.object({
     optionalTrimmedString,
     z
       .string()
-      .refine(isValidHttpUrl, 'OM_STORAGE_GCS_ENDPOINT must be a valid HTTP(S) URL')
+      .refine(
+        isValidHttpUrl,
+        'OM_STORAGE_GCS_ENDPOINT must be a valid HTTP(S) URL without query string or fragment',
+      )
       .optional(),
   ),
   allowedCredentialPrefixes: z
@@ -352,6 +399,7 @@ export async function resolveGcsAuth(
   options: ResolveGcsAuthOptions,
 ): Promise<ResolvedGcsAuth> {
   const env = options.env ?? process.env
+  assertEnterpriseStorageEnabled(env, GCS_PACKAGE_NAME)
   const prefix = options.credentialsEnvPrefix?.trim()
 
   if (prefix) {
@@ -362,7 +410,7 @@ export async function resolveGcsAuth(
       )
     }
 
-    if (options.isSuperAdmin === false) {
+    if (options.isSuperAdmin !== true) {
       const mergedAllowlist = [
         ...(options.allowedCredentialPrefixes ?? []),
         ...(options.settings.allowedCredentialPrefixes ?? []),
@@ -393,6 +441,15 @@ export async function resolveGcsAuth(
   if (defaultKeyFile) {
     const validatedPath = await assertSafeCustodyFile(defaultKeyFile, 'OM_STORAGE_GCS_KEY_FILE')
     return { authMode: 'key_file', keyFilename: validatedPath }
+  }
+
+  const adcEnvPath = env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  if (adcEnvPath) {
+    await assertSafeCustodyFile(adcEnvPath, 'GOOGLE_APPLICATION_CREDENTIALS')
+  }
+  const processAdcPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  if (processAdcPath && processAdcPath !== adcEnvPath) {
+    await assertSafeCustodyFile(processAdcPath, 'GOOGLE_APPLICATION_CREDENTIALS')
   }
 
   return { authMode: 'workload_identity' }
@@ -760,10 +817,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
       settings.allowInternalEndpoints ?? isAllowInternalStorageEndpointsEnabled(env)
 
     if (endpoint) {
-      assertStaticallySafeStorageEndpoint(endpoint, { allowInternal, env })
+      assertStaticallySafeGcsEndpoint(endpoint, { allowInternal, env })
     }
 
-    if (config.credentialsEnvPrefix && options.isSuperAdmin === false) {
+    if (config.credentialsEnvPrefix && options.isSuperAdmin !== true) {
       const mergedAllowlist = [
         ...(settings.allowedCredentialPrefixes ?? []),
         ...parseAllowedCredentialPrefixes(env[GCS_ALLOWED_CREDENTIAL_PREFIXES_ENV]),
@@ -843,6 +900,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
 
   private async verifyEndpointSafe(): Promise<void> {
     if (!this.endpoint) return
+    assertStaticallySafeGcsEndpoint(this.endpoint, {
+      allowInternal: this.allowInternalEndpoints,
+      env: this.env,
+    })
     await assertSafeStorageEndpoint(this.endpoint, {
       allowInternal: this.allowInternalEndpoints,
       env: this.env,
@@ -896,7 +957,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
     if (signal?.aborted) {
       if (isStorageDriverError(signal.reason)) throw signal.reason
       throw new StorageDriverError('timeout', 'GCS operation aborted or timed out.', {
-        cause: signal.reason,
+        cause: signal.reason !== undefined ? createScrubbedCause(signal.reason) : undefined,
       })
     }
     const deadline = new AbortController()
@@ -912,14 +973,29 @@ export class GcsStorageDriver implements StorageDriverInstance {
         if (isStorageDriverError(operationSignal.reason)) {
           throw operationSignal.reason
         }
+        const rawCause = operationSignal.reason ?? error
         throw new StorageDriverError('timeout', 'GCS operation aborted or timed out.', {
-          cause: operationSignal.reason ?? error,
+          cause: rawCause !== undefined ? createScrubbedCause(rawCause) : undefined,
         })
       }
       throw error
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  private resolveEffectiveNamespace(partitionCode?: string): string | undefined {
+    const requested = typeof partitionCode === 'string' ? partitionCode.trim() : ''
+    if (this.defaultNamespace) {
+      if (requested && requested !== this.defaultNamespace) {
+        throw new StorageDriverError(
+          'scope_violation',
+          'Storage partition/namespace does not match active driver namespace.',
+        )
+      }
+      return this.defaultNamespace
+    }
+    return requested || undefined
   }
 
   private resolveWriteScope(
@@ -974,13 +1050,14 @@ export class GcsStorageDriver implements StorageDriverInstance {
     tenantId: string | null | undefined
     fileName: string
   }): string {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveOrgId, effectiveTenantId } = this.resolveWriteScope(
       payload.orgId,
       payload.tenantId,
     )
     return buildStorageObjectKey({
       pathPrefix: this.pathPrefix,
-      partitionCode: payload.partitionCode,
+      partitionCode: effectiveNamespace,
       orgId: effectiveOrgId,
       tenantId: effectiveTenantId,
       fileName: payload.fileName,
@@ -996,13 +1073,17 @@ export class GcsStorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
     const bucket = await this.getBucketHandle()
     const file = bucket.file(key)
@@ -1019,7 +1100,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
         ),
       )
     } catch (error) {
-      throw classifyGcsError(error, 'upload_failed')
+      throw classifyGcsError(error, 'upload_failed', { treat404AsNotFound: false })
     }
 
     return {
@@ -1042,13 +1123,17 @@ export class GcsStorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
     const bucket = await this.getBucketHandle()
     const file = bucket.file(key)
@@ -1082,9 +1167,9 @@ export class GcsStorageDriver implements StorageDriverInstance {
     } catch (error) {
       // Abort/destroy the resumable upload stream so partial bytes are never finalized
       if (!writeStream.destroyed) {
-        writeStream.destroy(error instanceof Error ? error : undefined)
+        writeStream.destroy()
       }
-      throw classifyGcsError(error, 'upload_failed')
+      throw classifyGcsError(error, 'upload_failed', { treat404AsNotFound: false })
     } finally {
       keyUploads.delete(writeStream)
       if (keyUploads.size === 0) {
@@ -1108,9 +1193,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ buffer: Buffer; contentType?: string }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
 
     const bucket = await this.getBucketHandle()
@@ -1134,9 +1220,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
   }
 
   async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
 
     const bucket = await this.getBucketHandle()
@@ -1183,17 +1270,42 @@ export class GcsStorageDriver implements StorageDriverInstance {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-    const stream = await this.readStream(partitionCode, storagePath)
-    return toLocalPathFromStream(stream, storagePath, { prefix: 'om-gcs-' })
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
+    return this.withDeadline(undefined, async (operationSignal) => {
+      const stream = await this.readStream(effectiveNamespace ?? '', storagePath)
+      const onAbort = () => {
+        if (!stream.destroyed) {
+          stream.destroy(
+            operationSignal.reason instanceof Error
+              ? operationSignal.reason
+              : new StorageDriverError('timeout', 'GCS operation timed out.'),
+          )
+        }
+      }
+      if (operationSignal.aborted) {
+        onAbort()
+      } else {
+        operationSignal.addEventListener('abort', onAbort, { once: true })
+      }
+      try {
+        return await toLocalPathFromStream(stream, storagePath, {
+          prefix: 'om-gcs-',
+          signal: operationSignal,
+        })
+      } finally {
+        operationSignal.removeEventListener('abort', onAbort)
+      }
+    })
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     try {
-      await this.deleteStrict(partitionCode, key)
+      await this.deleteStrict(effectiveNamespace ?? '', key)
     } catch (error) {
       if (
         isStorageDriverError(error) &&
@@ -1213,9 +1325,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     const bucket = await this.getBucketHandle()
     const file = bucket.file(key)
@@ -1232,9 +1345,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
   }
 
   async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     const active = this.activeUploads.get(key)
     if (active) {
@@ -1245,7 +1359,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
       }
       this.activeUploads.delete(key)
     }
-    await this.deleteStrict(partitionCode, key)
+    await this.deleteStrict(effectiveNamespace ?? '', key)
   }
 
   async listObjects(input: {
@@ -1257,9 +1371,10 @@ export class GcsStorageDriver implements StorageDriverInstance {
     truncated: boolean
     nextContinuationToken?: string
   }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace()
     const scopedPrefix = assertStorageListPrefixScoped(input.prefix, this.scope, {
       pathPrefix: this.pathPrefix,
-      namespace: this.defaultNamespace,
+      namespace: effectiveNamespace,
     })
 
     const bucket = await this.getBucketHandle()
@@ -1285,7 +1400,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
 
       const files = filterScopedObjects(mapped, this.scope, {
         pathPrefix: this.pathPrefix,
-        namespace: this.defaultNamespace,
+        namespace: effectiveNamespace,
       })
 
       const nextToken =
@@ -1311,16 +1426,17 @@ export class GcsStorageDriver implements StorageDriverInstance {
     contentLength?: number
     createOnly?: boolean
   }): Promise<string> {
+    const effectiveNamespace = this.resolveEffectiveNamespace()
     const key = assertStorageKeyScoped(input.storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      namespace: this.defaultNamespace,
+      namespace: effectiveNamespace,
     })
 
     const expiresInSeconds =
       input.expiresInSeconds ?? DEFAULT_GCS_SIGNED_URL_EXPIRES_SECONDS
     if (
       !Number.isFinite(expiresInSeconds) ||
-      expiresInSeconds <= 0 ||
+      expiresInSeconds < 1 ||
       expiresInSeconds > MAX_GCS_SIGNED_URL_EXPIRES_SECONDS
     ) {
       throw new StorageDriverError(
@@ -1370,7 +1486,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
       if (signal?.aborted) {
         if (isStorageDriverError(signal.reason)) throw signal.reason
         throw new StorageDriverError('timeout', 'GCS probe aborted or timed out.', {
-          cause: signal.reason,
+          cause: signal.reason !== undefined ? createScrubbedCause(signal.reason) : undefined,
         })
       }
       const bucket = await this.getBucketHandle()
@@ -1402,7 +1518,7 @@ export class GcsStorageDriver implements StorageDriverInstance {
       return {
         ok: false,
         code: mapped.code,
-        detail: mapped.message,
+        detail: scrubGcsSecrets(mapped.message),
       }
     }
   }
@@ -1438,8 +1554,8 @@ export function createGcsStorageDriverDefinition(
       if (context.settings.endpoint) {
         // Propagate StorageDriverError('unsafe_endpoint') directly so resolveStorageProvider
         // surfaces `unsafe_endpoint` while sync validator bridges catch it as `false`.
-        assertStaticallySafeStorageEndpoint(context.settings.endpoint, {
-          allowInternal: context.settings.allowInternalEndpoints,
+        assertStaticallySafeGcsEndpoint(context.settings.endpoint, {
+          allowInternal: context.settings.allowInternalEndpoints === true,
         })
       }
 
@@ -1455,6 +1571,10 @@ export function createGcsStorageDriverDefinition(
     },
     async create({ settings, rawConfig }, host: StorageDriverHost): Promise<StorageDriverInstance> {
       assertEnterpriseStorageEnabled(host.env, GCS_PACKAGE_NAME)
+      const hostWithPrivilege = host as StorageDriverHost & {
+        readonly isSuperAdmin?: boolean
+        readonly trustedPartition?: boolean
+      }
       return GcsStorageDriver.create({
         settings,
         config: rawConfig,
@@ -1462,6 +1582,8 @@ export function createGcsStorageDriverDefinition(
         scope: host.scope ?? null,
         namespace: host.namespace ?? host.partitionCode,
         logger: host.logger,
+        isSuperAdmin:
+          hostWithPrivilege.isSuperAdmin === true || hostWithPrivilege.trustedPartition === true,
         storageFactory: overrides.storageFactory,
         lookupHost: overrides.lookupHost,
       })
