@@ -223,6 +223,63 @@ describe('OnboardingService', () => {
     })
   })
 
+  describe('terms snapshot', () => {
+    const termsSnapshot = {
+      termsDocumentId: 'doc-2',
+      termsDocumentVersion: 2,
+      termsDocumentContentHash: 'hash-2',
+    }
+
+    it('stores the terms snapshot on a new signup', async () => {
+      const em = createMockEm()
+      await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(em.create.mock.calls[0][1]).toMatchObject(termsSnapshot)
+    })
+
+    it('stores the new terms snapshot when an expired signup is started again', async () => {
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        expiresAt: new Date(Date.now() - 1000),
+        termsDocumentId: 'doc-1',
+        termsDocumentVersion: 1,
+        termsDocumentContentHash: 'hash-1',
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(request).toMatchObject(termsSnapshot)
+    })
+
+    it('keeps the accepted terms snapshot when an active pending signup gets a reminder', async () => {
+      const accepted = {
+        termsDocumentId: 'doc-1',
+        termsDocumentVersion: 1,
+        termsDocumentContentHash: 'hash-1',
+      }
+      const existing = makeRequest({ lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000), ...accepted })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
+      expect(request).toMatchObject(accepted)
+    })
+  })
+
+  describe('clearLastEmailSent', () => {
+    it('persists through a direct update bound to the current token', async () => {
+      const request = makeRequest({ lastEmailSentAt: new Date() })
+      const nativeUpdate = jest.fn().mockResolvedValue(1)
+      const em = createMockEm({ nativeUpdate })
+
+      await new OnboardingService(em).clearLastEmailSent(request)
+
+      expect(nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: 'req-1', tokenHash: request.tokenHash },
+        { lastEmailSentAt: null },
+      )
+      expect(request.lastEmailSentAt).toBeNull()
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+  })
+
   describe('findPendingByToken', () => {
     it('queries with hashed token', async () => {
       const em = createMockEm()

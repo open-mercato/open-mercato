@@ -215,6 +215,15 @@ export class OnboardingService {
     return true
   }
 
+  async clearLastEmailSent(request: OnboardingRequest) {
+    await this.em.nativeUpdate(
+      OnboardingRequest,
+      { id: request.id, tokenHash: request.tokenHash },
+      { lastEmailSentAt: null },
+    )
+    request.lastEmailSentAt = null
+  }
+
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {
     request.readyEmailSentAt = sentAt
     await this.em.flush()
