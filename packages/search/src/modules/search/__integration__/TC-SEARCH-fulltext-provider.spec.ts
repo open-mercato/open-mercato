@@ -34,12 +34,13 @@ test('full-text diagnostics and search routes agree on the active provider', asy
   await login(page, 'admin')
   await page.goto('/backend/config/search')
   await expect(page.getByRole('heading', { name: 'Search Settings' })).toBeVisible()
-  await expect(page.getByText(/^Driver:/)).toBeVisible()
+  const fulltext = page.getByRole('heading', { name: /Full.?text Search/i }).locator('..')
+  await expect(fulltext.getByText(/^Driver:/)).toBeVisible()
   if (diagnostics.activeDriver) {
-    await expect(page.getByText(diagnostics.activeDriver.label, { exact: false }).first()).toBeVisible()
+    await expect(fulltext.getByText(diagnostics.activeDriver.label, { exact: false }).first()).toBeVisible()
   }
-  await page.getByRole('tab', { name: 'Index Management' }).click()
+  await fulltext.getByRole('tab', { name: 'Index Management' }).click()
   if (!diagnostics.configured) {
-    await expect(page.getByText('Full-text search driver not configured')).toBeVisible()
+    await expect(fulltext.getByText('Fulltext search is not configured.')).toBeVisible()
   }
 })
