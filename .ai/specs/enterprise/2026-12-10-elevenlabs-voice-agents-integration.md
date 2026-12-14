@@ -132,8 +132,9 @@ Gaps of the motivating demo that are **out of scope** (D1): booking domain, wait
 | End of call | post-call webhook `post_call_transcription`, `call_initiation_failure`; `GET /v1/convai/conversations/{id}` fallback | `ElevenLabs-Signature` HMAC with timestamp on the raw body; workspace webhook with per-agent override; dedupe by `conversation_id` |
 | Regression tests (Phase 8) | Tests API, simulate conversation | |
 
-Regional hosts (US, EU, India, Singapore) exist. **To verify in the Phase 0 spike:** availability of system variables
-(`system__conversation_id`) in tool parameters, server-tool response timeout setting, and webhook creation via API.
+Regional hosts (US, EU, India, Singapore) exist. System variables in tool parameters, the server-tool timeout,
+client overrides and webhook/tool creation through the API were verified live in Phase 0 (results in
+[Phase 0](#phase-0---elevenlabs-verification-spike-blocks-phase-3)).
 
 ### Call channels (D6)
 
@@ -274,8 +275,15 @@ ElevenLabs → POST /api/elevenlabs/b/{bindingRouteKey}/tools/{toolName}
 ```
 
 The design depends on ElevenLabs setting `system__conversation_id` server-side in tool parameters. Phase 0
-verifies this. If it is not available, the fallback is a per-conversation tool token in a dynamic variable; the
-token is only an identifier of the stored context and grants nothing beyond it.
+confirmed this: a body parameter declared with `dynamic_variable: 'system__conversation_id'` carries the real
+conversation id, and a client that sends any `system__*` dynamic variable has its connection closed (`1008`). The
+tool-token fallback is therefore not built.
+
+The webhook request carries no tool call id (the id, `chatcmpl-tool-…`, appears only in the transcript and in
+`GET /v1/convai/tools/{id}/executions`), so the gateway idempotency key is
+`sha256(conversation_id + toolName + canonical args)`. Post-call trace ingest de-duplicates tool spans by the
+transcript `request_id`. ElevenLabs does not retry a failed or timed-out call; the LLM may call again, which
+the idempotency key turns into a replay of the stored result.
 
 ### Flow 3 - end of conversation
 
@@ -341,8 +349,8 @@ export function registerAgentRuntimeRunner(runner: AgentRuntimeRunner): () => vo
   `findByExternalRunId(runtime, externalRunId)`. `complete` is idempotent per run: a second call, or a call on a run
   already failed or cancelled, returns the stored result and changes nothing.
 - `agentExternalToolGateway` (DI): `execute({ runId, toolName, args, allowedTools, idempotencyKey })`.
-  Idempotency key = ElevenLabs tool call id (or `conversation_id + toolName + args hash`) so a retried tool call
-  never double-books.
+  Idempotency key = `conversation_id + toolName + args hash` (ElevenLabs sends no tool call id in the request,
+  Phase 0) so a repeated tool call never double-books.
 - Sweeper worker `agent-external-run-expiry` every minute: `waiting_external` past `expiresAt` → `fail('external_timeout')`
   and runner `cancel()`.
 - Evals: deterministic assertions and sampled LLM-judge run on completed external runs (already true for
@@ -358,7 +366,8 @@ external?: {
   expose: boolean               // default false: never callable by an external runtime
   allowMutation?: boolean       // required in addition to isMutation for write tools
   description?: string          // caller-facing description used when provisioning the remote tool
-  timeoutMs?: number            // tool budget hint, default 3000
+  timeoutMs?: number            // tool budget hint, default 3000; the provisioned remote
+                                //   response_timeout_secs is set above it (ElevenLabs minimum 5 s)
   subjectArg?: string           // argument the executor pins to the conversation subject
   subjectFree?: boolean         // or: the tool addresses no subject record
 }
@@ -419,13 +428,12 @@ Optimistic locking through `updated_at` (default ON).
 | `subject_entity_type` / `subject_id` | text / uuid, null | e.g. customer person |
 | `invitee_kind` / `invitee_ref` | text / text | `user` + user id, `api_key` + key id, `link` + link nonce hash |
 | `context` | jsonb | resolved dynamic variables + input; **encrypted** (names, phone numbers) |
-| `tool_token_hash` | text, null | only in the Phase 0 fallback: SHA-256 of the per-conversation token, never the token |
 | `deadline_at` | timestamptz | ring timeout, then max duration + grace |
 | `outcome` | text, null | provider-neutral: `completed`, `declined`, `missed`, `ended_by_user`, `failed` + agent output |
 | `requested_at` / `answered_at` / `ended_at` | timestamptz | |
 | `last_error` | text, null | safe code only |
 
-Indexes: `(organization_id, status, created_at)`, unique `remote_conversation_id`, `tool_token_hash`.
+Indexes: `(organization_id, status, created_at)`, unique `remote_conversation_id`.
 The per-tenant concurrency limit counts rows in `requested | in_progress | ending`.
 
 ### ElevenLabsWebhookReceipt (`elevenlabs_webhook_receipts`)
@@ -459,7 +467,7 @@ Rotating the tool secret re-provisions every binding's remote tools; both values
 |---|---|---|
 | `apiKey` | secret | ElevenLabs API key |
 | `region` | select | `default`, `us`, `eu`, `in`, `sg` → base URL |
-| `postCallWebhookSecret` | secret | from ElevenLabs workspace webhook; `helpDetails` shows the endpoint URL and steps |
+| `postCallWebhookSecret` | secret | filled by OM: "Create webhook" calls `POST /v1/workspace/webhooks` (`auth_type: 'hmac'`) and stores the returned `webhook_secret`; manual entry stays possible, `helpDetails` shows the endpoint URL and steps |
 | `toolSecret` | secret | generated by OM ("Generate"), sent as header by provisioned tools |
 
 ### `phone_calls` additions (OSS, delivered with this spec)
@@ -585,6 +593,16 @@ Against a real ElevenLabs workspace, confirm and record in this spec:
 5. Whether webhook and tool creation work through the API (needed for one-click provisioning).
 Outcome decides between the primary design and the tool-token fallback in Flow 2.
 
+**Results (2026-12-14, live workspace, text-only test agent, all test resources deleted afterwards):**
+
+| # | Question | Result | Consequence |
+|---|---|---|---|
+| 1 | Server-set `system__conversation_id` | Yes. A body parameter with `dynamic_variable: 'system__conversation_id'` (also `system__agent_id`) arrives with the real values. A client sending `system__*` in `dynamic_variables` is disconnected (`1008 Invalid message received`); ordinary variables are accepted. `GET /v1/convai/conversation/token` returns `conversation_id` before the call starts. | Primary design. No tool-token fallback, no `tool_token_hash` column. |
+| 2 | Stable tool call id | Not in the webhook request (headers: `User-Agent: ElevenLabs/1.0` plus configured headers only). The id (`chatcmpl-tool-…`) is in the transcript (`tool_calls[].request_id`) and in the tool executions API. | Idempotency key `conversation_id + toolName + args hash`; trace ingest de-duplicates by `request_id`. |
+| 3 | Client overrides | Every `conversation_config_override` flag defaults to `false`; an override of a disabled field closes the connection (`1008 Override for field 'prompt' is not allowed by config.`). **`platform_settings.auth.enable_auth` defaults to `false`: anyone who knows the agent id can start a conversation.** | Binding health check requires every override flag `false` and `enable_auth: true` (OM mints tokens with the API key); provisioning sets both, drift shows a warning. |
+| 4 | Server-tool timeout | Per tool `response_timeout_secs`, 5-300 s. On timeout the call fails as `external_server` / "Request timed out" (HTTP 504) after exactly the limit; the agent receives an error, no automatic retry. `tool_error_handling_mode` (`auto`/`summarized`/`passthrough`/`hide`) controls what the LLM sees. The endpoint is not told that ElevenLabs gave up. | OM budget below the remote timeout; a write that finishes after the remote timeout is replayed by the idempotency key if the LLM calls again. Provision with `tool_error_handling_mode: 'passthrough'` so the safe error code reaches the agent. |
+| 5 | Tools and webhooks through the API | Yes. `POST /v1/convai/tools` (webhook type, headers, `dynamic_variable` params, timeout), attach through `conversation_config.agent.prompt.tool_ids`; `POST /v1/workspace/webhooks` returns `webhook_id` + `webhook_secret`; per-agent attach through `platform_settings.workspace_overrides.webhooks.post_call_webhook_id` + `events`. A webhook still referenced by an agent cannot be deleted (`webhook_in_use`). | One-click provisioning of tools and the post-call webhook; deprovisioning detaches from agents before deleting the webhook. |
+
 ### Phase 1 - Part A: AO external runtime contract (enterprise)
 1. Runner registry + `defineAgent` honours `runtime: 'external'` + `externalRunner`; dispatch through the
    registry. Unit tests with a fake runner.
@@ -604,7 +622,7 @@ Outcome decides between the primary design and the tool-token fallback in Flow 2
 
 ### Phase 3 - Part C: browser conversations and server tools
 1. `ElevenLabsRuntimeRunner`, generic agent `elevenlabs.voice_conversation`, conversation entity and lifecycle.
-2. Accept / decline / client-ended routes, conversation token, invitee binding, server-side context (tool token only if Phase 0 requires the fallback), `elevenlabs-ring-timeout` job.
+2. Accept / decline / client-ended routes, conversation token, invitee binding, server-side context, `elevenlabs-ring-timeout` job.
 3. Server-tool route + tool provisioning in ElevenLabs.
 4. Test call panel (binding detail + AO "Voice" tab).
 
@@ -657,9 +675,10 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Tool route called without a real conversation | High | security | Unguessable route key + per-binding secret + live conversation lookup; Phase 0 verifies server-set `conversation_id` | Low |
 | Forged or replayed webhooks | High | security | HMAC on raw body + timestamp window, dedupe on `(conversation_id, type)`, optional IP allow-list | Low |
 | Agent mutates data wrongly (hallucinated slot) | High | data | Tools validate against live data; mutations are commands with audit and undo; agent prompt guidance; outcome review in conversation detail | Medium: no human in the loop by design (D4) |
-| Duplicate booking from a retried tool call | Medium | data | Gateway idempotency key; tools idempotent per conversation | Low |
+| Duplicate booking from a retried tool call | Medium | data | Gateway idempotency key `conversation_id + toolName + args hash` (ElevenLabs sends no call id, Phase 0); tools idempotent per conversation | Low |
+| Agent started without an OM-issued token | High | security / cost | Provisioning sets `platform_settings.auth.enable_auth: true` (default is `false`, Phase 0); health check and drift warning when it is off | Low |
 | Post-call webhook never arrives | Medium | workflow | Fallback fetch after client end; sweeper fails at deadline | Low |
-| Slow tools break conversation flow | Medium | UX | `timeoutMs` per tool, 200 + `unavailable` on timeout, p95 tool latency on conversation detail | Medium |
+| Slow tools break conversation flow | Medium | UX | `timeoutMs` per tool below the remote `response_timeout_secs` (min 5 s), 200 + `unavailable` on timeout, p95 tool latency on conversation detail | Medium |
 | Cost runaway (long or many calls) | Medium | cost | Max duration, per-tenant concurrency limit, ring timeout | Low |
 | Shared ElevenLabs workspace across tenants | Medium | tenancy | Tenant resolved from stored conversation, never from agent id or payload | Low |
 | Transcripts contain personal data | High | GDPR | Encrypted transcript and context; `phone_calls.transcript.view`; erasure follows phone_calls retention phase; ElevenLabs-side retention documented | Medium until phone_calls Phase 7 |
@@ -710,3 +729,8 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - 2026-12-14 - Review fixes: Part B specs ship with #12292 (merge order); Phase 0 gates Phase 3, not Part A; the
   package owns the ring-timeout timer, and the AO `expiresAt` is only a backstop; defined the late post-call webhook
   after a terminal run.
+- 2026-12-14 - Phase 0 done against a live workspace: server-set `system__conversation_id` confirmed and
+  `system__*` client variables rejected, so the tool-token fallback and `tool_token_hash` are dropped; no tool
+  call id in the webhook request (idempotency key from conversation, tool and args); overrides off by default but
+  `enable_auth` off by default too (provisioning and health check enforce it); remote tool timeout 5-300 s, no
+  retry; tools and the post-call webhook (with its HMAC secret) can be provisioned through the API.
