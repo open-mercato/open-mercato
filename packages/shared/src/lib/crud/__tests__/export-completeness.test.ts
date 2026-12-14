@@ -127,6 +127,7 @@ describe('CRUD export completeness, localization, and field collisions (CRUD-01,
         const route = makeCrudRoute({
           metadata: { GET: { requireAuth: true } },
           orm: { entity: MockEntity, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+          indexer: { entityType: 'customers:customer_entity' },
           list: {
             schema: listSchema,
             entityId: 'customers:customer_entity',
@@ -158,6 +159,7 @@ describe('CRUD export completeness, localization, and field collisions (CRUD-01,
         const route = makeCrudRoute({
           metadata: { GET: { requireAuth: true } },
           orm: { entity: MockEntity, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+          indexer: { entityType: 'customers:customer_entity' },
           list: {
             schema: listSchema,
             entityId: 'customers:customer_entity',
@@ -210,6 +212,7 @@ describe('CRUD export completeness, localization, and field collisions (CRUD-01,
         const route = makeCrudRoute({
           metadata: { GET: { requireAuth: true } },
           orm: { entity: MockEntity, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+          indexer: { entityType: 'catalog:catalog_product' },
           list: {
             schema: listSchema,
             entityId: 'catalog:catalog_product',
@@ -261,6 +264,7 @@ describe('CRUD export completeness, localization, and field collisions (CRUD-01,
       const route = makeCrudRoute({
         metadata: { GET: { requireAuth: true } },
         orm: { entity: MockEntity, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        indexer: { entityType: 'catalog:catalog_product' },
         list: {
           schema: listSchema,
           entityId: 'catalog:catalog_product',
