@@ -132,7 +132,7 @@ Migration: one SQL migration in `customers/migrations/` plus an updated `.snapsh
 
 ## 📝 API Contracts
 
-All routes are tenant/org scoped through the standard `withScopedPayload` / organization-scope helpers. List and detail responses include `updatedAt`. Writes go through the command bus (undoable), mutation guards and optimistic locking (default ON).
+All routes are tenant/org scoped through the standard `withScopedPayload` / organization-scope helpers. List and detail responses include `updatedAt`. Writes go through the command bus (undoable), mutation guards and optimistic locking (default ON). Record-level write denial is not checked by these routes, as on the other company sub-resources (addresses, tags, comments): `_access.canEdit` is a rendering convention, and a record-access provider that must block link writes governs `/api/customers/company-links` (entity `customers:customer_company_link`, command resource kind `customers.company_link`) through its mutation guards or interceptors.
 
 ### Relationship types — `/api/customers/company-link-types` (`makeCrudRoute`)
 
@@ -240,7 +240,7 @@ These run inside `withAtomicFlush(em, …, { transaction: true })` in the create
 
 ### Company v2 detail page: Relationships tab
 
-- **Tab registration:** `CompanyDetailTabs` gets a built-in `'relationships'` tab (icon `Network`, label `customers.companies.detail.tabs.relationships`, next to the other company detail tab keys) placed right after the hierarchy capability's `hierarchy` tab (icon `GitBranch`), which itself follows People, with an optional additive `relationshipsCount` badge prop. The tab is shown to everyone with `customers.companies.view`. Add/Edit/Delete controls appear only with `customers.companies.manage`.
+- **Tab registration:** `CompanyDetailTabs` gets a built-in `'relationships'` tab (icon `Network`, label `customers.companies.detail.tabs.relationships`, next to the other company detail tab keys) placed right after the hierarchy capability's `hierarchy` tab (icon `GitBranch`), which itself follows People, with an optional additive `relationshipsCount` badge prop. The tab is shown to everyone with `customers.companies.view`. Add/Edit/Delete controls appear only when the page is editable: `customers.companies.manage` and record-level edit access on the viewed company (`recordAccess.canEdit`), the same `canEditCompany` flag that gates the rest of the page.
 - **Corporate hierarchy group (read-only):** above the typed list, the tab renders the canonical parent and the first page of direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), labelled "Parent company" / "Child companies (n)" from the hierarchy's own fields. It has **no** Add/Edit/Remove action; one "Open hierarchy" action switches to the company's Hierarchy tab, and a hint points to the company form's parent company field, which owns parent changes (audit A5). The group is hidden when the company has neither a parent nor children, and a failure there degrades to a compact inline error while the typed list still renders.
 - **`CompanyLinksSection`:** a flat list of typed links (never the corporate hierarchy) sorted by type name and then related company name. Each row shows:
   - the **label** chip (the link type's own label, e.g. "Partner", or the per-side label of a tenant-defined `parent_child` type);
