@@ -20,6 +20,8 @@ type ProbeResult = {
   diSees: string | null
   commandSees: string | null
   instanceofAcrossRegistries: boolean
+  revisions: { cli: number; di: number }
+  eventsShareStore: boolean | null
 }
 
 const TSCONFIG = {
@@ -36,6 +38,7 @@ const STATE_SOURCE = `
   counters.__omProbeEvaluations = (counters.__omProbeEvaluations ?? 0) + 1
   export const probeStore = new AsyncLocalStorage<string>()
   export class ProbeRecord {}
+  export const revision = 1
 `
 
 const COMMAND_SOURCE = `
@@ -48,12 +51,12 @@ const GENERATED_MODULES: Record<string, string> = {
   'entities.ids.generated': 'export const E = {}',
   'entities.generated': 'export const entities = []',
   'modules.cli.generated': `
-    import { probeStore, ProbeRecord } from '@/modules/probe/lib/state'
-    export const modules = [{ id: 'probe', probe: { probeStore, ProbeRecord } }]
+    import { probeStore, ProbeRecord, revision } from '@/modules/probe/lib/state'
+    export const modules = [{ id: 'probe', probe: { probeStore, ProbeRecord, revision } }]
   `,
   'di.generated': `
-    import { probeStore, ProbeRecord } from '@/modules/probe/lib/state'
-    export const diRegistrars = [() => ({ probeStore, ProbeRecord })]
+    import { probeStore, ProbeRecord, revision } from '@/modules/probe/lib/state'
+    export const diRegistrars = [() => ({ probeStore, ProbeRecord, revision })]
   `,
   'command-loaders.generated': `
     export const commandLoaderEntries = [
@@ -79,7 +82,12 @@ function writeFixture(): string {
   return appRoot
 }
 
-function probeInNode(appRoot: string): ProbeResult {
+const EVENTS_SOURCE = `
+  import { probeStore } from '@/modules/probe/lib/state'
+  export const eventModuleConfigs = [{ moduleId: 'probe', probeStore }]
+`
+
+function probeInNode(appRoot: string, env: Record<string, string> = {}): ProbeResult {
   const loaderUrl = pathToFileURL(path.resolve(__dirname, '../dynamicLoader.ts')).href
   const script = `
     import { loadBootstrapData } from ${JSON.stringify(loaderUrl)}
@@ -95,6 +103,10 @@ function probeInNode(appRoot: string): ProbeResult {
       evaluations: globalThis.__omProbeEvaluations,
       sameStore: fromCli.probeStore === fromDi.probeStore,
       instanceofAcrossRegistries: fromCommand.isProbeRecord(new fromDi.ProbeRecord()),
+      revisions: { cli: fromCli.revision, di: fromDi.revision },
+      eventsShareStore: data.eventModuleConfigs?.[0]
+        ? data.eventModuleConfigs[0].probeStore === fromCli.probeStore
+        : null,
       ...seen,
     }))
   `
@@ -104,9 +116,24 @@ function probeInNode(appRoot: string): ProbeResult {
     {
       cwd: process.cwd(),
       encoding: 'utf8',
-      env: { ...process.env, OM_LOG_DESTINATION: 'stderr' },
+      env: { ...process.env, OM_LOG_DESTINATION: 'stderr', ...env },
     },
   )) as ProbeResult
+}
+
+function readCacheMetadata(appRoot: string, baseName: string): { isolated?: boolean } {
+  const metadataPath = path.join(appRoot, '.mercato/generated', `${baseName}.mjs.cache.json`)
+  return JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as { isolated?: boolean }
+}
+
+function snapshotCompiledOutputs(appRoot: string): Record<string, number> {
+  const generatedDir = path.join(appRoot, '.mercato/generated')
+  const snapshot: Record<string, number> = {}
+  for (const relativePath of fs.readdirSync(generatedDir, { recursive: true }) as string[]) {
+    if (!relativePath.endsWith('.mjs')) continue
+    snapshot[relativePath] = fs.statSync(path.join(generatedDir, relativePath)).mtimeMs
+  }
+  return snapshot
 }
 
 describe('dynamic loader — one module graph across bootstrap registries (#8634)', () => {
@@ -131,6 +158,8 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
       diSees: 'held',
       commandSees: 'held',
       instanceofAcrossRegistries: true,
+      revisions: { cli: 1, di: 1 },
+      eventsShareStore: null,
     })
   })
 
@@ -143,5 +172,77 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     expect(result.evaluations).toBe(1)
     expect(result.sameStore).toBe(true)
     expect(result.commandSees).toBe('held')
+  })
+
+  it('reuses the shared build when nothing changed', () => {
+    const appRoot = createAppRoot()
+    probeInNode(appRoot)
+    const before = snapshotCompiledOutputs(appRoot)
+
+    probeInNode(appRoot)
+
+    expect(snapshotCompiledOutputs(appRoot)).toEqual(before)
+  })
+
+  it('rebuilds every entry against the new chunk when a shared app module changes', () => {
+    const appRoot = createAppRoot()
+    probeInNode(appRoot)
+    const statePath = path.join(appRoot, 'src/modules/probe/lib/state.ts')
+    fs.writeFileSync(statePath, STATE_SOURCE.replace('revision = 1', 'revision = 2'))
+
+    const result = probeInNode(appRoot)
+
+    expect(result.revisions).toEqual({ cli: 2, di: 2 })
+    expect(result.evaluations).toBe(1)
+    expect(result.sameStore).toBe(true)
+  })
+
+  it('adds an optional registry that appears later to the shared module graph', () => {
+    const appRoot = createAppRoot()
+    expect(probeInNode(appRoot).eventsShareStore).toBeNull()
+    writeFile(appRoot, '.mercato/generated/events.generated.ts', EVENTS_SOURCE)
+
+    const result = probeInNode(appRoot)
+
+    expect(result.eventsShareStore).toBe(true)
+    expect(result.evaluations).toBe(1)
+    expect(readCacheMetadata(appRoot, 'events.generated').isolated).toBeUndefined()
+  })
+
+  it('prunes only stale chunks that the current build no longer uses', () => {
+    const appRoot = createAppRoot()
+    probeInNode(appRoot)
+    const chunkDir = path.join(appRoot, '.mercato/generated/chunks')
+    const staleChunk = path.join(chunkDir, 'chunk-STALE.mjs')
+    const recentChunk = path.join(chunkDir, 'chunk-RECENT.mjs')
+    fs.writeFileSync(staleChunk, 'export {}\n')
+    fs.writeFileSync(recentChunk, 'export {}\n')
+    const anHourAgo = new Date(Date.now() - 60 * 60 * 1000)
+    fs.utimesSync(staleChunk, anHourAgo, anHourAgo)
+    const statePath = path.join(appRoot, 'src/modules/probe/lib/state.ts')
+    fs.writeFileSync(statePath, STATE_SOURCE.replace('revision = 1', 'revision = 3'))
+
+    const result = probeInNode(appRoot)
+
+    expect(result.revisions).toEqual({ cli: 3, di: 3 })
+    expect(fs.existsSync(staleChunk)).toBe(false)
+    expect(fs.existsSync(recentChunk)).toBe(true)
+  })
+
+  it('compiles each registry on its own when OM_DYNAMIC_LOADER_SHARED_CHUNKS=false, and rejoins the shared graph once it is removed', () => {
+    const appRoot = createAppRoot()
+
+    const isolated = probeInNode(appRoot, { OM_DYNAMIC_LOADER_SHARED_CHUNKS: 'false' })
+
+    expect(isolated.evaluations).toBe(3)
+    expect(isolated.sameStore).toBe(false)
+    expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBe(true)
+    expect(fs.existsSync(path.join(appRoot, '.mercato/generated/chunks'))).toBe(false)
+
+    const shared = probeInNode(appRoot)
+
+    expect(shared.evaluations).toBe(1)
+    expect(shared.sameStore).toBe(true)
+    expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBeUndefined()
   })
 })

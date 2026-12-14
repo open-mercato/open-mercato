@@ -118,6 +118,35 @@ describe('loadBootstrapData esbuild lifecycle', () => {
     expect(mockBuild.mock.calls.every(([options]) => typeof options.outfile === 'string')).toBe(true)
   })
 
+  it('falls back to separate builds when the shared build fails, then rejoins the shared build', async () => {
+    mockBuild.mockImplementationOnce(async () => {
+      throw new Error('shared build failed')
+    })
+
+    const data = await loadBootstrapData(appRoot)
+
+    expect(data.modules).toEqual([])
+    expect(mockBuild).toHaveBeenCalledTimes(1 + generatedNames.length)
+    const metadataPath = path.join(appRoot, '.mercato', 'generated', 'modules.cli.generated.mjs.cache.json')
+    expect(JSON.parse(fs.readFileSync(metadataPath, 'utf8')).isolated).toBe(true)
+
+    mockBuild.mockClear()
+    await loadBootstrapData(appRoot)
+
+    expect(mockBuild).toHaveBeenCalledTimes(1)
+    expect(mockBuild.mock.calls[0]![0].entryPoints).toHaveLength(generatedNames.length)
+    expect(JSON.parse(fs.readFileSync(metadataPath, 'utf8')).isolated).toBeUndefined()
+  })
+
+  it('reuses the shared build output on a later unchanged load', async () => {
+    await loadBootstrapData(appRoot)
+    mockBuild.mockClear()
+
+    await loadBootstrapData(appRoot)
+
+    expect(mockBuild).not.toHaveBeenCalled()
+  })
+
   it('stops esbuild after compilation and starts it again for a later changed load', async () => {
     await loadBootstrapData(appRoot)
 
