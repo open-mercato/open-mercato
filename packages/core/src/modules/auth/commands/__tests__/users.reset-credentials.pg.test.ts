@@ -16,6 +16,7 @@ import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AuthService } from '../../services/authService'
 import { RbacService } from '../../services/rbacService'
+import authCommands from '../../cli'
 import { PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
 import { generateAuthToken, hashAuthToken } from '../../lib/tokenHash'
 import { PUT as updateProfile } from '../../api/profile/route'
@@ -167,6 +168,36 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       await settled
     }
   }
+
+  it('retires only the selected staff user’s outstanding links and sessions after set-password', async () => {
+    const { user, session } = await createStaff()
+    const unrelated = await createStaff()
+    await issueReset(user)
+    await issueReset(unrelated.user)
+    const fixture = orm.em.fork()
+    const now = new Date()
+    await fixture.persist(fixture.create(PasswordReset, {
+      user,
+      token: hashAuthToken(generateAuthToken()),
+      expiresAt: new Date(now.getTime() + 60_000),
+      createdAt: now,
+    })).flush()
+    jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer(orm.em.fork()))
+    const setPassword = authCommands.find((command) => command.command === 'set-password')!
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      await setPassword.run(['--email', user.email, '--password', NEW_PASSWORD])
+    } finally {
+      log.mockRestore()
+    }
+
+    const after = orm.em.fork()
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
+    expect(await after.count(PasswordReset, { user: user.id, usedAt: null })).toBe(0)
+    expect(await after.count(Session, { id: session.id })).toBe(0)
+    expect(await after.count(PasswordReset, { user: unrelated.user.id, usedAt: null })).toBe(1)
+    expect(await after.count(Session, { id: unrelated.session.id })).toBe(1)
+  })
 
   it('retires old reset links on a valid password-only profile update and accepts newly issued links', async () => {
     const { user, session } = await createStaff()
