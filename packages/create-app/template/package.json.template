@@ -87,6 +87,7 @@
     "@open-mercato/scheduler-provider-local": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler-provider-postgres": "{{PACKAGE_VERSION}}",
     "@open-mercato/search": "{{PACKAGE_VERSION}}",
+    "@open-mercato/fulltext-meilisearch": "{{PACKAGE_VERSION}}",
     "@open-mercato/search-token-provider-postgres": "{{PACKAGE_VERSION}}",
     "@open-mercato/shared": "{{PACKAGE_VERSION}}",
     "@open-mercato/telemetry": "{{PACKAGE_VERSION}}",

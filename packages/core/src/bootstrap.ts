@@ -31,6 +31,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareFulltextProvider } from '@open-mercato/search/fulltext/provider'
 import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -521,10 +522,11 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // Register search module
+  const fulltextProvider = await prepareFulltextProvider()
   try {
     // Get configs from global registry (registered during app bootstrap)
     const searchModuleConfigs = getSearchModuleConfigs()
-    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs })
+    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs, fulltextProvider })
 
     // Register searchModuleConfigs in container so status API can access vector-enabled entities
     container.register({
@@ -681,7 +683,8 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
     }),
   })
   if (rateLimiterService) root.register({ rateLimiterService: asValue(rateLimiterService) })
-  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs })
+  const fulltextProvider = await prepareFulltextProvider()
+  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs, fulltextProvider })
   processEventSetupBuses.set(root, definitions)
 
   return () => {

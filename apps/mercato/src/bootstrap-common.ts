@@ -1,3 +1,4 @@
+import { setFulltextProviderManifestLoader } from '@open-mercato/search/fulltext/provider'
 import './lib/i18n/register-dictionary-loader'
 
 import type { BootstrapData } from '@open-mercato/shared/lib/bootstrap'
@@ -52,6 +53,7 @@ setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.genera
 setOcrProviderManifestLoader(() => import('@/.mercato/generated/ocr-providers.generated'))
 setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
+setFulltextProviderManifestLoader(() => import('@/.mercato/generated/fulltext-providers.generated'))
 setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
 registerGuidedTourRegistryLoader(async () => {
   const [anchors, tours] = await Promise.all([

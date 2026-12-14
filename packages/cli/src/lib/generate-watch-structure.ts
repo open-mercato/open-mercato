@@ -32,6 +32,7 @@ export type GenerateWatchStructureOptions = {
   queueProviderInputs?: string[]
   backupStorageProviderInputs?: string[]
   searchTokenProviderInputs?: string[]
+  fulltextProviderInputs?: string[]
   schedulerProviderInputs?: string[]
   rateLimitProviderInputs?: string[]
   eventTransportProviderInputs?: string[]
@@ -686,6 +687,7 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
   addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
   addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
+  addSpecializedInputs(options.fulltextProviderInputs, { category: 'fulltext-providers' }, 'fulltext-provider-input', 'membership')
   addSpecializedInputs(options.schedulerProviderInputs, { category: 'scheduler-providers' }, 'scheduler-provider-input', 'membership')
   addSpecializedInputs(options.rateLimitProviderInputs, { category: 'rate-limit-providers' }, 'rate-limit-provider-input', 'membership')
   addSpecializedInputs(options.eventTransportProviderInputs, { category: 'event-transport-providers' }, 'event-transport-provider-input', 'membership')

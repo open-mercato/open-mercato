@@ -85,6 +85,7 @@
     "@open-mercato/scheduler-provider-local": "workspace:*",
     "@open-mercato/scheduler-provider-postgres": "workspace:*",
     "@open-mercato/search": "workspace:*",
+    "@open-mercato/fulltext-meilisearch": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/sync-akeneo": "workspace:*",

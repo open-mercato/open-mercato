@@ -6,6 +6,7 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
+import { extractSearchableFields, FulltextProviderError, type FulltextProviderCapabilities, type FullTextSearchDriverConfig } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import type {
   FullTextSearchDriver,
@@ -25,7 +26,11 @@ export class FullTextSearchStrategy implements SearchStrategy {
   readonly name = 'Full-Text Search'
   readonly priority = 30 // Highest priority when available
 
-  constructor(private readonly driver: FullTextSearchDriver) {}
+  constructor(
+    private readonly driver: FullTextSearchDriver,
+    private readonly projection?: FullTextSearchDriverConfig,
+    readonly capabilities?: FulltextProviderCapabilities,
+  ) {}
 
   async isAvailable(): Promise<boolean> {
     return this.driver.isHealthy()
@@ -58,7 +63,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
   }
 
   async index(record: IndexableRecord): Promise<void> {
-    const doc = this.mapRecordToDocument(record)
+    const doc = await this.mapRecordToDocument(record)
     await this.driver.index(doc)
   }
 
@@ -82,7 +87,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
       return
     }
 
-    const docs = records.map((record) => this.mapRecordToDocument(record))
+    const docs = await Promise.all(records.map((record) => this.mapRecordToDocument(record)))
     return this.driver.bulkIndex(docs)
   }
 
@@ -93,6 +98,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
    */
   canPurge(): boolean {
     return typeof this.driver.purge === 'function' || typeof this.driver.listDocumentIds === 'function'
+      || typeof this.driver.listDocumentIdsPage === 'function'
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
@@ -113,10 +119,24 @@ export class FullTextSearchStrategy implements SearchStrategy {
     tenantId: string,
     organizationId: string | null,
   ): Promise<string[]> {
-    const listDocumentIds = this.driver.listDocumentIds
-    if (!listDocumentIds) return []
     const pageSize = 1000
     const recordIds = new Set<string>()
+    if (this.driver.listDocumentIdsPage) {
+      const seenCursors = new Set<string>()
+      let cursor: string | null = null
+      do {
+        const page = await this.driver.listDocumentIdsPage(entityId, tenantId, { cursor, limit: pageSize, organizationId })
+        for (const recordId of page.ids) recordIds.add(recordId)
+        cursor = page.nextCursor
+        if (cursor !== null) {
+          if (seenCursors.has(cursor)) throw new FulltextProviderError('partial_failure', { retryable: true })
+          seenCursors.add(cursor)
+        }
+      } while (cursor !== null)
+      return [...recordIds]
+    }
+    const listDocumentIds = this.driver.listDocumentIds
+    if (!listDocumentIds) return []
     for (let offset = 0; ; offset += pageSize) {
       const page = await listDocumentIds.call(this.driver, entityId, tenantId, {
         offset,
@@ -219,16 +239,28 @@ export class FullTextSearchStrategy implements SearchStrategy {
     }
   }
 
-  private mapRecordToDocument(record: IndexableRecord): FullTextSearchDocument {
+  private async mapRecordToDocument(record: IndexableRecord): Promise<FullTextSearchDocument> {
+    const resolver = this.projection?.encryptionMapResolver
+    const plaintext = plaintextSearchFields(record)
+    const fields = this.projection ? extractSearchableFields(plaintext, {
+      encryptedFields: await resolver?.(record.entityId),
+      fieldPolicy: this.projection.fieldPolicyResolver?.(record.entityId),
+    }) : plaintext
+    const presenter = resolver && record.presenter
+      ? { ...record.presenter, title: '', subtitle: undefined }
+      : record.presenter
+    const links = resolver
+      ? record.links?.map((link) => ({ ...link, label: link.kind === 'primary' ? 'Open' : 'View' }))
+      : record.links
     return {
       recordId: record.recordId,
       entityId: record.entityId,
       tenantId: record.tenantId,
       organizationId: record.organizationId,
-      fields: plaintextSearchFields(record),
-      presenter: record.presenter,
+      fields,
+      presenter,
       url: record.url,
-      links: record.links,
+      links,
     }
   }
 }

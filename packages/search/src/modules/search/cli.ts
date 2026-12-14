@@ -361,34 +361,22 @@ async function testMeilisearchCommand(): Promise<void> {
     return
   }
 
-  console.log(`Host: ${host}`)
+  console.log('Host: (configured)')
   console.log(`API Key: ${apiKey ? '(configured)' : '(not set)'}`)
   console.log('')
 
   try {
-    const { Meilisearch } = await import('meilisearch')
-    const client = new Meilisearch({ host, apiKey })
-
-    console.log('Testing connection...')
-    const health = await client.health()
-    console.log(`Health: ${health.status}`)
-
-    console.log('\nListing indexes...')
-    const indexes = await client.getIndexes()
-
-    if (indexes.results.length === 0) {
-      console.log('No indexes found.')
-    } else {
-      console.log(`Found ${indexes.results.length} index(es):`)
-      for (const index of indexes.results) {
-        const stats = await client.index(index.uid).getStats()
-        console.log(`  - ${index.uid}: ${stats.numberOfDocuments} documents`)
-      }
+    const { testMeilisearchConnection } = await import('@open-mercato/fulltext-meilisearch')
+    const result = await testMeilisearchConnection({ host, apiKey })
+    console.log(`Health: ${result.health}`)
+    console.log(`Found ${result.indexes.length} index(es):`)
+    for (const index of result.indexes) {
+      console.log(`  - ${index.uid}: ${index.numberOfDocuments} documents`)
     }
 
     console.log('\nMeilisearch connection successful!')
-  } catch (error) {
-    console.error('Connection failed:', error instanceof Error ? error.message : error)
+  } catch {
+    console.error('Connection failed.')
   }
 }
 

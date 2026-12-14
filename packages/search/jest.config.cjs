@@ -8,6 +8,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/fulltext-meilisearch$': '<rootDir>/../fulltext-meilisearch/src/index.ts',
     '^@open-mercato/shared$': '<rootDir>/../shared/src/index.ts',
     '^@open-mercato/shared/(.*)$': '<rootDir>/../shared/src/$1',
     '^@open-mercato/core$': '<rootDir>/../core/src/index.ts',

@@ -995,6 +995,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
+    { getFulltextProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
     { getRateLimitProviderManifestPaths },
     { getEventTransportProviderManifestPaths },
@@ -1011,6 +1012,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
+    import('./lib/generators/fulltext-providers'),
     import('./lib/generators/scheduler-providers'),
     import('./lib/generators/rate-limit-providers'),
     import('./lib/generators/event-transport-providers'),
@@ -1064,6 +1066,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
+      fulltextProviderInputs: getFulltextProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
       rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
       eventTransportProviderInputs: getEventTransportProviderManifestPaths(resolver.getAppDir()),
@@ -1440,7 +1443,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitProviders, generateEventTransportProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitProviders, generateEventTransportProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1454,6 +1457,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
+      await generateFulltextProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
       await generateRateLimitProviders({ resolver, quiet: true })
       await generateEventTransportProviders({ resolver, quiet: true })
