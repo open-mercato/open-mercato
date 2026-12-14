@@ -18,6 +18,8 @@ import {
 } from './interactionCompatibility'
 import { hydrateCanonicalInteractions, loadCustomerSummaries } from './interactionReadModel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { applyRecordReadOrmScope } from './recordAccess'
 
 const logger = createLogger('customers')
 
@@ -632,6 +634,7 @@ export async function listCanonicalTodoRows(
     isUnrestricted?: boolean
     ids?: string[]
     searchBatch?: { after: TodoSearchCursor | null }
+    accessScope?: RecordReadOrmScope
   },
 ): Promise<CanonicalTodoListResult> {
   if (isCollapsedRestrictedOrganizationScope(organizationIds, options?.isUnrestricted)) {
@@ -677,6 +680,9 @@ export async function listCanonicalTodoRows(
   if (options?.searchBatch) {
     if (options.searchBatch.after) where.$and = [todoSearchBatchFilter(options.searchBatch.after)]
     Object.assign(findOptions, todoSearchBatchOptions())
+  }
+  if (options?.accessScope && !applyRecordReadOrmScope(where, options.accessScope)) {
+    return emptyCanonicalTodoList()
   }
 
   let interactions: CustomerInteraction[]

@@ -34,7 +34,7 @@ describe('directory tenant command encryption policies (#7687)', () => {
       if (name === 'dataEngine') return dataEngine as T
       if (name === 'eventBus') return eventBus as T
       if (name === 'kmsService') return { isHealthy: () => true, createTenantDek: async () => {} } as T
-      if (name === 'tenantEncryptionService') return { invalidateMap: async () => {} } as T
+      if (name === 'tenantEncryptionService') return { invalidateMap: async () => {}, requireWriteDek: async (id: string) => ({ tenantId: id, key: 'k', fetchedAt: 0 }) } as T
       throw new Error(`[internal] Unexpected DI key: ${name}`)
     }
     const container = { resolve } as ConstructorParameters<typeof DefaultDataEngine>[1]

@@ -7,6 +7,7 @@ import { findApiRouteManifestMatch } from '@open-mercato/shared/modules/registry
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { enforceTenantSelection } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
@@ -162,6 +163,17 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(before).toHaveBeenCalledTimes(1)
   })
 
+  test('returns the rejecting request hook code in the JSON error body', async () => {
+    registerApiInterceptors([{ moduleId: 'example', interceptors: [{
+      id: 'test.coded-admission', targetRoute: '*', scope: 'request', methods: ['GET'],
+      before: async () => ({ ok: false, statusCode: 403, message: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' }),
+    }] }])
+    const response = await dispatch()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' })
+    expect(mockHandler).not.toHaveBeenCalled()
+  })
+
   test('preserves tenant-scope denial before admission and business data access', async () => {
     jest.mocked(enforceTenantSelection).mockRejectedValueOnce(new CrudHttpError(403, { error: 'test scope denied' }))
     const response = await dispatch('GET', 'sales/orders', 'route-file', { query: '?tenantId=other-tenant' })
@@ -186,6 +198,20 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ reached: true })
     expect(mockHandler).toHaveBeenCalledTimes(1)
+  })
+
+  test('answers a handler key-outage error translated, with its Retry-After, and other typed errors unchanged', async () => {
+    mockCompliance.mockResolvedValue({ enforced: false, compliant: false })
+    mockHandler.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 2 }))
+    const unavailable = await dispatch()
+    expect(unavailable.status).toBe(503)
+    expect(unavailable.headers.get('retry-after')).toBe('2')
+    expect(await unavailable.json()).toEqual({ error: 'Service temporarily unavailable', code: 'ENCRYPTION_UNAVAILABLE' })
+
+    mockHandler.mockRejectedValueOnce(new CrudHttpError(409, { error: 'test conflict' }))
+    const conflict = await dispatch()
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toEqual({ error: 'test conflict' })
   })
 
   test.each(['auth/profile', 'auth/logout', 'security/profile', 'security/profile/password', 'security/mfa/provider/totp', 'security/mfa/verify'])

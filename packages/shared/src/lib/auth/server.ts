@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers.js'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AppContainer } from '../di/container'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
@@ -8,6 +9,8 @@ import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { isSuperAdminAuth } from './superAdmin'
 
@@ -219,6 +222,10 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
   )
 }
 
+function isKeyStoreUnavailableError(err: unknown): boolean {
+  return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
+}
+
 async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
@@ -319,8 +326,12 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
 
     if (cache.shouldWriteLastUsed(record.id)) {
       try {
-        record.lastUsedAt = new Date()
-        await em.persist(record).flush()
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
       } catch {
         // best-effort update; ignore write failures
       }
@@ -398,10 +409,10 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   } catch (err) {
     if (err instanceof ApiKeyVerificationRateLimitError) throw err
     // A transient DB failure (pool exhausted, `max_connections` reached, DB
-    // restarting) means we could not confirm the key — NOT that it is invalid.
+    // restarting) or an unavailable encryption key means we could not confirm the key — NOT that it is invalid.
     // Surface it so callers return a retryable 503 instead of masking it as an
     // auth miss (401). Genuine misses already returned `null` above.
-    if (isTransientDbError(err)) {
+    if (isTransientDbError(err) || isKeyStoreUnavailableError(err)) {
       throw new AuthResolutionUnavailableError(err)
     }
     return null
@@ -418,7 +429,10 @@ function extractApiKey(req: Request): string | null {
   return null
 }
 
-async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promise<AuthContext> {
+async function resolveCanonicalInteractiveAuthContext(
+  auth: AuthContext,
+  existingContainer?: AppContainer,
+): Promise<AuthContext> {
   if (!auth || auth.isApiKey) return auth
   if (typeof auth.sub !== 'string' || auth.sub.trim().length === 0) return null
 
@@ -431,7 +445,7 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
           import('@open-mercato/shared/lib/di/container'),
           import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
         ])
-        const container = await createRequestContainer()
+        const container = existingContainer ?? await createRequestContainer()
         const em = container.resolve('em') as EntityManager
         return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
       } catch (err) {
@@ -445,7 +459,7 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
   )
 }
 
-export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> {
+export async function resolveAuthFromCookiesDetailed(container?: AppContainer): Promise<AuthResolution> {
   const cookieStore = await cookies()
   const token = cookieStore.get('auth_token')?.value
   if (!token) return { auth: null, status: 'missing' }
@@ -456,7 +470,7 @@ export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> 
     // MFA-pending tokens are provisional: pages never complete the second factor, so they
     // must not resolve to an authenticated context anywhere in the RSC/page flow.
     if (isMfaPendingJwtPayload(payload)) return { auth: null, status: 'invalid' }
-    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload)
+    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, container)
     if (!canonicalAuth) return { auth: null, status: 'invalid' }
     const tenantCookie = cookieStore.get(TENANT_COOKIE_NAME)?.value
     const orgCookie = cookieStore.get(ORGANIZATION_COOKIE_NAME)?.value
@@ -470,8 +484,8 @@ export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> 
   }
 }
 
-export async function getAuthFromCookies(): Promise<AuthContext> {
-  return (await resolveAuthFromCookiesDetailed()).auth
+export async function getAuthFromCookies(container?: AppContainer): Promise<AuthContext> {
+  return (await resolveAuthFromCookiesDetailed(container)).auth
 }
 
 export async function resolveAuthFromRequestDetailed(req: Request): Promise<AuthResolution> {

@@ -251,42 +251,101 @@ export class IndexerStatusLog {
   occurredAt: Date = new Date()
 }
 
-@Entity({ tableName: 'search_tokens' })
-@Index({ name: 'search_tokens_lookup_idx', properties: ['entityType', 'field', 'tokenHash', 'tenantId', 'organizationId'] })
-@Index({ name: 'search_tokens_entity_idx', properties: ['entityType', 'entityId'] })
-@Index({ name: 'search_tokens_tenant_token_hash_idx', properties: ['tenantId', 'tokenHash'] })
-// Serves the availability probe ("does this scope have any tokens?") as a pure
-// B-tree prefix seek, making the MISS as cheap as the hit — neither existing
-// index can (lookup_idx buries tenant_id behind field/token_hash), which is how
-// the probe degraded to a seq scan on large tables (#4723). Requires the
-// index-usable `= / IS NULL` predicates the availability resolver emits; see
-// .ai/specs/2026-07-31-search-token-probe-index.md.
-@Index({ name: 'search_tokens_presence_idx', properties: ['entityType', 'tenantId', 'organizationId'] })
+/**
+ * Compact `search_tokens` physical table descriptor (non-ORM).
+ *
+ * Intentionally a plain exported class (no `@Entity` decorator) so:
+ * 1. `entity-ids.ts` preserves `E.query_index.search_token` in `entities.ids.generated.ts`;
+ * 2. MikroORM v7 `MetadataDiscovery` ignores it while `@Entity()` classes coexist;
+ * 3. `yarn db:generate` never emits a surrogate PK index or drifts on covering `INCLUDE ("entity_id")`;
+ * 4. `query_index/database.ts` `storageTables` registers `search_tokens`, `search_tokens_v2`,
+ *    and `search_tokens_legacy` cleanly in Enterprise RLS inventory with zero ORM collision.
+ *
+ * Physical DDL and indexes (`search_tokens_covering_lookup_idx`, `search_tokens_entity_idx`,
+ * `search_tokens_presence_idx`) are owned by `Migration20261208000000_query_index_compact_search_tokens`.
+ */
 export class SearchToken {
+  tokenHash!: string
+  createdAt: Date = new Date()
+  tenantId?: string | null
+  organizationId?: string | null
+  entityId!: string
+  field!: number
+  entityType!: number
+  keyVersion: number = 0
+}
+
+@Entity({ tableName: 'search_token_entity_types' })
+export class SearchTokenEntityType {
+  @PrimaryKey({ type: 'smallint', generated: 'by default as identity' })
+  id!: number
+
+  @Property({ name: 'name', type: 'text' })
+  @Unique({ name: 'search_token_entity_types_name_unique' })
+  name!: string
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'search_token_fields' })
+export class SearchTokenField {
+  @PrimaryKey({ type: 'integer', generated: 'by default as identity' })
+  id!: number
+
+  @Property({ name: 'name', type: 'text' })
+  @Unique({ name: 'search_token_fields_name_unique' })
+  name!: string
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'search_token_backfill_state' })
+export class SearchTokenBackfillState {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
-  @Property({ name: 'entity_type', type: 'text' })
-  entityType!: string
+  @Property({ name: 'scope_key', type: 'text' })
+  @Unique({ name: 'search_token_backfill_state_scope_key_unique' })
+  scopeKey!: string
 
-  @Property({ name: 'entity_id', type: 'text' })
-  entityId!: string
+  @Property({ name: 'phase', type: 'text' })
+  phase!: string
 
-  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
-  organizationId?: string | null
+  @Property({ name: 'entity_type', type: 'text', nullable: true })
+  entityType?: string | null
 
   @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
   tenantId?: string | null
 
-  @Property({ name: 'field', type: 'text' })
-  field!: string
+  @Property({ name: 'partition_index', type: 'smallint', default: 0 })
+  partitionIndex: number = 0
 
-  @Property({ name: 'token_hash', type: 'text' })
-  tokenHash!: string
+  @Property({ name: 'partition_count', type: 'smallint', default: 1 })
+  partitionCount: number = 1
 
-  @Property({ name: 'token', type: 'text', nullable: true })
-  token?: string | null
+  @Property({ name: 'last_entity_id', type: 'uuid', nullable: true })
+  lastEntityId?: string | null
 
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
-  createdAt: Date = new Date()
+  @Property({ name: 'target_key_version', type: 'smallint', nullable: true })
+  targetKeyVersion?: number | null
+
+  @Property({ name: 'records_processed', type: 'bigint', default: 0 })
+  recordsProcessed: string = '0'
+
+  @Property({ name: 'tokens_written', type: 'bigint', default: 0 })
+  tokensWritten: string = '0'
+
+  @Property({ name: 'error_message', type: 'text', nullable: true })
+  errorMessage?: string | null
+
+  @Property({ name: 'started_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date() })
+  startedAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()', onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
 }

@@ -10,14 +10,11 @@ import {
 } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 
 const apiCallMock = jest.fn()
-const getTelemetryRuntimeMock = jest.fn()
+let disposeErrorReporter: (() => void) | undefined
 const reportErrorMock = jest.fn()
 const routerReplaceMock = jest.fn()
 const mockConfirm = jest.fn()
 
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => getTelemetryRuntimeMock(),
-}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: routerReplaceMock, push: jest.fn() }),
@@ -49,6 +46,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import enDict from '../i18n/en.json'
 import WarrantyClaimPortalDetailPage from '../frontend/[orgSlug]/portal/claims/[id]/page'
 
@@ -174,10 +172,11 @@ function deferResponse<Response>() {
 }
 
 describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
+  afterEach(() => { disposeErrorReporter?.() })
+
   beforeEach(() => {
     jest.clearAllMocks()
     apiCallMock.mockReset()
-    getTelemetryRuntimeMock.mockReturnValue(undefined)
     mockConfirm.mockResolvedValue(true)
   })
 
@@ -370,7 +369,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
 
   it.each([true, false])('preserves the draft after a rejected timeline refresh with telemetry enabled: %s', async (telemetryEnabled) => {
     mockClaimResponses(buildClaim())
-    getTelemetryRuntimeMock.mockReturnValue(telemetryEnabled ? { reportError: reportErrorMock } : undefined)
+    if (telemetryEnabled) disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
     const view = renderWithProviders(
       <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
       { dict: enDict },

@@ -1,5 +1,6 @@
 import type { SearchEntityConfig, SearchOptions, SearchResult, SearchServiceOptions } from '../types'
 import { canReadSearchEntity } from '@open-mercato/shared/lib/search/entityAccess'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { searchError } from './debug'
 
 export function resolveConfiguredResultFilter(config: SearchEntityConfig | undefined): SearchEntityConfig['filterResults'] {
@@ -43,6 +44,7 @@ export async function filterResultsByVisibility(
         if (!allowed.has(result)) denied.add(result)
       }
     } catch (error) {
+      if (isEncryptionUnavailableError(error)) throw error
       searchError('SearchService', 'Result visibility filter failed', {
         entityId,
         error: error instanceof Error ? error.message : error,

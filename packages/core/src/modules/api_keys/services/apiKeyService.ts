@@ -7,7 +7,21 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '../data/entities'
-import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { isKmsUnavailableError } from './kmsUnavailable'
+import {
+  createKmsService,
+  resolveEncryptionMode,
+  resolveReadDeks,
+  resolveWriteDek,
+  type KmsService,
+  type TenantDek,
+} from '@open-mercato/shared/lib/encryption/kms'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { requireServiceWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -37,71 +51,150 @@ const BCRYPT_COST = 12
  * index all sit in plaintext -- and it is what keeps the AI chat working when an operator opts
  * out. A DEK that is merely unreachable is a different situation and still yields null: writing a
  * secret in the clear because Vault happens to be down is not a downgrade anyone asked for.
+ *
+ * The key comes from `requireServiceWriteDek(encryptionService, tenantId, { secret: true })` when the
+ * caller passes the DI `tenantEncryptionService` (a `getDek`/`createDek`-only replacement goes through
+ * the D42 bridge), whose key maps are process-wide, so a tenant whose
+ * key the process holds keeps getting sessions during a KMS outage (D55). Without it (CLIs, tests)
+ * the KMS resolves the key directly.
  */
 async function encryptSessionSecret(
   secret: string,
   tenantId: string | null,
-  kmsService?: KmsService,
+  options: Pick<SessionSecretOptions, 'kms' | 'encryptionService'> = {},
 ): Promise<string | null> {
   if (!tenantId) return null
 
-  const kms = kmsService ?? createKmsService()
-  const mode = resolveEncryptionMode(kms)
-  if (mode === 'disabled') return secret
-  if (mode === 'unavailable') {
-    logger.warn(
-      'Tenant data encryption is enabled but no DEK is reachable; session secret not stored. '
-        + 'MCP session-token auth will fail until the KMS recovers.',
-      { tenantId },
-    )
+  const dek = options.encryptionService
+    ? await requireSessionSecretWriteDek(options.encryptionService, tenantId)
+    : await resolveSessionSecretWriteDekFromKms(options.kms ?? createKmsService(), tenantId)
+  if (dek === 'disabled') return secret
+  if (!dek) return null
+  return encryptWithAesGcm(secret, dek.key).value
+}
+
+function warnSessionSecretNotStored(tenantId: string, err?: unknown): void {
+  logger.warn(
+    'Tenant data encryption is enabled but no DEK is reachable; session secret not stored. '
+      + 'MCP session-token auth will fail until the KMS recovers.',
+    err === undefined ? { tenantId } : { tenantId, err },
+  )
+}
+
+async function requireSessionSecretWriteDek(
+  encryptionService: WriteKeyService,
+  tenantId: string,
+): Promise<TenantDek | 'disabled' | null> {
+  if (!isTenantDataEncryptionEnabled()) return 'disabled'
+  try {
+    const dek = await requireServiceWriteDek(encryptionService, tenantId, { secret: true })
+    if (dek?.key) return dek
+  } catch (err) {
+    warnSessionSecretNotStored(tenantId, err)
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_unavailable', attributes: { tenantId } })
     return null
   }
+  warnSessionSecretNotStored(tenantId)
+  return null
+}
 
-  const dek = await kms.getTenantDek(tenantId)
-  if (!dek) {
-    // Try to create a DEK if one doesn't exist
-    const created = await kms.createTenantDek(tenantId)
-    if (!created) return null
-    const encrypted = encryptWithAesGcm(secret, created.key)
-    return encrypted.value
+async function resolveSessionSecretWriteDekFromKms(
+  kms: KmsService,
+  tenantId: string,
+): Promise<TenantDek | 'disabled' | null> {
+  const mode = resolveEncryptionMode(kms)
+  if (mode === 'disabled') return 'disabled'
+  if (mode === 'unavailable') {
+    warnSessionSecretNotStored(tenantId)
+    return null
   }
+  try {
+    const dek = await resolveWriteDek(kms, tenantId, { createIfMissing: true })
+    if (dek?.key) return dek
+  } catch (err) {
+    warnSessionSecretNotStored(tenantId, err)
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_unavailable', attributes: { tenantId } })
+    return null
+  }
+  warnSessionSecretNotStored(tenantId)
+  return null
+}
 
-  const encrypted = encryptWithAesGcm(secret, dek.key)
-  return encrypted.value
+type SessionSecretRecovery =
+  | { secret: string }
+  | { secret: null; keyUnavailable: boolean }
+
+const SECRET_REJECTED: SessionSecretRecovery = { secret: null, keyUnavailable: false }
+const SECRET_KEY_UNAVAILABLE: SessionSecretRecovery = { secret: null, keyUnavailable: true }
+
+function isCurrentKeyInHand(kms: KmsService, tenantId: string): boolean {
+  if (typeof kms.getTenantReadDeks !== 'function') return true
+  if (kms.readKeyListingIsComplete === true) return true
+  return Boolean(kms.getCachedTenantDek?.(tenantId)?.key)
+}
+
+async function readSessionSecretKeys(kms: KmsService, tenantId: string): Promise<TenantDek[] | null> {
+  try {
+    return await resolveReadDeks(kms, tenantId)
+  } catch (err) {
+    logger.warn('Tenant key lookup failed; cannot recover session secret', { tenantId, err })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_lookup_failed', attributes: { tenantId } })
+    return null
+  }
 }
 
 /**
  * Recover a session API key secret written by {@link encryptSessionSecret}.
- * Returns null if it cannot be recovered.
+ * `keyUnavailable` is true when the failure comes from the tenant key not being reachable: the key
+ * lookup threw, there are no read keys, or no key opens the secret while the current key is not in
+ * hand.
  */
 async function decryptSessionSecret(
   stored: string,
-  tenantId: string | null,
+  tenantId: string,
   kmsService?: KmsService,
-): Promise<string | null> {
-  if (!tenantId || !stored) return null
-
+): Promise<SessionSecretRecovery> {
   const kms = kmsService ?? createKmsService()
   const mode = resolveEncryptionMode(kms)
   if (mode === 'disabled') {
     // Written in the clear by the branch above -- unless it predates the toggle being flipped, in
-    // which case it is a sealed envelope no key can open and null is the honest answer.
-    return looksLikeEncryptedPayload(stored) ? null : stored
+    // which case it is a sealed envelope no key can open and refusing it is the honest answer.
+    return looksLikeEncryptedPayload(stored) ? SECRET_REJECTED : { secret: stored }
   }
   const cachedDek = kms.getCachedTenantDek?.(tenantId) ?? null
   if (mode === 'unavailable' && !cachedDek) {
     logger.warn('Tenant data encryption is enabled but no DEK is reachable; cannot recover session secret', { tenantId })
-    return null
+    return SECRET_KEY_UNAVAILABLE
   }
 
   // Mirror of the `disabled` branch: a secret written in the clear while the toggle was off is
   // still recoverable after it is switched back on. Without this `decryptWithAesGcm` reads the
   // plaintext as a malformed envelope and returns null, so the flip would silently break every
   // live session rather than only the ones sealed under the old setting.
-  if (!looksLikeEncryptedPayload(stored)) return stored
+  if (!looksLikeEncryptedPayload(stored)) return { secret: stored }
 
-  const dek = cachedDek ?? await kms.getTenantDek(tenantId)
-  return dek ? decryptWithAesGcm(stored, dek.key) : null
+  if (cachedDek) {
+    const opened = decryptWithAesGcm(stored, cachedDek.key)
+    if (opened !== null) return { secret: opened }
+  }
+
+  const readDeks = await readSessionSecretKeys(kms, tenantId)
+  if (!readDeks?.length) return SECRET_KEY_UNAVAILABLE
+  for (const dek of readDeks) {
+    if (cachedDek && dek.key === cachedDek.key) continue
+    const opened = decryptWithAesGcm(stored, dek.key)
+    if (opened !== null) return { secret: opened }
+  }
+  return isCurrentKeyInHand(kms, tenantId) ? SECRET_REJECTED : SECRET_KEY_UNAVAILABLE
+}
+
+async function isSessionSecretKeyUnavailable(tenantId: string, kmsService?: KmsService): Promise<boolean> {
+  const kms = kmsService ?? createKmsService()
+  const mode = resolveEncryptionMode(kms)
+  if (mode === 'disabled') return false
+  if (mode === 'unavailable' && !kms.getCachedTenantDek?.(tenantId)) return true
+  const readDeks = await readSessionSecretKeys(kms, tenantId)
+  return !readDeks?.length || !isCurrentKeyInHand(kms, tenantId)
 }
 
 export type CreateApiKeyInput = {
@@ -257,7 +350,17 @@ export function hashSessionToken(sessionToken: string): string {
 export type SessionSecretOptions = {
   /** The process KMS (DI `kmsService`); without it each call builds its own, losing its DEK cache. */
   kms?: KmsService
-  /** Retry recovery through the default KMS when the supplied provider cannot open a session. */
+  /**
+   * The DI `tenantEncryptionService`: `createSessionApiKey` seals the session secret with
+   * `requireServiceWriteDek(encryptionService, tenantId, { secret: true })`, so a `getDek`/`createDek`-only
+   * replacement still works (D42 bridge). Without it the write key comes from `kms`.
+   */
+  encryptionService?: WriteKeyService
+    & Partial<Pick<TenantDataEncryptionService, 'getHeldCurrentDek'>>
+  /**
+   * Retry recovery through `createKmsService()` when the supplied provider cannot open a session.
+   * Since #11821 that is the process KMS, so there is no retry when `kms` is that same instance.
+   */
   retryWithFreshKms?: boolean
 }
 
@@ -272,7 +375,7 @@ export async function createSessionApiKey(
   const keyHash = await hashApiKey(secret)
 
   // Encrypt the secret for later retrieval (used by MCP server for API calls)
-  const encryptedSecret = await encryptSessionSecret(secret, input.tenantId ?? null, options.kms)
+  const encryptedSecret = await encryptSessionSecret(secret, input.tenantId ?? null, options)
 
   // Hash before storage (#2254) — the row (and its `name` column, previously embedding the raw
   // token for operator visibility) must never carry the live bearer credential in the clear.
@@ -406,29 +509,10 @@ export async function findApiKeyByOpencodeSessionId(
   return record
 }
 
-/**
- * Find a session API key with its decrypted secret.
- * Returns null if the key, its live owner/scope, or its secret is unavailable.
- * This is used by the MCP server to recover the API key secret for making
- * authenticated API calls on behalf of the user.
- */
-export async function findSessionApiKeyWithSecret(
-  em: EntityManager,
-  sessionToken: string,
-  options: SessionSecretOptions = {},
-): Promise<{ key: ApiKey; secret: string } | null> {
-  const record = await findApiKeyBySessionToken(em, sessionToken)
-  if (!record) return null
-
-  // If no encrypted secret stored, cannot recover
-  if (!record.sessionSecretEncrypted) {
-    logger.warn('Session key has no encrypted secret', { apiKeyId: record.id })
-    return null
-  }
-
+async function isSessionOwnerEligible(em: EntityManager, record: ApiKey): Promise<boolean> {
   const ownerId = record.sessionUserId?.trim()
   const tenantId = record.tenantId ?? null
-  if (!ownerId || !tenantId) return null
+  if (!ownerId || !tenantId) return false
   const scope = { tenantId, organizationId: record.organizationId ?? null }
   const owner = await findOneWithDecryption(em, User, {
     id: ownerId,
@@ -437,26 +521,124 @@ export async function findSessionApiKeyWithSecret(
     isConfirmed: true,
     deletedAt: null,
   }, { refresh: true }, scope)
-  if (!owner) return null
+  if (!owner) return false
   const tenant = await findOneWithDecryption(em, Tenant, {
     id: tenantId,
     isActive: true,
     deletedAt: null,
   }, { refresh: true }, scope)
-  if (!tenant) return null
+  return Boolean(tenant)
+}
+
+/**
+ * `key-unavailable`: the tenant key needed to open the stored secret is not reachable, so retrying
+ * later can work. `secret-missing`: the key carries no stored secret and the tenant key is still not
+ * reachable; this session cannot recover and a new one is needed once encryption is back.
+ */
+export type SessionApiKeyUnavailableReason = 'key-unavailable' | 'secret-missing'
+
+export type SessionApiKeyLookup =
+  | { status: 'ok'; key: ApiKey; secret: string }
+  | { status: 'rejected' }
+  | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
+
+/**
+ * The KMS a session-secret read uses: `kms` (or the process KMS) that also counts the current key the
+ * process holds in the encryption service's process-wide key maps, which can outlive the KMS key
+ * cache (for example a caller-supplied `kms`, or a key cached before the KMS was rebuilt).
+ */
+function sessionSecretReadKms(em: EntityManager, options: SessionSecretOptions, kms?: KmsService): KmsService {
+  const source = options.encryptionService?.getHeldCurrentDek
+    ? options.encryptionService
+    : resolveTenantEncryptionService(em)
+  return withHeldCurrentDek(kms ?? createKmsService(), source)
+}
+
+function shouldRetryWithDefaultKms(options: SessionSecretOptions): boolean {
+  return Boolean(options.kms && options.retryWithFreshKms && createKmsService() !== options.kms)
+}
+
+async function lookupWithoutStoredSecret(
+  em: EntityManager,
+  record: ApiKey,
+  options: SessionSecretOptions,
+): Promise<SessionApiKeyLookup> {
+  const tenantId = record.tenantId ?? null
+  if (!tenantId) return { status: 'rejected' }
+  let unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options, options.kms))
+  if (unavailable && shouldRetryWithDefaultKms(options)) {
+    unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options))
+  }
+  if (!unavailable) return { status: 'rejected' }
+  try {
+    if (!await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
+  } catch (err) {
+    logger.warn('Cannot check the owner of a session key without a stored secret', { apiKeyId: record.id, err })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_owner_check_failed', attributes: { tenantId } })
+    if (!isKmsUnavailableError(err)) return { status: 'rejected' }
+  }
+  return { status: 'unavailable', reason: 'secret-missing' }
+}
+
+/**
+ * Find a session API key with its decrypted secret, saying why when there is none to return.
+ * `rejected` means the key, its live owner/scope, or its secret is not valid; `unavailable` means
+ * tenant encryption could not be used. Neither grants access.
+ */
+export async function lookupSessionApiKeyWithSecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions = {},
+): Promise<SessionApiKeyLookup> {
+  return resolveSessionApiKeySecret(em, sessionToken, options, true)
+}
+
+async function resolveSessionApiKeySecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions,
+  diagnoseMissingSecret: boolean,
+): Promise<SessionApiKeyLookup> {
+  const record = await findApiKeyBySessionToken(em, sessionToken)
+  if (!record) return { status: 'rejected' }
+
+  // If no encrypted secret stored, cannot recover
+  const storedSecret = record.sessionSecretEncrypted
+  if (!storedSecret) {
+    logger.warn('Session key has no encrypted secret', { apiKeyId: record.id })
+    return diagnoseMissingSecret ? lookupWithoutStoredSecret(em, record, options) : { status: 'rejected' }
+  }
+
+  const tenantId = record.tenantId ?? null
+  if (!tenantId || !await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
 
   // Decrypt the secret
-  const storedSecret = record.sessionSecretEncrypted
-  let secret = await decryptSessionSecret(storedSecret, tenantId, options.kms)
-  if (secret === null && options.kms && options.retryWithFreshKms) {
-    secret = await decryptSessionSecret(storedSecret, tenantId)
+  let recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options, options.kms))
+  if (recovery.secret === null && shouldRetryWithDefaultKms(options)) {
+    recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options))
   }
-  if (!secret) {
+  if (!recovery.secret) {
     logger.warn('Failed to decrypt session secret', { apiKeyId: record.id })
-    return null
+    return recovery.secret === null && recovery.keyUnavailable
+      ? { status: 'unavailable', reason: 'key-unavailable' }
+      : { status: 'rejected' }
   }
 
-  return { key: record, secret }
+  return { status: 'ok', key: record, secret: recovery.secret }
+}
+
+/**
+ * Find a session API key with its decrypted secret.
+ * Returns null if the key, its live owner/scope, or its secret is unavailable. Use
+ * {@link lookupSessionApiKeyWithSecret} to tell a refused key from unavailable encryption.
+ */
+export async function findSessionApiKeyWithSecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions = {},
+): Promise<{ key: ApiKey; secret: string } | null> {
+  const lookup = await resolveSessionApiKeySecret(em, sessionToken, options, false)
+  return lookup.status === 'ok' ? { key: lookup.key, secret: lookup.secret } : null
 }
 
 /**

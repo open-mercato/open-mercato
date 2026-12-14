@@ -1,28 +1,30 @@
-import { expect, test, type Page } from '@playwright/test'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { expect, test, type APIRequestContext, type FileChooser, type Page } from '@playwright/test'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 
 export const integrationMeta = { dependsOnModules: ['catalog', 'attachments'] }
 
-async function openCreateForm(page: Page) {
-  await login(page, 'admin')
+async function openCreateForm(page: Page, request: APIRequestContext, baseURL?: string): Promise<string> {
+  const token = await getAuthToken(request, 'admin')
+  await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
   await page.goto('/backend/catalog/products/create', { waitUntil: 'domcontentloaded' })
-  await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
-  await expect(page.getByPlaceholder('e.g., Summer sneaker')).toBeVisible()
+  await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 10_000 })
+  await expect(page.getByPlaceholder('e.g., Summer sneaker')).toBeVisible({ timeout: 10_000 })
+  return token
 }
 
 async function expectViewportContained(page: Page) {
   await expect.poll(() => page.evaluate(() => ({
     documentWidth: document.documentElement.scrollWidth,
     viewportWidth: document.documentElement.clientWidth,
-  }))).toEqual({ documentWidth: 390, viewportWidth: 390 })
+  })), { timeout: 5_000 }).toEqual({ documentWidth: 390, viewportWidth: 390 })
 }
 
 test.describe('TC-CAT-056: Product-create mobile layout', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
-  test('keeps every step reachable by pointer and keyboard without widening the document', async ({ page }, testInfo) => {
-    await openCreateForm(page)
+  test('keeps every step reachable by pointer and keyboard without widening the document', async ({ page, request, baseURL }, testInfo) => {
+    await openCreateForm(page, request, baseURL)
     const navigation = page.locator('nav').filter({
       has: page.getByRole('button', { name: 'General data', exact: true }),
     })
@@ -40,7 +42,7 @@ test.describe('TC-CAT-056: Product-create mobile layout', () => {
       const button = navigation.getByRole('button', { name: step.name, exact: true })
       await expect(button).toBeInViewport({ ratio: 1 })
       await button.click()
-      await expect(step.content()).toBeVisible()
+      await expect(step.content()).toBeVisible({ timeout: 5_000 })
       await expectViewportContained(page)
     }
     await navigation.getByRole('button', { name: steps[0].name, exact: true }).focus()
@@ -48,31 +50,39 @@ test.describe('TC-CAT-056: Product-create mobile layout', () => {
       if (index > 0) await page.keyboard.press('Tab')
       await expect(navigation.getByRole('button', { name: step.name, exact: true })).toBeFocused()
       await page.keyboard.press('Enter')
-      await expect(step.content()).toBeVisible()
+      await expect(step.content()).toBeVisible({ timeout: 5_000 })
       await expectViewportContained(page)
     }
     await page.screenshot({ path: testInfo.outputPath('mobile-steps.png'), fullPage: true })
     await page.setViewportSize({ width: 1440, height: 1000 })
+    await navigation.scrollIntoViewIfNeeded()
     await expect.poll(() => navigation.getByRole('button').evaluateAll((buttons) =>
       new Set(buttons.map((button) => button.getBoundingClientRect().top)).size,
-    )).toBe(1)
+    ), { timeout: 5_000 }).toBe(1)
     await expect(navigation).toBeInViewport({ ratio: 1 })
   })
 
-  test('keeps long media filenames and upload, default, and remove controls usable', async ({ page, request }, testInfo) => {
-    const token = await getAuthToken(request, 'admin')
+  test('keeps long media filenames and upload, default, and remove controls usable', async ({ page, request, baseURL }, testInfo) => {
+    let token = ''
     let attachmentId: string | null = null
     const filename = `product-${'long-filename-'.repeat(12)}.png`
     try {
-      await openCreateForm(page)
+      token = await openCreateForm(page, request, baseURL)
       const chooseFiles = page.getByRole('button', { name: 'Choose files', exact: true })
       await expectViewportContained(page)
-      const chooser = page.waitForEvent('filechooser')
-      await chooseFiles.click()
-      const uploadResponse = page.waitForResponse((response) =>
-        response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/attachments',
+      let fileChooser: FileChooser | null = null
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const chooserPromise = page.waitForEvent('filechooser', { timeout: 5_000 }).catch(() => null)
+        await chooseFiles.click()
+        fileChooser = await chooserPromise
+        if (fileChooser) break
+      }
+      expect(fileChooser, 'Choose files should open the file chooser').not.toBeNull()
+      const uploadResponse = page.waitForResponse(
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/attachments',
+        { timeout: 10_000 },
       )
-      await (await chooser).setFiles({
+      await fileChooser!.setFiles({
         name: filename,
         mimeType: 'image/png',
         buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'),
@@ -86,20 +96,29 @@ test.describe('TC-CAT-056: Product-create mobile layout', () => {
       await expect(mediaCard.getByText('Default preview', { exact: true })).toBeVisible()
       await expect(chooseFiles).toBeEnabled()
       await expectViewportContained(page)
-      await mediaCard.scrollIntoViewIfNeeded()
+      // Center the card in the viewport so the top-right controls clear the sticky 61px topbar on mobile.
+      await mediaCard.evaluate((element) => element.scrollIntoView({ block: 'center' }))
       for (const button of await mediaCard.getByRole('button').all()) {
         await expect(button).toBeInViewport({ ratio: 1 })
       }
       await mediaCard.getByRole('button').first().click()
       await expect(mediaCard.getByText('Default preview', { exact: true })).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('mobile-long-media.png'), fullPage: true })
-      await mediaCard.getByRole('button').last().focus()
+      const removeButton = mediaCard.getByRole('button').last()
+      await removeButton.focus()
+      await expect(removeButton).toBeFocused({ timeout: 5_000 })
+      const deleteResponse = page.waitForResponse(
+        (response) => response.request().method() === 'DELETE' && new URL(response.url()).pathname === '/api/attachments',
+        { timeout: 10_000 },
+      )
       await page.keyboard.press('Enter')
+      expect((await deleteResponse).ok()).toBeTruthy()
+      attachmentId = null
       await expect(page.getByText(filename, { exact: true })).toHaveCount(0)
       await expectViewportContained(page)
     } finally {
-      if (attachmentId) {
-        await apiRequest(request, 'DELETE', `/api/attachments?id=${encodeURIComponent(attachmentId)}`, { token })
+      if (token && attachmentId) {
+        await apiRequest(request, 'DELETE', `/api/attachments?id=${encodeURIComponent(attachmentId)}`, { token }).catch(() => {})
       }
     }
   })

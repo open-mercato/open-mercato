@@ -608,6 +608,8 @@ When a session expires, the AI receives:
 
 The AI will relay this message naturally to the user.
 
+When tenant encryption is unavailable, the call is still refused but returns `ENCRYPTION_UNAVAILABLE` with a message to retry later (or to reopen the chat once encryption is back), not an expiry message.
+
 ---
 
 ## Docker Configuration

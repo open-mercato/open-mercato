@@ -1,13 +1,29 @@
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import {
+  buildCustomFieldDefinitionIndexFromRows,
+  normalizeDefinitionKey,
+  selectDefinitionForRecord,
+  type CustomFieldDefinitionRow,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { buildIndexDocument, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
-import { replaceSearchTokensForBatch, deleteSearchTokensForRecord, isSearchDebugEnabled } from './search-tokens'
+import {
+  replaceSearchTokensForBatch,
+  deleteSearchTokensForRecord,
+  isSearchDebugEnabled,
+  resolveEncryptedFieldsForTokenPolicy,
+  type EncryptionFieldNameLookup,
+} from './search-tokens'
+import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enrichers'
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
 
@@ -103,13 +119,18 @@ export type IndexBatchOptions = {
     doc: Record<string, unknown>,
     scope: { organizationId: string | null; tenantId: string | null },
   ) => Promise<Record<string, unknown> | null | undefined>
+  /** Optional encryption service for resolving runtime `encryption_maps` when applying token field policy. */
+  encryptionService?: EncryptionFieldNameLookup
+  /** Optional key resolution dependencies for compact search-token HMAC hashing. */
+  keyDeps?: SearchTokenKeyDeps
   /** Query engine handed to the entity's `shouldIndex` gates before its search tokens are written. */
   searchTokenGateQueryEngine?: QueryEngine
   /**
    * Whether the token writer must skip ciphertext-shaped fields, evaluated per row straight after
    * that row's `decryptDoc`, so a Vault that recovers mid-batch cannot clear the guard for rows
-   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption)` with the service
-   * `decryptDoc` uses. A row whose `decryptDoc` throws is always guarded.
+   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption, status)` with the
+   * service `decryptDoc` uses and the decrypt status of the row `decryptDoc` just handled. A row
+   * whose `decryptDoc` throws is always guarded.
    */
   ciphertextGuard?: () => boolean
 }
@@ -214,7 +235,7 @@ export async function upsertIndexBatch(
     }
   }
 
-  const customFieldRows = await db
+  const customFieldRows = isAddressCustomFieldHost(entityType) ? [] : await db
     .selectFrom('custom_field_values' as any)
     .select([
       'record_id' as any,
@@ -232,11 +253,104 @@ export async function upsertIndexBatch(
     .execute() as CustomFieldRow[]
 
   const customFieldMap = new Map<string, CustomFieldRow[]>()
+  const cfFieldKeysSet = new Set<string>()
+  const recordMultilineCfKeys = new Map<string, Set<string>>()
   for (const fieldRow of customFieldRows) {
     const key = normalizeId(fieldRow.record_id)
     const bucket = customFieldMap.get(key)
     if (bucket) bucket.push(fieldRow)
     else customFieldMap.set(key, [fieldRow])
+    if (fieldRow.field_key) cfFieldKeysSet.add(fieldRow.field_key)
+    if (fieldRow.value_multiline != null && fieldRow.value_multiline !== '') {
+      let multiSet = recordMultilineCfKeys.get(key)
+      if (!multiSet) {
+        multiSet = new Set<string>()
+        recordMultilineCfKeys.set(key, multiSet)
+      }
+      multiSet.add(`cf:${String(fieldRow.field_key).toLowerCase()}`)
+    }
+  }
+
+  let cfDefinitionIndex: ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null = null
+  let cfDefinitionLookupFailed = false
+  if (cfFieldKeysSet.size > 0) {
+    try {
+      const batchTenantIds = Array.from(new Set(
+        [
+          ...rows.map((row) => normalizeScopedValue((row as AnyRow).tenant_id)),
+          normalizeScopedValue(scope.tenantId),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
+      const batchOrgIds = Array.from(new Set(
+        [
+          normalizeScopedValue(scope.orgId),
+          ...rows.flatMap((row) => [
+            options?.deriveOrganizationId ? normalizeScopedValue(options.deriveOrganizationId(row)) : undefined,
+            normalizeScopedValue((row as AnyRow).organization_id),
+          ]),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
+      let defQuery = db
+        .selectFrom('custom_field_defs' as any)
+        .select([
+          'key' as any,
+          'kind' as any,
+          'config_json' as any,
+          'organization_id' as any,
+          'tenant_id' as any,
+          'deleted_at' as any,
+          'updated_at' as any,
+        ])
+        .where('entity_id' as any, '=', entityType)
+        .where('key' as any, 'in', Array.from(cfFieldKeysSet))
+        .where('is_active' as any, '=', true)
+        .where('deleted_at' as any, 'is', null)
+      if (batchOrgIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id', 'in', batchOrgIds),
+          eb('organization_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null)
+      }
+      if (batchTenantIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('tenant_id', 'in', batchTenantIds),
+          eb('tenant_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('tenant_id' as any, 'is', null)
+      }
+      const defRows = await defQuery.execute() as Array<Record<string, any>>
+      cfDefinitionIndex = buildCustomFieldDefinitionIndexFromRows(
+        defRows.map((row): CustomFieldDefinitionRow => ({
+          key: String(row.key ?? ''),
+          entityId: entityType,
+          kind: typeof row.kind === 'string' ? row.kind : null,
+          configJson: row.config_json,
+          organizationId: row.organization_id ?? null,
+          tenantId: row.tenant_id ?? null,
+          deletedAt: row.deleted_at ?? null,
+          updatedAt: row.updated_at ?? null,
+        })),
+        { organizationIds: batchOrgIds },
+      )
+    } catch (cfDefError) {
+      cfDefinitionLookupFailed = true
+      logger.warn('Failed to load custom_field_defs for batch search-token policy; failing closed', {
+        entityType,
+        err: cfDefError,
+      })
+      try {
+        reportTelemetryError(cfDefError, {
+          module: 'query_index',
+          code: 'query_index.custom_field_defs_lookup_failed',
+          attributes: { entityType },
+        })
+      } catch {
+        // Telemetry failures must not break fail-closed custom_field_defs handling.
+      }
+    }
   }
 
   const basePayloads: IndexRowPayload[] = []
@@ -339,12 +453,22 @@ export async function upsertIndexBatch(
           // The copy keeps `doc` — the encrypted row written to `entity_indexes` — untouched.
           // A caller that passes no `decryptDoc` keeps the build-time aggregate by design:
           // without a decryption step there is no plaintext to recompose it from.
-          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig })
+          guardCiphertext = options.ciphertextGuard?.()
+          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig, guardCiphertext })
         }
       } catch (decryptError) {
         // Only affects the search tokens built below; the indexed document itself is
         // unharmed, so the row still counts as written.
         logger.warn('Failed to decrypt index document for search tokens', { entityType, recordId })
+        try {
+          reportTelemetryError(decryptError, {
+            module: 'query_index',
+            code: 'query_index.reindex_batch_decrypt_failed',
+            attributes: { entityType },
+          })
+        } catch {
+          // Telemetry failures must not mask decrypt fallback handling.
+        }
         guardCiphertext = true
         await recordIndexerError(
           { db },
@@ -416,13 +540,64 @@ export async function upsertIndexBatch(
     else gateRejectedPayloads.push(payload)
   }
 
-  const tokenPayloads = tokenSourcePayloads.map((payload) => ({
-    entityType: payload.entity_type,
-    recordId: payload.entity_id,
-    organizationId: payload.organization_id,
-    tenantId: payload.tenant_id,
-    doc: payload.tokenDoc,
-    ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
+  const tenantEncryptedFieldsCache = new Map<string, Promise<Set<string> | null>>()
+  const resolveBaseEncryptedFields = (
+    tenantId: string | null,
+    organizationId: string | null,
+  ): Promise<Set<string> | null> => {
+    const cacheKey = `${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
+    const cached = tenantEncryptedFieldsCache.get(cacheKey)
+    if (cached) return cached
+    const pending = resolveEncryptedFieldsForTokenPolicy({
+      entityType,
+      tenantId,
+      organizationId,
+      encryption: options.encryptionService,
+    })
+    tenantEncryptedFieldsCache.set(cacheKey, pending)
+    pending.catch(() => {
+      if (tenantEncryptedFieldsCache.get(cacheKey) === pending) {
+        tenantEncryptedFieldsCache.delete(cacheKey)
+      }
+    })
+    return pending
+  }
+
+  const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {
+    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id, payload.organization_id)
+    const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
+    let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
+      ? null
+      : new Set<string>(baseEncrypted)
+    const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
+    if (cfDefinitionIndex && recordCfRows.length > 0) {
+      for (const cfRow of recordCfRows) {
+        const allDefs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
+        const scopedDefs = allDefs.filter((entry) =>
+          (entry.tenantId == null || entry.tenantId === payload.tenant_id)
+          && (entry.organizationId == null || entry.organizationId === payload.organization_id),
+        )
+        const def = selectDefinitionForRecord(scopedDefs, payload.organization_id, payload.tenant_id)
+        const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
+        if (def?.kind === 'multiline') {
+          multilineCustomFields.add(normalizedCf)
+        }
+        if (encryptedFields !== null && def?.encrypted === true && isTenantDataEncryptionEnabled()) {
+          encryptedFields.add(normalizedCf)
+        }
+      }
+    }
+    return {
+      entityType: payload.entity_type,
+      recordId: payload.entity_id,
+      organizationId: payload.organization_id,
+      tenantId: payload.tenant_id,
+      doc: payload.tokenDoc,
+      encryptedFields,
+      multilineCustomFields,
+      ...(options.keyDeps ? { keyDeps: options.keyDeps } : {}),
+      ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
+    }
   }))
 
   const writeSearchTokens = async (payloads = tokenPayloads): Promise<void> => {

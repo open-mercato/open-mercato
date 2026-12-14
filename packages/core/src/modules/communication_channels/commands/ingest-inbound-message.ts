@@ -907,6 +907,7 @@ function passthroughCommandCtx(
   return {
     container: parent.container,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,

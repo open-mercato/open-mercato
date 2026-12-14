@@ -6,6 +6,11 @@ const consume = jest.fn()
 const deleteRateLimitKey = jest.fn()
 const resolveRateLimiterService = jest.fn()
 const loadDictionary = jest.fn(async (_locale: string) => ({} as Record<string, string>))
+const mockResolvePublicLegalHost = jest.fn()
+const mockResolveCurrentLegalDocument = jest.fn()
+
+const mockReportError = jest.fn()
+let mockEncryptionService: unknown = undefined
 
 const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING_ENABLED
 
@@ -13,10 +18,17 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (name: string) => {
       if (name === 'em') return { flush: jest.fn() }
+      if (name === 'tenantEncryptionService') return mockEncryptionService
       if (name === 'rateLimiterService') return resolveRateLimiterService()
+      if (name === 'publicLegalHostResolver') return mockResolvePublicLegalHost
+      if (name === 'legalDocumentService') return { resolveCurrent: mockResolveCurrentLegalDocument }
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -56,6 +68,8 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
 
 import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import { POST } from '../modules/onboarding/api/post/onboarding'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OnboardingStartInput } from '../modules/onboarding/data/validators'
 
 type UserLookup = { $or?: Array<{ email?: string }> }
@@ -83,7 +97,7 @@ function submission(email: string, locale?: string) {
 async function probe(email: string, locale?: string): Promise<ProbeResult> {
   const response = await POST(new Request(`${BASE_URL}/api/onboarding/onboarding`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', host: new URL(BASE_URL).host },
     body: JSON.stringify(submission(email, locale)),
   }))
   return { status: response.status, body: await response.json() }
@@ -123,6 +137,8 @@ beforeEach(() => {
   loadDictionary.mockImplementation(async () => ({}))
   process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
   getSecurityEmailBaseUrl.mockReturnValue(BASE_URL)
+  mockResolvePublicLegalHost.mockResolvedValue({ class: 'unknown' })
+  mockResolveCurrentLegalDocument.mockResolvedValue(null)
   sendEmail.mockResolvedValue(undefined)
   consume.mockResolvedValue({ allowed: true, remainingPoints: 0, msBeforeNext: 0, consumedPoints: 1 })
   deleteRateLimitKey.mockResolvedValue(undefined)
@@ -222,6 +238,28 @@ describe('onboarding start handles the existing account out of band', () => {
     expect(verificationEmailCall()?.[0].to).toBe(NEW_EMAIL)
   })
 
+  it('passes the terms snapshot for the request host to the onboarding request writer', async () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const documentId = '22222222-2222-4222-8222-222222222222'
+    const contentHash = 'sha256:example-content'
+    mockResolvePublicLegalHost.mockResolvedValue({ class: 'tenant', tenantId })
+    mockResolveCurrentLegalDocument.mockResolvedValue({ id: documentId, version: 3, contentHash })
+
+    const response = await probe(NEW_EMAIL, 'pl')
+
+    expect(response.status).toBe(200)
+    const requestHeaders = mockResolvePublicLegalHost.mock.calls[0]?.[0]
+    expect(requestHeaders?.get('host')).toBe('app.example.com')
+    expect(mockResolveCurrentLegalDocument).toHaveBeenCalledWith('terms', { tenantId }, 'pl')
+    expect(createOrUpdateRequest).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }), {
+      termsSnapshot: {
+        termsDocumentId: documentId,
+        termsDocumentVersion: 3,
+        termsDocumentContentHash: contentHash,
+      },
+    })
+  })
+
   it('throttles the notice per address and still returns the accepted response', async () => {
     consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 60_000, consumedPoints: 2 })
 
@@ -308,5 +346,72 @@ describe('onboarding start handles the existing account out of band', () => {
 
     expect(noticeEmailCall()?.[0].to).toBe(EXISTING_EMAIL)
     expect(existing.status).toBe(200)
+  })
+
+  describe('during a key outage (D38)', () => {
+    const originalEnv = { ...process.env }
+    const keyBytes = Buffer.alloc(32, 7).toString('base64')
+    const requestedKeys: string[] = []
+
+    function useEncryption(keyAvailable: boolean) {
+      const dek = (keyId: string) => {
+        requestedKeys.push(keyId)
+        return keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null
+      }
+      const kms: KmsService = {
+        isHealthy: () => keyAvailable,
+        getTenantDek: async (keyId: string) => dek(keyId),
+        createTenantDek: async (keyId: string) => dek(keyId),
+        getCachedTenantDek: () => null,
+      }
+      mockEncryptionService = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    }
+
+    beforeEach(() => {
+      process.env = { ...originalEnv, SELF_SERVICE_ONBOARDING_ENABLED: 'true', TENANT_DATA_ENCRYPTION: 'yes' }
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      requestedKeys.length = 0
+    })
+
+    afterEach(() => {
+      mockEncryptionService = undefined
+      process.env = { ...originalEnv }
+    })
+
+    it('answers an existing and a new e-mail with the same generic error before the account lookup', async () => {
+      useEncryption(false)
+
+      const existing = await probe(EXISTING_EMAIL)
+      const fresh = await probe(NEW_EMAIL)
+
+      expect(existing).toEqual(fresh)
+      expect(existing.status).toBe(500)
+      expect(existing.body).toEqual({ ok: false, error: 'Something went wrong. Please try again later.' })
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(createOrUpdateRequest).not.toHaveBeenCalled()
+      expect(sendEmail).not.toHaveBeenCalled()
+      expect(requestedKeys.every((keyId) => keyId === 'system:onboarding:onboarding_request')).toBe(true)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 503 }),
+        expect.objectContaining({ code: 'onboarding.start_encryption_unavailable' }),
+      )
+    })
+
+    it('proceeds for both e-mails when the system key is available', async () => {
+      useEncryption(true)
+
+      expect((await probe(EXISTING_EMAIL)).status).toBe(200)
+      expect((await probe(NEW_EMAIL)).status).toBe(200)
+      expect(createOrUpdateRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it('proceeds under the plaintext policy', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      useEncryption(false)
+
+      expect((await probe(NEW_EMAIL)).status).toBe(200)
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
   })
 })

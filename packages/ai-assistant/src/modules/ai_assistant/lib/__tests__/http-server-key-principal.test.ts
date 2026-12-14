@@ -7,7 +7,7 @@ import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/
 import type { McpToolContext } from '../types'
 import { DEFAULT_MCP_EXPOSURE_CONFIG } from '../mcp-exposure'
 
-const findSessionApiKeyWithSecret = jest.fn()
+const lookupSessionApiKeyWithSecret = jest.fn()
 const resolveVerifiedSessionKeyUserId = jest.fn()
 const loadAcl = jest.fn()
 const mockHandleRequest = jest.fn((_req: IncomingMessage, res: ServerResponse) => {
@@ -17,7 +17,7 @@ const mockHandleRequest = jest.fn((_req: IncomingMessage, res: ServerResponse) =
 
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: jest.fn(),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => findSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => lookupSessionApiKeyWithSecret(...args),
 }))
 jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => ({
   resolveVerifiedSessionKeyUserId: (...args: unknown[]) => resolveVerifiedSessionKeyUserId(...args),
@@ -66,7 +66,7 @@ describe('HTTP MCP server key principal', () => {
   })
 
   it('carries the session key id and its verified user into the tool context', async () => {
-    findSessionApiKeyWithSecret.mockResolvedValue({ key: sessionKey, secret: 'omk_session.secret' })
+    lookupSessionApiKeyWithSecret.mockResolvedValue({ status: 'ok', key: sessionKey, secret: 'omk_session.secret' })
     resolveVerifiedSessionKeyUserId.mockResolvedValue('user-1')
 
     const resolved = await resolveSessionContext('sess_token', baseContext, sessionKey, false)
@@ -83,7 +83,7 @@ describe('HTTP MCP server key principal', () => {
   })
 
   it('leaves the session user out when verification fails, so the key is evaluated alone', async () => {
-    findSessionApiKeyWithSecret.mockResolvedValue({ key: sessionKey, secret: 'omk_session.secret' })
+    lookupSessionApiKeyWithSecret.mockResolvedValue({ status: 'ok', key: sessionKey, secret: 'omk_session.secret' })
     resolveVerifiedSessionKeyUserId.mockResolvedValue(null)
 
     const resolved = await resolveSessionContext('sess_token', baseContext, sessionKey, false)

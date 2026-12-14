@@ -1,5 +1,6 @@
 import { parseProcessRecord, parseStoredState, type MaintenanceProcessRecord, type MaintenanceStateV1 } from '../state'
 import type { MaintenanceStateStore, StoredStateRead } from './types'
+import { prefixRedisKey } from '@open-mercato/shared/lib/redis/keyPrefix'
 
 export const MAINTENANCE_STATE_KEY = 'om:maintenance:state'
 export const MAINTENANCE_PROCESS_KEY_PREFIX = 'om:maintenance:proc:'
@@ -36,10 +37,13 @@ export function parseRedisDurability(info: string, saveConfig: unknown): boolean
 
 export function createRedisMaintenanceStore(
   client: RedisLike,
-  options: { assumeDurable?: boolean } = {},
+  options: { assumeDurable?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): MaintenanceStateStore {
+  const stateKey = prefixRedisKey(MAINTENANCE_STATE_KEY, options.env)
+  const processKeyPrefix = prefixRedisKey(MAINTENANCE_PROCESS_KEY_PREFIX, options.env)
+
   async function readState(): Promise<StoredStateRead> {
-    const raw = await client.get(MAINTENANCE_STATE_KEY)
+    const raw = await client.get(stateKey)
     if (raw === null) return { kind: 'missing' }
     let parsed: unknown
     try {
@@ -52,7 +56,7 @@ export function createRedisMaintenanceStore(
   }
 
   async function watchedCompareAndSet(expectedRevision: number, next: MaintenanceStateV1): Promise<boolean> {
-    await client.watch(MAINTENANCE_STATE_KEY)
+    await client.watch(stateKey)
     try {
       const current = await readState()
       const currentRevision = current.kind === 'ok' ? current.state.revision : current.kind === 'missing' ? 0 : -1
@@ -60,7 +64,7 @@ export function createRedisMaintenanceStore(
         await client.unwatch()
         return false
       }
-      const result = await client.multi().set(MAINTENANCE_STATE_KEY, JSON.stringify(next)).exec()
+      const result = await client.multi().set(stateKey, JSON.stringify(next)).exec()
       return result !== null
     } catch (error) {
       await client.unwatch().catch(() => {})
@@ -80,16 +84,16 @@ export function createRedisMaintenanceStore(
       return run
     },
     async writeProcess(record: MaintenanceProcessRecord, ttlMs: number): Promise<void> {
-      await client.set(`${MAINTENANCE_PROCESS_KEY_PREFIX}${record.processId}`, JSON.stringify(record), 'PX', Math.max(1000, Math.floor(ttlMs)))
+      await client.set(`${processKeyPrefix}${record.processId}`, JSON.stringify(record), 'PX', Math.max(1000, Math.floor(ttlMs)))
     },
     async removeProcess(processId: string): Promise<void> {
-      await client.del(`${MAINTENANCE_PROCESS_KEY_PREFIX}${processId}`)
+      await client.del(`${processKeyPrefix}${processId}`)
     },
     async listProcesses(): Promise<MaintenanceProcessRecord[]> {
       const keys: string[] = []
       let cursor = '0'
       do {
-        const [nextCursor, batch] = await client.scan(cursor, 'MATCH', `${MAINTENANCE_PROCESS_KEY_PREFIX}*`, 'COUNT', 200)
+        const [nextCursor, batch] = await client.scan(cursor, 'MATCH', `${processKeyPrefix}*`, 'COUNT', 200)
         keys.push(...batch)
         cursor = nextCursor
       } while (cursor !== '0')

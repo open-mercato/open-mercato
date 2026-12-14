@@ -1,5 +1,6 @@
 'use client'
 
+import { formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -52,6 +53,7 @@ export type ActionLogItem = {
   resourceKind: string | null
   resourceId: string | null
   undoToken: string | null
+  strippedAt?: string | null
   createdAt: string
   updatedAt: string
   snapshotBefore?: unknown | null
@@ -84,13 +86,13 @@ export function AuditLogsActions({
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
   const actionItems = Array.isArray(items) ? items : []
-  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && item.executionState === 'done'), [actionItems])
+  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
   const latestPerResource = React.useMemo(() => {
     const map = new Map<string, string>()
     let fallback: string | null = null
     for (const item of actionItems) {
-      if (!item.undoToken || item.executionState !== 'done') continue
+      if (!item.undoToken || item.strippedAt || item.executionState !== 'done') continue
       const key = buildResourceKey(item)
       if (key) {
         if (!map.has(key)) map.set(key, item.id)
@@ -101,7 +103,7 @@ export function AuditLogsActions({
     return { map, fallback }
   }, [actionItems])
   const latestUndoneId = React.useMemo(() => {
-    const undone = actionItems.filter((item) => item.executionState === 'undone')
+    const undone = actionItems.filter((item) => item.executionState === 'undone' && !item.strippedAt)
     if (!undone.length) return null
     const sorted = [...undone].sort((a, b) => {
       const aTs = Date.parse(a.updatedAt)
@@ -178,7 +180,7 @@ export function AuditLogsActions({
       cell: (info) => {
         const item = info.row.original
         const name = auditRecordName(item)
-        const resource = formatResource(item, noneLabel)
+        const resource = formatResource(item, noneLabel, t)
         return (
           <div className="max-w-72">
             {name ? <div className="truncate font-medium" title={name}>{name}</div> : null}
@@ -218,6 +220,13 @@ export function AuditLogsActions({
   ], [t, noneLabel])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
+    if (item.strippedAt) {
+      return (
+        <span className="text-xs text-muted-foreground">
+          {t('audit_logs.actions.history_stripped', 'Undo history removed')}
+        </span>
+      )
+    }
     const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
     const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
     const canUndo = itemCanUndo && Boolean(item.undoToken) && item.executionState === 'done' && isLatestUndoableForItem(item)
@@ -313,11 +322,6 @@ export function AuditLogsActions({
       ) : null}
     </>
   )
-}
-
-function formatResource(item: { resourceKind?: string | null; resourceId?: string | null }, fallback: string) {
-  if (!item.resourceKind && !item.resourceId) return fallback
-  return [item.resourceKind, item.resourceId].filter(Boolean).join(' · ')
 }
 
 function buildResourceKey(item: { resourceKind?: string | null; resourceId?: string | null }) {
