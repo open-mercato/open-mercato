@@ -45,6 +45,6 @@ Fix #8129 (concurrent Tillio operator/pull locks exhausting the shared connectio
 
 ### Phase 2: Rework onto the shared helper
 
-- [ ] 2.1 Build createTillioLock on withAdvisoryXactLock with a pool-sized holder cap
-- [ ] 2.2 Adapt unit and integration tests to the shared helper
+- [x] 2.1 Build createTillioLock on withAdvisoryXactLock with a pool-sized holder cap — 6ec7485ae0c
+- [x] 2.2 Adapt unit and integration tests to the shared helper — 6ec7485ae0c
 - [ ] 2.3 Validate, review and update the PR
