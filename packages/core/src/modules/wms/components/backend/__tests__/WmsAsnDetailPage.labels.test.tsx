@@ -91,7 +91,6 @@ type ApiOverrides = {
 
 function mockApi(overrides: ApiOverrides = {}) {
   let headerVersion = 0
-  let lineVersion = 0
   apiCallMock.mockImplementation(async (url: string) => {
     const params = new URLSearchParams(url.split('?')[1])
     if (url.startsWith('/api/wms/asns')) {
@@ -107,7 +106,6 @@ function mockApi(overrides: ApiOverrides = {}) {
       ])
     }
     if (url.startsWith('/api/wms/receiving-lines')) {
-      lineVersion += 1
       return pagedResult([
         {
           id: 'line-1',
@@ -116,7 +114,7 @@ function mockApi(overrides: ApiOverrides = {}) {
           expected_qty: 3,
           received_qty: 0,
           target_staging_location_id: STAGING_ID,
-          updated_at: `2026-12-14T10:00:0${lineVersion}.000Z`,
+          updated_at: '2026-12-14T10:00:01.000Z',
         },
       ])
     }
@@ -217,7 +215,7 @@ describe('WMS ASN detail labels', () => {
     expect(calledUrls('/api/wms/locations')).toHaveLength(1)
   })
 
-  it('retries a transiently failed location lookup after refetch', async () => {
+  it('retries a transiently failed location lookup after refetch with unchanged lines', async () => {
     let locationCallCount = 0
     mockApi({
       location: () => {

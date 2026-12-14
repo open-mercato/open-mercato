@@ -194,7 +194,7 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
         return next
       })
     })
-  }, [asn?.warehouse_id, linesQuery.data])
+  }, [asn?.warehouse_id, linesQuery.data, linesQuery.dataUpdatedAt])
 
   const discrepancyLines = lines.filter((line) =>
     lineHasDiscrepancy(line.expected_qty, line.received_qty),
