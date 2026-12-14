@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronDown, MousePointerClick, Pencil, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -18,6 +18,12 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { WorkflowDefinitionTrigger } from '../data/entities'
+import {
+  findTriggerOperandProblem,
+  formatTriggerOperand,
+  parseTriggerOperand,
+  retargetTriggerOperand,
+} from '../lib/trigger-operand'
 
 /** Technical operator identifiers — labels are intentionally terse and untranslated (they mirror the query grammar). */
 const FILTER_OPERATORS: { value: string; label: string }[] = [
@@ -39,6 +45,56 @@ const FILTER_OPERATORS: { value: string; label: string }[] = [
 
 type FilterCondition = { field: string; operator: string; value: unknown }
 type ContextMapping = { targetKey: string; sourceExpression: string; defaultValue?: unknown }
+
+type TriggerOperandInputProps = {
+  operator: string
+  value: unknown
+  placeholder: string
+  onChange: (value: unknown) => void
+}
+
+function TriggerOperandInput({ operator, value, placeholder, onChange }: TriggerOperandInputProps) {
+  const t = useT()
+  const [draft, setDraft] = useState(() => formatTriggerOperand(operator, value))
+  const problem = findTriggerOperandProblem(operator, value)
+
+  useEffect(() => {
+    setDraft((current) =>
+      JSON.stringify(parseTriggerOperand(operator, current)) === JSON.stringify(value)
+        ? current
+        : formatTriggerOperand(operator, value),
+    )
+  }, [operator, value])
+
+  return (
+    <div className="space-y-1">
+      <Input
+        value={draft}
+        placeholder={placeholder}
+        aria-invalid={problem ? true : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          onChange(parseTriggerOperand(operator, event.target.value))
+        }}
+      />
+      {problem === 'number' ? (
+        <p className="text-xs text-status-error-text">
+          {t('workflows.triggers.messages.operandNumber', 'Enter a number for this comparison.')}
+        </p>
+      ) : null}
+      {problem === 'list' ? (
+        <p className="text-xs text-status-error-text">
+          {t('workflows.triggers.messages.operandList', 'Enter a list, for example: paid, shipped')}
+        </p>
+      ) : null}
+      {problem === 'text' ? (
+        <p className="text-xs text-muted-foreground">
+          {t('workflows.triggers.messages.operandText', 'Compared as text. Remove the quotes to compare as a number or true/false.')}
+        </p>
+      ) : null}
+    </div>
+  )
+}
 
 let triggerIdSeq = 0
 function newTriggerId(): string {
@@ -205,7 +261,13 @@ export function TriggersEditor({ value, onChange }: TriggersEditorProps) {
                       <Select
                         value={condition.operator}
                         onValueChange={(operator) =>
-                          setFilters(filters.map((item, i) => (i === index ? { ...item, operator } : item)))
+                          setFilters(
+                            filters.map((item, i) =>
+                              i === index
+                                ? { ...item, operator, value: retargetTriggerOperand(operator, item.value) }
+                                : item,
+                            ),
+                          )
                         }
                       >
                         <SelectTrigger className="w-32">
@@ -219,11 +281,12 @@ export function TriggersEditor({ value, onChange }: TriggersEditorProps) {
                           ))}
                         </SelectContent>
                       </Select>
-                      <Input
-                        value={String(condition.value ?? '')}
+                      <TriggerOperandInput
+                        operator={condition.operator}
+                        value={condition.value}
                         placeholder={t('workflows.triggers.values.placeholder', 'value')}
-                        onChange={(event) =>
-                          setFilters(filters.map((item, i) => (i === index ? { ...item, value: event.target.value } : item)))
+                        onChange={(nextValue) =>
+                          setFilters(filters.map((item, i) => (i === index ? { ...item, value: nextValue } : item)))
                         }
                       />
                       <IconButton
