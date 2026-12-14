@@ -131,7 +131,7 @@ describe('ElevenLabs runtime runner', () => {
       kind: 'pending',
       externalRunId: CONVERSATION_ID,
       expiresAt: new Date('2030-01-01T00:00:00.000Z'),
-      progress: { status: 'ringing', conversationId: CONVERSATION_ID, bindingId: BINDING_ID },
+      progress: { phase: 'ringing', status: 'ringing', externalRunner: 'elevenlabs', conversationId: CONVERSATION_ID, bindingId: BINDING_ID },
     })
     expect(h.commands).toHaveLength(1)
     expect(h.commands[0]).toMatchObject({
@@ -185,7 +185,7 @@ describe('conversation lifecycle', () => {
     })
     expect(outcome).toMatchObject({ ok: true, conversationToken: 'conv_token', remoteConversationId: 'conv_remote_new', dynamicVariables: { customer_name: 'Ada' } })
     expect(JSON.stringify(outcome)).not.toContain('server-only')
-    expect(h.runService.progress).toHaveBeenCalledWith(RUN_ID, { status: 'on_call', conversationId: CONVERSATION_ID })
+    expect(h.runService.progress).toHaveBeenCalledWith(RUN_ID, { phase: 'on_call', status: 'on_call', externalRunner: 'elevenlabs', conversationId: CONVERSATION_ID })
     h.restore()
   })
 
@@ -226,6 +226,7 @@ describe('conversation lifecycle', () => {
       { tenantId: TENANT, organizationId: ORG, conversationId: CONVERSATION_ID },
       120_000,
     )
+    expect(h.runService.progress).toHaveBeenCalledWith(RUN_ID, { phase: 'ending', status: 'ending', externalRunner: 'elevenlabs', conversationId: CONVERSATION_ID })
     expect(h.runService.complete).not.toHaveBeenCalled()
     h.restore()
   })

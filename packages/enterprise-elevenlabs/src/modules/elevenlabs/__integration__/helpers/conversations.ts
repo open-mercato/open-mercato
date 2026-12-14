@@ -25,7 +25,7 @@ export async function anonymousPost(
 export async function createBinding(
   request: APIRequestContext,
   token: string,
-  data: { key: string; remoteAgentId: string; allowedTools?: string[] },
+  data: { key: string; remoteAgentId: string; allowedTools?: string[]; ringTimeoutSeconds?: number; maxDurationSeconds?: number },
 ): Promise<{ id: string; toolEndpointPath: string | null }> {
   const created = await apiRequest(request, 'POST', '/api/elevenlabs/bindings', {
     token,

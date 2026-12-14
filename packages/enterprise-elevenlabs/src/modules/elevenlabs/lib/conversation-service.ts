@@ -8,7 +8,7 @@ import type { AgentExternalRunService } from '@open-mercato/enterprise/modules/a
 import { ElevenLabsAgentBinding, ElevenLabsConversation, type ElevenLabsConversationStatus } from '../data/entities'
 import type { TransitionConversationInput, TransitionConversationResult } from '../commands/conversations'
 import { CONVERSATION_INVALID_TRANSITION_CODE, getConversationJobEnqueuer } from '../commands/conversations'
-import { computeAnsweredDeadline, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS } from './conversation-settings'
+import { buildCallPhaseProgress, computeAnsweredDeadline, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS } from './conversation-settings'
 import { generateLinkToken, hashLinkToken } from './invitee'
 import type { ElevenLabsClientFactory } from './credentials'
 import type { DynamicVariables } from './variables'
@@ -272,7 +272,7 @@ export async function acceptConversation(params: {
     if (isInvalidTransitionError(error)) return { ok: false, code: 'not_requested' }
     throw error
   }
-  await reportRunProgress(container, conversation.agentRunId, { status: 'on_call', conversationId: conversation.id })
+  await reportRunProgress(container, conversation.agentRunId, buildCallPhaseProgress('on_call', conversation.id))
   return {
     ok: true,
     conversationToken: minted.token,
@@ -318,7 +318,7 @@ export async function reportClientEnded(container: ServiceResolver, conversation
     throw error
   }
   if (result.changed) {
-    await reportRunProgress(container, conversation.agentRunId, { status: 'ending', conversationId: conversation.id })
+    await reportRunProgress(container, conversation.agentRunId, buildCallPhaseProgress('ending', conversation.id))
     try {
       await getConversationJobEnqueuer().enqueuePostCallFallback(
         { tenantId: conversation.tenantId, organizationId: conversation.organizationId, conversationId: conversation.id },

@@ -332,5 +332,10 @@
   "elevenlabs.wizard.testCallLaterTitle": "Jeszcze niedostępne",
   "elevenlabs.wizard.testCallTitle": "Rozmowa testowa",
   "elevenlabs.wizard.title": "Połącz agenta ElevenLabs",
-  "elevenlabs.wizard.variablesTitle": "Zmienne dynamiczne"
+  "elevenlabs.wizard.variablesTitle": "Zmienne dynamiczne",
+  "elevenlabs.workflowCallStatus.label": "Rozmowa głosowa",
+  "elevenlabs.workflowCallStatus.open": "Otwórz rozmowę",
+  "elevenlabs.workflowCallStatus.phase.ending": "Kończenie rozmowy",
+  "elevenlabs.workflowCallStatus.phase.on_call": "W trakcie rozmowy",
+  "elevenlabs.workflowCallStatus.phase.ringing": "Dzwoni"
 }

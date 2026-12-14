@@ -332,5 +332,10 @@
   "elevenlabs.wizard.testCallLaterTitle": "아직 사용할 수 없음",
   "elevenlabs.wizard.testCallTitle": "테스트 통화",
   "elevenlabs.wizard.title": "ElevenLabs 에이전트 연결",
-  "elevenlabs.wizard.variablesTitle": "동적 변수"
+  "elevenlabs.wizard.variablesTitle": "동적 변수",
+  "elevenlabs.workflowCallStatus.label": "음성 통화",
+  "elevenlabs.workflowCallStatus.open": "대화 열기",
+  "elevenlabs.workflowCallStatus.phase.ending": "통화 종료 중",
+  "elevenlabs.workflowCallStatus.phase.on_call": "통화 중",
+  "elevenlabs.workflowCallStatus.phase.ringing": "호출 중"
 }

@@ -46,6 +46,7 @@ export const conversationReceiptSchema = z.object({
 export const conversationListQuerySchema = z.object({
   bindingId: z.string().uuid().optional(),
   subjectId: z.string().uuid().optional(),
+  agentRunId: z.string().uuid().optional(),
   status: z.string().regex(/^[a-z_]{1,30}$/).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -104,6 +105,7 @@ export async function listConversations(
   const where: FilterQuery<ElevenLabsConversation> = { ...scope }
   if (query.bindingId) where.bindingId = query.bindingId
   if (query.subjectId) where.subjectId = query.subjectId
+  if (query.agentRunId) where.agentRunId = query.agentRunId
   if (query.status) where.status = query.status as ElevenLabsConversation['status']
   const [rows, total] = await Promise.all([
     findWithDecryption(

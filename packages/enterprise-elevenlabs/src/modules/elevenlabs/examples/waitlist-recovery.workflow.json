@@ -1,0 +1,173 @@
+{
+  "workflowId": "elevenlabs_waitlist_recovery_example",
+  "workflowName": "Waitlist recovery (voice agent example)",
+  "description": "Example: a slot was freed, so an ElevenLabs voice agent calls a waitlisted customer and offers it. The run branches on the call outcome: booked, declined or missed, anything else goes to a person.",
+  "version": 1,
+  "enabled": false,
+  "metadata": {
+    "category": "Voice agents",
+    "tags": ["example", "elevenlabs", "voice", "waitlist"],
+    "icon": "phone-call"
+  },
+  "definition": {
+    "contextSchema": {
+      "input": {
+        "fields": [
+          { "name": "customerId", "type": "text", "label": "Waitlisted customer (person id)", "required": true },
+          { "name": "offeredSlotId", "type": "text", "label": "Offered slot id", "required": true },
+          { "name": "offeredSlotLabel", "type": "text", "label": "Offered slot (spoken)", "required": true }
+        ]
+      }
+    },
+    "steps": [
+      {
+        "stepId": "start",
+        "stepName": "Slot freed",
+        "stepType": "START",
+        "description": "Started by your booking module (manual start, API or an event trigger) with the customer and the freed slot"
+      },
+      {
+        "stepId": "call_waitlisted",
+        "stepName": "Call the waitlisted customer",
+        "stepType": "WAIT_FOR_SIGNAL",
+        "description": "The ElevenLabs agent offers the slot; the step stays parked until the post-call webhook reports the outcome",
+        "activities": [
+          {
+            "activityId": "voice_call",
+            "activityName": "Voice call",
+            "activityType": "INVOKE_AGENT",
+            "config": {
+              "agentId": "elevenlabs.voice_conversation",
+              "input": {
+                "bindingKey": "waitlist-recovery",
+                "subject": { "entityType": "customers:person", "id": "{{context.customerId}}" },
+                "variables": {
+                  "offeredSlotId": "{{context.offeredSlotId}}",
+                  "offeredSlotLabel": "{{context.offeredSlotLabel}}"
+                }
+              },
+              "onResult": { "alwaysAsk": true },
+              "outputMapping": {
+                "callOutcome": "data.outcome",
+                "callSummary": "data.summary",
+                "callData": "data.data"
+              }
+            }
+          }
+        ],
+        "signalConfig": {
+          "signalName": "agent_orchestrator.proposal.ready"
+        }
+      },
+      {
+        "stepId": "route_outcome",
+        "stepName": "Route on the call outcome",
+        "stepType": "AUTOMATED",
+        "description": "Branches on callOutcome: booked, declined, missed, anything else"
+      },
+      {
+        "stepId": "slot_filled",
+        "stepName": "Slot filled",
+        "stepType": "END",
+        "description": "The agent booked the slot through the booking tool during the call"
+      },
+      {
+        "stepId": "offer_next",
+        "stepName": "Offer to the next customer",
+        "stepType": "END",
+        "description": "Declined or not answered: start this workflow again for the next customer on the waitlist"
+      },
+      {
+        "stepId": "follow_up",
+        "stepName": "Follow up manually",
+        "stepType": "USER_TASK",
+        "description": "Unclear outcome or a failed call: a person reads the call summary and transcript and decides",
+        "userTaskConfig": {
+          "assignedToRoles": ["admin"],
+          "allowedActions": ["complete"]
+        }
+      },
+      {
+        "stepId": "follow_up_done",
+        "stepName": "Followed up",
+        "stepType": "END"
+      }
+    ],
+    "transitions": [
+      {
+        "transitionId": "start-to-call",
+        "fromStepId": "start",
+        "toStepId": "call_waitlisted",
+        "trigger": "auto"
+      },
+      {
+        "transitionId": "call-finished",
+        "fromStepId": "call_waitlisted",
+        "toStepId": "route_outcome",
+        "transitionName": "Call finished",
+        "trigger": "auto",
+        "kind": "outcome",
+        "outcomeKind": "researcher"
+      },
+      {
+        "transitionId": "call-failed",
+        "fromStepId": "call_waitlisted",
+        "toStepId": "follow_up",
+        "transitionName": "Call failed or timed out",
+        "trigger": "auto",
+        "kind": "outcome",
+        "outcomeKind": "error"
+      },
+      {
+        "transitionId": "outcome-booked",
+        "fromStepId": "route_outcome",
+        "toStepId": "slot_filled",
+        "transitionName": "Booked",
+        "trigger": "auto",
+        "priority": 30,
+        "condition": {
+          "operator": "AND",
+          "rules": [{ "field": "callOutcome", "operator": "==", "value": "booked" }]
+        }
+      },
+      {
+        "transitionId": "outcome-declined",
+        "fromStepId": "route_outcome",
+        "toStepId": "offer_next",
+        "transitionName": "Declined",
+        "trigger": "auto",
+        "priority": 20,
+        "condition": {
+          "operator": "AND",
+          "rules": [{ "field": "callOutcome", "operator": "==", "value": "declined" }]
+        }
+      },
+      {
+        "transitionId": "outcome-missed",
+        "fromStepId": "route_outcome",
+        "toStepId": "offer_next",
+        "transitionName": "Missed",
+        "trigger": "auto",
+        "priority": 20,
+        "condition": {
+          "operator": "AND",
+          "rules": [{ "field": "callOutcome", "operator": "==", "value": "missed" }]
+        }
+      },
+      {
+        "transitionId": "outcome-other",
+        "fromStepId": "route_outcome",
+        "toStepId": "follow_up",
+        "transitionName": "Anything else",
+        "trigger": "auto",
+        "priority": 0
+      },
+      {
+        "transitionId": "follow-up-done",
+        "fromStepId": "follow_up",
+        "toStepId": "follow_up_done",
+        "trigger": "auto"
+      }
+    ]
+  }
+}

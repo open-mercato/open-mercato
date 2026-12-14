@@ -16,7 +16,7 @@ import { withAuditedCommand } from '@open-mercato/enterprise/modules/agent_orche
 import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../data/entities'
 import { BINDING_KEY_PATTERN } from '../data/validators'
 import type { CreateConversationInput, CreateConversationResult } from '../commands/conversations'
-import { ELEVENLABS_RUNNER_KEY } from './conversation-settings'
+import { buildCallPhaseProgress, ELEVENLABS_RUNNER_KEY } from './conversation-settings'
 import { cancelConversationForRun, executeConversationCommand, type ConversationContext, type ServiceResolver } from './conversation-service'
 import { inviteeInputSchema, resolveInvitee, type InviteeCaller } from './invitee'
 import { resolveDynamicVariables, subjectInputSchema, variablesInputSchema } from './variables'
@@ -124,7 +124,7 @@ export function createElevenLabsRuntimeRunner(deps: ElevenLabsRunnerDeps = {}): 
         kind: 'pending',
         externalRunId: created.conversationId,
         expiresAt: new Date(created.callDeadline),
-        progress: { status: 'ringing', conversationId: created.conversationId, bindingId: binding.id },
+        progress: buildCallPhaseProgress('ringing', created.conversationId, { bindingId: binding.id }),
       }
     },
     async cancel(run: ExternalRunRef, reason: string): Promise<void> {

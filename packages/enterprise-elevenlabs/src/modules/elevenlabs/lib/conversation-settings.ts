@@ -34,6 +34,38 @@ export const CONVERSATION_TRANSITIONS: Readonly<Record<ElevenLabsConversationSta
   expired: ['completed'],
 }
 
+/**
+ * Live call phases reported on `agent_orchestrator.run.progress` (`phase`, mirrored in `status`) while
+ * the AO run waits: `ringing` when the conversation is requested, `on_call` once the invitee accepted,
+ * `ending` after the browser reported the end of the call (the post-call webhook settles the run).
+ */
+export const ELEVENLABS_CALL_PHASES = ['ringing', 'on_call', 'ending'] as const
+export type ElevenLabsCallPhase = (typeof ELEVENLABS_CALL_PHASES)[number]
+
+const CALL_PHASE_BY_STATUS: Partial<Record<ElevenLabsConversationStatus, ElevenLabsCallPhase>> = {
+  requested: 'ringing',
+  in_progress: 'on_call',
+  ending: 'ending',
+}
+
+export function isElevenLabsCallPhase(value: unknown): value is ElevenLabsCallPhase {
+  return typeof value === 'string' && (ELEVENLABS_CALL_PHASES as readonly string[]).includes(value)
+}
+
+/** The live call phase of an active conversation, `null` once it is terminal. */
+export function callPhaseForStatus(status: string): ElevenLabsCallPhase | null {
+  return CALL_PHASE_BY_STATUS[status as ElevenLabsConversationStatus] ?? null
+}
+
+/** The `run.progress` payload of a call phase (no PII: ids and the phase only). */
+export function buildCallPhaseProgress(
+  phase: ElevenLabsCallPhase,
+  conversationId: string,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  return { ...extra, phase, status: phase, externalRunner: ELEVENLABS_RUNNER_KEY, conversationId }
+}
+
 export function isActiveConversationStatus(status: string): boolean {
   return (ACTIVE_CONVERSATION_STATUSES as readonly string[]).includes(status)
 }

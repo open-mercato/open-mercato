@@ -32,6 +32,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 50,
     },
   ],
+  'workflows.instance.step:deferred-agent': [
+    {
+      widgetId: 'elevenlabs.injection.workflow-call-status',
+      priority: 50,
+    },
+  ],
   'detail:customers.person:tabs': [customerConversationsTab],
   'detail:customers.company:tabs': [customerConversationsTab],
 }

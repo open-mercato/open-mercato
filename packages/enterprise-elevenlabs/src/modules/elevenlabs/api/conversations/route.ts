@@ -7,7 +7,8 @@ import { createPagedListResponseSchema, ELEVENLABS_OPENAPI_TAG, elevenLabsErrors
 
 /**
  * Conversation list (newest first) for the binding detail panel and the customer card widget. Scoped to
- * the caller's organization; filters by binding, subject or status. Phase 3 adds `POST` (start) here.
+ * the caller's organization; filters by binding, subject, AO run (`agentRunId`, used by the workflow
+ * call-status widget) or status.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['elevenlabs.conversations.view'] },
@@ -21,6 +22,7 @@ export async function GET(req: Request) {
   const parsed = conversationListQuerySchema.safeParse({
     bindingId: url.searchParams.get('bindingId') ?? undefined,
     subjectId: url.searchParams.get('subjectId') ?? undefined,
+    agentRunId: url.searchParams.get('agentRunId') ?? undefined,
     status: url.searchParams.get('status') ?? undefined,
     page: url.searchParams.get('page') ?? undefined,
     pageSize: url.searchParams.get('pageSize') ?? undefined,
