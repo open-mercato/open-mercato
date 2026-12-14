@@ -79,6 +79,19 @@ test.describe('TC-EXAMPLE-STORAGE-001: Example module storageProviderService dem
       await expect(publicRow.getByTestId('storage-demo-public-link')).toBeVisible()
       await publicRow.getByTestId('storage-demo-delete-btn').click()
       await expect(page.getByTestId('storage-demo-object-list')).not.toContainText(publicFileName)
+
+      // 7. A delete carrying a stale version is rejected with 409 and keeps the private object
+      const staleDeleteRes = await apiRequest(request, 'DELETE', '/api/example/storage-demo', {
+        token,
+        data: { providerKey: 'local', key: privData.item.key },
+        headers: { 'x-om-ext-optimistic-lock-expected-updated-at': '2000-01-01T00:00:00.000Z' },
+      })
+      expect(staleDeleteRes.status()).toBe(409)
+      expect(((await staleDeleteRes.json()) as { code?: string }).code).toBe('optimistic_lock_conflict')
+      const listAfterStaleRes = await apiRequest(request, 'GET', '/api/example/storage-demo?provider=local', { token })
+      expect(listAfterStaleRes.status()).toBe(200)
+      const listAfterStale = (await listAfterStaleRes.json()) as { files: Array<{ key: string }> }
+      expect(listAfterStale.files.map((file) => file.key)).toContain(privData.item.key)
     } finally {
       for (const key of createdKeys) {
         await apiRequest(request, 'DELETE', '/api/example/storage-demo', {

@@ -4,6 +4,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_CONFLICT_ERROR,
+  OPTIMISTIC_LOCK_HEADER_NAME,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -16,6 +22,7 @@ import {
   isPublicStorageKey,
   type StorageProviderCatalogEntry,
   type StorageProviderService,
+  type ScopedStorageClient,
   type StorageScope,
 } from '@open-mercato/shared/lib/storage/storage-service'
 import { exampleErrorSchema, exampleTag } from '../openapi'
@@ -259,6 +266,58 @@ async function resolveClient(
   return providerKey ? storage.forProvider(providerKey, options) : storage.forDefault(options)
 }
 
+function readExpectedVersionHeader(request: Request): string | null {
+  const candidates = [
+    request.headers.get(OPTIMISTIC_LOCK_HEADER_NAME),
+    request.headers.get('x-expected-updated-at'),
+    request.headers.get('if-unmodified-since'),
+  ]
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim()
+  }
+  return null
+}
+
+function relativeKeyPrefix(key: string, scope: StorageScope): string | undefined {
+  const marker = `/org_${scope.organizationId}/tenant_${scope.tenantId}/`
+  const index = key.indexOf(marker)
+  if (index < 0) return undefined
+  const relative = key.slice(index + marker.length)
+  return relative.length > 0 ? relative : undefined
+}
+
+async function checkDemoObjectVersion(
+  request: Request,
+  client: ScopedStorageClient,
+  key: string,
+  scope: StorageScope,
+): Promise<NextResponse | null> {
+  const expectedRaw = readExpectedVersionHeader(request)
+  if (!expectedRaw || !client.capabilities.listObjects) return null
+  const expectedIso = normalizeIsoToken(expectedRaw)
+  if (!expectedIso) return null
+  const listed = await client.listObjects({
+    namespace: EXAMPLE_STORAGE_NAMESPACE,
+    prefix: relativeKeyPrefix(key, scope),
+    maxKeys: 1000,
+  })
+  const current = listed.files.find((file) => file.key === key)
+  if (!current) return null
+  const currentIso = normalizeIsoToken(
+    current.lastModified instanceof Date ? current.lastModified.toISOString() : String(current.lastModified),
+  )
+  if (!currentIso || currentIso === expectedIso) return null
+  return NextResponse.json(
+    {
+      error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
+      code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+      currentUpdatedAt: currentIso,
+      expectedUpdatedAt: expectedIso,
+    },
+    { status: 409 },
+  )
+}
+
 async function loadCatalog(storage: StorageProviderService): Promise<StorageProviderCatalogEntry[]> {
   const listed = storage.listProviders()
   if (listed.length > 0) return listed
@@ -463,6 +522,8 @@ export async function DELETE(request: Request) {
     if (!storageResult.ok) return storageResult.response
     const { storage } = storageResult
     const client = await resolveClient(storage, parsed.data.providerKey, resolved.ctx)
+    const versionConflict = await checkDemoObjectVersion(request, client, parsed.data.key, resolved.ctx.scope)
+    if (versionConflict) return versionConflict
     await client.deleteObject({
       namespace: EXAMPLE_STORAGE_NAMESPACE,
       key: parsed.data.key,
@@ -527,6 +588,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid delete payload', schema: exampleErrorSchema },
         { status: 401, description: 'Unauthorized', schema: exampleErrorSchema },
         { status: 403, description: 'Forbidden', schema: exampleErrorSchema },
+        { status: 409, description: 'Object changed since the expected version', schema: exampleErrorSchema },
       ],
     },
   },

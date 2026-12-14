@@ -292,4 +292,61 @@ describe('example storage-demo route', () => {
       key,
     })
   })
+
+  describe('DELETE optimistic version check', () => {
+    const key = `${EXAMPLE_STORAGE_NAMESPACE}/org_${AUTH.orgId}/tenant_${AUTH.tenantId}/1700_abc_demo.txt`
+    const currentVersion = '2026-12-14T12:00:00.000Z'
+
+    function deleteWithVersion(expectedVersion: string) {
+      return DELETE(
+        new Request('http://localhost/api/example/storage-demo', {
+          method: 'DELETE',
+          headers: {
+            'content-type': 'application/json',
+            'x-om-ext-optimistic-lock-expected-updated-at': expectedVersion,
+          },
+          body: JSON.stringify({ providerKey: 'local', key }),
+        }),
+      )
+    }
+
+    beforeEach(() => {
+      client.deleteObject.mockResolvedValue(undefined)
+      client.listObjects.mockResolvedValue({
+        files: [{ key, size: 12, lastModified: new Date(currentVersion) }],
+        truncated: false,
+      })
+    })
+
+    it('rejects a stale version with 409 and keeps the object', async () => {
+      const response = await deleteWithVersion('2026-12-14T11:59:00.000Z')
+      expect(response.status).toBe(409)
+      const payload = await response.json()
+      expect(payload).toMatchObject({
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: currentVersion,
+        expectedUpdatedAt: '2026-12-14T11:59:00.000Z',
+      })
+      expect(client.listObjects).toHaveBeenCalledWith({
+        namespace: EXAMPLE_STORAGE_NAMESPACE,
+        prefix: '1700_abc_demo.txt',
+        maxKeys: 1000,
+      })
+      expect(client.deleteObject).not.toHaveBeenCalled()
+    })
+
+    it('deletes when the expected version matches the current object', async () => {
+      const response = await deleteWithVersion(currentVersion)
+      expect(response.status).toBe(200)
+      expect(client.deleteObject).toHaveBeenCalledWith({ namespace: EXAMPLE_STORAGE_NAMESPACE, key })
+    })
+
+    it('skips the check when the provider cannot list objects', async () => {
+      storageService.forProvider.mockResolvedValue({ ...client, capabilities: { ...client.capabilities, listObjects: false } })
+      const response = await deleteWithVersion('2026-12-14T11:59:00.000Z')
+      expect(response.status).toBe(200)
+      expect(client.listObjects).not.toHaveBeenCalled()
+      expect(client.deleteObject).toHaveBeenCalledWith({ namespace: EXAMPLE_STORAGE_NAMESPACE, key })
+    })
+  })
 })
