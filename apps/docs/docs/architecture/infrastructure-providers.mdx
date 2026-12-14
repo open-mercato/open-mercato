@@ -10,12 +10,13 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
 | Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
+| Full-text search | `src/providers/fulltext.ts` | `fulltextProviders` | `FULLTEXT_DRIVER` selects a registered provider. An unset selector with `MEILISEARCH_HOST` keeps the stock `open-mercato/meilisearch` provider. |
 | Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
 | Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/local`, `open-mercato/bullmq`, or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
 | Rate limiting | `src/providers/rate-limit.ts` | `rateLimitProviders` | Default MIT OSS providers `@open-mercato/rate-limit-provider-memory` (`open-mercato/memory`) and `@open-mercato/rate-limit-provider-redis` (`open-mercato/redis`) are registered and enabled by default (via `RATE_LIMIT_STRATEGY` when `OM_RATE_LIMIT_PROVIDER` is unset, or directly via `OM_RATE_LIMIT_PROVIDER` + `OM_RATE_LIMIT_NAMESPACE`). Commercial Enterprise cloud providers (`@open-mercato/enterprise-rate-limit-*`) additionally require `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_RATE_LIMIT_PROVIDERS=true`. |
 | Browser event transport | `src/providers/event-transport.ts` | `eventTransportProviders` | `OM_BROWSER_EVENT_TRANSPORT` selects a registered browser-lane event transport (for example `@open-mercato/enterprise-event-transport-kafka`); unset preserves the stock PostgreSQL `LISTEN/NOTIFY` bridge. Private coordination (`crossProcessBroadcast`) always remains on PostgreSQL. |
 
-The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, scheduler trigger, rate-limit, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR, full-text search, search-token, scheduler trigger, rate-limit, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -27,6 +28,27 @@ The monorepo app and standalone starter include cache, queue, KMS, document OCR,
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
 For concrete registrations, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+
+### Full-text search providers
+
+The starter registers `@open-mercato/fulltext-meilisearch`. Set `MEILISEARCH_HOST`
+to a Meilisearch endpoint. Set `MEILISEARCH_API_KEY` when the endpoint requires
+authentication. The canonical ID is `open-mercato/meilisearch`, and the selector
+also accepts the legacy alias `meilisearch`.
+
+For a different backend, install its npm package and register it in
+`src/providers/fulltext.ts` using the provider's registration helper or
+`defineFulltextProviderRegistration` from `@open-mercato/search/fulltext/provider`.
+Set `FULLTEXT_DRIVER` to the canonical ID, run `yarn generate`, and restart the
+app and its workers. Search settings and `yarn mercato search status` show the
+selected provider and readiness. Quiesce indexing during the switch and rebuild
+the new provider's index after it is ready.
+
+Enterprise adapters for Algolia, Amazon OpenSearch, Azure AI Search, and Vertex AI
+Search require `OM_ENABLE_ENTERPRISE_MODULES=true` and
+`OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Each adapter's package
+runbook lists its deployment settings and qualification matrix. Live sandbox
+qualification is pending for the commercial profiles.
 
 ### Agent CLI OCR
 
