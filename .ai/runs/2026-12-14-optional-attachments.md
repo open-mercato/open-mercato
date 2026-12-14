@@ -5,17 +5,17 @@ Refs #12541
 
 ## Goal
 
-Make `attachments` optional at the application module boundary so a fresh `create-mercato-app --preset empty` scaffold boots and runs without `attachments`, Directory organization branding supports URL-based logos cleanly when `attachments` is disabled (and suppresses stale internal attachment logo requests), and child presets (`crm`, `wms`, `wms-inventory`) explicitly include `attachments`.
+Fresh Empty scaffolds omit `attachments`. Without it, every organization uses the default Open Mercato logo, including organizations with saved external URLs. Re-enabling the module restores customization and access to saved settings. CRM, WMS and WMS Inventory explicitly include Attachments.
 
 ## Scope
 
 - `packages/core/src/modules/directory/`:
   - Export an `isInternalAttachmentLogoUrl` helper from `data/validators.ts` reusing `logoUrlField`'s internal attachment URL pattern.
-  - Split `backend/directory/branding/page.tsx` into a server wrapper reading `isModuleEnabled('attachments')` and a client editor component (`components/OrganizationBrandingClient.tsx`) that hides upload controls and skips `/api/attachments` uploads when disabled, suppresses stale internal-logo `<img>` previews with localized guidance while preserving the stored `logoUrl` on aspect-ratio-only saves, and retains full upload behavior when enabled.
-  - Add localized stale-logo guidance keys to `i18n/{en,pl,es,de,ko}.json`.
-  - Add unit tests for the branding client component (enabled/disabled/stale internal logo) and helper.
+  - Pass the upload URL from the server page only when Attachments is enabled. Otherwise show localized guidance without an editor, preview or upload controls.
+  - Localize the enablement message in `i18n/{en,pl,es,de,ko}.json`.
+  - Test both modes of the page, client and branding API. When disabled, GET returns `logoUrl: null` and `logoPreserveAspectRatio: false`. PUT returns HTTP 403 even for external URLs, resets and aspect-ratio edits. Preserve stored values for re-enablement.
 - `packages/core/src/modules/auth/lib/backendChrome.tsx`:
-  - Check `isModuleEnabled('attachments')` before exposing an attachment-backed organization `logoUrl` in `brand`, falling back to `brand = null` (standard shell mark) when `attachments` is disabled while leaving external URLs intact.
+  - Hide the branding Settings entry and return `brand: null` when Attachments is disabled. Skip requests for both external and attachment-backed logos.
   - Add unit tests in `packages/core/src/modules/auth/lib/__tests__/`.
 - `packages/create-app/`:
   - Remove `attachments` from `EMPTY_MODULES` and add `{ id: 'attachments', from: CORE }` explicitly to `crm`, `wms`, and `wms-inventory` in `src/lib/starter-presets.ts`.
@@ -32,8 +32,8 @@ Make `attachments` optional at the application module boundary so a fresh `creat
 
 ### Phase 1: Prove Directory and Backend Chrome can run without Attachments
 
-1.1 Export `isInternalAttachmentLogoUrl` from `directory/data/validators.ts` and gate attachment-backed organization logos in `auth/lib/backendChrome.tsx` with `isModuleEnabled('attachments')`, plus unit tests.
-1.2 Split `directory/backend/directory/branding/page.tsx` into a server wrapper (`isModuleEnabled('attachments')`) and client component with disabled-mode URL-only UI, stale-logo fallback/guidance across all 5 locales, and unit tests.
+1.1 Verify the default shell logo and hidden branding navigation for both kinds of saved URL when Attachments is disabled.
+1.2 Verify the direct branding page displays guidance only, GET masks saved branding and PUT rejects edits. Re-enable Attachments and verify the saved logo, aspect ratio and guarded editing flow.
 
 ### Phase 2: Update the Empty starter preset, docs, and standalone verification
 
@@ -55,6 +55,7 @@ PR: #12542
 
 - [x] 1.1 Gate attachment-backed logos in backendChrome and export URL helper — 055efdd616
 - [x] 1.2 Split Directory branding page into server/client with disabled-mode fallback and i18n — b934c54449
+- [x] 1.3 Extend the default-logo policy to external URLs, hide customization and guard branding reads and writes — 5f7f9746eb
 
 ### Phase 2: Update the Empty starter preset, docs, and standalone verification
 

@@ -154,7 +154,7 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
 test('resolvePreset: wms-inventory adds only WMS and the Catalog dependency chain', () => {
   const result = resolvePreset('wms-inventory')
   assert.equal(result.isClassic, false)
-  assert.equal(result.modules.filter((m) => m.id === 'attachments').length, 1)
+  assert.equal(result.modules.filter((module) => module.id === 'attachments').length, 1)
   assert.deepEqual(result.modules, [
     ...resolvePreset('empty').modules,
     ...['dictionaries', 'currencies', 'attachments', 'catalog', 'wms'].map((id) => ({ id, from: '@open-mercato/core' })),
