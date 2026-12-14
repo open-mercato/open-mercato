@@ -15,3 +15,10 @@
 - Sales unit suites, the two new real-PG suites, core tsc, generate, db:generate comparison, i18n and money checks all green.
 - Decision: `loadPaymentSnapshot` emits `operationKey` only for keyed payments (keeps pre-change audit snapshots comparable in the order-graph undo staleness check).
 - Decision: the migration builds the sales_payments index CONCURRENTLY (`isTransactional() => false`), like the earlier sales index migrations.
+
+## 2026-12-14T19:10:41Z — delegation, review fixes and final gate
+- Delegated an independent code review to a subagent (read-only, `om-code-review` checklist), then a re-review of the fix commit.
+- Review fix `97497ab31e`: order-graph restore read outside the identity map (blocker); currency 400 after `currency_mismatch`, transient lookups rethrown; moved keyed payment → 409 conflict and relink fallback; `operationKey` nullish.
+- Run interrupted by the session usage limit, resumed on coordinator instruction; the Playwright run had completed (3/3).
+- Final gate: green except 3 `pl_PL`-locale tests in staff and warranty_claims (outside this diff); `yarn test` replaced by the package-scoped core run per coordinator.
+- Declined nit: a `retired_payment_id` column to re-link a key reused across orders after a move (not reachable by checkout keys; not in the spec).

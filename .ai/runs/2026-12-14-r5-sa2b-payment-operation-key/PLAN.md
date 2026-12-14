@@ -18,9 +18,9 @@
 | 1 | 1.3 | Keyed sales.payments.create: fast-path read, ledger insert, duplicate and 409 answers | inline | done | 11f3d017f5 |
 | 1 | 1.4 | Keep the ledger in step on undo, redo, delete and the order-graph paths | inline | done | 3050ab712b |
 | 2 | 2.1 | Real-Postgres proof of the operation key (parallel creates, undo, redo, delete) | inline | done | ea044f33cd |
-| 2 | 2.2 | Playwright API spec TC-SALES-R5-SA2b | inline | done | pending |
-| 2 | 2.3 | Upgrade note fragment and spec changelog line | inline | done | pending |
-| 3 | 3.1-review-fix | Review fixes: order-graph restore outside the identity map, currency check order, moved keyed payments, null key | inline | done | pending |
+| 2 | 2.2 | Playwright API spec TC-SALES-R5-SA2b | inline | done | d3de290676 |
+| 2 | 2.3 | Upgrade note fragment and spec changelog line | inline | done | 05b646a602 |
+| 3 | 3.1-review-fix | Review fixes: order-graph restore outside the identity map, currency check order, moved keyed payments, null key | inline | done | 97497ab31e |
 
 ## Goal
 
