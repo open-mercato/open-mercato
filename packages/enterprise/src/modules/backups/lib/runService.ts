@@ -498,11 +498,11 @@ export async function reconcileAndInspectQueueState(
   em: EntityManager,
   heartbeatStaleMs: number,
   now: Date = new Date(),
-  options: { useExistingManager?: boolean } = {},
+  options: { useExistingManager?: boolean; deliveredRunId?: string } = {},
 ): Promise<ReconciledBackupQueueState> {
   if (!options.useExistingManager) {
     return withBackupSingleFlightLock(em, (tx) =>
-      reconcileAndInspectQueueState(tx, heartbeatStaleMs, now, { useExistingManager: true }),
+      reconcileAndInspectQueueState(tx, heartbeatStaleMs, now, { ...options, useExistingManager: true }),
     )
   }
   const fork = em
@@ -571,7 +571,7 @@ export async function reconcileAndInspectQueueState(
         continue
       }
       const refTime = Math.max((pendingRun.lastHeartbeatAt ?? pendingRun.createdAt).getTime(), lastFinishedTime)
-      if (refTime < staleCutoff) {
+      if (pendingRun.id !== options.deliveredRunId && refTime < staleCutoff) {
         const candidate = await findBackupRunForUpdate(fork, pendingRun.id)
         if (!candidate || candidate.status !== 'pending') continue
         const candidateRef = Math.max((candidate.lastHeartbeatAt ?? candidate.createdAt).getTime(), lastFinishedTime)
@@ -914,15 +914,24 @@ export async function executeBackupRun(
 
     const claimResult = await withBackupSingleFlightLock(em, async (tx) => {
       const now = overrides.now ?? new Date()
+      const deliveredRun = scheduleDeliveryKey
+        ? await tx.findOne(BackupRun, { scheduleDeliveryKey })
+        : payload.runId
+          ? await tx.findOne(BackupRun, { id: payload.runId })
+          : null
+      const isCurrentDelivery = deliveredRun?.status === 'pending' &&
+        Boolean(payload.resume) === Boolean(deliveredRun.engineBackupId && deliveredRun.resumable) &&
+        (!payload.resumeRequestedAt || payload.resumeRequestedAt === deliveredRun.lastHeartbeatAt?.toISOString())
       const queueState = await reconcileAndInspectQueueState(tx, config.heartbeatStaleMs, now, {
         useExistingManager: true,
+        deliveredRunId: isCurrentDelivery ? deliveredRun.id : undefined,
       })
 
       let targetRow: BackupRun | null = null
 
       if (scheduled) {
         if (scheduleDeliveryKey) {
-          const previous = await tx.findOne(BackupRun, { scheduleDeliveryKey })
+          const previous = deliveredRun
           if (previous) {
             if (previous.status === 'pending') {
               // Reuse admitted pending row & its persisted FIFO enqueue sequence on retry/redelivery
@@ -980,7 +989,7 @@ export async function executeBackupRun(
           queueState.pendingQueue.sort(comparePendingRunsFifo)
         }
       } else {
-        const existing = payload.runId ? await tx.findOne(BackupRun, { id: payload.runId }) : null
+        const existing = deliveredRun
         if (payload.runId && !existing) {
           return { kind: 'missing' as const }
         }
@@ -1082,15 +1091,15 @@ export async function executeBackupRun(
         reason: claimResult.reason,
         activeRunId: claimResult.activeRunId,
       })
-      if (overrides.throwOnDeferred) {
-        throw new BackupQueueDeferredError(claimResult.reason, claimResult.runId, claimResult.activeRunId)
-      }
       if (claimResult.reason === 'fifo') {
         // Out-of-order delivery while no run is active: ensure the earlier FIFO head is awake.
         await kickNextPendingFifoBackupRun(container, em, config, {
           enqueueRun: overrides.enqueueRun,
           now: overrides.now,
         })
+      }
+      if (overrides.throwOnDeferred) {
+        throw new BackupQueueDeferredError(claimResult.reason, claimResult.runId, claimResult.activeRunId)
       }
       return {
         status: 'deferred',

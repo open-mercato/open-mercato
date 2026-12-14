@@ -39,5 +39,6 @@ export default async function handle(
   }
   await executeBackupRun(container, payload, {
     deliveryJobId: ctx.jobId,
+    throwOnDeferred: true,
   })
 }

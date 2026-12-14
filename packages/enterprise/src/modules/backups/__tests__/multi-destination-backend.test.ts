@@ -69,6 +69,7 @@ import { resolveBackupConfig } from '../lib/config'
 import { executeBackupRetention } from '../lib/retentionService'
 import {
   BackupQueueDeferredError,
+  BACKUPS_RUN_QUEUE,
   claimBackupResume,
   enqueueBackupRun,
   executeBackupRun,
@@ -81,6 +82,7 @@ import {
   type SchedulerServiceLike,
 } from '../lib/scheduleService'
 import { executeBackupVerify } from '../lib/verifyService'
+import handleBackupRun from '../workers/run.worker'
 import {
   backupTargetFingerprint,
   findDestinationById,
@@ -393,8 +395,8 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     const config = await resolveBackupConfig(multiEnv)
     const destA = findDestinationById(config, 'local-nvme')!
     const destB = findDestinationById(config, 'archive-disk')!
-    const t0 = new Date('2026-12-08T10:00:00.000Z')
-    const tLater = new Date('2026-12-08T10:25:00.000Z') // 25 min later (> 10 min stale window)
+    const tLater = new Date()
+    const t0 = new Date(tLater.getTime() - 25 * 60 * 1000)
 
     const runA = Object.assign(new BackupRun(), {
       id: '10000000-0000-4000-8000-000000000001',
@@ -442,9 +444,12 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     expect(runB.status).toBe('pending')
     expect(runC.status).toBe('pending')
 
-    // Delivery for runB while runA is active -> deferred without mutating status/sequence
+    mockContainer = container as unknown as Record<string, unknown>
     await expect(
-      executeBackupRun(container, { runId: runB.id }, { env: multiEnv, throwOnDeferred: true, now: tLater }),
+      handleBackupRun(
+        { id: 'delivery-b', payload: { runId: runB.id }, createdAt: tLater.toISOString() },
+        { jobId: 'delivery-b', attemptNumber: 1, queueName: BACKUPS_RUN_QUEUE },
+      ),
     ).rejects.toBeInstanceOf(BackupQueueDeferredError)
     expect(runB.status).toBe('pending')
     expect(runB.enqueueSequence).toBe('2')
@@ -496,6 +501,32 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     )
     expect(verifyB.status).toBe('passed')
     expect(verifyC.status).toBe('passed')
+  })
+
+  it('recovers a delayed FIFO head delivery using its original pending row and sequence', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const destination = findDestinationById(config, 'archive-disk')!
+    const run = Object.assign(new BackupRun(), {
+      id: '10000000-0000-4000-8000-000000000004',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: destination.id,
+      storageTargetFingerprint: destination.fingerprint,
+      enqueueSequence: '4',
+      createdAt: new Date(Date.now() - 2 * config.heartbeatStaleMs),
+    })
+    const em = createRichInMemoryEm([run])
+    const container = {
+      resolve: (key: string) => (key === 'em' ? em : undefined),
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+
+    await expect(executeBackupRun(container, { runId: run.id }, {
+      env: multiEnv,
+      deliveryJobId: 'redelivered-backup',
+      sourceFactory: () => createMinimalSource(),
+    })).resolves.toMatchObject({ status: 'completed', runId: run.id })
+    expect(run.enqueueSequence).toBe('4')
   })
 
   it('supports POST /api/backups/runs fan-out, per-destination 409 conflict, partial-enqueue 503, and ?destinationId filtering', async () => {
