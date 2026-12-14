@@ -42,6 +42,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { ExternalMessage } from '../../data/entities'
 import { buildBodyFooter } from '../../lib/thread-token'
+import { refreshCredentialsIfNeeded } from '../../lib/credential-refresh'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
@@ -219,6 +220,48 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
 
   beforeEach(() => {
     mockEmit.mockClear()
+  })
+
+  it('records a permanent failure before adapter work when email delivery is disabled', async () => {
+    const originalEnv = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_DISABLE_EMAIL_DELIVERY: 'yes',
+    })
+    try {
+      const { ctx, em, channel, adapter } = makeCtx({})
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['qa@example.test'] } }
+      primeFinds(channel, link)
+      jest.mocked(refreshCredentialsIfNeeded).mockClear()
+
+      const result = await deliverOutboundMessageCommand.execute(
+        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG }, forceCredentialRefresh: true },
+        ctx,
+      )
+
+      expect(result).toMatchObject({
+        status: 'failed',
+        channelLinkId: 'link-1',
+        error: 'email_delivery_disabled',
+        transient: false,
+        requiresReauth: false,
+      })
+      expect(link).toMatchObject({
+        deliveryStatus: 'failed',
+        channelMetadata: { to: ['qa@example.test'], lastError: 'email_delivery_disabled', transient: false },
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(mockEmit).toHaveBeenCalledTimes(1)
+      expect(mockEmit).toHaveBeenCalledWith(
+        'communication_channels.message.delivery_failed',
+        expect.objectContaining({ error: 'email_delivery_disabled', transient: false, tenantId: TENANT, organizationId: ORG }),
+        { persistent: true },
+      )
+      expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
+      expect(adapter.convertOutbound).not.toHaveBeenCalled()
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+    } finally {
+      originalEnv.restore()
+    }
   })
 
   it('persists a non-null external_message_id on the outbound link (H1)', async () => {
