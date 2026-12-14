@@ -5,7 +5,6 @@ import type { ReactNode } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Card, CardContent, CardHeader, CardDescription } from '@open-mercato/ui/primitives/card'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
@@ -17,11 +16,15 @@ import { clearAllOperations } from '@open-mercato/ui/backend/operations/store'
 import { notifyAuthIdentityChange } from '@open-mercato/ui/backend/AuthSessionGuard'
 import { clearAllPerspectiveState } from '@open-mercato/ui/backend/perspectiveState'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { X } from 'lucide-react'
+import { ArrowRight, Info, ShieldCheck, User, UserCog, X } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import { LanguageSwitcher } from '@open-mercato/ui/frontend/LanguageSwitcher'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/LoginBrandPanel'
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
@@ -131,6 +134,8 @@ type LocalDevLoginGuidance = {
   hasScopedDemoAccounts: boolean
 }
 
+const DEMO_ROLE_ICONS: Record<string, LucideIcon> = { superadmin: ShieldCheck, admin: UserCog, employee: User }
+
 export type LoginPageProps = {
   branding?: TenantBranding | null
 }
@@ -168,6 +173,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  const [demoMode, setDemoMode] = useState(false)
   const [localDevGuidance, setLocalDevGuidance] = useState<LocalDevLoginGuidance | null>(null)
   const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
@@ -185,7 +191,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
     let cancelled = false
     void (async () => {
       try {
-        const res = await apiCall<{ accounts?: DemoAccount[]; localDevGuidance?: LocalDevLoginGuidance | null }>('/api/auth/demo-accounts', { cache: 'no-store' })
+        const res = await apiCall<{ accounts?: DemoAccount[]; demoMode?: boolean; localDevGuidance?: LocalDevLoginGuidance | null }>('/api/auth/demo-accounts', { cache: 'no-store' })
         const list = res.result?.accounts
         const accounts = Array.isArray(list) ? list : []
         const guidance = res.result?.localDevGuidance
@@ -194,6 +200,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
           : null
         if (!cancelled) {
           setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+          setDemoMode(res.result?.demoMode === true)
           setLocalDevGuidance(validGuidance)
         }
       } catch {
@@ -207,6 +214,10 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
       cancelled = true
     }
   }, [hasPendingMfaChallenge])
+
+  const sharedDemoPassword = demoAccounts.length > 0 && demoAccounts.every((account) => account.password === demoAccounts[0].password)
+    ? demoAccounts[0].password
+    : null
 
   const fillDemoAccount = useCallback((account: DemoAccount) => {
     const form = formRef.current
@@ -474,49 +485,45 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
   const brandLogoAlt = translate('appShell.brandLogoAlt', brandTitle, { productName: brandTitle })
 
   return (
-    <div className="min-h-svh flex items-center justify-center p-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader className="flex flex-col items-center gap-4 text-center p-10">
-          {brandLightLogo?.src ? (
-            brandDarkLogo?.src ? (
+    <div className="relative flex flex-1 flex-col items-center p-4" data-auth-login="">
+      <LoginBrandPanel />
+      <main className="relative my-auto flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-background px-6 py-8 shadow-lg sm:px-8 sm:py-10">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {brandLightLogo?.src ? (
               <>
                 <Image
                   alt={brandLightLogo.alt ?? brandLogoAlt}
                   src={brandLightLogo.src}
-                  width={150}
-                  height={150}
-                  className="max-h-16 w-auto object-contain dark:hidden"
+                  width={112}
+                  height={28}
+                  className={brandDarkLogo?.src ? 'h-7 w-auto object-contain dark:hidden' : 'h-7 w-auto object-contain'}
                   priority
                   unoptimized
                 />
-                <Image
-                  alt={brandDarkLogo.alt ?? brandLogoAlt}
-                  src={brandDarkLogo.src}
-                  width={150}
-                  height={150}
-                  className="max-h-16 w-auto object-contain hidden dark:block"
-                  priority
-                  unoptimized
-                />
+                {brandDarkLogo?.src ? (
+                  <Image
+                    alt={brandDarkLogo.alt ?? brandLogoAlt}
+                    src={brandDarkLogo.src}
+                    width={112}
+                    height={28}
+                    className="hidden h-7 w-auto object-contain dark:block"
+                    priority
+                    unoptimized
+                  />
+                ) : null}
               </>
             ) : (
-              <Image
-                alt={brandLightLogo.alt ?? brandLogoAlt}
-                src={brandLightLogo.src}
-                width={150}
-                height={150}
-                className="max-h-16 w-auto object-contain"
-                priority
-                unoptimized
-              />
-            )
-          ) : (
-            <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={150} height={150} priority />
-          )}
-          <h1 className="text-2xl font-semibold">{brandTitle}</h1>
-          <CardDescription>{translate('auth.login.subtitle', 'Access your workspace')}</CardDescription>
-        </CardHeader>
-        <CardContent>
+              <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={28} height={28} priority />
+            )}
+            <span className="text-sm font-semibold">{brandTitle}</span>
+          </div>
+          <LanguageSwitcher variant="compact" />
+        </div>
+        <div className="flex w-full flex-col">
+          <div className="mb-4 grid gap-1">
+            <h1 className="text-2xl font-semibold tracking-tight">{translate('auth.signIn', 'Sign in')}</h1>
+          </div>
           <LoginFormSection>
             <form ref={formRef} className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
               {submittedTenantId ? (
@@ -611,11 +618,11 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
               )}
               {!authOverride?.hideRememberMe && !authOverride?.hidePassword && (
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" name="remember" className="accent-foreground" />
+                  <Checkbox name="remember" />
                   <span>{translate('auth.login.rememberMe', 'Remember me')}</span>
                 </label>
               )}
-              <Button type="submit" disabled={submitting || !formReady} className="h-10 mt-2">
+              <Button type="submit" disabled={submitting || !formReady} className="mt-2 h-10">
                 {submitting
                   ? translate('auth.login.loading', 'Loading...')
                   : authOverride
@@ -623,77 +630,95 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
                     : translate('auth.signIn', 'Sign in')}
               </Button>
               {!authOverride?.hideForgotPassword && (
-                <div className="text-xs text-muted-foreground mt-2">
-                  <Link className="underline" href="/reset">
+                <div className="mt-1 text-sm">
+                  <Link className="font-medium text-accent-indigo transition-opacity hover:opacity-80" href="/reset">
                     {translate('auth.login.forgotPassword', 'Forgot password?')}
                   </Link>
                 </div>
               )}
             </form>
           </LoginFormSection>
-          {!hasPendingMfaChallenge && (demoAccounts.length > 0 || localDevGuidance) && !authOverride?.hidePassword ? (() => {
-            const sharedDemoPassword = demoAccounts.length > 0 && demoAccounts.every((account) => account.password === demoAccounts[0].password)
-              ? demoAccounts[0].password
-              : null
-            return (
-              <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
-                <div className="flex items-baseline justify-between gap-3">
-                  <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
-                    {demoAccounts.length > 0
-                      ? translate('auth.login.demoAccounts.title', 'Demo accounts')
-                      : translate('auth.login.localDevGuidance.title', 'Local development sign-in')}
-                  </h2>
-                  {sharedDemoPassword ? (
-                    <span className="text-xs text-muted-foreground">
-                      {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: sharedDemoPassword })}
-                    </span>
-                  ) : null}
-                </div>
-                {demoAccounts.map((account) => (
-                  <button
-                    key={account.email}
-                    type="button"
-                    className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => fillDemoAccount(account)}
-                    aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
-                  >
-                    <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
-                    <span className="flex min-w-0 flex-col items-end">
-                      <span className="max-w-full truncate text-xs text-muted-foreground">{account.email}</span>
-                      {!sharedDemoPassword ? (
-                        <span className="max-w-full truncate text-xs text-muted-foreground">
-                          {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: account.password })}
+          {!hasPendingMfaChallenge && (demoAccounts.length > 0 || localDevGuidance) && !authOverride?.hidePassword ? (
+            <section className="mt-5 grid gap-2" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
+                  {demoAccounts.length > 0
+                    ? translate('auth.login.demoAccounts.title', 'Demo accounts')
+                    : translate('auth.login.localDevGuidance.title', 'Local development sign-in')}
+                </h2>
+                {sharedDemoPassword ? (
+                  <span className="text-xs text-muted-foreground">
+                    {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: sharedDemoPassword })}
+                  </span>
+                ) : null}
+              </div>
+              {demoAccounts.length > 0 ? (
+              <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+                {demoAccounts.map((account) => {
+                  const RoleIcon = DEMO_ROLE_ICONS[account.role] ?? User
+                  return (
+                    <li key={account.email}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="group h-auto w-full justify-start gap-3 rounded-none px-3 py-2 text-left font-normal whitespace-normal focus-visible:bg-muted"
+                        onClick={() => fillDemoAccount(account)}
+                        aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
+                      >
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-foreground transition-colors group-hover:bg-background">
+                          <RoleIcon className="size-4" aria-hidden="true" />
                         </span>
-                      ) : null}
-                    </span>
-                  </button>
-                ))}
-                {localDevGuidance ? (
-                  <p className="text-xs text-muted-foreground" data-testid="login-local-dev-guidance">
-                    {localDevGuidance.hasCustomInitPasswords
+                        <span className="grid min-w-0 flex-1">
+                          <span className="truncate text-sm font-medium">{translate(`auth.roles.${account.role}`, account.role)}</span>
+                          <span className="truncate text-xs text-muted-foreground">{account.email}</span>
+                          {!sharedDemoPassword ? (
+                            <span className="truncate text-xs text-muted-foreground">
+                              {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: account.password })}
+                            </span>
+                          ) : null}
+                        </span>
+                        <ArrowRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+              ) : null}
+              {localDevGuidance ? (
+                <p className="text-xs text-muted-foreground" data-testid="login-local-dev-guidance">
+                  {localDevGuidance.hasCustomInitPasswords
+                    ? translate(
+                      'auth.login.localDevGuidance.customPasswords',
+                      'Custom local init passwords are hidden. Check OM_INIT_*_PASSWORD in {envFile} or {setupLogPattern}.',
+                      { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
+                    )
+                    : demoAccounts.length > 0
                       ? translate(
-                        'auth.login.localDevGuidance.customPasswords',
-                        'Custom local init passwords are hidden. Check OM_INIT_*_PASSWORD in {envFile} or {setupLogPattern}.',
+                        'auth.login.localDevGuidance.sourceHint',
+                        'Local development only. Bootstrap credentials are also recorded in {envFile} and {setupLogPattern}.',
                         { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
                       )
-                      : demoAccounts.length > 0
-                        ? translate(
-                          'auth.login.localDevGuidance.sourceHint',
-                          'Local development only. Bootstrap credentials are also recorded in {envFile} and {setupLogPattern}.',
-                          { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
-                        )
-                        : translate(
-                          'auth.login.localDevGuidance.fallbackHint',
-                          'Local development instance. Default bootstrap accounts (admin@acme.com, superadmin@acme.com, employee@acme.com) use password "secret" unless changed; check {envFile} or {setupLogPattern}.',
-                          { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
-                        )}
-                  </p>
-                ) : null}
-              </section>
-            )
-          })() : null}
-        </CardContent>
-      </Card>
+                      : translate(
+                        'auth.login.localDevGuidance.fallbackHint',
+                        'Local development instance. Default bootstrap accounts (admin@acme.com, superadmin@acme.com, employee@acme.com) use password "secret" unless changed; check {envFile} or {setupLogPattern}.',
+                        { envFile: localDevGuidance.envFile, setupLogPattern: localDevGuidance.setupLogPattern },
+                      )}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+          {demoMode && !hasPendingMfaChallenge ? (
+            <p className="mt-6 flex items-start gap-2 text-xs text-muted-foreground" data-testid="login-demo-notice">
+              <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              {translate('auth.login.demoNotice', 'Demo instance. Data may be reset at any time.')}
+            </p>
+          ) : null}
+        </div>
+      </main>
+      <nav className="relative mt-4 flex items-center justify-center gap-4 text-xs text-brand-lime-foreground" data-testid="login-legal-links">
+        <Link className="underline-offset-4 hover:underline" href="/terms">{t('common.terms')}</Link>
+        <Link className="underline-offset-4 hover:underline" href="/privacy">{t('common.privacy')}</Link>
+      </nav>
     </div>
   )
 }
