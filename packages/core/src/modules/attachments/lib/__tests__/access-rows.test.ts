@@ -1,15 +1,19 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BOOTSTRAP_REGISTRATIONS_FAILED_KEY, markBootstrapRegistrationsFailed } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import { buildAttachmentAccessAuth, evaluateAttachmentRowAccess, requiresAttachmentOwnerAccess } from '../access-rows'
-import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../access-runner'
+import {
+  createAttachmentAccessContext,
+  evaluateAttachmentAccess,
+  ORGANIZATION_BRANDING_LOGO_CHECKER_KEY,
+  type OrganizationBrandingLogoChecker,
+} from '../access-runner'
 import type { AttachmentAccessInput, AttachmentAccessResolver } from '../access-types'
 
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
-  findOneWithDecryption: jest.fn(),
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: jest.fn(),
 }))
 
 jest.mock('../../data/entities', () => ({ Attachment: class {}, AttachmentPartition: class {} }))
@@ -29,13 +33,21 @@ const resolver = (changes: Partial<AttachmentAccessResolver> = {}): AttachmentAc
   id: 'documents.files', targetPartition: '*', targetEntity: 'documents:document', resolve, ...changes,
 })
 
-function setup(features: string[]) {
+function setup(features: string[], extras: Record<string, unknown> = {}) {
   const rbac = {
     loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: ['org'] })),
     getEffectiveFeatures: jest.fn(async () => features),
   }
   const em = { find: jest.fn(async () => [partition]) } as unknown as EntityManager
-  const container = { resolve: jest.fn((name: string) => (name === 'em' ? em : rbac)) } as unknown as AwilixContainer
+  const container = {
+    resolve: jest.fn((name: string, opts?: { allowUnregistered?: boolean }) => {
+      if (name in extras) return extras[name]
+      if (name === 'em') return em
+      if (name === 'rbacService') return rbac
+      if (opts?.allowUnregistered) return undefined
+      throw new Error(`Unregistered dependency: ${name}`)
+    }),
+  } as unknown as AwilixContainer
   return { container, em, rbac }
 }
 
@@ -236,9 +248,10 @@ describe('attachment owner and organization-branding decisions', () => {
   })
 
   it('only grants inline rendering of the currently configured organization logo', async () => {
-    const { container, em } = setup([])
-    const getOrganization = jest.mocked(findOneWithDecryption)
-    getOrganization.mockResolvedValue({ logoUrl: '/api/attachments/file/brand-image' } as never)
+    const checker = jest.fn<ReturnType<OrganizationBrandingLogoChecker>, Parameters<OrganizationBrandingLogoChecker>>(
+      async ({ attachmentId }) => attachmentId === 'brand-image',
+    )
+    const { container, em } = setup([], { [ORGANIZATION_BRANDING_LOGO_CHECKER_KEY]: checker })
     const access = {
       auth, em, context: createAttachmentAccessContext(container), partition,
       requirePrivateReadFeature: true, requireParentEntityAccess: true,
@@ -246,12 +259,8 @@ describe('attachment owner and organization-branding decisions', () => {
     }
     await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'render' }))
       .resolves.toEqual({ ok: true, protected: true })
-    expect(getOrganization).toHaveBeenCalledWith(
-      em, expect.anything(),
-      { id: 'org', tenant: 'tenant', deletedAt: null, isActive: true },
-      { fields: ['id', 'logoUrl'] }, { tenantId: 'tenant', organizationId: 'org' },
-    )
-    getOrganization.mockClear()
+    expect(checker).toHaveBeenCalledWith({ em, tenantId: 'tenant', organizationId: 'org', attachmentId: 'brand-image' })
+    checker.mockClear()
     await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'read' }))
       .resolves.toMatchObject({ ok: false, status: 403 })
     await expect(evaluateAttachmentAccess({ ...access, attachment: logo, action: 'render', auth: undefined }))
@@ -259,14 +268,25 @@ describe('attachment owner and organization-branding decisions', () => {
     await expect(evaluateAttachmentAccess({
       ...access, attachment: logo, action: 'render', auth: { ...auth, orgId: 'another-org' },
     })).resolves.toMatchObject({ ok: false, status: 403 })
-    expect(getOrganization).not.toHaveBeenCalled()
+    expect(checker).not.toHaveBeenCalled()
     await expect(evaluateAttachmentAccess({ ...access, attachment: { ...logo, id: 'old-logo' }, action: 'render' }))
       .resolves.toMatchObject({ ok: false, status: 403 })
-    getOrganization.mockReset()
+  })
+
+  it('fails closed when the branding logo checker is not registered in DI', async () => {
+    const { container, em } = setup([])
+    await expect(evaluateAttachmentAccess({
+      auth, em, context: createAttachmentAccessContext(container), partition, attachment: logo,
+      action: 'render', requirePrivateReadFeature: true, requireParentEntityAccess: true,
+      allowOrganizationLogoRender: true,
+    })).resolves.toMatchObject({ ok: false, status: 403 })
   })
 
   it('respects registered owner policies even for the configured organization logo', async () => {
-    const { container, em } = setup([])
+    const checker = jest.fn<ReturnType<OrganizationBrandingLogoChecker>, Parameters<OrganizationBrandingLogoChecker>>(
+      async () => true,
+    )
+    const { container, em } = setup([], { [ORGANIZATION_BRANDING_LOGO_CHECKER_KEY]: checker })
     registerAttachmentAccessResolvers([{
       moduleId: 'directory',
       resolvers: [{
@@ -274,12 +294,34 @@ describe('attachment owner and organization-branding decisions', () => {
         resolve: async () => ({ ok: false, status: 404, reason: 'owner_denied' }),
       }],
     }])
-    const getOrganization = jest.mocked(findOneWithDecryption)
-    getOrganization.mockResolvedValueOnce({ logoUrl: '/api/attachments/file/brand-image' } as never)
     await expect(evaluateAttachmentAccess({
       auth, em, context: createAttachmentAccessContext(container), partition, attachment: logo,
       action: 'render', requirePrivateReadFeature: true, requireParentEntityAccess: true,
       allowOrganizationLogoRender: true,
     })).resolves.toMatchObject({ ok: false, status: 404, reason: 'owner_denied' })
+  })
+
+  it('reports telemetry when resolving em from the container fails during parent entity access', async () => {
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValue({ reportError } as never)
+    const rbac = {
+      loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: ['org'] })),
+      getEffectiveFeatures: jest.fn(async () => ['attachments.view']),
+    }
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return rbac
+        throw new Error('em unavailable')
+      }),
+    } as unknown as AwilixContainer
+    await expect(evaluateAttachmentAccess({
+      auth, context: createAttachmentAccessContext(container), partition,
+      attachment: { ...plainRow, entityId: 'custom_module:widget' },
+      action: 'read', requireParentEntityAccess: true,
+    })).resolves.toMatchObject({ ok: false, status: 403 })
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'attachments', code: 'attachments.em_resolve_failed' }),
+    )
   })
 })

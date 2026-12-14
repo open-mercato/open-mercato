@@ -15,6 +15,7 @@ import {
 } from '../../data/entities'
 import { buildAttachmentAccessAuth } from '../access-rows'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from '../access-runner'
+import { primeAttachmentParentFeatures } from '../parent-entity-access'
 import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../partitionScope'
 import { parseCitationRef } from './locator'
 
@@ -73,10 +74,23 @@ async function readableAttachmentIds(
     scopeFilter,
   )
   const resolvePartition = indexAttachmentPartitions(partitions)
-  const readable: string[] = []
+  const candidates: Array<{ attachment: Attachment; partition: NonNullable<ReturnType<typeof resolvePartition>> }> = []
   for (const attachment of attachments) {
     const partition = resolvePartition(attachment.partitionCode, attachment)
     if (!partition) continue
+    candidates.push({ attachment, partition })
+  }
+  if (access.context?.parentFeatureCache && candidates.length > 0) {
+    await primeAttachmentParentFeatures(
+      access.context.container,
+      candidates.map(({ attachment }) => attachment),
+      access.context.parentFeatureCache,
+      'view',
+      em,
+    )
+  }
+  const readable: string[] = []
+  for (const { attachment, partition } of candidates) {
     const decision = await evaluateAttachmentAccess({
       auth: access.auth,
       attachment,

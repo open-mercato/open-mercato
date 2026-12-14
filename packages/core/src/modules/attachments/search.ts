@@ -211,7 +211,13 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
     { Attachment, AttachmentDocumentSection, AttachmentPartition },
     { createAttachmentAccessContext, evaluateAttachmentAccess },
     { attachmentPartitionVisibility, indexAttachmentPartitions },
-  ] = await Promise.all([import('./data/entities'), import('./lib/access-runner'), import('./lib/partitionScope')])
+    { primeAttachmentParentFeatures },
+  ] = await Promise.all([
+    import('./data/entities'),
+    import('./lib/access-runner'),
+    import('./lib/partitionScope'),
+    import('./lib/parent-entity-access'),
+  ])
   const em = container.resolve<EntityManager>('em')
   const decryptionScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
   const sections = await findWithDecryption(
@@ -237,12 +243,25 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
     : []
   const partitionByCode = indexAttachmentPartitions(partitions)
   const accessContext = createAttachmentAccessContext(container)
-  const visibleAttachments = new Set<string>()
+  const candidateAttachments: Array<{ attachment: (typeof attachments)[number]; partition: NonNullable<ReturnType<typeof partitionByCode>>; organizationId: string | null }> = []
   for (const attachment of attachments) {
     const partition = partitionByCode(attachment.partitionCode, attachment)
     if (!partition || attachment.tenantId !== ctx.tenantId) continue
     const organizationId = attachment.organizationId ?? null
     if (!isOrganizationVisible(ctx, organizationId)) continue
+    candidateAttachments.push({ attachment, partition, organizationId })
+  }
+  if (accessContext.parentFeatureCache && candidateAttachments.length > 0) {
+    await primeAttachmentParentFeatures(
+      container,
+      candidateAttachments.map(({ attachment }) => attachment),
+      accessContext.parentFeatureCache,
+      'view',
+      em,
+    )
+  }
+  const visibleAttachments = new Set<string>()
+  for (const { attachment, partition, organizationId } of candidateAttachments) {
     const access = await evaluateAttachmentAccess({
       auth: { ...auth, orgId: organizationId },
       attachment,

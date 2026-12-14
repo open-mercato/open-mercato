@@ -1,8 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { buildAttachmentFileUrl } from './imageUrls'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -117,22 +115,32 @@ async function projectSubject(
   return pending
 }
 
+export const ORGANIZATION_BRANDING_LOGO_CHECKER_KEY = 'attachmentOrganizationBrandingLogoChecker'
+
+export type OrganizationBrandingLogoChecker = (input: {
+  em: EntityManager
+  tenantId: string
+  organizationId: string
+  attachmentId: string
+}) => Promise<boolean>
+
 const BRANDING_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 async function isCurrentOrganizationLogo(
+  context: AttachmentAccessContext,
   em: EntityManager | undefined,
   auth: NonNullable<AuthContext>,
   attachment: AttachmentAccessRecord,
 ): Promise<boolean> {
   const { tenantId, organizationId } = attachment
-  if (!em || auth.isApiKey || !tenantId || !organizationId || tenantId !== auth.tenantId || organizationId !== auth.orgId
+  if (auth.isApiKey || !tenantId || !organizationId || tenantId !== auth.tenantId || organizationId !== auth.orgId
     || attachment.entityId !== 'directory.organization' || attachment.recordId !== organizationId
     || !BRANDING_IMAGE_TYPES.has(attachment.mimeType ?? '')) return false
+  const resolvedEm = em ?? tryResolve<EntityManager>(context.container, 'em')
+  const checker = tryResolve<OrganizationBrandingLogoChecker>(context.container, ORGANIZATION_BRANDING_LOGO_CHECKER_KEY)
+  if (!resolvedEm || !checker) return false
   try {
-    const organization = await findOneWithDecryption(em, Organization, {
-      id: organizationId, tenant: tenantId, deletedAt: null, isActive: true,
-    }, { fields: ['id', 'logoUrl'] }, { tenantId, organizationId })
-    return organization?.logoUrl === buildAttachmentFileUrl(attachment.id)
+    return await checker({ em: resolvedEm, tenantId, organizationId, attachmentId: attachment.id })
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.branding_lookup_failed' })
     return false
@@ -205,7 +213,7 @@ export async function evaluateAttachmentAccess(input: {
   // Only the active branding asset can bypass generic read features. Keep the
   // live scope and every registered resolver mandatory, even for this asset.
   const isBranding = action === 'render' && requiresReadFeature && input.allowOrganizationLogoRender === true
-    && await isCurrentOrganizationLogo(em, auth, attachment)
+    && await isCurrentOrganizationLogo(context, em, auth, attachment)
   if (requiresReadFeature && !isBranding && !authorizeFeatures(['attachments.view'], {
     grantedFeatures: subject.userFeatures, unrestricted: subject.isSuperAdmin,
   })) return deny(403, 'read_feature_required')
@@ -248,7 +256,12 @@ export async function evaluateAttachmentAccess(input: {
     if (!resolvedEm) {
       try {
         resolvedEm = context.container.resolve<EntityManager>('em')
-      } catch {
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.em_resolve_failed',
+          attributes: { attachmentId: attachment.id, action },
+        })
         resolvedEm = null
       }
     }

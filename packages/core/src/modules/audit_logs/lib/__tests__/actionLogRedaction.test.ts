@@ -223,7 +223,6 @@ it('treats bare messages resourceKind as viewer-restricted and suppresses it whe
     { ...bareMessage, snapshotBefore: null, snapshotAfter: null, changesJson: null },
   ])
 })
-})
 
 describe('action-log redactors', () => {
   beforeEach(() => {

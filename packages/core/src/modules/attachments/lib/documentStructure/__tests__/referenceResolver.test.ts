@@ -311,4 +311,74 @@ describe('attachments.document_section reference resolver', () => {
     expect(allowed.get(restricted)).toEqual({ status: 'exists', version: HASH_2 })
     expect(denied.get(restricted)).toEqual({ status: 'not_found' })
   })
+
+  it('batches polymorphic parent feature reads across many distinct owners without per-owner single lookups', async () => {
+    const ownerIds = [
+      '10000000-0000-4000-8000-000000000001',
+      '10000000-0000-4000-8000-000000000002',
+      '10000000-0000-4000-8000-000000000003',
+      '10000000-0000-4000-8000-000000000004',
+      '10000000-0000-4000-8000-000000000005',
+    ]
+    const attachmentIds = [
+      '20000000-0000-4000-8000-000000000001',
+      '20000000-0000-4000-8000-000000000002',
+      '20000000-0000-4000-8000-000000000003',
+      '20000000-0000-4000-8000-000000000004',
+      '20000000-0000-4000-8000-000000000005',
+    ]
+    const extractionIds = [
+      '30000000-0000-4000-8000-000000000001',
+      '30000000-0000-4000-8000-000000000002',
+      '30000000-0000-4000-8000-000000000003',
+      '30000000-0000-4000-8000-000000000004',
+      '30000000-0000-4000-8000-000000000005',
+    ]
+    const rows = attachmentIds.map((id, i) => ({
+      ...attachmentRow(id, SCOPE_A, 'sales:sales_note'),
+      recordId: ownerIds[i],
+    }))
+    const tables = new Map<unknown, Row[]>([
+      [Attachment, rows],
+      [AttachmentPartition, [
+        { code: 'privateAttachments', isPublic: false, tenantId: null, organizationId: null, accessResolverRequirements: [] },
+      ]],
+      [AttachmentDocumentExtraction, extractionIds.map((id, i) => ({
+        id, attachmentId: attachmentIds[i], ...SCOPE_A, deletedAt: null, createdAt: new Date('2026-04-01T10:00:00Z'),
+      }))],
+      [AttachmentDocumentSection, extractionIds.map((extractionId, i) => ({
+        extractionId, attachmentId: attachmentIds[i], anchorKey: ANCHOR_1, textSha256: HASH_1, ...SCOPE_A,
+      }))],
+    ])
+    const em = {
+      __find: (entity: unknown, where: Row) => (tables.get(entity) ?? []).filter((row) => matchesWhere(row, where)),
+    } as unknown as EntityManager
+
+    const readSingle = jest.fn(async () => 'sales.orders.view')
+    const readBatch = jest.fn(async (_em: EntityManager, _scope: unknown, ids: string[]) => new Map(
+      ids.map((id, idx) => [id.toLowerCase(), idx === 4 ? 'sales.quotes.view' : 'sales.orders.view']),
+    ))
+    const salesReader = Object.assign(readSingle, { readBatch })
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: [ORG_A] })),
+      getEffectiveFeatures: jest.fn(async () => ['sales.orders.view']),
+    }
+    const container = createContainer().register({
+      em: asValue(em),
+      rbacService: asValue(rbacService),
+      'attachmentParentFeature.sales': asValue(salesReader),
+    })
+
+    const resolver = createDocumentSectionReferenceResolver(em, {
+      accessContext: () => createAttachmentAccessContext(container),
+    })
+    const lookups = attachmentIds.map((id) => ({ id: ref(id, ANCHOR_1) }))
+    const result = await resolver.resolve(lookups, { ...SCOPE_A, principal: { userId: USER_ALLOWED } })
+
+    expect(readBatch).toHaveBeenCalledTimes(1)
+    expect(readSingle).not.toHaveBeenCalled()
+    expect(result.get(ref(attachmentIds[0], ANCHOR_1))).toEqual({ status: 'exists', version: HASH_1 })
+    expect(result.get(ref(attachmentIds[3], ANCHOR_1))).toEqual({ status: 'exists', version: HASH_1 })
+    expect(result.get(ref(attachmentIds[4], ANCHOR_1))).toEqual({ status: 'not_found' })
+  })
 })
