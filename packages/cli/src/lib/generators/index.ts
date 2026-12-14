@@ -19,5 +19,9 @@ export { generateBackupStorageProviders, type BackupStorageProvidersOptions } fr
 export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'
 export { generateFulltextProviders, type FulltextProvidersOptions } from './fulltext-providers'
 export { generateSchedulerProviders, type SchedulerProvidersOptions } from './scheduler-providers'
+export {
+  generateRateLimitAdmissionProviders,
+  type RateLimitAdmissionProvidersOptions,
+} from './rate-limit-admission-providers'
 export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
 export { generateEventTransportProviders, type EventTransportProvidersOptions } from './event-transport-providers'

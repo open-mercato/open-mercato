@@ -34,6 +34,7 @@ export type GenerateWatchStructureOptions = {
   searchTokenProviderInputs?: string[]
   fulltextProviderInputs?: string[]
   schedulerProviderInputs?: string[]
+  rateLimitAdmissionProviderInputs?: string[]
   rateLimitProviderInputs?: string[]
   eventTransportProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
@@ -689,6 +690,7 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
   addSpecializedInputs(options.fulltextProviderInputs, { category: 'fulltext-providers' }, 'fulltext-provider-input', 'membership')
   addSpecializedInputs(options.schedulerProviderInputs, { category: 'scheduler-providers' }, 'scheduler-provider-input', 'membership')
+  addSpecializedInputs(options.rateLimitAdmissionProviderInputs, { category: 'rate-limit-admission-providers' }, 'rate-limit-admission-provider-input', 'membership')
   addSpecializedInputs(options.rateLimitProviderInputs, { category: 'rate-limit-providers' }, 'rate-limit-provider-input', 'membership')
   addSpecializedInputs(options.eventTransportProviderInputs, { category: 'event-transport-providers' }, 'event-transport-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))

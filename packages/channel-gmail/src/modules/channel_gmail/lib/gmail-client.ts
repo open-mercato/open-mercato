@@ -68,8 +68,24 @@ export interface GmailHistoryListInput {
   startHistoryId: string
   /** Optional page token for paging through history results. */
   pageToken?: string
-  /** Optional label filter; defaults to INBOX-only changes. */
-  labelId?: string
+  /**
+   * Optional label filter; defaults to INBOX-only changes. `null` omits the
+   * parameter so the history covers every label (selected inbound labels are
+   * filtered by the caller).
+   */
+  labelId?: string | null
+  /** History record types; defaults to `['messageAdded']`. */
+  historyTypes?: Array<'messageAdded' | 'labelAdded'>
+}
+
+export interface GmailLabel {
+  id: string
+  name: string
+  type?: 'system' | 'user' | string
+}
+
+export interface GmailLabelsListResponse {
+  labels?: GmailLabel[]
 }
 
 export interface GmailHistoryRecord {
@@ -155,8 +171,14 @@ export interface GmailWatchInput {
   topicName: string
   /** Defaults to `['INBOX']` so only inbox changes generate notifications. */
   labelIds?: string[]
-  /** `include` (default) or `exclude`. */
+  /**
+   * `include` (default) or `exclude`. Deprecated by Google in favour of
+   * `labelFilterBehavior`; still sent for channels without selected labels so
+   * their request body is unchanged.
+   */
   labelFilterAction?: 'include' | 'exclude'
+  /** `include` or `exclude`; when set, sent instead of `labelFilterAction`. */
+  labelFilterBehavior?: 'include' | 'exclude'
 }
 
 export interface GmailWatchResponse {
@@ -187,6 +209,8 @@ export interface GmailApiClient {
   watchInbox(auth: GmailApiAuth, input: GmailWatchInput): Promise<GmailWatchResponse>
   /** Spec C — `gmail.users.stop` tears down the Pub/Sub registration. */
   stopWatch(auth: GmailApiAuth): Promise<void>
+  /** `users.labels.list`. Optional so existing test fakes keep compiling. */
+  listLabels?(auth: GmailApiAuth): Promise<GmailLabelsListResponse>
 }
 
 const GMAIL_MAX_RETRIES = 3
@@ -204,9 +228,14 @@ class FetchGmailApiClient implements GmailApiClient {
     const url = new URL(`${GMAIL_API_BASE}/users/me/history`)
     url.searchParams.set('startHistoryId', input.startHistoryId)
     if (input.pageToken) url.searchParams.set('pageToken', input.pageToken)
-    url.searchParams.set('labelId', input.labelId ?? 'INBOX')
-    url.searchParams.set('historyTypes', 'messageAdded')
+    if (input.labelId !== null) url.searchParams.set('labelId', input.labelId ?? 'INBOX')
+    for (const historyType of input.historyTypes ?? ['messageAdded']) url.searchParams.append('historyTypes', historyType)
     return this.requestJson<GmailHistoryListResponse>(auth, url, 'GET')
+  }
+
+  async listLabels(auth: GmailApiAuth): Promise<GmailLabelsListResponse> {
+    const url = new URL(`${GMAIL_API_BASE}/users/me/labels`)
+    return this.requestJson<GmailLabelsListResponse>(auth, url, 'GET')
   }
 
   async listMessages(auth: GmailApiAuth, input: GmailMessagesListInput): Promise<GmailMessagesListResponse> {
@@ -271,6 +300,13 @@ class FetchGmailApiClient implements GmailApiClient {
 
   async watchInbox(auth: GmailApiAuth, input: GmailWatchInput): Promise<GmailWatchResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/watch`)
+    if (input.labelFilterBehavior) {
+      return this.requestJson<GmailWatchResponse>(auth, url, 'POST', {
+        topicName: input.topicName,
+        labelIds: input.labelIds ?? ['INBOX'],
+        labelFilterBehavior: input.labelFilterBehavior,
+      })
+    }
     return this.requestJson<GmailWatchResponse>(auth, url, 'POST', {
       topicName: input.topicName,
       labelIds: input.labelIds ?? ['INBOX'],

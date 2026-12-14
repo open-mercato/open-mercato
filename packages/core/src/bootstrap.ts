@@ -42,6 +42,10 @@ import {
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
+  closePreparedRateLimitAdmissionProvider,
+  prepareRateLimitAdmissionProvider,
+} from '@open-mercato/shared/lib/ratelimit/admission'
+import {
   closePreparedRateLimitProvider,
   getPreparedRateLimitProvider,
   isRateLimitProviderError,
@@ -70,6 +74,8 @@ const logger = createLogger('core')
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const RL_SHUTDOWN_KEY = '__openMercatoRateLimiterShutdown__'
 const RL_SHUTDOWN_HOOK_ID = 'core:rate-limiter'
+const RL_ADMISSION_SHUTDOWN_KEY = '__openMercatoRateLimitAdmissionShutdown__'
+const RL_ADMISSION_SHUTDOWN_HOOK_ID = 'core:rate-limit-admission'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
@@ -364,8 +370,25 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   return service
 }
 
+async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
+  const prepared = await prepareRateLimitAdmissionProvider()
+  if (prepared.kind !== 'provider') return
+  const globals = globalThis as Record<string, unknown>
+  if (globals[RL_ADMISSION_SHUTDOWN_KEY]) return
+  globals[RL_ADMISSION_SHUTDOWN_KEY] = true
+  registerDeferredShutdownHook(RL_ADMISSION_SHUTDOWN_HOOK_ID, async () => {
+    delete globals[RL_ADMISSION_SHUTDOWN_KEY]
+    try {
+      await closePreparedRateLimitAdmissionProvider()
+    } catch {
+      // Ignore admission provider teardown errors during process shutdown
+    }
+  })
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   // Register the cache service. Prefer the process-wide singleton so caches
   // survive across request containers; fall back to a per-request instance
@@ -620,6 +643,7 @@ async function prepareSelectedKmsDriver(): Promise<void> {
 
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
+  await prepareSelectedRateLimitAdmissionProvider()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
