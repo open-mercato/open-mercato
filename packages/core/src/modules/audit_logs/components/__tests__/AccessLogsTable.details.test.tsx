@@ -29,6 +29,8 @@ jest.mock('next/navigation', () => ({
 
 import { AccessLogsTable, type AccessLogItem } from '../AccessLogsTable'
 import english from '../../i18n/en.json'
+import authEnglish from '../../../auth/i18n/en.json'
+import aiAssistantEnglish from '@open-mercato/ai-assistant/modules/ai_assistant/i18n/en.json'
 
 const injected = '<img src=x onerror="window.__pwned=1">'
 
@@ -95,5 +97,39 @@ describe('AccessLogsTable MCP outcome and details', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.keyDown(dialog, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('renders localized resource label for ai_assistant.mcp_tool_call in table and details dialog', async () => {
+    const combinedDict = { ...english, ...authEnglish, ...aiAssistantEnglish }
+    renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { dict: combinedDict })
+    expect(await screen.findByText('MCP tool call · customers.list_deals')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('MCP tool call · customers.list_deals'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: 'MCP tool call' })).toBeInTheDocument()
+  })
+
+  it('renders the retention notice with formatted core resource kinds when retention is provided', async () => {
+    const combinedDict = { ...english, ...authEnglish, ...aiAssistantEnglish }
+    renderWithProviders(
+      <AccessLogsTable
+        items={[mcpItem]}
+        retention={{
+          coreRetentionDays: 7,
+          nonCoreRetentionHours: 8,
+          coreResourceKinds: ['auth.user', 'auth.role', 'ai_assistant.mcp_tool_call'],
+        }}
+      />,
+      { dict: combinedDict },
+    )
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(
+      'Access-log cleanup is triggered by successful writes. Retention thresholds: 7 days for core resources (User, Role, MCP tool call), 8 hours for all other resources.',
+    )
+  })
+
+  it('omits the retention notice when retention metadata is absent', async () => {
+    renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { dict: english })
+    await screen.findByText(/customers\.list_deals/)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

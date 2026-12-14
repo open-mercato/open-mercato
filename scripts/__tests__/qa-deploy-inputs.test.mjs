@@ -32,16 +32,18 @@ function runShellStep(name, env) {
 }
 
 test('QA workflow validates the PR number and sends the resolved slot and image to PR bookkeeping', { skip: !bashAvailable }, async () => {
-  const accepted = runShellStep('Validate PR number (optional)', { PR_NUMBER: '1234' })
-  assert.equal(accepted.status, 0, accepted.error?.message ?? accepted.stderr)
-
-  const refused = runShellStep('Validate PR number (optional)', { PR_NUMBER: 'invalid' })
-  assert.equal(refused.status, 1)
-  assert.match(refused.stdout, /pr_number must be a positive integer/)
-
   const directory = mkdtempSync(join(tmpdir(), 'om-qa-workflow-'))
   const output = join(directory, 'github-output')
   try {
+    const validation = join(directory, 'validation-output')
+    const accepted = runShellStep('Validate PR number (optional)', { PR_NUMBER: '1234', GITHUB_OUTPUT: validation })
+    assert.equal(accepted.status, 0, accepted.error?.message ?? accepted.stderr)
+    assert.equal(readFileSync(validation, 'utf8'), 'pr_number=1234\n')
+
+    const refused = runShellStep('Validate PR number (optional)', { PR_NUMBER: 'invalid', GITHUB_OUTPUT: validation })
+    assert.equal(refused.status, 1)
+    assert.match(refused.stdout, /pr_number must be a positive integer/)
+
     const metadata = runShellStep('Compute image metadata', {
       SLOT: 'qa2',
       GITHUB_SHA: '123456789abcdef',

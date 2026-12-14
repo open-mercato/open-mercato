@@ -10,6 +10,7 @@ import { createScopedHeaderStack } from './scopedHeaderStack'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 
 const logger = createLogger('ui').child({ component: 'apiFetch' })
 
@@ -33,6 +34,58 @@ function translateAuthNotice(key: string, fallback: string, params?: TranslatePa
 }
 
 const scopedHeaders = createScopedHeaderStack()
+
+export type ApiRequestHeaderProviderContext = {
+  input: RequestInfo | URL
+  init?: RequestInit
+}
+
+export type ApiRequestHeaderProvider = (context: ApiRequestHeaderProviderContext) => Record<string, string> | null | undefined
+
+const apiRequestHeaderProviders = new Map<string, ApiRequestHeaderProvider>()
+
+/**
+ * Register a module-level provider of extra request headers for every `apiFetch` call
+ * (for example the explicit effective organization of the current page). Providers are
+ * composed after the scoped header stack, so scoped headers and explicit request headers
+ * win on conflict. Returns a cleanup that unregisters it unless another provider replaced
+ * the same id meanwhile.
+ */
+export function registerApiRequestHeaderProvider(id: string, provider: ApiRequestHeaderProvider): () => void {
+  apiRequestHeaderProviders.set(id, provider)
+  return () => {
+    if (apiRequestHeaderProviders.get(id) === provider) apiRequestHeaderProviders.delete(id)
+  }
+}
+
+function resolveProvidedHeaders(context: ApiRequestHeaderProviderContext): Record<string, string> {
+  if (apiRequestHeaderProviders.size === 0) return {}
+  const provided: Record<string, string> = {}
+  for (const provider of apiRequestHeaderProviders.values()) {
+    let headers: Record<string, string> | null | undefined = null
+    try {
+      headers = provider(context)
+    } catch (error) {
+      logger.warn('Request header provider failed', { err: error })
+      continue
+    }
+    if (!headers) continue
+    for (const [key, value] of Object.entries(headers)) {
+      if (typeof value === 'string') provided[key.toLowerCase()] = value
+    }
+  }
+  return provided
+}
+
+function composeRequestHeaders(
+  scoped: Record<string, string>,
+  provided: Record<string, string>,
+): Record<string, string> {
+  if (Object.keys(provided).length === 0) return scoped
+  const composed: Record<string, string> = { ...provided }
+  for (const [key, value] of Object.entries(scoped)) composed[key.toLowerCase()] = value
+  return composed
+}
 
 function mergeHeaders(base: HeadersInit | undefined, scoped: Record<string, string>): Headers {
   const headers = new Headers(base ?? {})
@@ -225,7 +278,10 @@ export async function apiFetch(
       { status: 503, headers: { 'content-type': 'application/json' } },
     )
   }
-  const scoped = options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders()
+  const scoped = composeRequestHeaders(
+    options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders(),
+    isSameOriginRequest(input) ? resolveProvidedHeaders({ input, init }) : {},
+  )
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }
     : init ?? {}
@@ -245,6 +301,7 @@ export async function apiFetch(
   // the post-login client-side navigation to /backend — otherwise the stale
   // pre-auth 401 raises a bogus "Session expired" banner right after signing in.
   const requestPathname = readPathname()
+  const requestScopeVersion = getCurrentOrganizationScopeVersion()
   const res = await baseFetch(input, mergedInit)
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
@@ -294,7 +351,7 @@ export async function apiFetch(
         })
       } catch {}
       const hasAclHints = Boolean((roles && roles.length) || (features && features.length))
-      if (hasAclHints) {
+      if (hasAclHints && requestScopeVersion === getCurrentOrganizationScopeVersion()) {
         notifyForbiddenAccess({ requiredRoles: roles, requiredFeatures: features })
       }
       let msg = 'Forbidden'
@@ -307,12 +364,14 @@ export async function apiFetch(
       } else {
         msg = await res.clone().text().catch(() => 'Forbidden')
       }
-      // Attach ACL hints so callers (e.g. flashMutationError) can name the
-      // missing permission instead of surfacing a bare "Forbidden" toast.
-      throw new ForbiddenError(msg, { requiredFeatures: features, requiredRoles: roles })
+      const errorMessage = hasAclHints
+        ? formatForbiddenAccessMessage({ requiredRoles: roles, requiredFeatures: features })
+        : msg
+      throw new ForbiddenError(errorMessage, { requiredFeatures: features, requiredRoles: roles })
     }
     // If already on login, just return the response for the caller to handle
   }
+  if (requestScopeVersion !== getCurrentOrganizationScopeVersion()) return res
   try {
     const header = res.headers.get('x-om-operation')
     const metadata = deserializeOperationMetadata(header)

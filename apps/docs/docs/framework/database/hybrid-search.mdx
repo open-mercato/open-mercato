@@ -28,10 +28,10 @@ export type SearchStrategyId = 'tokens' | 'vector' | 'fulltext' | (string & Reco
 export function registerSearchModule(container: SearchContainer, options?: SearchModuleOptions): void {
   const strategies: SearchStrategy[] = []
 
-  // Token strategy (always available) — Postgres search_tokens via Kysely
+  // Token strategy (always available) — compact keyed Postgres search_tokens via Kysely
   if (!options?.skipTokens) {
     const db = container.resolve<EntityManager>('em').getKysely()
-    strategies.push(new TokenSearchStrategy(db))
+    strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
   }
 
   // Vector strategy (registered even if not yet available; checked lazily at search time)
@@ -74,7 +74,7 @@ The strategy layer is the **read** interface. Writes land in three independent p
 
 | Store | Backend | Owned by | Written by | Read by |
 |-------|---------|----------|------------|---------|
-| **`search_tokens`** | Postgres table | **query_index** module | The tokenizer during projection (`buildSearchTokenRows` / `replaceSearchTokensForRecord` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` **and directly by list-API routes** |
+| **`search_tokens`** | Postgres table (compact keyed `int8` HMAC + `smallint` entity-type / `integer` field dicts) | **query_index** module | The tokenizer during projection (`replaceSearchTokensForRecord` / `replaceSearchTokensForBatch` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` (3-arm `UNION ALL` incl. declarative `tokenParentSource` & global catalogues) **and directly by list-API routes** via `@open-mercato/shared/lib/search/tokenLookup` |
 | **Fulltext** | Meilisearch | **@open-mercato/search** | The fulltext driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
 | **Vector** | pgvector / qdrant / chromadb | **@open-mercato/search** + query_index | `VectorSearchStrategy.index` via the `vector-indexing` queue; embeddings from an `EmbeddingService` | `VectorSearchStrategy` |
 
@@ -211,8 +211,10 @@ interface SearchStrategy {
 
 Reads the Postgres `search_tokens` table (hashed tokens) via Kysely. Always available, works with encrypted data.
 
+Each query word is looked up as one full-word hash, which also matches longer indexed words it prefixes (`smi` finds `Smith`). A record should hold every query word. The strategy returns those full matches first and, after them on the same page, the records matching only some of the words, each marked `partialMatch: true`. `SearchService.search` runs its per-record visibility filters (`filterResults`) on merged results, then keeps the visible token partial rows only when no visible full token match remains, using `preferFullMatches` from `@open-mercato/shared/lib/search/partialMatch`. Hits from fulltext or vector neither hide the tokens partial matches nor count as tokens full matches; a record another engine also found loses the flag in the merge; a caller of the strategy itself MUST apply it after its own filters, or a full match the viewer cannot see would hide every partial match they can. The search UIs and the storefront `suggest` response use the flag to say the results are partial. At most `OM_SEARCH_MAX_QUERY_TERMS` (default 10) words are looked up.
+
 ```ts
-const strategy = new TokenSearchStrategy(db)
+const strategy = new TokenSearchStrategy(db, { encryptionService, kmsService })
 await strategy.search('john doe', { tenantId: 'tenant-123' })
 ```
 
@@ -266,7 +268,7 @@ Per-entity `fieldPolicy` controls which fields reach which store:
 - `hashOnly` — hashed into `search_tokens` for exact/prefix match without exposing plaintext (email, phone, tax_id).
 - `excluded` — never indexed anywhere (passwords, secrets, government ids).
 
-In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
+In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash,private_key,credential` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
 
 ## Event Integration
 
@@ -345,24 +347,21 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_ENABLED` | `true` | Master kill-switch for token building and `TokenSearchStrategy`. |
 | `OM_SEARCH_MIN_LEN` | `3` | Minimum token length; also the floor of prefix expansion. |
 | `OM_SEARCH_ENABLE_PARTIAL` | `true` | Prefix/partial expansion — indexing "john" stores hashes for `joh`,`john`. Enables prefix matching at the cost of ~5–6× more `search_tokens` rows. |
-| `OM_SEARCH_HASH_ALGO` | `sha256` | Token hash algorithm (`sha1`/`md5` also accepted). |
-| `OM_SEARCH_STORE_RAW_TOKENS` | `false` | Store plaintext token alongside the hash — **security-sensitive**; avoid in production. |
-| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash`). See below for entity-scoped entries. |
+| `OM_SEARCH_HASH_ALGO` | `sha256` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy pre-cutover unkeyed hash algorithm (`sha1`/`md5` also accepted). |
+| `OM_SEARCH_STORE_RAW_TOKENS` | `false` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug column; `compact_v2` never stores raw tokens. |
+| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential`). See below for entity-scoped entries. |
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
+| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words looked up for one search by `TokenSearchStrategy` and list-route token lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. |
 | `OM_SEARCH_DEBUG` | `false` | Verbose token/indexing debug logging (redacted — never logs raw tokens or PII). |
 
 The per-record budget is spent field by field in the order the indexed document's keys iterate in,
 and the record stops tokenizing at the first field that exhausts it. On a record that fits under the
 limit this is invisible; on one that exceeds it, *which* fields stay searchable follows that key
-order, starving from the end of it first — and the two write paths order it differently. The batch
-reindex path (`buildIndexDocument`) writes base columns, then `cf:*` keys, then the aggregate
-`search_text` field last, so `search_text` starves first. The incremental single-record write path
-(`buildIndexDoc`) additionally inserts `l10n:{locale}:{field}` translation keys between the `cf:*`
-keys and `search_text`, so those translation keys consume budget the batch path would have spent on
-`search_text`: on a translated record over budget, `search_text` starves even sooner, and the
-translation fields starve next, before any `cf:*` key or base column. Each path is self-consistent because it always tokenizes the
+order, starving from the end of it first. Compact `search_tokens` no longer writes the synthetic
+`search_text` field; both the batch reindex path (`buildIndexDocument`) and incremental write path
+(`buildIndexDoc`) tokenize per kept base, `cf:*`, and `l10n:{locale}:{field}` field. Each path is self-consistent because it always tokenizes the
 in-memory document it is about to write. Code that recomputes a record's expected tokens must not
 read the document back out of the `entity_indexes.doc` `jsonb` column first — Postgres stores `jsonb`
 keys in a canonical order (by key length, then byte order) rather than insertion order, so the same
@@ -372,10 +371,7 @@ matches the write path being checked — `buildIndexDoc` for incrementally-writt
 
 ### Excluding fields from the token index
 
-`OM_SEARCH_FIELD_BLOCKLIST` gates both the per-field tokens and the aggregate `search_text`
-field that every entity's search actually queries. Because `search_text` concatenates the
-record's string fields, a field must be blocklisted for it to stay out of the index — you
-cannot blocklist `search_text` itself without disabling search for that entity.
+`OM_SEARCH_FIELD_BLOCKLIST` gates per-field tokens (and legacy `search_text` on pre-cutover tables).
 
 Each comma-separated entry matches field names by substring (case-insensitive), and may carry
 an optional `entityType@` prefix to scope it to a single entity type:
@@ -392,17 +388,12 @@ Changes take effect for documents built after the change — **reindex the affec
 (`yarn mercato query_index reindex --entity <entityType>`) to drop tokens that are already
 stored.
 
-### `search_text` and encrypted fields
+### Encrypted fields and search tokens
 
-The document persisted in `entity_indexes` stays encrypted at rest, so the aggregate stored
-alongside it concatenates ciphertext for every field an encryption map covers. Search tokens
-are therefore built from a **decrypted** copy of the document, with `search_text` recomposed
-from those plaintext values — otherwise the aggregate would be tokenized from ciphertext and
-could never match what a user types. Indexes written before this behavior shipped keep their
-ciphertext-derived `search_text` tokens until they are rewritten: a record heals on its next
-ordinary write, which rebuilds its tokens, so a reindex
-(`yarn mercato query_index reindex --entity <entityType>`) is only needed to heal records
-nothing writes to again.
+The document persisted in `entity_indexes` stays encrypted at rest. Search tokens are built from a
+**decrypted** copy of the document so encrypted fields are tokenized from plaintext and hashed with
+per-tenant HKDF-keyed `HMAC-SHA256 → int8`. On `compact_v2`, synthetic `search_text` is dropped and
+all encrypted base and custom fields remain searchable through per-field tokens.
 
 ## Adding Custom Strategies
 

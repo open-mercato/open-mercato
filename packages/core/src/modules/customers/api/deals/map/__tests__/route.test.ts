@@ -19,9 +19,14 @@ const getAuthMock = jest.fn()
 const queryMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const resolveScopeMock = jest.fn()
-// Raw-SQL seam used by buildDealListFilters' People/Companies association resolver
-// (fetchDealIdsMatchingAssociations → em.getConnection().execute). Default: no association rows.
+const resolveFeatureOrganizationAccessMock = jest.fn()
+// Raw-SQL seam shared by the route's located-deal resolver and buildDealListFilters' People/Companies
+// association resolver (fetchDealIdsMatchingAssociations). Default: no rows.
 const executeMock = jest.fn()
+
+const isLocatedDealsSql = (sql: unknown) => String(sql).includes('INNER JOIN customer_addresses')
+const isLocatedContactsSql = (sql: unknown) => String(sql).includes('SELECT DISTINCT address.entity_id')
+const locatedSqlCalls = () => executeMock.mock.calls.filter(([sql]) => isLocatedDealsSql(sql)) as Array<[string, string[]]>
 
 const em = { fork: jest.fn(), getConnection: jest.fn(() => ({ execute: executeMock })) }
 
@@ -29,6 +34,7 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'queryEngine') return { query: queryMock }
+    if (name === 'rbacService') return { resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -58,17 +64,49 @@ jest.mock('../../../utils', () => {
 })
 
 import { GET } from '../route'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../../utils'
 import {
   CustomerAddress,
   CustomerDealCompanyLink,
   CustomerDealPersonLink,
+  CustomerEntity,
 } from '../../../../data/entities'
 
 const findMatchingMock = findMatchingEntityIdsBySearchTokensAcrossSources as jest.Mock
 
-function mockLinksAndAddresses() {
-  findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+type ContactFilter = {
+  id?: { $in: string[] }
+  kind?: string
+  organizationId?: { $in: string[] }
+}
+
+function mockLinksAndAddresses(personOrganizationId = scopedOrgId) {
+  executeMock.mockImplementation(async (sql: string, values: string[]) => {
+    if (isLocatedDealsSql(sql)) return [{ deal_id: locatedDealId }]
+    if (!isLocatedContactsSql(sql)) return []
+    return [companyEntityId, personEntityId].filter((id) => values.includes(id)).map((id) => ({ entity_id: id }))
+  })
+  const company = { id: companyEntityId, kind: 'company', organizationId: scopedOrgId, displayName: 'Volt Energia SA' }
+  const person = { id: personEntityId, kind: 'person', organizationId: personOrganizationId, displayName: 'Anna Nowak' }
+  const matches = (contact: typeof company, filter: ContactFilter) =>
+    (!filter.id || filter.id.$in.includes(contact.id))
+    && (!filter.kind || filter.kind === contact.kind)
+    && (!filter.organizationId || filter.organizationId.$in.includes(contact.organizationId))
+  findWithDecryptionMock.mockImplementation(async (
+    _em: unknown, entity: unknown,
+    filter: { id?: ContactFilter['id']; $or?: ContactFilter[] },
+  ) => {
+    if (entity === Organization) {
+      return [...new Set([scopedOrgId, personOrganizationId])]
+        .filter((id) => !filter.id || filter.id.$in.includes(id))
+        .map((id) => ({ id, ancestorIds: [] }))
+    }
+    if (entity === CustomerEntity) {
+      return [company, person].filter((contact) =>
+        filter.id?.$in.includes(contact.id) && filter.$or?.some((scope) => matches(contact, scope)),
+      )
+    }
     if (entity === CustomerAddress) {
       return [
         {
@@ -99,7 +137,7 @@ function mockLinksAndAddresses() {
       return [
         {
           deal: { id: locatedDealId },
-          company: { id: companyEntityId, displayName: 'Volt Energia SA' },
+          company: { id: companyEntityId },
           createdAt: new Date('2026-01-01T00:00:00Z'),
         },
       ]
@@ -108,7 +146,7 @@ function mockLinksAndAddresses() {
       return [
         {
           deal: { id: locatedDealId },
-          person: { id: personEntityId, displayName: 'Anna Nowak' },
+          person: { id: personEntityId },
           createdAt: new Date('2026-01-02T00:00:00Z'),
         },
       ]
@@ -122,6 +160,7 @@ describe('customers deals map route', () => {
     jest.clearAllMocks()
     getAuthMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
     resolveScopeMock.mockResolvedValue({ tenantId, filterIds: [scopedOrgId] })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     queryMock.mockResolvedValue({
       items: [
         {
@@ -199,14 +238,28 @@ describe('customers deals map route', () => {
     expect(options.filters.id).toEqual({ $in: [locatedDealId] })
   })
 
-  it('returns an empty page (without querying deals) when no coordinate-bearing addresses exist', async () => {
-    // Default mock returns [] for every entity, including CustomerAddress → no located entities.
+  it('returns an empty page (without querying deals) when no deal has a coordinate-bearing address', async () => {
     const response = await GET(new Request('http://localhost/api/customers/deals/map'))
 
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body).toEqual({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 0 })
+    expect(locatedSqlCalls()).toHaveLength(1)
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
     expect(queryMock).not.toHaveBeenCalled()
+  })
+
+  it('resolves located deals without hydrating addresses or links before the deal page query', async () => {
+    mockLinksAndAddresses()
+
+    await GET(new Request('http://localhost/api/customers/deals/map'))
+
+    const pageQueryOrder = queryMock.mock.invocationCallOrder[0]
+    const entitiesReadBeforePageQuery = findWithDecryptionMock.mock.calls.filter(
+      (_call, index) => findWithDecryptionMock.mock.invocationCallOrder[index] < pageQueryOrder,
+    )
+    expect(entitiesReadBeforePageQuery).toEqual([])
+    expect(executeMock.mock.invocationCallOrder[0]).toBeLessThan(pageQueryOrder)
   })
 
   it('honors the resolved organization scope rather than the auth.orgId fallback', async () => {
@@ -236,35 +289,27 @@ describe('customers deals map route', () => {
       }),
     )
 
-    // Stage 1 — LIGHT, id-only queries (no decryption) resolve the located-deal universe.
-    const lightAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && call[3]?.fields,
-    )
-    expect(lightAddressCall?.[2]).toEqual({
-      latitude: { $ne: null },
-      longitude: { $ne: null },
-      tenantId,
-      organizationId: { $in: [scopedOrgId] },
-    })
-    expect(lightAddressCall?.[3]).toEqual({ fields: ['entity'] })
-    expect(lightAddressCall?.[4]).toEqual({ tenantId, organizationId: scopedOrgId })
+    // Stage 1: one id-only statement, tenant- and organization-scoped on both link branches.
+    expect(locatedSqlCalls()).toHaveLength(1)
+    const [locatedSql, locatedValues] = locatedSqlCalls()[0]
+    expect(locatedSql).toContain('FROM customer_deal_companies AS link')
+    expect(locatedSql).toContain('FROM customer_deal_people AS link')
+    expect(locatedSql).toContain(' UNION ')
+    expect(locatedSql.match(/address\.latitude IS NOT NULL AND address\.longitude IS NOT NULL/g)).toHaveLength(2)
+    expect(locatedSql.match(/address\.tenant_id = \?/g)).toHaveLength(2)
+    expect(locatedSql.match(/address\.organization_id IN \(\?\)/g)).toHaveLength(2)
+    expect(locatedValues).toEqual([tenantId, scopedOrgId, tenantId, scopedOrgId])
 
-    const lightCompanyCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerDealCompanyLink && call[3]?.fields,
-    )
-    expect(lightCompanyCall?.[2]).toEqual({ company: { $in: [companyEntityId, personEntityId] } })
-    expect(lightCompanyCall?.[3]).toEqual({ fields: ['deal'] })
-
-    // Stage 2 — HEAVY, page-bounded fetch: decrypted/populated links + addresses for THIS page only.
+    // Stage 2: associations, labels, and addresses for this page.
     const heavyCompanyCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerDealCompanyLink && call[3]?.populate,
+      (call) => call[1] === CustomerDealCompanyLink && call[2]?.deal,
     )
     expect(heavyCompanyCall?.[2]).toEqual({ deal: { $in: [locatedDealId] } })
-    expect(heavyCompanyCall?.[3]).toEqual({ populate: ['company'] })
+    expect(heavyCompanyCall?.[3]).toEqual({ fields: ['deal', 'company', 'createdAt'] })
     expect(heavyCompanyCall?.[4]).toEqual({ tenantId, organizationId: scopedOrgId })
 
     const heavyAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && !call[3]?.fields,
+      (call) => call[1] === CustomerAddress,
     )
     expect(heavyAddressCall?.[2]).toEqual({
       entity: { $in: [companyEntityId, personEntityId] },
@@ -406,24 +451,17 @@ describe('customers deals map route', () => {
     // (no single fallback org to decrypt with). Regression guard for the #3481 decryption fix.
     expect(dealQueryCall?.[1]?.fields).toContain('organization_id')
 
-    // Both address fetches are tenant-scoped with NO organizationId $in clause, and the decryption
+    // Both address reads are tenant-scoped with NO organization restriction, and the decryption
     // fallback carries no concrete org (per-row decryption resolves each row's own organization).
-    const lightAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && call[3]?.fields,
-    )
-    expect(lightAddressCall?.[2]).toEqual({
-      latitude: { $ne: null },
-      longitude: { $ne: null },
-      tenantId,
-    })
-    expect(lightAddressCall?.[2]?.organizationId).toBeUndefined()
-    expect(lightAddressCall?.[4]).toEqual({ tenantId })
+    const [locatedSql, locatedValues] = locatedSqlCalls()[0]
+    expect(locatedSql).not.toContain('organization_id')
+    expect(locatedValues).toEqual([tenantId, tenantId])
 
-    // The page-bounded heavy address fetch must also omit the org $in clause under unrestricted access.
-    const heavyAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && !call[3]?.fields && call[2]?.entity,
-    )
-    expect(heavyAddressCall?.[2]?.organizationId).toBeUndefined()
+    // The page-bounded address fetch must also omit the org $in clause under unrestricted access.
+    const pageAddressCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === CustomerAddress)
+    expect(pageAddressCall?.[2]?.tenantId).toBe(tenantId)
+    expect(pageAddressCall?.[2]?.organizationId).toBeUndefined()
+    expect(pageAddressCall?.[4]).toEqual({ tenantId })
   })
 
   it('queries every organization in a multi-org scope and passes orgFilterIds[0] as the decryption fallback', async () => {
@@ -450,26 +488,17 @@ describe('customers deals map route', () => {
       }),
     )
 
-    // Both the light (id-only) and heavy (decrypted) address fetches filter across BOTH orgs ($in),
-    // and pass orgFilterIds[0] as the decryption fallback scope.
-    const lightAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && call[3]?.fields,
-    )
-    expect(lightAddressCall?.[2]).toEqual({
-      latitude: { $ne: null },
-      longitude: { $ne: null },
-      tenantId,
-      organizationId: { $in: [scopedOrgId, secondOrgId] },
-    })
-    expect(lightAddressCall?.[4]).toEqual({ tenantId, organizationId: scopedOrgId })
+    // Both the id-only statement and the page address fetch filter across BOTH orgs, and the
+    // decrypted fetch passes orgFilterIds[0] as the decryption fallback scope.
+    const [locatedSql, locatedValues] = locatedSqlCalls()[0]
+    expect(locatedSql.match(/address\.organization_id IN \(\?, \?\)/g)).toHaveLength(2)
+    expect(locatedValues).toEqual([tenantId, scopedOrgId, secondOrgId, tenantId, scopedOrgId, secondOrgId])
 
-    const heavyAddressCall = findWithDecryptionMock.mock.calls.find(
-      (call) => call[1] === CustomerAddress && !call[3]?.fields,
-    )
-    expect(heavyAddressCall?.[2]).toEqual(
+    const pageAddressCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === CustomerAddress)
+    expect(pageAddressCall?.[2]).toEqual(
       expect.objectContaining({ organizationId: { $in: [scopedOrgId, secondOrgId] } }),
     )
-    expect(heavyAddressCall?.[4]).toEqual({ tenantId, organizationId: scopedOrgId })
+    expect(pageAddressCall?.[4]).toEqual({ tenantId, organizationId: scopedOrgId })
 
     // The route projects the resolved location (as returned by findWithDecryption) into the response.
     const body = await response.json()
@@ -502,35 +531,142 @@ describe('customers deals map route', () => {
     expect(located?.companies).toEqual([{ id: companyEntityId, label: 'Volt Energia SA' }])
   })
 
-  it('does not let a company/person-name search bypass a co-active Companies filter', async () => {
+  it.each([
+    ['Companies', 'companyId=12121212-1212-4121-8121-121212121212', 'customer_deal_companies'],
+    ['stuck', 'isStuck=true', 'customer_deal_stage_transitions'],
+  ])('applies the co-active %s filter to company/person-name matches', async (_label, filter, timingOrAssociationTable) => {
     mockLinksAndAddresses()
-    // The Companies filter resolves (via the association SQL) to a deal that is NOT the located,
-    // name-matched deal — i.e. the filtered company has no link to the searched company's deal.
-    const acmeDealId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
-    executeMock.mockResolvedValue([{ id: acmeDealId }])
-    // The company/person-NAME search matches the located company (whose located deal is locatedDealId).
-    findMatchingMock.mockImplementation(async ({ sources }: { sources?: Array<{ entityType?: unknown }> }) => {
-      const entityType = String(sources?.[0]?.entityType ?? '')
-      if (entityType === 'customers:customer_entity') return [companyEntityId]
-      return []
+    const differentDealId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    executeMock.mockImplementation(async (sql: string) => {
+      if (isLocatedDealsSql(sql)) return [{ deal_id: locatedDealId }]
+      if (isLocatedContactsSql(sql)) return [{ entity_id: companyEntityId }]
+      return sql.includes(timingOrAssociationTable) ? [{ id: differentDealId }] : []
     })
+    findMatchingMock.mockImplementation(async ({ sources }) => (
+      sources[0]?.entityType === 'customers:customer_entity' ? [companyEntityId] : []
+    ))
 
-    const companyFilterId = '12121212-1212-4121-8121-121212121212'
-    const response = await GET(
-      new Request(`http://localhost/api/customers/deals/map?companyId=${companyFilterId}&search=Copperleaf`),
-    )
+    const response = await GET(new Request(
+      `http://localhost/api/customers/deals/map?${filter}&search=Copperleaf`,
+    ))
+
     expect(response.status).toBe(200)
-
-    // The name-matched located deal is NOT linked to the filtered company, so it must be excluded —
-    // the union must NOT smuggle it past the active Companies filter (regression for the over-broad
-    // search-by-name finding).
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining(timingOrAssociationTable), expect.any(Array))
     const dealQueryCall = queryMock.mock.calls.find((call) => call[0] === 'customers:customer_deal')
-    expect((dealQueryCall?.[1]?.filters?.id?.$in ?? []) as string[]).not.toContain(locatedDealId)
+    expect(dealQueryCall?.[1]?.filters?.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
   })
 
   it('does not run the company/person-name search when there is no search term', async () => {
     mockLinksAndAddresses()
     await GET(new Request('http://localhost/api/customers/deals/map?status=open'))
     expect(findMatchingMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the customer permission lookup when no customer name matches the search', async () => {
+    mockLinksAndAddresses()
+    findMatchingMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/map?search=nothing'))
+
+    expect(response.status).toBe(200)
+    const lookupsBeforePageQuery = findWithDecryptionMock.mock.calls.filter(
+      (_call, index) => findWithDecryptionMock.mock.invocationCallOrder[index] < queryMock.mock.invocationCallOrder[0],
+    )
+    expect(lookupsBeforePageQuery).toEqual([])
+    expect(locatedSqlCalls()).toHaveLength(1)
+  })
+
+  it('runs the customer permission lookup only over name matches that have a location', async () => {
+    mockLinksAndAddresses()
+    const unlocatedEntityId = '13131313-1313-4131-8131-131313131313'
+    findMatchingMock.mockImplementation(async ({ sources }) =>
+      sources[0].entityType === 'customers:customer_entity' ? [companyEntityId, unlocatedEntityId] : [],
+    )
+
+    await GET(new Request('http://localhost/api/customers/deals/map?search=Volt'))
+
+    const lookup = findWithDecryptionMock.mock.calls.find((call) => call[1] === CustomerEntity && call[3]?.fields?.length === 2)
+    expect(lookup?.[2]?.id).toEqual({ $in: [companyEntityId] })
+  })
+
+  it('unions permitted customer matches with plaintext deal search', async () => {
+    const environment = jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'false' })
+    try {
+      mockLinksAndAddresses()
+      findMatchingMock.mockImplementation(async ({ sources }) =>
+        sources[0].entityType === 'customers:customer_entity' ? [companyEntityId] : [],
+      )
+
+      const response = await GET(new Request('http://localhost/api/customers/deals/map?search=Volt'))
+
+      expect(response.status).toBe(200)
+      expect(queryMock.mock.calls[0][1].filters.$or).toEqual([
+        { title: { $ilike: '%Volt%' } },
+        { description: { $ilike: '%Volt%' } },
+        { id: { $in: [locatedDealId] } },
+      ])
+    } finally {
+      environment.restore()
+    }
+  })
+
+  it.each([
+    { feature: 'customers.companies.view', companyLabel: 'Volt Energia SA', personLabel: null },
+    { feature: 'customers.people.view', companyLabel: null, personLabel: 'Anna Nowak' },
+    { feature: null, companyLabel: null, personLabel: null },
+  ])('uses $feature for association labels and keeps deal locations', async ({ feature, companyLabel, personLabel }) => {
+    mockLinksAndAddresses()
+    resolveFeatureOrganizationAccessMock.mockImplementation(async (_actor, [required]) => ({
+      unrestricted: false,
+      filterOrganizationIds: () => required === feature ? [scopedOrgId] : [],
+    }))
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/map'))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.items).toEqual([expect.objectContaining({
+      id: locatedDealId,
+      companies: [{ id: companyEntityId, label: companyLabel }],
+      people: [{ id: personEntityId, label: personLabel }],
+      location: expect.objectContaining({ addressId: companyAddressId }),
+    })])
+  })
+
+  it.each([
+    { feature: 'customers.companies.view', personOrg: organizationId, searchedIds: [companyEntityId] },
+    { feature: 'customers.people.view', personOrg: scopedOrgId, searchedIds: [personEntityId] },
+    { feature: 'customers.people.view', personOrg: organizationId, searchedIds: [] },
+    { feature: null, personOrg: organizationId, searchedIds: [] },
+  ])('scopes linked search for $feature with the person in $personOrg', async ({ feature, personOrg, searchedIds }) => {
+    mockLinksAndAddresses(personOrg)
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: [scopedOrgId, organizationId] })
+    resolveFeatureOrganizationAccessMock.mockImplementation(async (_actor, [required]) => ({
+      unrestricted: false,
+      filterOrganizationIds: () => required === feature ? [scopedOrgId] : [],
+    }))
+    findMatchingMock.mockImplementation(async ({ sources }) =>
+      sources[0].entityType === 'customers:customer_entity' ? [companyEntityId, personEntityId] : [],
+    )
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/map?search=fixture'))
+
+    expect(response.status).toBe(200)
+    expect(queryMock.mock.calls[0][1].filters.id).toEqual(
+      searchedIds.length ? { $in: [locatedDealId] } : { $eq: '00000000-0000-0000-0000-000000000000' },
+    )
+    const nameMatchCalls = locatedSqlCalls().slice(1)
+    expect(nameMatchCalls).toHaveLength(searchedIds.length ? 1 : 0)
+    for (const [sql, values] of nameMatchCalls) {
+      expect(sql).toContain(
+        searchedIds[0] === companyEntityId ? 'FROM customer_deal_companies AS link' : 'FROM customer_deal_people AS link',
+      )
+      expect(sql).not.toContain(' UNION ')
+      expect(values).toEqual([tenantId, scopedOrgId, organizationId, ...searchedIds])
+    }
+    expect(resolveFeatureOrganizationAccessMock).toHaveBeenCalledWith(userId, ['customers.people.view'], { tenantId })
+    expect(resolveFeatureOrganizationAccessMock).toHaveBeenCalledWith(userId, ['customers.companies.view'], { tenantId })
+    if (!feature) {
+      expect(findMatchingMock).toHaveBeenCalledTimes(1)
+    }
   })
 })

@@ -10,15 +10,17 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { assertGuardAllowlist } from './lib/guard-allowlist.cjs'
 
 const ROOT = process.cwd()
 const SCAN_DIRS = ['packages', 'apps']
 const SKIP = new Set(['node_modules', 'dist', '.next', '.turbo'])
 const ALLOWLIST_PATH = join(ROOT, 'scripts', 'pagination-capped-allowlist.json')
+const ALLOWLIST_CEILING = 21
 
-const allowlist = new Map(
-  JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8')).map((entry) => [entry.file, entry.reason]),
-)
+const entries = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8')).map((entry) => [entry.file, entry])
+assertGuardAllowlist('pagination-capped-allowlist.json', ALLOWLIST_CEILING, entries)
+const allowlist = new Map(entries)
 
 function* walk(dir) {
   for (const name of readdirSync(dir)) {

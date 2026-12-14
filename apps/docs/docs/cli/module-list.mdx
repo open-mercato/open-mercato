@@ -1,0 +1,12 @@
+---
+title: module list
+description: Inspect enabled and installed modules in the current app.
+---
+
+```bash
+yarn mercato module list [--all] [--json]
+```
+
+The default output lists enabled modules and shows their package, version, hard requirements, optional requirements, and enabled dependants. Add `--all` to include disabled modules found in installed packages and app source. Add `--json` for a versioned report.
+
+To diagnose a missing dependency or inactive capability, run [module doctor](./module-doctor).

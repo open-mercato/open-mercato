@@ -12,7 +12,7 @@ import {
 const apiCallMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => undefined,
+  reportTelemetryError: jest.fn(),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({

@@ -32,16 +32,20 @@ const fulltextConfig: NonNullable<FulltextSearchSectionProps['fulltextConfig']> 
   },
 }
 
-function jsonResponse(body: unknown, status = 200) {
+function textResponse(text: string, status = 200) {
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    text: async () => text,
   } as Response)
 }
 
+function jsonResponse(body: unknown, status = 200) {
+  return textResponse(JSON.stringify(body), status)
+}
+
 function mockFetch(reindexBody: unknown) {
-  const fetchMock = jest.fn((url: string) => {
+  const fetchMock = jest.fn((url: string, _init?: RequestInit) => {
     if (url === '/api/search/reindex') return jsonResponse(reindexBody)
     return jsonResponse({ logs: [], errors: [] })
   })
@@ -107,13 +111,29 @@ describe('FulltextSearchSection full reindex result', () => {
     expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
   })
 
+  it('flashes the localized reindex error when the server answers with a non-JSON failure', async () => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: jest.fn((url: string) => url === '/api/search/reindex'
+        ? textResponse('<html>Internal Server Error</html>', 500)
+        : jsonResponse({ logs: [], errors: [] })),
+    })
+
+    const { onRefresh } = await runFullReindex()
+
+    expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
   it('flashes success when the reindex is ok', async () => {
-    mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
+    const fetchMock = mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
 
     const { onRefresh } = await runFullReindex()
 
     expect(flashMock).toHaveBeenCalledWith('Operation completed successfully: 3 documents indexed', 'success')
     expect(onRefresh).toHaveBeenCalled()
+    const activityRequest = fetchMock.mock.calls.find(([url]) => url === '/api/query_index/status')
+    expect(new Headers(activityRequest?.[1]?.headers).get('x-om-forbidden-redirect')).toBe('0')
   })
 })
 

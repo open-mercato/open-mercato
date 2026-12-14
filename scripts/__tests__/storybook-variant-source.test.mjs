@@ -59,3 +59,12 @@ test('ordinary variant export names and lookup behavior remain stable', () => {
   assert.ok(source.includes('variantId={"with-icon"}'))
   assert.ok(source.includes('variant.id === "with-icon"'))
 })
+
+test('successive variants use independent copies of the story template', () => {
+  const firstStory = buildVariantStory('with-icon')
+  const secondStory = buildVariantStory('2026-example')
+
+  assert.match(secondStory, /^export const Variant2026Example: Story = /)
+  assert.ok(secondStory.includes('variantId={"2026-example"}'))
+  assert.equal(buildVariantStory('with-icon'), firstStory)
+})

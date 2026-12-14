@@ -21,6 +21,7 @@ import {
 import type { BulkImportSuppression } from '../commands/types'
 import { conflict, CrudHttpError, isUniqueViolation, notFound } from '../crud/errors'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '../db/advisoryLock'
+import { isDatabaseRuntimeEnabled } from '../db/runtime'
 import { resolveRegisteredEntityTableName } from '../query/engine'
 import { getEntityIds } from '../encryption/entityIds'
 import { normalizeCustomFieldValues } from '../custom-fields/normalize'
@@ -955,7 +956,8 @@ export class DefaultDataEngine implements DataEngine {
         if (alwaysConsistent) {
           await bus.emitEvent('query_index.coverage.refresh', coveragePayload, { rethrowHandlerErrors: true })
         } else {
-          void bus.emitEvent('query_index.coverage.refresh', coveragePayload).catch(() => undefined)
+          const delivery = bus.emitEvent('query_index.coverage.refresh', coveragePayload).catch(() => undefined)
+          if (isDatabaseRuntimeEnabled()) await delivery
         }
       }
     }

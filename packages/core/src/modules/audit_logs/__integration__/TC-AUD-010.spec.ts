@@ -8,6 +8,8 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { ACTIONS_PATH, listActionLogs, type ActionLogQuery } from './helpers/auditLogsApi'
 
+export const integrationMeta = { dependsOnModules: ['catalog'] }
+
 const CATEGORY_RESOURCE_KIND = 'catalog.category'
 const RENAME_COUNT = 21
 const EXPECTED_TOTAL = RENAME_COUNT + 1

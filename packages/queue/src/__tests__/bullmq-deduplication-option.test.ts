@@ -25,7 +25,7 @@ describe('BullMQ deduplication options', () => {
   // passes, so the peer range is the only thing standing between a consumer and a silently broken
   // guarantee.
   it('is not promised to bullmq versions that predate keepLastIfActive', () => {
-    const peerRange = require('../../package.json').peerDependencies.bullmq
+    const peerRange = require('@open-mercato/queue-provider-bullmq/package.json').peerDependencies.bullmq
 
     expect(peerRange).toBe('^5.72.0 || ^6.0.0')
   })
