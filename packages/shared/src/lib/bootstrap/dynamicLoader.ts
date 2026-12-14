@@ -478,12 +478,17 @@ function cacheIsValid(
   jsPath: string,
   metadataPath: string,
   expectedInputHash: string,
-  options: { requireShared?: boolean; knownHashes?: Map<string, string | null> } = {},
+  options: {
+    requireShared?: boolean
+    requireIsolated?: boolean
+    knownHashes?: Map<string, string | null>
+  } = {},
 ): boolean {
   if (!fs.existsSync(jsPath)) return false
   const metadata = readCacheMetadata(metadataPath)
   if (!metadata || metadata.inputHash !== expectedInputHash) return false
   if (options.requireShared && metadata.isolated) return false
+  if (options.requireIsolated && !metadata.isolated) return false
   return contentHash(fs.readFileSync(jsPath)) === metadata.outputHash
     && dependenciesAreValid(appRoot, metadata.dependencies, options.knownHashes)
 }
@@ -572,7 +577,7 @@ async function compileAppSourceFileWithActiveEsbuild(
   const tsconfigPaths = collectTsconfigPaths(appTsconfig)
   const expectedInputHash = cacheInputHash(tsPath, appRoot, tsconfigPaths)
 
-  if (cacheIsValid(appRoot, outFile, metadataPath, expectedInputHash)) {
+  if (cacheIsValid(appRoot, outFile, metadataPath, expectedInputHash, { requireIsolated: marker.isolated })) {
     return outFile
   }
 

@@ -8,12 +8,12 @@ Mode: Spec-implementation run (phased brief). No spec: internal build mechanism,
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Add failing regression test for duplicated app module state across bootstrap entries | inline | done | ce6123af217 |
-| 1 | 1.2 | Build the bootstrap entry set in one esbuild build with shared chunks | inline | done | (this commit, with 1.3) |
-| 1 | 1.3 | Route bootstrap loaders through the shared entry set | inline | done | (this commit, with 1.2) |
-| 2 | 2.1 | Fall back to isolated per-entry builds when the shared build fails | inline | done | (this commit) |
-| 2 | 2.2 | Cover optional entries, cache reuse, invalidation and stale chunk pruning | inline | done | (this commit) |
-| 2 | 2.3 | Add OM_DYNAMIC_LOADER_SHARED_CHUNKS kill switch | inline | done | (this commit) |
-| 3 | 3.1 | Document the change (upgrade note, module-development note) | inline | done | (this commit) |
+| 1 | 1.2 | Build the bootstrap entry set in one esbuild build with shared chunks | inline | done | cfe4334aae7 |
+| 1 | 1.3 | Route bootstrap loaders through the shared entry set | inline | done | cfe4334aae7 |
+| 2 | 2.1 | Fall back to isolated per-entry builds when the shared build fails | inline | done | 1362181baab |
+| 2 | 2.2 | Cover optional entries, cache reuse, invalidation and stale chunk pruning | inline | done | 1362181baab |
+| 2 | 2.3 | Add OM_DYNAMIC_LOADER_SHARED_CHUNKS kill switch | inline | done | 1362181baab |
+| 3 | 3.1 | Document the change (upgrade note, module-development note) | inline | done | fa1f150af09 |
 
 ## Goal
 

@@ -22,6 +22,7 @@ type ProbeResult = {
   instanceofAcrossRegistries: boolean
   revisions: { cli: number; di: number }
   eventsShareStore: boolean | null
+  searchConfigCount: number
 }
 
 const TSCONFIG = {
@@ -107,6 +108,7 @@ function probeInNode(appRoot: string, env: Record<string, string> = {}): ProbeRe
       eventsShareStore: data.eventModuleConfigs?.[0]
         ? data.eventModuleConfigs[0].probeStore === fromCli.probeStore
         : null,
+      searchConfigCount: data.searchModuleConfigs.length,
       ...seen,
     }))
   `
@@ -160,6 +162,7 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
       instanceofAcrossRegistries: true,
       revisions: { cli: 1, di: 1 },
       eventsShareStore: null,
+      searchConfigCount: 0,
     })
   })
 
@@ -229,7 +232,19 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     expect(fs.existsSync(recentChunk)).toBe(true)
   })
 
-  it('compiles each registry on its own when OM_DYNAMIC_LOADER_SHARED_CHUNKS=false, and rejoins the shared graph once it is removed', () => {
+  it('falls back to separate builds and still loads every other registry when an optional registry does not compile', () => {
+    const appRoot = createAppRoot()
+    writeFile(appRoot, '.mercato/generated/search.generated.ts', 'export const searchModuleConfigs = [\n')
+
+    const result = probeInNode(appRoot)
+
+    expect(result.searchConfigCount).toBe(0)
+    expect(result.revisions).toEqual({ cli: 1, di: 1 })
+    expect(result.evaluations).toBe(3)
+    expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBe(true)
+  })
+
+  it('switches between separate and shared builds with OM_DYNAMIC_LOADER_SHARED_CHUNKS, whatever the cache holds', () => {
     const appRoot = createAppRoot()
 
     const isolated = probeInNode(appRoot, { OM_DYNAMIC_LOADER_SHARED_CHUNKS: 'false' })
@@ -244,5 +259,10 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
     expect(shared.evaluations).toBe(1)
     expect(shared.sameStore).toBe(true)
     expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBeUndefined()
+
+    const switchedOffAgain = probeInNode(appRoot, { OM_DYNAMIC_LOADER_SHARED_CHUNKS: 'false' })
+
+    expect(switchedOffAgain.evaluations).toBe(3)
+    expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBe(true)
   })
 })
