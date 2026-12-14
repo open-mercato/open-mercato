@@ -35,7 +35,10 @@ export const openApi = buildSecurityOpenApi({
     POST: {
       summary: 'Regenerate recovery codes',
       responses: [{ status: 200, description: 'Recovery codes regenerated', schema: responseSchema }],
-      errors: [{ status: 401, description: 'Unauthorized', schema: securityErrorSchema }],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 409, description: 'No active MFA method enrolled', schema: securityErrorSchema },
+      ],
     },
   },
 })

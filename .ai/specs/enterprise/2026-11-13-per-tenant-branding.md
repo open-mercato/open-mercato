@@ -147,7 +147,7 @@ export function invalidateTenantBrandingCache(
 
 | Surface | Server root and data owner | Client islands |
 |---|---|---|
-| Backend | Backend layout creates one request container and passes it to cookie auth resolution and branding; currently cookie auth owns an inaccessible container internally, so Phase 1 must add container injection first | Existing AppShell/ShellLogo receive serializable branding props |
+| Backend | Backend layout authenticates first, then reuses the request-owned auth container for branding when available. It creates a branding container only when no container was established in the layout scope. | Existing AppShell/ShellLogo receive serializable branding props |
 | Portal | Existing frontend layout resolves branding after its org lookup, reusing that container | Existing PortalLayoutShell/PortalShell receive serializable props |
 | Login | Async login page reads tenant query/cookie, creates one request container and passes it to branding; no cookie-auth lookup is needed | Existing LoginPage handles credentials, tenant selection and form state |
 | Settings → Branding | New server page owns feature gating and mounts the editor | Route-local BrandingEditor and BrandingPreview handle form state and preview |
@@ -319,7 +319,7 @@ const profileUpsertSchema = z.object({
 
 - Server derives `style` via `deriveBrandStyle` and validates it with the shared schema.
 - `200 { profile }` (same shape as GET). `409` optimistic-lock conflict body. `413` when the body exceeds 1 MB. `422 { error, fieldErrors: { primaryColor?: '…', logoLight?: '…' }, contrast: [{ pair, mode, ratio, required }] }` on validation or contrast failure.
-- Logo validation: decoded size ≤ 256 KB, magic bytes match the declared MIME (PNG `89 50 4E 47`, JPEG `FF D8 FF`, WebP `RIFF….WEBP`), else 422.
+- The route counts bytes as it reads the request and cancels reads above the 1 MB limit. Logo validation requires ≤ 256 KB of image bytes after base64 decoding, a matching PNG, JPEG, or WebP signature, a successful raster decode, and dimensions of at most 4096 pixels per side. Validation errors use the request locale.
 
 ### `DELETE /api/branding_profiles/profile` — `requireFeatures: ['branding_profiles.manage']`
 
@@ -339,6 +339,8 @@ Soft-deletes the profile (reset to defaults). `200 { ok: true }`; undo restores 
 | `branding_profiles.profile.reset` | restores the snapshot | emits `branding_profiles.profile.reset`; same post-commit resolver and nav invalidation as save (including undo/redo) |
 
 After each committed save/reset and undo/redo replay, invalidate both `tenant-branding:{tenantId}` and `nav:sidebar:tenant:{tenantId}` inside `runWithCacheTenant(tenantId, …)` using the DI cache. The latter evicts the existing 30-minute nav payload across all users/organizations of this tenant; never delete the shared `tenant:{id}` tag or another tenant's entries. Complete invalidation before emitting the refresh event or returning success. Resolver get/set and eviction must use the same tenant namespace. On shared caches the next nav request must contain the new identity (or no tenant identity after reset), rather than the old cached payload. SSR identity remains authoritative even if a nav request started before invalidation finishes later.
+
+Undo and redo require the current `branding_profiles.manage` feature and must stay within the authenticated tenant. Interactive asset cleanup reads replay history in bounded batches and retains all candidate assets whenever it cannot inspect the complete history within its budget. The backend nav cache includes the host when the branding provider opts into `varyByHost`.
 
 ### Events
 
@@ -407,7 +409,7 @@ Proposed clickable prototype (pending, not accepted): [`.ai/prototypes/per-tenan
 | CSS injection via `<style>` on the anonymous login page | High | login/backend/portal | Only strict-schema-parsed tokens (allow-listed names, `#RRGGBB` values) are serialised; unit test feeds `</style><script>` and `red;}body{` payloads and asserts they are dropped | Very low |
 | Base64 blobs inflating rows, cache misses and the undo log | Medium | DB, command log | Write-once `branding_logo_assets` table referenced by id; provider never reads blobs; snapshots hold ids | Low |
 | Unreadable brand colours | Medium | all users of a tenant | Server-side shared schema (4.5:1) + client contrast table; Save disabled on fail | Low |
-| SSR latency on every backend request | Medium | backend TTFB | One request container shared by canonical auth and branding, verified by construction-count tests; no second module-registrar run (the request-path lesson measures roughly 25 ms CPU per extra container). 300 s cache incl. negative cache; single indexed query on miss; 2 s timeout; record hit/miss latency | Low |
+| SSR latency on every backend request | Medium | backend TTFB | Canonical auth initializes the identity context before branding. The branding lookup reuses the request-owned auth container when available, verified by construction-count tests. 300 s cache incl. negative cache; single indexed query on miss; 2 s timeout; record hit/miss latency | Low |
 | Standalone apps with customised layouts don't get first-paint branding | Medium | standalone adopters | Template mirror + `UPGRADE_NOTES.md` entry; nav still brands the sidebar after load | Medium (documented) |
 | Login page becomes dynamic (reads cookies) | Low | login prerender | Login route already reads search params client-side; becoming `dynamic` costs one server render; acceptable | Low |
 | Moving `BrandStyle` to shared breaks imports | Low | ui consumers | Re-export from the old path; no rename | Very low |
@@ -472,7 +474,7 @@ All tests live in `packages/enterprise/src/modules/branding_profiles/__integrati
 | ID | Covers | Assertions |
 |---|---|---|
 | TC-BRAND-001 | Save + read profile | PUT name/colours → 200; GET returns them + derived `style` + `updatedAt` |
-| TC-BRAND-002 | Optimistic lock | PUT with stale `updatedAt` → 409 conflict body |
+| TC-BRAND-002 | Optimistic lock | PUT with stale `updatedAt` → 409 conflict body. Two concurrent first saves yield one 200, one 409, one active profile and only the winning logo asset. |
 | TC-BRAND-003 | Contrast validation | explicit `primaryForeground: #FFFFFF` on `#FFE600` → 422 with `fieldErrors.primaryColor` and `contrast[]` |
 | TC-BRAND-004 | Logo upload + public route | PNG/WebP saved; `GET /api/branding_profiles/logo/{tenant}/light?v=hash` → 200, correct MIME, `nosniff`, `immutable`; no cookie needed |
 | TC-BRAND-005 | Logo rejection | > 256 KB → 422; SVG → 422; HTML bytes labelled PNG → 422 |
@@ -480,11 +482,12 @@ All tests live in `packages/enterprise/src/modules/branding_profiles/__integrati
 | TC-BRAND-007 | Tenant isolation | tenant B admin GET → B's (empty) profile; B's `/backend` HTML has no A tokens; B cannot address A's profile |
 | TC-BRAND-008 | RBAC | user without `manage` → PUT/DELETE 403; without `view` → GET 403 and page denied |
 | TC-BRAND-009 | Login + portal SSR, toggles, reset | `/login?tenant=A` HTML branded; `applyToLogin=false` → default; `/{slug}/portal/login` branded; `applyToPortal=false` → default; DELETE → next render default (cache invalidated); unknown tenant → default |
-| TC-BRAND-010 | Settings UI live preview | change primary → preview frame CSS var updates before save; failing pair shows fail badge and Save disabled; dark toggle shows dark logo |
+| TC-BRAND-010 | Settings UI live preview | change primary → preview frame CSS var updates before save; failing pair shows fail badge and Save disabled; dark toggle shows dark logo. Clear the saved primary with an accent set and verify the profile and shell CSS keep the accent and inherit primary tokens. |
 | TC-BRAND-011 | Settings UI save/reset flow | upload logo via file chooser (in-memory buffer), save → flash; reset → confirm dialog → defaults; undo restores |
 | TC-BRAND-012 | OSS no-op path (core suite, module disabled) | `/login` and `/backend` HTML contain no `om-tenant-brand`; nav `brand` equals pre-change snapshot and `tenantBranding` is absent; with Enterprise enabled verify legacy `brand` remains unchanged both with and without an organization logo |
 | TC-BRAND-013 | Asset retention and replay | Replace a logo whose asset is > 30 days old, trigger cleanup, then undo and redo; both logo routes return the expected bytes. Repeat reset/undo and verify snapshot-protected assets survive; only expired, unreferenced assets are deleted. Exercise cleanup concurrent with replay. |
 | TC-BRAND-014 | Resolver/nav cache freshness | Warm `/api/auth/admin/nav` for two users of tenant A and tenant B. Save new A branding; the next A nav response contains the new identity, B remains unchanged. Repeat reset, undo and redo, asserting the next response each time. Delay an old nav response until after fresh SSR props arrive; AppShell retains SSR logo/name, including explicit null after reset. Use a shared cache strategy for multi-instance assertions. |
+| TC-BRAND-015 | PostgreSQL migration and uniqueness | Run the feature migration up and down in an isolated schema and check the tables and one-active-profile-per-tenant rule. |
 
 Unit suites: `packages/shared/src/lib/branding/__tests__/*`, `packages/enterprise/src/modules/branding_profiles/__tests__/*` (palette, logo, provider, commands), `packages/core/src/modules/auth/__tests__/nav-brand.test.ts`.
 

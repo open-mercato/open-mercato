@@ -120,6 +120,7 @@ describe('LocalSchedulerService', () => {
       find: jest.fn(),
       findOne: jest.fn(),
       flush: jest.fn(),
+      getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue({ affectedRows: 1 }) }),
     } as any
 
     // Create mock main EM
@@ -381,7 +382,12 @@ describe('LocalSchedulerService', () => {
       )
       expect(loggerError).not.toHaveBeenCalled()
       expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('skips a disabled source module command target before resolving the command (#8381)', async () => {
@@ -762,7 +768,12 @@ describe('LocalSchedulerService', () => {
 
       expect(freshSchedule.lastRunAt).toBeInstanceOf(Date)
       expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('should execute inside lock wrapper', async () => {
@@ -872,7 +883,12 @@ describe('LocalSchedulerService', () => {
 
       await service.start()
 
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('next_run_at = coalesce(?, next_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('should throw if target queue is missing for queue target', async () => {
@@ -991,6 +1007,34 @@ describe('LocalSchedulerService', () => {
           }),
         })
       )
+    })
+
+    it('updates runtime lastRunAt and nextRunAt via SQL without mutating updated_at or calling em.flush()', async () => {
+      const originalUpdatedAt = new Date('2026-01-01T00:00:00.000Z')
+      const schedule = createSchedule({ updatedAt: originalUpdatedAt })
+      const persisted = { ...schedule }
+
+      mockForkedEm.find.mockResolvedValue([schedule])
+      mockForkedEm.findOne.mockResolvedValue(persisted)
+      mockLockStrategy.runWithLock.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
+        await fn()
+        return { acquired: true }
+      })
+      mockQueue.enqueue.mockResolvedValue('scheduler-job-id')
+
+      await service.start()
+
+      expect(persisted.lastRunAt).toBeInstanceOf(Date)
+      expect(persisted.nextRunAt).toBeInstanceOf(Date)
+      expect(persisted.updatedAt).toEqual(originalUpdatedAt)
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
+      const execute = mockForkedEm.getConnection().execute as jest.Mock
+      expect(execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        [persisted.lastRunAt, persisted.nextRunAt, schedule.id, schedule.tenantId, schedule.organizationId],
+        'run',
+      )
+      expect(execute.mock.calls[0][0]).not.toMatch(/updated_at/i)
     })
   })
 })

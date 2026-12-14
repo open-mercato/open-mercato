@@ -25,6 +25,7 @@ export const TOOL_FIXTURE_RECORD_FAILED = 'tool_fixture_record_failed'
 
 export type EvalToolMode = 'live' | 'replay' | 'record' | 'mixed' | 'unsupported_runtime'
 export type EvalToolFixtureFidelity = 'full' | 'summary'
+export type EvalToolFixtureMatch = 'strict' | 'ordered'
 
 const toolFixtureEntrySchema = z.object({
   toolName: z.string().min(1).max(200),
@@ -75,7 +76,7 @@ export type EvalToolFixtureStore = {
  */
 export type EvalToolFixtureOptions =
   | { mode: 'record'; store: EvalToolFixtureStore }
-  | { mode: 'replay'; store: EvalToolFixtureStore; onMiss: 'error' | 'live' }
+  | { mode: 'replay'; store: EvalToolFixtureStore; onMiss: 'error' | 'live'; match?: EvalToolFixtureMatch }
 
 export type EvalCaseToolOutcome = {
   mode: EvalToolMode
@@ -372,6 +373,7 @@ export type EvalCliToolFixtureFlags = {
   record?: string
   replay?: string
   onFixtureMiss?: string
+  fixtureMatch?: string
   perTrial?: boolean
   fixturesFromRun?: string
   casesFile?: { cases: ReadonlyArray<{ fixtures?: { tools?: string } | null; mocks?: unknown }> } | null
@@ -383,10 +385,10 @@ export type EvalCliToolFixtureResult =
   | { ok: false; message: string }
 
 /**
- * Parses the eval CLI `--record`, `--replay`, `--on-fixture-miss` and
- * `--fixtures-from-run` flags. A `--cases` file whose cases reference
- * `fixtures.tools` or declare `mocks` replays them without `--replay`; cases
- * with neither then run live and the suite reports `mixed`.
+ * Parses the eval CLI `--record`, `--replay`, `--on-fixture-miss`,
+ * `--fixture-match` and `--fixtures-from-run` flags. A `--cases` file whose
+ * cases reference `fixtures.tools` or declare `mocks` replays them without
+ * `--replay`; cases with neither then run live and the suite reports `mixed`.
  */
 export function parseEvalCliToolFixtureFlags(flags: EvalCliToolFixtureFlags): EvalCliToolFixtureResult {
   if (flags.record !== undefined && flags.replay !== undefined) {
@@ -395,11 +397,15 @@ export function parseEvalCliToolFixtureFlags(flags: EvalCliToolFixtureFlags): Ev
   if (flags.onFixtureMiss !== undefined && flags.onFixtureMiss !== 'error' && flags.onFixtureMiss !== 'live') {
     return { ok: false, message: '--on-fixture-miss takes error or live' }
   }
+  if (flags.fixtureMatch !== undefined && flags.fixtureMatch !== 'strict' && flags.fixtureMatch !== 'ordered') {
+    return { ok: false, message: '--fixture-match takes strict or ordered' }
+  }
   if (flags.fixturesFromRun !== undefined && flags.record === undefined) {
     return { ok: false, message: '--fixtures-from-run requires --record <dir>' }
   }
   if (flags.record !== undefined) {
     if (flags.onFixtureMiss !== undefined) return { ok: false, message: '--on-fixture-miss applies to replay only' }
+    if (flags.fixtureMatch !== undefined) return { ok: false, message: '--fixture-match applies to replay only' }
     const recordDir = path.resolve(flags.record)
     return {
       ok: true,
@@ -416,9 +422,13 @@ export function parseEvalCliToolFixtureFlags(flags: EvalCliToolFixtureFlags): Ev
     if (flags.onFixtureMiss !== undefined) {
       return { ok: false, message: '--on-fixture-miss requires --replay <dir> or a --cases file with fixtures.tools or mocks' }
     }
+    if (flags.fixtureMatch !== undefined) {
+      return { ok: false, message: '--fixture-match requires --replay <dir> or a --cases file with fixtures.tools or mocks' }
+    }
     return { ok: true, options: null, recordDir: null, implicitReplay: false }
   }
   const onMiss = flags.onFixtureMiss === 'live' ? 'live' : 'error'
+  const match: EvalToolFixtureMatch = flags.fixtureMatch === 'ordered' ? 'ordered' : 'strict'
   return {
     ok: true,
     recordDir: null,
@@ -426,6 +436,7 @@ export function parseEvalCliToolFixtureFlags(flags: EvalCliToolFixtureFlags): Ev
     options: {
       mode: 'replay',
       onMiss,
+      match,
       store: createFileToolFixtureStore({
         perTrial: flags.perTrial,
         replayDir: flags.replay ? path.resolve(flags.replay) : null,
