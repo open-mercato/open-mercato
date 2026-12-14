@@ -20,6 +20,13 @@ const documentCreates = [
   { path: '/api/sales/credit-memos', data: { currencyCode: 'USD' } },
 ] as const
 
+const documentLineTables = [
+  'sales_order_lines',
+  'sales_quote_lines',
+  'sales_invoice_lines',
+  'sales_credit_memo_lines',
+] as const
+
 const documentTables = ['sales_orders', 'sales_quotes', 'sales_invoices', 'sales_credit_memos'] as const
 
 async function countSequenceRegistryRows(organizationId: string): Promise<number> {
@@ -48,15 +55,15 @@ async function countDocuments(organizationId: string): Promise<number> {
 
 async function removeNumberingState(organizationIds: string[]): Promise<void> {
   await withClient(async (client) => {
-    for (const table of documentTables) {
-      await client.query(`delete from ${table} where organization_id = any($1::uuid[])`, [organizationIds])
-    }
     const removed = await client.query<{ id: string }>(
       'delete from sales_document_sequences where organization_id = any($1::uuid[]) returning id',
       [organizationIds],
     )
     for (const row of removed.rows) {
       await client.query(`drop sequence if exists "sales_docseq_${row.id.replace(/-/g, '').toLowerCase()}"`)
+    }
+    for (const table of [...documentLineTables, ...documentTables]) {
+      await client.query(`delete from ${table} where organization_id = any($1::uuid[])`, [organizationIds])
     }
   })
 }
