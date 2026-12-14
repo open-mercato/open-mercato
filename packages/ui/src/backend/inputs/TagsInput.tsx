@@ -76,6 +76,10 @@ export function TagsInput({
   const suppressBlurCommitRef = React.useRef(false)
   const suppressSuggestionsOnFocusRef = React.useRef(Boolean(autoFocus && suppressInitialSuggestionsOnFocus && !disabled))
   const valueRef = React.useRef(value)
+  // Labels of every option this component has ever seen. Loaded suggestions
+  // are replaced on every query, so a picked option must keep its label here
+  // to survive the next load that no longer includes it.
+  const seenOptionsRef = React.useRef<Map<string, TagsInputOption>>(new Map())
 
   React.useEffect(() => {
     valueRef.current = value
@@ -101,6 +105,7 @@ export function TagsInput({
     staticOptions.forEach(register)
     asyncOptions.forEach(register)
     selectedOptionList.forEach(register)
+    seenOptionsRef.current.forEach(register)
     value.forEach((val) => {
       if (map.has(val)) return
       map.set(val, {
@@ -127,6 +132,10 @@ export function TagsInput({
   }, [availableOptions, input])
 
   React.useEffect(() => {
+    staticOptions.forEach((option) => seenOptionsRef.current.set(option.value, option))
+  }, [staticOptions])
+
+  React.useEffect(() => {
     if (!loadSuggestions || !touched || disabled) return
     const query = input.trim()
     let cancelled = false
@@ -135,7 +144,10 @@ export function TagsInput({
       try {
         const items = await loadSuggestions(query)
         if (!cancelled) {
-          setAsyncOptions(normalizeOptions(items))
+          const options = normalizeOptions(items)
+          // Overwrite so a renamed option keeps its current label.
+          options.forEach((option) => seenOptionsRef.current.set(option.value, option))
+          setAsyncOptions(options)
         }
       } finally {
         if (!cancelled) setLoading(false)

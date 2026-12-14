@@ -44,6 +44,68 @@ describe('TagsInput', () => {
     expect(screen.queryByText('prod')).not.toBeInTheDocument()
   })
 
+  it('keeps a picked async suggestion label after the suggestion list refreshes', async () => {
+    jest.useFakeTimers()
+
+    const firstPageRoles = Array.from({ length: 20 }, (_, index) => ({
+      value: `role-${index}`,
+      label: `Role ${index}`,
+    }))
+    const searchResults = [{ value: 'role-uuid-1', label: 'Warehouse Supervisor' }, ...firstPageRoles]
+    const loadSuggestions = jest.fn().mockImplementation((query?: string) => {
+      const queryTrimmed = query?.trim() ?? ''
+      return Promise.resolve(queryTrimmed ? searchResults : firstPageRoles)
+    })
+
+    function Harness() {
+      const [value, setValue] = React.useState<string[]>([])
+
+      return (
+        <div>
+          <TagsInput value={value} onChange={setValue} loadSuggestions={loadSuggestions} />
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </div>
+      )
+    }
+
+    renderWithProviders(<Harness />)
+
+    const input = screen.getByRole('textbox')
+    await act(async () => {
+      fireEvent.focus(input)
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'ware' } })
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Warehouse Supervisor/ }))
+
+    expect(screen.getByTestId('value')).toHaveTextContent('["role-uuid-1"]')
+    expect(screen.getByText('Warehouse Supervisor')).toBeInTheDocument()
+
+    // Picking cleared the query, so the debounced load refreshes back to the
+    // first page, which no longer contains the picked role.
+    await act(async () => {
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('Warehouse Supervisor')).toBeInTheDocument()
+    expect(screen.queryByText('role-uuid-1')).not.toBeInTheDocument()
+
+    jest.useRealTimers()
+  })
+
   it('preserves rapid consecutive inserts before the parent rerenders', () => {
     jest.useFakeTimers()
 
