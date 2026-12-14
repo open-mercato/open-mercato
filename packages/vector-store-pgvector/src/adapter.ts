@@ -26,9 +26,9 @@ export const PGVECTOR_EXTENSION_UNAVAILABLE_REASON =
 const UNAVAILABLE_RECHECK_MS = 60_000
 
 export function toPgVectorLiteral(values: number[]): string {
-  const formatted = values.map((n) => {
-    if (!Number.isFinite(n)) return '0'
-    const rounded = Math.fround(n)
+  const formatted = values.map((value) => {
+    if (!Number.isFinite(value)) return '0'
+    const rounded = Math.fround(value)
     return Number.isInteger(rounded) ? `${rounded}.0` : `${rounded}`
   })
   return `[${formatted.join(',')}]`

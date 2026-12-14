@@ -46,6 +46,13 @@ jest.mock('../fulltext/drivers', () => ({
 }))
 
 import { register } from '../modules/search/di'
+import {
+  closeVectorStoreProviders,
+  createBindingFromCompatDriver,
+  initializeVectorStoreProviders,
+  registerDefaultVectorStoreFallbackFactory,
+  resetVectorStoreProvidersForTests,
+} from '../vector/provider'
 import { registerSearchModule } from '../di'
 import { createFulltextDriver } from '../fulltext/drivers'
 
@@ -113,6 +120,42 @@ describe('search module DI — vector singleton cache', () => {
       expect(drivers).toEqual(container.resolve('vectorStoreResolver').getCompatDrivers())
     } finally {
       await container.dispose()
+    }
+  })
+
+  it('keeps the process provider alive when a CLASSIC container is disposed', async () => {
+    process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
+    const close = jest.fn(async () => undefined)
+    registerDefaultVectorStoreFallbackFactory(() => createBindingFromCompatDriver({
+      providerId: 'open-mercato/pgvector',
+      label: 'pgvector',
+      packageName: '@open-mercato/vector-store-pgvector',
+      driver: {
+        id: 'pgvector',
+        ensureReady: jest.fn(),
+        upsert: jest.fn(),
+        delete: jest.fn(),
+        query: jest.fn(),
+        getChecksum: jest.fn(),
+        close,
+      },
+    }))
+    try {
+      await initializeVectorStoreProviders([], { env: {} })
+      for (let index = 0; index < 2; index += 1) {
+        const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+        try {
+          register(container)
+          expect(container.resolve('vectorDrivers')[0].close).toBe(close)
+        } finally {
+          await container.dispose()
+        }
+        expect(close).not.toHaveBeenCalled()
+      }
+      await closeVectorStoreProviders()
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      await resetVectorStoreProvidersForTests()
     }
   })
 

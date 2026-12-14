@@ -67,8 +67,8 @@ describe('@open-mercato/vector-store-qdrant', () => {
       QDRANT_URL: 'https://qdrant.internal:6333',
       QDRANT_API_KEY: 'super-secret-qdrant-token',
     })
-    expect(fields.find((f) => f.name === 'QDRANT_URL')?.set).toBe(true)
-    expect(fields.find((f) => f.name === 'QDRANT_API_KEY')?.set).toBe(true)
+    expect(fields.find((field) => field.name === 'QDRANT_URL')?.set).toBe(true)
+    expect(fields.find((field) => field.name === 'QDRANT_API_KEY')?.set).toBe(true)
     expect(JSON.stringify(fields)).not.toContain('super-secret-qdrant-token')
     expect(JSON.stringify(fields)).not.toContain('qdrant.internal')
   })

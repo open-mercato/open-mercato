@@ -150,7 +150,7 @@ describe('vector-store-aware search API routes', () => {
       }),
     })
     expect(body.registeredStores).toHaveLength(1)
-    expect(body.drivers.find((d: { id: string }) => d.id === 'qdrant')?.implemented).toBe(true)
+    expect(body.drivers.find((driver: { id: string }) => driver.id === 'qdrant')?.implemented).toBe(true)
     const serialized = JSON.stringify(body)
     expect(serialized).not.toContain('qdrant-secret-token-never-leak')
     expect(serialized).not.toContain('qdrant.internal')

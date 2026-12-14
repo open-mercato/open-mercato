@@ -227,7 +227,6 @@ function getOrCreateSingletons(): {
   if (!g[SHUTDOWN_KEY]) {
     const shutdown = async () => {
       const resolverToClose = g[VECTOR_STORE_RESOLVER_KEY]
-      const driversToClose = g[VECTOR_DRIVERS_KEY] ?? []
       const vectorQueue = g[VECTOR_INDEX_QUEUE_KEY]
       const fulltextQueue = g[FULLTEXT_INDEX_QUEUE_KEY]
       delete g[EMBEDDING_SERVICE_KEY]
@@ -246,9 +245,8 @@ function getOrCreateSingletons(): {
         }
       }
       await Promise.allSettled([
-        closeSafely(resolverToClose ? () => resolverToClose.close() : undefined),
+        closeSafely(!usesRuntimeProviders && resolverToClose ? () => resolverToClose.close() : undefined),
         closeSafely(() => closeVectorStoreProviders()),
-        ...driversToClose.map((driver) => closeSafely(driver.close ? () => driver.close!() : undefined)),
         closeSafely(vectorQueue ? () => vectorQueue.close() : undefined),
         closeSafely(fulltextQueue ? () => fulltextQueue.close() : undefined),
       ])
@@ -278,21 +276,27 @@ export function register(container: AppContainer) {
   if (!isSingletonCacheEnabled()) {
     const { queueStrategy, queueConnection } = buildQueueOptions()
 
+    let ownedResolver: VectorStoreResolver | undefined
     container.register({
       vectorEmbeddingService: asValue(new EmbeddingService()),
-      vectorStoreResolver: asFunction(() => resolveOrCreateVectorStoreBundle().resolver)
+      vectorStoreResolver: asFunction(() => {
+        const bundle = resolveOrCreateVectorStoreBundle()
+        if (bundle.usesRuntimeProviders) {
+          registerDeferredShutdownHook('search:vector-providers', closeVectorStoreProviders)
+        } else {
+          ownedResolver = bundle.resolver
+        }
+        return bundle.resolver
+      })
         .singleton()
         .disposer(async (resolver) => {
-          await resolver.close()
+          if (resolver === ownedResolver) await resolver.close()
         }),
       vectorDrivers: asFunction(({ vectorStoreResolver }: { vectorStoreResolver: VectorStoreResolver }) =>
         vectorStoreResolver.getCompatDrivers(),
       )
         .proxy()
-        .singleton()
-        .disposer(async (drivers) => {
-          await Promise.all(drivers.map((driver) => driver.close?.()))
-        }),
+        .singleton(),
       vectorIndexQueue: asFunction(() => createVectorIndexingQueue(queueStrategy, queueConnection))
         .singleton()
         .disposer((queue) => queue.close()),

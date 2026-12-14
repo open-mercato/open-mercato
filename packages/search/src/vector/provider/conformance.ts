@@ -27,8 +27,8 @@ function makeUnitVector(
   if (secondaryAxis !== undefined && secondaryWeight !== 0) {
     vec[secondaryAxis % dimension] = secondaryWeight
   }
-  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0)) || 1
-  return vec.map((v) => v / norm)
+  const norm = Math.sqrt(vec.reduce((sum, value) => sum + value * value, 0)) || 1
+  return vec.map((value) => value / norm)
 }
 
 /**
@@ -271,7 +271,7 @@ export function buildVectorStoreConformanceCases(
         assert.equal(page1.length, 2)
         assert.equal(page2.length, 2)
         assert.deepEqual(
-          new Set([...page1, ...page2].map((e) => e.recordId)),
+          new Set([...page1, ...page2].map((entry) => entry.recordId)),
           new Set([recA1, recA2, recANull, recB1]),
         )
 
@@ -285,7 +285,7 @@ export function buildVectorStoreConformanceCases(
           offset: 0,
         })
         assert.deepEqual(
-          new Set(accessScoped.map((e) => e.recordId)),
+          new Set(accessScoped.map((entry) => entry.recordId)),
           new Set([recB1, recA2]),
         )
 

@@ -49,6 +49,45 @@ function poolStorage() {
   return (globals[poolStorageKey] ??= new WeakMap())
 }
 
+export function createDeferredPgVectorDriver(options: PgVectorDriverOptions): PgVectorDriver {
+  resolvePgVectorStorage(options)
+  if (!options.pool && !options.connectionString && !process.env.DATABASE_URL) {
+    throw new Error('[vector.pgvector] DATABASE_URL is not configured')
+  }
+
+  let driver: PgVectorDriver | undefined
+  let closed = false
+  function active() {
+    if (closed) throw new Error('[internal] Pgvector driver is closed')
+    return driver ??= createPgVectorDriver(options)
+  }
+
+  return {
+    id: 'pgvector',
+    supportsIndexDocFilter: true,
+    supportsAccessTerms: true,
+    ensureReady: async () => active().ensureReady(),
+    isHealthy: async () => active().isHealthy!(),
+    getStatus: async () => active().getStatus!(),
+    upsert: async (document) => active().upsert(document),
+    delete: async (...args) => active().delete(...args),
+    deleteForPrivacy: async (...args) => active().deleteForPrivacy!(...args),
+    query: async (input) => active().query(input),
+    getChecksum: async (...args) => active().getChecksum(...args),
+    purge: async (...args) => active().purge!(...args),
+    list: async (params) => active().list!(params),
+    count: async (params) => active().count!(params),
+    removeOrphans: async (params) => active().removeOrphans!(params),
+    getTableDimension: async () => active().getTableDimension!(),
+    recreateWithDimension: async (dimension) => active().recreateWithDimension!(dimension),
+    async close() {
+      if (closed) return
+      closed = true
+      await driver?.close()
+    },
+  }
+}
+
 export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVectorDriver {
   const storage = resolvePgVectorStorage(opts)
   const { tableName } = storage

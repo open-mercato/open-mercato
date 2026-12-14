@@ -360,12 +360,12 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
     await ensureReady()
     const pointId = computeQdrantPointId(tenantId, entityId, recordId)
     const point = await client.getPoint(collection, pointId)
-    const p = point?.payload
-    if (!p) return null
-    if (p.tenant_id !== tenantId || p.entity_id !== entityId || p.record_id !== recordId) {
+    const pointPayload = point?.payload
+    if (!pointPayload) return null
+    if (pointPayload.tenant_id !== tenantId || pointPayload.entity_id !== entityId || pointPayload.record_id !== recordId) {
       return null
     }
-    return typeof p.checksum === 'string' ? p.checksum : null
+    return typeof pointPayload.checksum === 'string' ? pointPayload.checksum : null
   }
 
   const purge = async (
@@ -413,13 +413,13 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
 
     const results: QdrantDriverQueryResult[] = []
     for (const hit of hits) {
-      const p = hit.payload
-      if (!p) continue
-      const entityId = readStringOrNull(p.entity_id)
-      const recordId = readStringOrNull(p.record_id)
-      const hitTenantId = readStringOrNull(p.tenant_id)
+      const pointPayload = hit.payload
+      if (!pointPayload) continue
+      const entityId = readStringOrNull(pointPayload.entity_id)
+      const recordId = readStringOrNull(pointPayload.record_id)
+      const hitTenantId = readStringOrNull(pointPayload.tenant_id)
       if (!entityId || !recordId || hitTenantId !== filter.tenantId) continue
-      const orgId = readStringOrNull(p.organization_id)
+      const orgId = readStringOrNull(pointPayload.organization_id)
       if (orgIds && (!orgId || !orgIds.includes(orgId))) continue
       if (Array.isArray(filter.entityIds) && filter.entityIds.length > 0 && !filter.entityIds.includes(entityId)) {
         continue
@@ -428,18 +428,18 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
         entityId,
         recordId,
         organizationId: orgId,
-        checksum: readStringOrNull(p.checksum) ?? '',
-        url: readStringOrNull(p.url),
-        presenter: p.presenter ?? null,
-        links: readArrayOrNull(p.links),
-        payload: readObjectOrNull(p.payload),
-        resultTitle: readStringOrNull(p.result_title) ?? '',
-        resultSubtitle: readStringOrNull(p.result_subtitle),
-        resultIcon: readStringOrNull(p.result_icon),
-        resultBadge: readStringOrNull(p.result_badge),
-        resultSnapshot: readStringOrNull(p.result_snapshot),
-        primaryLinkHref: readStringOrNull(p.primary_link_href),
-        primaryLinkLabel: readStringOrNull(p.primary_link_label),
+        checksum: readStringOrNull(pointPayload.checksum) ?? '',
+        url: readStringOrNull(pointPayload.url),
+        presenter: pointPayload.presenter ?? null,
+        links: readArrayOrNull(pointPayload.links),
+        payload: readObjectOrNull(pointPayload.payload),
+        resultTitle: readStringOrNull(pointPayload.result_title) ?? '',
+        resultSubtitle: readStringOrNull(pointPayload.result_subtitle),
+        resultIcon: readStringOrNull(pointPayload.result_icon),
+        resultBadge: readStringOrNull(pointPayload.result_badge),
+        resultSnapshot: readStringOrNull(pointPayload.result_snapshot),
+        primaryLinkHref: readStringOrNull(pointPayload.primary_link_href),
+        primaryLinkLabel: readStringOrNull(pointPayload.primary_link_label),
         score: typeof hit.score === 'number' && Number.isFinite(hit.score) ? hit.score : 0,
       })
     }
@@ -485,36 +485,36 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
 
     const mapped = points
       .map((point) => {
-        const p = point.payload
-        if (!p) return null
-        const entityId = readStringOrNull(p.entity_id)
-        const recordId = readStringOrNull(p.record_id)
-        const tenantId = readStringOrNull(p.tenant_id)
+        const pointPayload = point.payload
+        if (!pointPayload) return null
+        const entityId = readStringOrNull(pointPayload.entity_id)
+        const recordId = readStringOrNull(pointPayload.record_id)
+        const tenantId = readStringOrNull(pointPayload.tenant_id)
         if (!entityId || !recordId || tenantId !== params.tenantId) return null
-        const createdAtMs = readNumber(p.created_at_ms, 0)
-        const updatedAtMs = readNumber(p.updated_at_ms, createdAtMs)
-        const payload = readObjectOrNull(p.payload)
+        const createdAtMs = readNumber(pointPayload.created_at_ms, 0)
+        const updatedAtMs = readNumber(pointPayload.updated_at_ms, createdAtMs)
+        const payload = readObjectOrNull(pointPayload.payload)
         const entry: QdrantIndexEntry = {
           entityId,
           recordId,
           driverId: DRIVER_ID,
           tenantId,
-          organizationId: readStringOrNull(p.organization_id),
-          checksum: readStringOrNull(p.checksum) ?? '',
-          url: readStringOrNull(p.url),
-          presenter: p.presenter ?? null,
-          links: readArrayOrNull(p.links),
+          organizationId: readStringOrNull(pointPayload.organization_id),
+          checksum: readStringOrNull(pointPayload.checksum) ?? '',
+          url: readStringOrNull(pointPayload.url),
+          presenter: pointPayload.presenter ?? null,
+          links: readArrayOrNull(pointPayload.links),
           payload,
           metadata: payload,
-          resultTitle: readStringOrNull(p.result_title) ?? '',
-          resultSubtitle: readStringOrNull(p.result_subtitle),
-          resultIcon: readStringOrNull(p.result_icon),
-          resultBadge: readStringOrNull(p.result_badge),
-          resultSnapshot: readStringOrNull(p.result_snapshot),
-          primaryLinkHref: readStringOrNull(p.primary_link_href),
-          primaryLinkLabel: readStringOrNull(p.primary_link_label),
-          createdAt: readStringOrNull(p.created_at) ?? new Date(createdAtMs).toISOString(),
-          updatedAt: readStringOrNull(p.updated_at) ?? new Date(updatedAtMs).toISOString(),
+          resultTitle: readStringOrNull(pointPayload.result_title) ?? '',
+          resultSubtitle: readStringOrNull(pointPayload.result_subtitle),
+          resultIcon: readStringOrNull(pointPayload.result_icon),
+          resultBadge: readStringOrNull(pointPayload.result_badge),
+          resultSnapshot: readStringOrNull(pointPayload.result_snapshot),
+          primaryLinkHref: readStringOrNull(pointPayload.primary_link_href),
+          primaryLinkLabel: readStringOrNull(pointPayload.primary_link_label),
+          createdAt: readStringOrNull(pointPayload.created_at) ?? new Date(createdAtMs).toISOString(),
+          updatedAt: readStringOrNull(pointPayload.updated_at) ?? new Date(updatedAtMs).toISOString(),
           score: null,
         }
         return {

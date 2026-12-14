@@ -112,7 +112,7 @@ describe('vectorStoreResolver core consumer integration', () => {
       entityTypes: ['customers:person'],
     })
 
-    expect(results.map((r) => r.recordId)).toEqual(['valid-org', 'valid-global'])
+    expect(results.map((result) => result.recordId)).toEqual(['valid-org', 'valid-global'])
   })
 
   it('routes VectorIndexService through vectorStoreResolver and rejects unqualified driver overrides', async () => {

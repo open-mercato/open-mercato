@@ -228,8 +228,8 @@ export function createDefaultVectorStoreHostContext(options: {
       }
     },
     createPgVectorHostDriver: async (settings) => {
-      const { createPgVectorDriver } = await import('../drivers/pgvector')
-      return createPgVectorDriver(settings)
+      const { createDeferredPgVectorDriver } = await import('../drivers/pgvector')
+      return createDeferredPgVectorDriver(settings)
     },
   }
 }
@@ -615,11 +615,18 @@ async function instantiateRegisteredEntry(
   }
 
   const instance = await withDeadline(
-    (signal) => definition.create(parsedSettings.data, createDefaultVectorStoreHostContext({
-      generation: options.generation,
-      env: options.env,
-      signal,
-    })),
+    async (signal) => {
+      const created = await definition.create(parsedSettings.data, createDefaultVectorStoreHostContext({
+        generation: options.generation,
+        env: options.env,
+        signal,
+      }))
+      if (signal.aborted) {
+        await created.close()
+        throw new VectorStoreProviderError('timeout', undefined, context)
+      }
+      return created
+    },
     options.timeoutMs,
     'unavailable',
     context,

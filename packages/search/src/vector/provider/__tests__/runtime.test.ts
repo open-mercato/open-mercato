@@ -72,7 +72,7 @@ function makeProviderFixture(options: {
     deleteForPrivacy: true,
     ...options.capabilities,
   }
-  const definition: VectorStoreProviderDefinition<any> = defineVectorStoreProvider({
+  const definition: VectorStoreProviderDefinition<unknown> = defineVectorStoreProvider({
     contractVersion: VECTOR_STORE_PROVIDER_CONTRACT_VERSION,
     id: options.id,
     driverId: options.driverId,
@@ -158,6 +158,40 @@ describe('vector store provider runtime and resolver', () => {
     expect(getActiveVectorStoreResolver()).toBeNull()
   })
 
+  it('closes a provider that ignores cancellation and finishes after the deadline', async () => {
+    const provider = makeProviderFixture({
+      id: 'open-mercato/pgvector',
+      packageName: '@open-mercato/vector-store-pgvector',
+      driverId: 'pgvector',
+    })
+    let finishCreate!: () => void
+    const pending = new Promise<void>((resolve) => { finishCreate = resolve })
+    const registration = {
+      ...provider.registration,
+      load: async () => ({
+        ...provider.definition,
+        create: async (...args: Parameters<typeof provider.definition.create>) => {
+          await pending
+          return provider.definition.create(...args)
+        },
+      }),
+    }
+    jest.useFakeTimers()
+    try {
+      const initializing = initializeVectorStoreProviders([registration], { env: {}, timeoutMs: 100 })
+      const rejected = expect(initializing).rejects.toMatchObject({ code: 'timeout' })
+      await jest.advanceTimersByTimeAsync(100)
+      await rejected
+      await closeVectorStoreProviders()
+      finishCreate()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(provider.closeSpy).toHaveBeenCalledTimes(1)
+      expect(getActiveVectorStoreResolver()).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('defaults to open-mercato/pgvector when VECTOR_STORE_PROVIDER is unset', () => {
     expect(resolveVectorStoreSelection({})).toEqual({
       mode: 'default',
@@ -237,7 +271,7 @@ describe('vector store provider runtime and resolver', () => {
     })
 
     const stores = await resolver!.listRegisteredStores()
-    expect(stores.map((s) => s.id)).toEqual(['open-mercato/pgvector', 'open-mercato/qdrant'])
+    expect(stores.map((store) => store.id)).toEqual(['open-mercato/pgvector', 'open-mercato/qdrant'])
 
     expect(() => resolver!.assertCapability('indexDocFilter')).toThrow(VectorStoreProviderError)
     try {

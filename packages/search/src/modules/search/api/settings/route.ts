@@ -144,7 +144,7 @@ export async function GET(req: Request) {
     } catch {
       vectorStoreStatus = null
     }
-    const vectorStrategyStatus = strategies.find((s) => s.id === 'vector')
+    const vectorStrategyStatus = strategies.find((strategy) => strategy.id === 'vector')
     const vectorAvailable = vectorConfigured && (
       vectorStoreStatus
         ? vectorStoreStatus.status === 'ready'
