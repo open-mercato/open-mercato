@@ -15,8 +15,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Company-first credit identity read through em.execute | inline | done | pending |
-| 1 | 1.2 | Credit events, service contract, errors and the unlocked reads | inline | todo | — |
+| 1 | 1.1 | Company-first credit identity read through em.execute | inline | done | 64ecc84251 |
+| 1 | 1.2 | Credit events, service contract, errors and the unlocked reads | inline | done | pending |
 | 1 | 1.3 | Reserve, release and link under the account row lock with after-commit events | inline | todo | — |
 | 1 | 1.4 | Settle and adjust with the savepoint unique-race handling | inline | todo | — |
 | 1 | 1.5 | Scoped DI keys customerCreditService and customerCreditServiceFactory | inline | todo | — |
