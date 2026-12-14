@@ -1,4 +1,7 @@
 import http from 'node:http'
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { VaultKmsClient } from '../client'
 
@@ -8,6 +11,7 @@ type VaultStub = {
   url: string
   requests: Array<{ method: string; path: string; body: string }>
   setMode(mode: VaultStubMode): void
+  setToken(token: string): void
   close(): Promise<void>
 }
 
@@ -21,6 +25,7 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
 
 async function startVaultStub(): Promise<VaultStub> {
   let mode: VaultStubMode = 'healthy'
+  let token = TOKEN
   const requests: VaultStub['requests'] = []
   const server = http.createServer((req, res) => {
     let body = ''
@@ -43,13 +48,16 @@ async function startVaultStub(): Promise<VaultStub> {
         }
         return send(res, 200, { initialized: true, sealed: false })
       }
-      if (req.headers['x-vault-token'] !== TOKEN || mode === 'bad-token') return send(res, 403, { errors: ['permission denied'] })
+      if (req.headers['x-vault-token'] !== token || mode === 'bad-token') return send(res, 403, { errors: ['permission denied'] })
       if (url.pathname === '/v1/auth/token/lookup-self') return send(res, 200, { data: { id: 'token-accessor' } })
       if (url.pathname === '/v1/sys/capabilities-self' && req.method === 'POST') {
         const parsed = JSON.parse(body) as { paths: string[] }
         const capabilities = mode === 'no-capabilities' ? ['deny'] : mode === 'read-only' ? ['read'] : mode === 'root' ? ['root'] : ['create', 'read', 'update']
         const perPath = Object.fromEntries(parsed.paths.map((path) => [path, capabilities]))
         return send(res, 200, { ...perPath, capabilities, data: perPath })
+      }
+      if (url.pathname.startsWith('/v1/secret/data/tenant_key_') && req.method === 'POST') {
+        return send(res, 200, { data: { version: 1 } })
       }
       return send(res, 404, { errors: [] })
     })
@@ -60,6 +68,7 @@ async function startVaultStub(): Promise<VaultStub> {
     url: `http://127.0.0.1:${port}`,
     requests,
     setMode(next) { mode = next },
+    setToken(next) { token = next },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }),
   }
 }
@@ -71,6 +80,7 @@ describe('VaultKmsClient.preflight', () => {
   afterAll(async () => { await vault.close() })
   beforeEach(() => {
     vault.setMode('healthy')
+    vault.setToken(TOKEN)
     vault.requests.length = 0
   })
 
@@ -86,6 +96,57 @@ describe('VaultKmsClient.preflight', () => {
       '/v1/sys/capabilities-self',
     ])
     expect(JSON.parse(vault.requests[2].body)).toEqual({ paths: [KEY_PATH] })
+  })
+
+  it('uses the file for preflight, reads and writes across an atomic token rotation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'om-vault-token-'))
+    const vaultTokenFile = join(directory, 'token')
+    const replacement = join(directory, 'replacement')
+    const subject = new VaultKmsClient({ vaultAddr: vault.url, vaultToken: 'stale-static-token', vaultTokenFile, strict: true })
+    try {
+      await writeFile(vaultTokenFile, `${TOKEN}\n`, { mode: 0o600 })
+      await expect(subject.preflight()).resolves.toEqual({ ok: true })
+      await expect(subject.getTenantDek('first')).resolves.toBeNull()
+
+      await writeFile(replacement, 'rotated-synthetic-token\n', { mode: 0o600 })
+      await rename(replacement, vaultTokenFile)
+      vault.setToken('rotated-synthetic-token')
+      await expect(subject.probe()).resolves.toBeUndefined()
+      await expect(subject.createTenantDek('second')).resolves.toMatchObject({ tenantId: 'second' })
+      expect(vault.requests).toContainEqual(expect.objectContaining({ method: 'POST', path: '/v1/secret/data/tenant_key_second' }))
+    } finally {
+      subject.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.each([undefined, '  \n', 'invalid\nheader'])('fails closed with an unusable file (%j) and retries after cooldown', async (contents) => {
+    const directory = await mkdtemp(join(tmpdir(), 'om-vault-token-'))
+    const vaultTokenFile = join(directory, 'token')
+    const subject = new VaultKmsClient({ vaultAddr: vault.url, vaultToken: TOKEN, vaultTokenFile, strict: true, recoveryCooldownMs: 100 })
+    const clock = jest.spyOn(Date, 'now')
+    try {
+      if (contents !== undefined) await writeFile(vaultTokenFile, contents, { mode: 0o600 })
+      await expect(subject.preflight()).resolves.toEqual({ ok: false, code: 'unavailable', check: 'token' })
+      expect(vault.requests.map((request) => request.path)).toEqual(['/v1/sys/health?standbyok=true&perfstandbyok=true'])
+      vault.requests.length = 0
+
+      const now = Date.now()
+      clock.mockReturnValue(now)
+      await expect(subject.getTenantDek('first')).rejects.toMatchObject({ code: 'unavailable' })
+      expect(subject.isHealthy()).toBe(false)
+      expect(vault.requests).toEqual([])
+
+      await writeFile(vaultTokenFile, TOKEN, { mode: 0o600 })
+      clock.mockReturnValue(now + 101)
+      expect(subject.isHealthy()).toBe(true)
+      await expect(subject.getTenantDek('first')).resolves.toBeNull()
+      expect(vault.requests).toHaveLength(1)
+    } finally {
+      clock.mockRestore()
+      subject.close()
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('treats a standby node as up', async () => {

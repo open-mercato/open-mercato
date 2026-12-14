@@ -27,6 +27,7 @@ import {
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
 import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
   createSearchTokenGateQueryEngine,
@@ -121,7 +122,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   let doc: Record<string, any> = {}
   docSources.push(baseRow)
   for (const source of docSources) {
-    for (const [k, v] of Object.entries(source)) doc[k] = v
+    for (const [k, v] of Object.entries(source)) {
+      if (!isAddressValuesIndexField(params.entityType, k)) doc[k] = v
+    }
   }
   omitCustomerPhoneLookupField(doc, params.entityType)
 
@@ -157,7 +160,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     cfQuery = cfQuery.where('tenant_id' as any, 'is', null)
   }
 
-  const cfRows = await cfQuery.execute() as Array<Record<string, any>>
+  const cfRows = isAddressCustomFieldHost(params.entityType)
+    ? []
+    : await cfQuery.execute() as Array<Record<string, any>>
 
   const cfMap: Record<string, any[]> = {}
   for (const r of cfRows) {
@@ -696,7 +701,14 @@ export async function reindexSearchTokensForRecord(
 
 export async function markDeleted(
   em: EntityManager,
-  args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; trx?: QueryIndexExecutor }
+  args: {
+    entityType: string
+    recordId: string
+    organizationId?: string | null
+    tenantId?: string | null
+    trx?: QueryIndexExecutor
+    purgeOrphanTokens?: boolean
+  }
 ): Promise<{ wasActive: boolean }> {
   const executor = args.trx ?? (em as any).getKysely()
   const existing = await scopeEntityIndexes(
@@ -706,19 +718,21 @@ export async function markDeleted(
 
   const wasActive = !!existing && existing.deleted_at == null
 
-  if (existing) {
+  const clearTokens = () =>
+    deleteSearchTokensForRecord(executor, {
+      entityType: args.entityType,
+      recordId: args.recordId,
+      organizationId: args.organizationId ?? null,
+      tenantId: args.tenantId ?? null,
+    }, { trx: args.trx })
+  if (!existing) {
+    if (args.purgeOrphanTokens) await clearTokens()
+  } else {
     const deleteIndexRow = () =>
       scopeEntityIndexes(
         executor.deleteFrom('entity_indexes' as any) as any,
         args,
       ).execute()
-    const clearTokens = () =>
-      deleteSearchTokensForRecord(executor, {
-        entityType: args.entityType,
-        recordId: args.recordId,
-        organizationId: args.organizationId ?? null,
-        tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
     // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
     // acquiring the search-token advisory lock so `markDeleted` matches `upsertIndexRow`'s lock
     // order (`entity_indexes` -> advisory lock) and avoids AB-BA deadlocks. Outside a transaction,

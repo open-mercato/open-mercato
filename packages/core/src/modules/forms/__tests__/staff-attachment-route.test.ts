@@ -43,6 +43,7 @@ it('returns an authenticated staff download with sandboxed attachment headers', 
     tenantId: auth.tenantId,
   })
   expect(response.status).toBe(200)
+  expect(response.headers.get('content-type')).toBe('application/octet-stream')
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="upload.txt"')
   expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
   expect(response.headers.get('x-content-type-options')).toBe('nosniff')

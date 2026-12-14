@@ -7,6 +7,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type SetupResponse = {
   setupId?: string
@@ -43,6 +44,7 @@ export default function GenericProviderSetup({
   onCancel,
 }: GenericProviderSetupProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
   const [setupId, setSetupId] = React.useState<string | null>(null)
   const [clientData, setClientData] = React.useState<Record<string, unknown>>({})
   const [setupPayload, setSetupPayload] = React.useState('{}')
@@ -57,7 +59,7 @@ export default function GenericProviderSetup({
     try {
       const payload = parseJsonRecord(setupPayload)
       const response = await readApiResultOrThrow<SetupResponse>(
-        `/api/security/mfa/provider/${encodeURIComponent(providerType)}`,
+        buildMfaApiPath(apiBase, 'provider', providerType),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -78,7 +80,7 @@ export default function GenericProviderSetup({
     } finally {
       setWorking(false)
     }
-  }, [providerType, setupPayload, t, working])
+  }, [apiBase, providerType, setupPayload, t, working])
 
   const handleConfirm = React.useCallback(async () => {
     if (!setupId || working) return
@@ -89,7 +91,7 @@ export default function GenericProviderSetup({
         : parseJsonRecord(setupPayload)
 
       const response = await readApiResultOrThrow<ConfirmResponse>(
-        `/api/security/mfa/provider/${encodeURIComponent(providerType)}`,
+        buildMfaApiPath(apiBase, 'provider', providerType),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -109,7 +111,7 @@ export default function GenericProviderSetup({
     } finally {
       setWorking(false)
     }
-  }, [onComplete, providerType, setupId, setupPayload, t, verifyCode, working])
+  }, [apiBase, onComplete, providerType, setupId, setupPayload, t, verifyCode, working])
 
   return (
     <section className="space-y-3 rounded-md border p-4">
