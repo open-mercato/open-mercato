@@ -142,12 +142,11 @@ function buildAuthEnvelope(ctx: AiToolExecutionContext): TrustedAuthContextEnvel
     : undefined
   const auth: AuthContext = {
     sub: userId,
-    userId,
     tenantId: ctx.tenantId,
     orgId: ctx.organizationId,
     roles: [],
     isSuperAdmin: ctx.isSuperAdmin,
-    ...(apiKeyId ? { keyId: apiKeyId } : {}),
+    ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId }),
   }
   return { auth, status: 'authenticated' }
 }
