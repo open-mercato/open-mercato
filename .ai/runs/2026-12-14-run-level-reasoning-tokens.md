@@ -75,5 +75,5 @@ Confined to `packages/enterprise/src/modules/agent_orchestrator/`:
 
 ### Phase 3: Unit & integration tests
 
-- [ ] 3.1 Add unit tests for mapRun, reasoning helper, and TraceExplorer
-- [ ] 3.2 Extend TC-AGENT-TRACE-005 integration test for run-level reasoning tokens
+- [x] 3.1 Add unit tests for mapRun, reasoning helper, and TraceExplorer — 3c857335efc
+- [x] 3.2 Extend TC-AGENT-TRACE-005 integration test for run-level reasoning tokens — 69b4fa63379
