@@ -121,3 +121,64 @@ describe('notifications delivery config sender resolution', () => {
     expect(STORED_DEFAULT_NOTIFICATION_DELIVERY_CONFIG.strategies.email.replyTo).toBeUndefined()
   })
 })
+
+describe('notifications delivery config stored panelPath', () => {
+  it('drops only a stored panelPath that resolves to another origin and keeps the rest of the config', async () => {
+    const { resolveNotificationDeliveryConfig, DEFAULT_NOTIFICATION_DELIVERY_CONFIG } = loadDeliveryConfig({})
+    const { resolver } = createResolver({
+      appUrl: 'https://app.acme.test',
+      panelPath: '/\\evil.example',
+      strategies: { email: { enabled: false, replyTo: 'help@acme.test' } },
+    })
+
+    const config = await resolveNotificationDeliveryConfig(resolver)
+
+    expect(config.panelPath).toBe(DEFAULT_NOTIFICATION_DELIVERY_CONFIG.panelPath)
+    expect(config.appUrl).toBe('https://app.acme.test')
+    expect(config.strategies.email.enabled).toBe(false)
+    expect(config.strategies.email.replyTo).toBe('help@acme.test')
+  })
+
+  it('still falls back to the defaults when another field is invalid', async () => {
+    const { resolveNotificationDeliveryConfig, DEFAULT_NOTIFICATION_DELIVERY_CONFIG } = loadDeliveryConfig({})
+    const { resolver } = createResolver({
+      appUrl: 'not a url',
+      panelPath: '/\\evil.example',
+      strategies: { email: { enabled: false } },
+    })
+
+    const config = await resolveNotificationDeliveryConfig(resolver)
+
+    expect(config.appUrl).toBe(DEFAULT_NOTIFICATION_DELIVERY_CONFIG.appUrl)
+    expect(config.strategies.email.enabled).toBe(DEFAULT_NOTIFICATION_DELIVERY_CONFIG.strategies.email.enabled)
+  })
+})
+
+
+describe('notification default link and legacy mailboxes', () => {
+  it('uses the existing default path with a real notification inbox route', () => {
+    const { DEFAULT_NOTIFICATION_DELIVERY_CONFIG, resolveNotificationPanelUrl } = loadDeliveryConfig({})
+    expect(DEFAULT_NOTIFICATION_DELIVERY_CONFIG.panelPath).toBe('/backend/notifications')
+    expect(resolveNotificationPanelUrl({ ...DEFAULT_NOTIFICATION_DELIVERY_CONFIG, appUrl: 'https://app.example.com' })).toBe('https://app.example.com/backend/notifications')
+    const { existsSync } = require('node:fs') as typeof import('node:fs')
+    const { resolve } = require('node:path') as typeof import('node:path')
+    expect(existsSync(resolve(__dirname, '../../backend/notifications/page.tsx'))).toBe(true)
+  })
+
+  it('retains other stored settings when correcting a legacy disabled in-app flag', async () => {
+    const { resolveNotificationDeliveryConfig } = loadDeliveryConfig({})
+    const { resolver } = createResolver({ strategies: { database: { enabled: false }, email: { enabled: false, replyTo: 'help@example.com' } } })
+    const config = await resolveNotificationDeliveryConfig(resolver)
+    expect(config.strategies.database.enabled).toBe(true)
+    expect(config.strategies.email).toMatchObject({ enabled: false, replyTo: 'help@example.com' })
+  })
+
+  it('drops invalid stored mailboxes while retaining disabled email and valid stored settings', async () => {
+    const { resolveNotificationDeliveryConfig } = loadDeliveryConfig({})
+    const { resolver } = createResolver({ panelPath: '/backend/custom', strategies: { email: { enabled: false, from: 'bad', replyTo: 'help@example.com' } } })
+    const config = await resolveNotificationDeliveryConfig(resolver)
+    expect(config.panelPath).toBe('/backend/custom')
+    expect(config.strategies.email).toMatchObject({ enabled: false, replyTo: 'help@example.com' })
+    expect(config.strategies.email.from).toBeUndefined()
+  })
+})
