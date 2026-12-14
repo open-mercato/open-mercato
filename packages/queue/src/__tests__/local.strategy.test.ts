@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createQueue } from '../factory'
@@ -20,6 +22,16 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 const queueLoggerError = createLogger('queue').error as jest.Mock
+const execute = promisify(execFile)
+
+function runQueueSubprocess(baseDir: string, action: string, args: string[] = []) {
+  return execute(process.execPath, ['--import', 'tsx', '--conditions=types', '--input-type=module', '--eval', `
+    import { createLocalQueue } from '@open-mercato/queue-provider-local'
+    const [baseDir, ...args] = process.argv.slice(1)
+    const queue = createLocalQueue('test-queue', { baseDir })
+    ${action}
+  `, baseDir, ...args], { cwd: __dirname, timeout: 3000 })
+}
 
 function readJson(p: string) { return JSON.parse(fs.readFileSync(p, 'utf8')) }
 
@@ -189,46 +201,156 @@ describe('Queue - local strategy', () => {
     await queue.close()
   })
 
-  test('removeQueuedJobsByScope preserves in-flight local jobs', async () => {
-    const queue = createQueue<{
-      tenantId: string
-      organizationId: string
-      jobType: string
-      value: number
-    }>('test-queue', 'local')
-    const queuePath = path.join('.mercato', 'queue', 'test-queue', 'queue.json')
-    let release!: () => void
-    const releasePromise = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let started!: () => void
-    const startedPromise = new Promise<void>((resolve) => {
-      started = resolve
-    })
+  test.each(['same instance', 'different instance', 'subprocess'])(
+    'removeQueuedJobsByScope preserves the reserved batch with caller %s',
+    async (caller) => {
+      const baseDir = path.join(tmp, 'cancellation')
+      const reader = createQueue('test-queue', 'local', { baseDir })
+      const worker = createQueue<{ value: number }>('test-queue', 'local', { baseDir })
+      const scope = {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        jobTypes: ['batch-index'],
+      }
+      const submit = (value: number) => reader.enqueue({
+        tenantId: scope.tenantId, organizationId: scope.organizationId, jobType: 'batch-index', value,
+      })
+      const firstJobId = await submit(1)
+      const reservedJobId = await submit(2)
+      await expect(reader.getInFlightJobsSummary!({ limit: 10 })).resolves.toEqual([])
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const handled: number[] = []
+      const processing = worker.process(async (job) => {
+        handled.push(job.payload.value)
+        if (job.id === firstJobId) {
+          started.resolve()
+          await release.promise
+        }
+      }, { limit: 2 })
 
-    await queue.enqueue({ tenantId: 'tenant-1', organizationId: 'org-1', jobType: 'batch-index', value: 1 })
-    await queue.enqueue({ tenantId: 'tenant-1', organizationId: 'org-1', jobType: 'batch-index', value: 2 })
-    const processing = queue.process(async () => {
-      started()
-      await releasePromise
+      try {
+        await within(started.promise, 1000)
+        const reserved = await reader.getInFlightJobsSummary!({ limit: 10 })
+        const pendingJobId = await submit(3)
+        expect(handled).toEqual([1])
+        await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 2, waiting: 1 })
+        const waiting = await reader.getInFlightJobsSummary!({ state: 'waiting', limit: 10 })
+        const result = caller === 'subprocess'
+          ? JSON.parse((await runQueueSubprocess(baseDir, `
+              const result = await queue.removeQueuedJobsByScope(JSON.parse(args[0]))
+              console.log(JSON.stringify(result))
+            `, [JSON.stringify(scope)])).stdout)
+          : await (caller === 'same instance' ? worker : reader).removeQueuedJobsByScope!(scope)
+
+        expect(result).toEqual({ removed: 1 })
+        expect(reserved.map((job) => job.id)).toEqual([firstJobId, reservedJobId])
+        expect(waiting.map((job) => job.id)).toEqual([pendingJobId])
+        await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 2, waiting: 0 })
+        await expect(reader.removeQueuedJobsByScope!(scope)).resolves.toEqual({ removed: 0 })
+        const active = await reader.getInFlightJobsSummary!({ state: 'active', type: 'batch-index', limit: 10 })
+        expect(active.map(({ id, state }) => [id, state])).toEqual([[firstJobId, 'active'], [reservedJobId, 'active']])
+        expect(active[0]).not.toHaveProperty('data')
+        expect(active[0]).not.toHaveProperty('runningMs')
+        await expect(reader.getRecentJobs!({ state: 'waiting', limit: 10 })).resolves.toEqual([])
+        const recent = await reader.getRecentJobs!({ state: 'active', limit: 10 })
+        expect(recent.map((job) => job.id)).toEqual([reservedJobId, firstJobId])
+        await expect(reader.getRecentJobs!({ id: reservedJobId, limit: 1 })).resolves.toEqual([
+          expect.objectContaining({ id: reservedJobId, state: 'active' }),
+        ])
+
+        release.resolve()
+        await expect(processing).resolves.toMatchObject({ processed: 2, failed: 0 })
+        expect(handled).toEqual([1, 2])
+        await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 0, completed: 2, failed: 0 })
+        await expect(reader.getInFlightJobsSummary!({ limit: 10 })).resolves.toEqual([])
+      } finally {
+        release.resolve()
+        await Promise.allSettled([processing])
+        await Promise.all([worker.close(), reader.close()])
+      }
+    },
+  )
+
+  test('a handler that fails after cancellation keeps its retry pending once the lease settles', async () => {
+    const worker = createQueue('test-queue', 'local')
+    const reader = createQueue('test-queue', 'local')
+    const scope = { tenantId: 'tenant-1' }
+    const retryId = await worker.enqueue(scope)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const processing = worker.process(async () => {
+      started.resolve()
+      await release.promise
+      throw new Error('[internal] Test handler failed')
     }, { limit: 1 })
 
-    await startedPromise
-    const result = await queue.removeQueuedJobsByScope!({
+    try {
+      await within(started.promise, 1000)
+      await reader.enqueue(scope)
+      await expect(reader.removeQueuedJobsByScope!(scope)).resolves.toEqual({ removed: 1 })
+      await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 1, waiting: 0 })
+      release.resolve()
+      await expect(processing).resolves.toMatchObject({ processed: 0, failed: 1 })
+      await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 1, completed: 0, failed: 0 })
+      await expect(reader.getRecentJobs!({ id: retryId, limit: 1 })).resolves.toEqual([
+        expect.objectContaining({ state: 'delayed', attemptsMade: 1 }),
+      ])
+      await expect(reader.removeQueuedJobsByScope!(scope)).resolves.toEqual({ removed: 1 })
+      await expect(reader.removeQueuedJobsByScope!(scope)).resolves.toEqual({ removed: 0 })
+    } finally {
+      release.resolve()
+      await Promise.allSettled([processing])
+      await Promise.all([worker.close(), reader.close()])
+    }
+  })
+
+  test('a restarted worker settles an interrupted batch once and skips cancelled jobs', async () => {
+    const baseDir = path.join(tmp, 'restart')
+    const queue = createQueue('test-queue', 'local', { baseDir })
+    const firstJobId = await queue.enqueue({ tenantId: 'tenant-1' })
+    const secondJobId = await queue.enqueue({ tenantId: 'tenant-1' })
+    await queue.enqueue({ tenantId: 'tenant-2' })
+    const activePath = path.join(baseDir, 'test-queue', 'active.json')
+
+    try {
+      await expect(runQueueSubprocess(baseDir, `
+        await queue.process(() => process.exit(42), { limit: 2 })
+      `)).rejects.toMatchObject({ code: 42 })
+      expect(readJson(activePath).jobIds).toEqual([firstJobId, secondJobId])
+      await expect(queue.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 3, completed: 0 })
+      await expect(queue.removeQueuedJobsByScope!({ tenantId: 'tenant-2' })).resolves.toEqual({ removed: 1 })
+
+      const handled: string[] = []
+      await expect(queue.process((job) => { handled.push(job.id) }, { limit: 2 })).resolves.toMatchObject({ processed: 2, failed: 0 })
+      expect(handled).toEqual([firstJobId, secondJobId])
+      expect(fs.existsSync(activePath)).toBe(false)
+      await expect(queue.process(() => { throw new Error('[internal] Unexpected replay') }, { limit: 2 }))
+        .resolves.toMatchObject({ processed: 0, failed: 0 })
+      await expect(queue.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 0, completed: 2 })
+    } finally {
+      await queue.close()
+    }
+  })
+
+  test('an expired foreign-host lease leaves scoped jobs pending and cancellable', async () => {
+    const queue = createQueue('test-queue', 'local')
+    const activePath = path.join('.mercato', 'queue', 'test-queue', 'active.json')
+    const jobId = await queue.enqueue({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
-      jobTypes: ['batch-index'],
     })
-
-    expect(result.removed).toBe(1)
-    let remaining = readJson(queuePath)
-    expect(remaining.map((job: { payload: { value: number } }) => job.payload.value)).toEqual([1])
-
-    release()
-    await processing
-    remaining = readJson(queuePath)
-    expect(remaining).toEqual([])
-    await queue.close()
+    fs.writeFileSync(activePath, JSON.stringify({
+      jobIds: [jobId], since: Date.now() - 24 * 60 * 60 * 1000, pid: process.pid, host: `${os.hostname()}-other`,
+    }))
+    try {
+      await expect(queue.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 1 })
+      const waiting = await queue.getInFlightJobsSummary!({ state: 'waiting', limit: 10 })
+      expect(waiting.map((job) => job.id)).toEqual([jobId])
+      await expect(queue.removeQueuedJobsByScope!({ tenantId: 'tenant-1' })).resolves.toEqual({ removed: 1 })
+      await expect(queue.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 0, completed: 0 })
+    } finally {
+      await queue.close()
+    }
   })
 
   test('getJobCounts returns correct counts', async () => {
@@ -1732,15 +1854,6 @@ describe('Queue - local strategy - introspection (#3105)', () => {
     await queue.close()
   })
 
-  test('getInFlightJobsSummary always reports empty for "active" (no cross-process visibility)', async () => {
-    const queue = createQueue('test-queue', 'local')
-    await queue.enqueue({ value: 1 })
-
-    await expect(queue.getInFlightJobsSummary!({ state: 'active', limit: 10 })).resolves.toEqual([])
-
-    await queue.close()
-  })
-
   test('getInFlightJobsSummary clamps a client-supplied limit to the server cap', async () => {
     const queue = createQueue<{ n: number }>('test-queue', 'local')
     for (let i = 0; i < 5; i++) await queue.enqueue({ n: i })
@@ -1876,23 +1989,36 @@ describe('Queue - local strategy - introspection state, type and bounds (#3105)'
     fs.writeFileSync(queueFile, JSON.stringify([{ id: 'big', payload: { pad: 'x'.repeat(9 * 1024 * 1024) }, createdAt: new Date().toISOString() }]))
     const readSpy = jest.spyOn(fs.promises, 'readFile')
 
-    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
-    await expect(queue.getRecentJobs!({ limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
-
-    expect(readSpy).not.toHaveBeenCalled()
-    readSpy.mockRestore()
-    await queue.close()
+    try {
+      await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+      await expect(queue.getRecentJobs!({ limit: 5 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+      expect(readSpy.mock.calls.map(([target]) => path.basename(String(target)))).not.toContain('queue.json')
+    } finally {
+      readSpy.mockRestore()
+      await queue.close()
+    }
   })
 
-  test('does not take the worker file lock while introspecting', async () => {
+  test('reads the queue file and active lease under the same lock when introspecting', async () => {
     const queue = createQueue<{ n: number }>('test-queue', 'local')
     await queue.enqueue({ n: 1 })
-    const lockDir = path.join('.mercato', 'queue', 'test-queue', 'queue.lock')
-    fs.mkdirSync(lockDir) // simulate a worker holding the lock
+    const lockDir = path.join(tmp, '.mercato', 'queue', 'test-queue', 'queue.lock')
+    const seen = new Set<string>()
+    const realReadFile = fs.promises.readFile
+    const readFileSpy = jest.spyOn(fs.promises, 'readFile').mockImplementation(async (target, options) => {
+      if (typeof target === 'string' && ['queue.json', 'active.json'].includes(path.basename(target))) {
+        expect(fs.existsSync(lockDir)).toBe(true)
+        seen.add(path.basename(target))
+      }
+      return realReadFile(target, options)
+    })
 
-    await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).resolves.toHaveLength(1)
-
-    fs.rmSync(lockDir, { recursive: true, force: true })
-    await queue.close()
+    try {
+      await expect(queue.getInFlightJobsSummary!({ state: 'waiting', limit: 5 })).resolves.toHaveLength(1)
+      expect(seen).toEqual(new Set(['queue.json', 'active.json']))
+    } finally {
+      readFileSpy.mockRestore()
+      await queue.close()
+    }
   })
 })
