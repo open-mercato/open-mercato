@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import {
   QdrantClientError,
   QdrantRestClient,
@@ -5,6 +6,19 @@ import {
   type QdrantFilterCondition,
 } from './client'
 import { computeQdrantPointId } from './uuidv5'
+
+const presenterSchema = z.object({
+  title: z.string(),
+  subtitle: z.string().optional(),
+  icon: z.string().optional(),
+  badge: z.string().optional(),
+})
+const linksSchema = z.array(z.object({
+  href: z.string(),
+  label: z.string().optional(),
+  icon: z.string().optional(),
+  kind: z.enum(['primary', 'secondary']).optional(),
+}))
 
 export type QdrantDriverSettings = {
   readonly url: string
@@ -58,8 +72,8 @@ export type QdrantDriverQueryResult = {
   score: number
   checksum: string
   url?: string | null
-  presenter?: unknown
-  links?: unknown[] | null
+  presenter?: z.infer<typeof presenterSchema> | null
+  links?: z.infer<typeof linksSchema> | null
   payload?: Record<string, unknown> | null
   resultTitle: string
   resultSubtitle?: string | null
@@ -102,8 +116,8 @@ export type QdrantIndexEntry = {
   organizationId: string | null
   checksum: string
   url: string | null
-  presenter: unknown
-  links: unknown[] | null
+  presenter: z.infer<typeof presenterSchema> | null
+  links: z.infer<typeof linksSchema> | null
   payload: Record<string, unknown> | null
   metadata: Record<string, unknown> | null
   resultTitle: string
@@ -182,10 +196,6 @@ function readObjectOrNull(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
-}
-
-function readArrayOrNull(value: unknown): unknown[] | null {
-  return Array.isArray(value) ? value : null
 }
 
 function readNumber(value: unknown, fallback: number): number {
@@ -430,8 +440,8 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
         organizationId: orgId,
         checksum: readStringOrNull(pointPayload.checksum) ?? '',
         url: readStringOrNull(pointPayload.url),
-        presenter: pointPayload.presenter ?? null,
-        links: readArrayOrNull(pointPayload.links),
+        presenter: presenterSchema.safeParse(pointPayload.presenter).data ?? null,
+        links: linksSchema.safeParse(pointPayload.links).data ?? null,
         payload: readObjectOrNull(pointPayload.payload),
         resultTitle: readStringOrNull(pointPayload.result_title) ?? '',
         resultSubtitle: readStringOrNull(pointPayload.result_subtitle),
@@ -502,8 +512,8 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
           organizationId: readStringOrNull(pointPayload.organization_id),
           checksum: readStringOrNull(pointPayload.checksum) ?? '',
           url: readStringOrNull(pointPayload.url),
-          presenter: pointPayload.presenter ?? null,
-          links: readArrayOrNull(pointPayload.links),
+          presenter: presenterSchema.safeParse(pointPayload.presenter).data ?? null,
+          links: linksSchema.safeParse(pointPayload.links).data ?? null,
           payload,
           metadata: payload,
           resultTitle: readStringOrNull(pointPayload.result_title) ?? '',

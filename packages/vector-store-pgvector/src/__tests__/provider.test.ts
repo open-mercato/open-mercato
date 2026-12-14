@@ -1,3 +1,4 @@
+import { linksSchema, presenterSchema } from '../presentation'
 import {
   PGVECTOR_PROVIDER_ID,
   createPgVectorStoreAdapter,
@@ -98,5 +99,16 @@ describe('@open-mercato/vector-store-pgvector', () => {
     expect(createPgVectorHostDriver).toHaveBeenCalledTimes(1)
     expect(instance.capabilities.indexDocFilter).toBe(true)
     expect(instance.capabilities.accessTerms).toBe(true)
+  })
+})
+
+describe('stored presentation metadata', () => {
+  it('accepts display values and rejects malformed persisted data', () => {
+    const presenter = { title: 'Customer', subtitle: 'Contact' }
+    const links = [{ href: '/customers', kind: 'primary' }]
+    expect(presenterSchema.parse(presenter)).toEqual(presenter)
+    expect(linksSchema.parse(links)).toEqual(links)
+    expect(presenterSchema.safeParse({ title: 42 }).success).toBe(false)
+    expect(linksSchema.safeParse([{ href: null }]).success).toBe(false)
   })
 })

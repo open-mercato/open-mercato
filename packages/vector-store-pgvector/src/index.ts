@@ -7,7 +7,7 @@ import {
   parsePgVectorJsonColumn,
   toPgVectorLiteral,
 } from './adapter'
-import type { PgVectorDriverRemoveOrphansParams, PgVectorPoolLike, PgVectorStoreDriver } from './types'
+import type { PgVectorDriverListParams, PgVectorIndexEntry, PgVectorDriverRemoveOrphansParams, PgVectorPoolLike, PgVectorStoreDriver } from './types'
 
 export {
   PGVECTOR_EXTENSION_MISSING_CODES,
@@ -63,7 +63,11 @@ export type PgVectorHostDriverLike = {
   getChecksum(entityId: string, recordId: string, tenantId: string): Promise<string | null>
   purge?(entityId: string, tenantId: string, organizationId?: string | null): Promise<void>
   query: PgVectorStoreDriver['query']
-  list?: PgVectorStoreDriver['list']
+  list?(params: PgVectorDriverListParams): Promise<Array<
+    Pick<PgVectorIndexEntry, 'entityId' | 'recordId' | 'tenantId' | 'checksum' | 'resultTitle' | 'createdAt' | 'updatedAt'>
+    & Partial<Omit<PgVectorIndexEntry, 'driverId' | 'score'>>
+    & { driverId: PgVectorHostDriverLike['id']; score?: number | null }
+  >>
   count?: PgVectorStoreDriver['count']
   removeOrphans?(params: PgVectorDriverRemoveOrphansParams): Promise<number | void>
   getTableDimension?(): Promise<number | null>

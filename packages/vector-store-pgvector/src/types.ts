@@ -1,3 +1,6 @@
+import type { z } from 'zod'
+import type { linksSchema, presenterSchema } from './presentation'
+
 export type PgVectorQueryResult<T> = {
   rows: T[]
   rowCount?: number | null
@@ -103,8 +106,8 @@ export type PgVectorDriverQueryResult = {
   score: number
   checksum: string
   url?: string | null
-  presenter?: unknown
-  links?: unknown[] | null
+  presenter?: z.infer<typeof presenterSchema> | null
+  links?: z.infer<typeof linksSchema> | null
   payload?: Record<string, unknown> | null
   resultTitle: string
   resultSubtitle?: string | null
@@ -147,8 +150,8 @@ export type PgVectorIndexEntry = {
   organizationId: string | null
   checksum: string
   url: string | null
-  presenter: unknown
-  links: unknown[] | null
+  presenter: z.infer<typeof presenterSchema> | null
+  links: z.infer<typeof linksSchema> | null
   payload: Record<string, unknown> | null
   metadata: Record<string, unknown> | null
   resultTitle: string

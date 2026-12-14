@@ -1,3 +1,4 @@
+import { linksSchema, presenterSchema } from './presentation'
 import type {
   PgVectorDriverCountParams,
   PgVectorDriverDocument,
@@ -406,8 +407,8 @@ export function createPgVectorStoreAdapter(options: PgVectorStoreAdapterOptions)
         organizationId: row.organization_id ?? null,
         checksum: row.checksum,
         url: row.url ?? null,
-        presenter: parsePgVectorJsonColumn(row.presenter),
-        links: parsePgVectorJsonColumn(row.links),
+        presenter: presenterSchema.safeParse(parsePgVectorJsonColumn(row.presenter)).data ?? null,
+        links: linksSchema.safeParse(parsePgVectorJsonColumn(row.links)).data ?? null,
         payload: parsePgVectorJsonColumn<Record<string, unknown>>(row.payload),
         resultTitle: row.result_title ?? '',
         resultSubtitle: row.result_subtitle ?? null,
@@ -526,8 +527,8 @@ export function createPgVectorStoreAdapter(options: PgVectorStoreAdapterOptions)
       updated_at: Date | string
     }>(sql, values)
     return res.rows.map<PgVectorIndexEntry>((row) => {
-      const presenter = parsePgVectorJsonColumn(row.presenter)
-      const links = parsePgVectorJsonColumn<unknown[]>(row.links)
+      const presenter = presenterSchema.safeParse(parsePgVectorJsonColumn(row.presenter)).data ?? null
+      const links = linksSchema.safeParse(parsePgVectorJsonColumn(row.links)).data ?? null
       const payload = parsePgVectorJsonColumn<Record<string, unknown>>(row.payload)
       const createdAt =
         row.created_at instanceof Date
