@@ -16,7 +16,9 @@
  *     yarn workspace @open-mercato/core jest stale-orphan-tokens.pg
  */
 import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect, sql } from 'kysely'
+import { createQueryIndexPrivacyHandler } from '../lib/privacy'
 import { purgeOrphans } from '../lib/stale'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
@@ -139,6 +141,39 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
     `.execute(db)
     return rows.rows.map((row) => row.entity_id)
   }
+
+  it('erases scoped orphan tokens with only the Query Index privacy driver', async () => {
+    const recordId = randomUUID()
+    const scope = { tenantId: TENANT, organizationId: ORG_A }
+    const ref = { entityType: ENTITY, recordId, organizationId: ORG_A }
+    await addToken(recordId, scope)
+    await addToken(recordId, { ...scope, organizationId: ORG_B })
+    await addToken(recordId, { ...scope, tenantId: OTHER_TENANT })
+    await addToken(recordId, scope, { entityType: OTHER_ENTITY })
+    expect(await projectionIds()).toEqual([])
+
+    const handler = createQueryIndexPrivacyHandler({ getKysely: () => db } as EntityManager)
+    const result = await handler.postErase({
+      scope,
+      mode: 'hard_delete',
+      subjects: [],
+      touchedRefs: [ref],
+      deletedRefs: [ref],
+      anonymizedRefs: [],
+      filesToDelete: [],
+    }, { dryRun: false })
+
+    expect(result).toMatchObject({ deleted: 1, pending: null })
+    const { rows } = await sql<{ entity_type: string; tenant_id: string; organization_id: string }>`
+      select entity_type, tenant_id, organization_id from search_tokens where entity_id = ${recordId}
+    `.execute(db)
+    expect(rows).toHaveLength(3)
+    expect(rows).toEqual(expect.arrayContaining([
+      { entity_type: ENTITY, tenant_id: TENANT, organization_id: ORG_B },
+      { entity_type: ENTITY, tenant_id: OTHER_TENANT, organization_id: ORG_A },
+      { entity_type: OTHER_ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+    ]))
+  })
 
   it('removes tokens whose projection the same run just purged', async () => {
     const scope = { tenantId: TENANT, organizationId: ORG_A }
