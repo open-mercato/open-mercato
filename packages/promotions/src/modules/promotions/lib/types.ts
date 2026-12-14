@@ -110,6 +110,23 @@ export interface CodeUseResult { ok: true }
 export interface RevertCodeUseInput { cartId?: string; orderId?: string }
 export interface RevertCodeUseResult { ok: true; revertedCount: number }
 
+// Reinstatement (Release 5 PR1c). Order-keyed only. `blockedCount` counts rows refused
+// because reinstating them would overflow a cap or reuse a claimed voucher.
+export interface ReinstateCodeUseInput { orderId: string }
+export interface ReinstateCodeUseResult { ok: true; reinstatedCount: number; blockedCount: number }
+
+// `promotions.code.exhausted` payload (D-R5-PR2): one superset; consumers route on `reason`.
+// A `pool_exhausted` event carries no `orderId`.
+export interface CodeExhaustedPayload {
+  organizationId: string
+  tenantId: string
+  codeId: string
+  codeName?: string
+  orderId?: string
+  generatedCodeId?: string | null
+  reason: 'pool_exhausted' | 'generated_code_claimed' | 'code_cap_exceeded'
+}
+
 // Usage (D-R4-12, D-R4-26)
 export interface RegisterUsageInput {
   orderId: string
