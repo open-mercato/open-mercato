@@ -396,6 +396,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/enterprise-rate-limit-vercel-firewall',
+    workspaceDir: 'packages/enterprise-rate-limit-vercel-firewall',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'shared, core, CLI, Enterprise, app and template manifests — Vercel Firewall dependency isolation',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/app',
     workspaceDir: 'apps/mercato',
     jestConfig: 'jest.config.cjs',
