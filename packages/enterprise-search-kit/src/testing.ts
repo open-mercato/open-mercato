@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { FullTextSearchDriver } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { scrubSearchProviderError } from './index'
@@ -10,13 +12,13 @@ export function describeFulltextProviderContract(
   describe(name, () => {
     it('never exposes provider credentials in errors', () => {
       const error = scrubSearchProviderError(new Error('Bearer synthetic-token'))
-      expect(error.message).not.toContain('synthetic-token')
+      assert.ok(!error.message.includes('synthetic-token'))
     })
 
-    it('isolates identical IDs across tenants and enumerates through a scoped cursor', async () => {
+    it('isolates identical IDs across tenants and enumerates through a scoped cursor', { timeout: 60_000 }, async () => {
       const driver = await createDriver()
       try {
-        expect(driver.listDocumentIdsPage).toBeDefined()
+        assert.ok(driver.listDocumentIdsPage)
         const firstTenant = randomUUID()
         const secondTenant = randomUUID()
         const firstOrg = randomUUID()
@@ -47,25 +49,25 @@ export function describeFulltextProviderContract(
             ids.push(...page.ids)
             cursor = page.nextCursor
             if (cursor !== null) {
-              expect(seen.has(cursor)).toBe(false)
+              assert.equal(seen.has(cursor), false)
               seen.add(cursor)
             }
           } while (cursor !== null)
           return ids.sort()
         }
 
-        expect(await collectIds(firstTenant)).toEqual([sharedId, secondId].sort())
-        expect(await collectIds(secondTenant)).toEqual([sharedId])
+        assert.deepEqual(await collectIds(firstTenant), [sharedId, secondId].sort())
+        assert.deepEqual(await collectIds(secondTenant), [sharedId])
         const hits = await driver.search(marker, { tenantId: firstTenant, organizationIds: [], entityTypes: [entityId] })
-        expect(hits).toEqual([])
+        assert.deepEqual(hits, [])
         if (driver.purge) {
           await driver.purge(entityId, firstTenant, firstOrg)
-          expect(await collectIds(firstTenant)).toEqual([])
-          expect(await collectIds(secondTenant)).toEqual([sharedId])
+          assert.deepEqual(await collectIds(firstTenant), [])
+          assert.deepEqual(await collectIds(secondTenant), [sharedId])
         }
       } finally {
         await closeDriver(driver)
       }
-    }, 60_000)
+    })
   })
 }

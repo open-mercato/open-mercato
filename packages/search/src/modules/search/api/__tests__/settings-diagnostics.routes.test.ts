@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { resolveFulltextProvider, FulltextProviderError } from '../../../../fulltext/provider'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import en from '../../i18n/en.json'
 import pl from '../../i18n/pl.json'
@@ -84,6 +86,64 @@ test('unconfigured fulltext retains booleans and omitted optional value', async 
   const body = await (await fulltextGET(req())).json()
   expect(body).toMatchObject({ driver: null, configured: false, envVars: { MEILISEARCH_HOST: { set: false }, MEILISEARCH_API_KEY: { set: false } } })
   expect(body.optionalEnvVars.MEILISEARCH_INDEX_PREFIX).not.toHaveProperty('value')
+})
+
+test('a custom selection shows redacted provider diagnostics with Meilisearch unset', async () => {
+  delete process.env.MEILISEARCH_HOST
+  process.env.QA_FULLTEXT_TOKEN = 'fixture-token'
+  const id = 'fixture/provider'
+  const capabilities = {
+    supportsPurge: false,
+    supportsClearIndex: false,
+    supportsRecreateIndex: false,
+    supportsListDocumentIds: false,
+    supportsListDocumentIdsPage: false,
+    supportsGetDocuments: false,
+    supportsIndexStats: false,
+    supportsEntityCounts: false,
+    tenancyModes: ['shared-index'] as const,
+  }
+  const active = await resolveFulltextProvider([{
+    packageMetadata: { version: '1.0.0', openMercato: { fulltextDriver: { contractVersion: 1, id, edition: 'oss' } } },
+    settings: () => ({ token: process.env.QA_FULLTEXT_TOKEN }),
+    async load() {
+      return {
+        id,
+        edition: 'oss',
+        contractVersion: 1,
+        packageVersion: '1.0.0',
+        label: 'Fixture Search',
+        settingsSchema: z.strictObject({ token: z.string() }),
+        fields: ['QA_FULLTEXT_TOKEN'],
+        capabilities,
+        create: () => ({
+          id,
+          ensureReady: async () => {},
+          isHealthy: async () => { throw new FulltextProviderError('auth_failed', { retryable: false }) },
+          search: async () => [],
+          index: async () => {},
+          delete: async () => {},
+        }),
+      }
+    },
+  }], { FULLTEXT_DRIVER: id })
+  const dispose = jest.fn()
+  mockContainer.mockResolvedValue({
+    resolve: () => active,
+    dispose,
+  })
+  const response = await fulltextGET(req())
+  const body = await response.json()
+  expect(body).toMatchObject({
+    activeDriver: { id, label: 'Fixture Search', status: 'unavailable', reasonCode: 'auth_failed', capabilities },
+    configured: true,
+    driver: id,
+    selection: { source: 'explicit' },
+    drivers: [{ id, settings: [{ name: 'QA_FULLTEXT_TOKEN', set: true }] }],
+    envVars: { MEILISEARCH_HOST: { set: false } },
+  })
+  expect(JSON.stringify(body)).not.toContain('fixture-token')
+  expect(dispose).toHaveBeenCalledTimes(1)
 })
 
 test('authenticated routes reject anonymous requests', async () => {

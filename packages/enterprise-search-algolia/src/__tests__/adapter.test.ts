@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
+import { describeFulltextProviderContract } from '@open-mercato/enterprise-search-kit/testing'
 import { algoliasearch } from 'algoliasearch'
 import { resolveFulltextProvider } from '@open-mercato/search/fulltext/provider'
 import { fulltextProvider } from '../index'
@@ -223,3 +224,42 @@ test('partial batch acknowledgements surface an error and invalid projection sen
   assert.equal(calls.length, 0)
   await assert.rejects(driver.index(document), { code: 'partial_failure', retryable: true })
 })
+
+describeFulltextProviderContract('Algolia mock transport', async () => {
+  const indexes = new Map<string, Map<string, ReturnType<typeof toAlgoliaRecord>>>()
+  return mockSdk(({ path, body }) => {
+    const [, , , name, operation] = path.split('/')
+    const index = indexes.get(name) ?? new Map<string, ReturnType<typeof toAlgoliaRecord>>()
+    indexes.set(name, index)
+    switch (operation) {
+      case 'settings':
+        return { data: { taskID: 1 } }
+      case 'task':
+        return { data: { status: 'published' } }
+      case 'batch': {
+        const requests = body.requests as { body: ReturnType<typeof toAlgoliaRecord> }[]
+        for (const { body: record } of requests) index.set(record.objectID, record)
+        return { data: { taskID: 2, objectIDs: requests.map(({ body: record }) => record.objectID) } }
+      }
+      case 'browse': {
+        const cursor = typeof body.cursor === 'string' ? JSON.parse(body.cursor) as { offset: number; tags: string[] } : null
+        const tags = cursor?.tags ?? String(body.filters).match(/(?:entity|org)-[a-f0-9]{64}/g) ?? []
+        const offset = cursor?.offset ?? 0
+        const matches = [...index.values()].filter((record) => tags.every((tag) => record._tags.includes(tag)))
+        return { data: {
+          hits: matches.slice(offset, offset + 1),
+          cursor: offset + 1 < matches.length ? JSON.stringify({ offset: offset + 1, tags }) : undefined,
+        } }
+      }
+      case 'deleteByQuery': {
+        const tags = String(body.filters).match(/(?:entity|org)-[a-f0-9]{64}/g) ?? []
+        for (const [id, record] of index) {
+          if (tags.every((tag) => record._tags.includes(tag))) index.delete(id)
+        }
+        return { data: { taskID: 3 } }
+      }
+      default:
+        throw new Error(`Unexpected fixture endpoint: ${path}`)
+    }
+  }).driver
+}, async () => {})

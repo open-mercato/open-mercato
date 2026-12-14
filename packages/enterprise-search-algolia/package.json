@@ -24,8 +24,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.4.0",
-    "typescript": "7.0.2",
-    "tsx": "^4.23.12"
+    "tsx": "^4.23.12",
+    "typescript": "7.0.2"
   },
   "publishConfig": {
     "access": "restricted"
@@ -36,10 +36,10 @@
     "directory": "packages/enterprise-search-algolia"
   },
   "dependencies": {
-    "@open-mercato/shared": "workspace:*",
-    "zod": "^4.6.6",
     "@open-mercato/enterprise-search-kit": "workspace:*",
-    "algoliasearch": "^5.47.0"
+    "@open-mercato/shared": "workspace:*",
+    "algoliasearch": "^5.47.0",
+    "zod": "^4.6.6"
   },
   "private": true,
   "peerDependencies": {

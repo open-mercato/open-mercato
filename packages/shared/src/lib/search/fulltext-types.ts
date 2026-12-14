@@ -15,6 +15,7 @@ export type FullTextSearchDriverId =
   | 'algolia'
   | 'elasticsearch'
   | 'typesense'
+  | `${string}/${string}`
   | (string & Record<string, never>)
 
 // =============================================================================

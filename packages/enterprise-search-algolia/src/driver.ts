@@ -177,7 +177,7 @@ export function buildAlgoliaDriver(settings: AlgoliaSettings, createClient: Clie
   }
 
   return {
-    id: 'open-mercato/algolia' as FullTextSearchDriver['id'],
+    id: 'open-mercato/algolia',
     ensureReady,
     async isHealthy() {
       try {
