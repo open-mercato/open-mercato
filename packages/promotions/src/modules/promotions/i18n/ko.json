@@ -1,5 +1,6 @@
 {
   "auth.acl.modules.promotions": "프로모션",
+  "notifications.categories.promotions": "프로모션",
   "promotions.audit.code.create": "Create promotional code",
   "promotions.audit.code.delete": "Delete promotional code",
   "promotions.audit.code.update": "Update promotional code",
@@ -268,6 +269,9 @@
   "promotions.list.searchPlaceholder": "프로모션 검색...",
   "promotions.list.title": "프로모션",
   "promotions.nav.group": "프로모션",
+  "promotions.notifications.usageReinstateBlocked.bodyCancelled": "주문 {orderId}이(가) 복원되었지만 한도를 초과하지 않고는 프로모션 또는 코드 사용을 복원할 수 없습니다. 주문이 다시 취소되었습니다.",
+  "promotions.notifications.usageReinstateBlocked.bodyNotCancelled": "주문 {orderId}이(가) 복원되었지만 한도를 초과하지 않고는 프로모션 또는 코드 사용을 복원할 수 없습니다. 주문을 취소할 수 없어, 사용 기록이 뒷받침하지 않는 할인이 적용된 채 활성 상태로 남아 있습니다. 주문을 검토하세요.",
+  "promotions.notifications.usageReinstateBlocked.title": "프로모션 사용을 복원할 수 없습니다",
   "promotions.operators.eq": "같음",
   "promotions.operators.gt": "초과",
   "promotions.operators.gte": "이상",
