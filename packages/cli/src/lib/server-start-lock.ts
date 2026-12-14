@@ -144,6 +144,26 @@ function publishExclusive(target: string, content: string): boolean {
   }
 }
 
+const TEMP_FILE_OWNER_PATTERN = /\.(\d+)\.[0-9a-f-]{36}\.tmp$/
+
+/**
+ * Removes temporary files that `publishExclusive` left behind for the lock and its
+ * takeover guards when the writing process was killed between writing and removing
+ * them. Files of a live process are kept: they may belong to a running contender.
+ */
+function removeOrphanedTempFiles(lockPath: string): void {
+  const lockDir = path.dirname(lockPath)
+  const prefix = `${path.basename(lockPath)}.`
+  for (const entry of fs.readdirSync(lockDir)) {
+    if (!entry.startsWith(prefix)) continue
+    const match = TEMP_FILE_OWNER_PATTERN.exec(entry)
+    if (!match) continue
+    const ownerPid = Number(match[1])
+    if (ownerPid !== process.pid && isProcessAlive(ownerPid)) continue
+    fs.rmSync(path.join(lockDir, entry), { force: true })
+  }
+}
+
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
@@ -203,6 +223,7 @@ export function acquireServerStartLock(
   const ownRaw = JSON.stringify(lockRecord)
 
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  removeOrphanedTempFiles(lockPath)
 
   for (let attempt = 0; !publishExclusive(lockPath, ownRaw); attempt += 1) {
     const existingRaw = readRawFile(lockPath)
