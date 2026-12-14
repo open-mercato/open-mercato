@@ -17,7 +17,7 @@
 | 1 | 1.1 | One sellable computation: eligible lots, strict variant safety stock, product pool once at rollup | inline | done | ebf0e4d65d |
 | 1 | 1.2 | AvailabilityQuery.warehouseIds applied by the read provider and keyed in the cache | inline | done | 2f1ab2fa32 |
 | 1 | 1.3 | Staging and dock stock excluded on the read path | inline | done | 8edf7df669 |
-| 1 | 1.4 | Real-Postgres proof on a seeded multi-location warehouse | inline | todo | — |
+| 1 | 1.4 | Real-Postgres proof on a seeded multi-location warehouse | inline | done | cb7d3ad6fa |
 | 2 | 2.1 | Spec amendment and upgrade-notes fragment | inline | todo | — |
 
 ## Goal
