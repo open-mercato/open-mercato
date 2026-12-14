@@ -43,21 +43,6 @@ function integrationScopeKey(tenantId: string, organizationId: string): string {
   return `${tenantId}:${organizationId}`
 }
 
-/**
- * Reads a trusted scope field (`tenantId`/`organizationId`) off the subscriber context.
- * Only the `SubscriberContext` arm of `handler`'s `ctx` union carries these fields — the
- * minimal container-only arm does not — so this narrows with an `in` check rather than
- * trusting a cast, and never looks at `payload` (#2440).
- */
-function resolveTrustedScopeField(
-  ctx: { tenantId?: string | null; organizationId?: string | null } | Record<string, unknown>,
-  field: 'tenantId' | 'organizationId',
-): string | null {
-  if (!(field in ctx)) return null
-  const value = (ctx as Record<string, unknown>)[field]
-  return typeof value === 'string' && value.trim().length > 0 ? value : null
-}
-
 export default async function handler(
   payload: Record<string, unknown>,
   ctx: (SubscriberContext & { eventId?: string }) | { container?: { resolve: <T = unknown>(name: string) => T }; eventId?: string; eventName?: string; resolve?: <T = unknown>(name: string) => T },
@@ -89,8 +74,8 @@ export default async function handler(
   // event carrying a wrong or crafted payload.tenantId must not redirect webhook delivery
   // to that tenant's endpoints: this decides WHICH TENANT'S webhooks fire, so it never
   // falls back to the payload. An event with no trusted scope is skipped outright.
-  const trustedTenantId = resolveTrustedScopeField(ctx, 'tenantId')
-  if (!trustedTenantId) {
+  const tenantId = 'tenantId' in ctx ? ctx.tenantId : undefined
+  if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     if (payload.tenantId) {
       logger.warn('Skipping outbound webhook dispatch: event carries a payload tenantId but no trusted scope', {
         eventId,
@@ -98,8 +83,8 @@ export default async function handler(
     }
     return
   }
-  const tenantId = trustedTenantId
-  const organizationId = resolveTrustedScopeField(ctx, 'organizationId') ?? undefined
+  const organizationId = ('organizationId' in ctx ? ctx.organizationId : undefined) ?? undefined
+  if (organizationId !== undefined && (typeof organizationId !== 'string' || organizationId.trim().length === 0)) return
 
   if (eventId.startsWith('webhooks.')) return
   if (eventId.startsWith('query_index.')) return

@@ -5,7 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { emitWebhooksEvent } from '../events'
-import { enqueueWebhookDelivery, enqueueWebhookDeliveryFromJob } from './queue'
+import { enqueueWebhookDeliveryFromJob } from './queue'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
@@ -471,7 +471,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
     if (input.scheduleRetries) {
       try {
-        await enqueueWebhookDelivery(
+        await enqueueWebhookDeliveryFromJob(
           {
             deliveryId: delivery.id,
             tenantId: delivery.tenantId,

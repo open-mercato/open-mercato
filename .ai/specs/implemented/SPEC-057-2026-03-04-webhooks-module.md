@@ -1533,6 +1533,7 @@ No existing spec contracts are broken. The updates are additive cross-references
 | 2026-11-07 | Outbound delivery worker ignores jobs for finished deliveries and claims a delivery (`pending` once its retry is due, or `sending` past webhook timeout + 15 s) with one conditional update before sending; a job that loses the claim schedules one re-check, and a throw after the claim returns the delivery to `pending` |
 | 2026-12-08 | Restrict destination/diagnostic responses by record-scoped secrets permission, preserve all-organizations detail/action scope, and translate integration delivery inspection; add scope and consumer regressions. |
 | 2026-12-09 | Documented queue scope provenance, coordinated worker upgrades and reconciliation of withheld legacy webhook deliveries. |
+| 2026-12-13 | Applied the delivery timeout through response body reads, capped stored diagnostics at 4096 UTF-8 bytes, and kept delayed retries on the existing worker. |
 
 ---
 

@@ -396,6 +396,22 @@ describe('webhooks outbound dispatch subscriber', () => {
     )
   })
 
+  it('withholds dispatch when the trusted context contains a blank organization', async () => {
+    const { rootEm } = createDispatchEntityManagers()
+    const resolve = jest.fn(<T,>(): T => rootEm as T)
+    const context = {
+      eventName: 'catalog.product.deleted',
+      tenantId: 'tenant-1',
+      organizationId: '   ',
+      resolve,
+    }
+
+    await handler({ id: 'product-1' }, context)
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
   it('trusted scope (#2440): skips silently when neither trusted scope nor a payload tenantId is present', async () => {
     const warn = (createLogger('webhooks').warn as jest.Mock)
     warn.mockClear()
