@@ -443,6 +443,22 @@ Backups run on three single-concurrency queues (`backups-run`, `backups-verify`,
 
 Enterprise Backups supports switchable storage drivers using the same app-owned provider registry pattern as `cache`, `queue`, and `kms` (`src/providers/backup-storage.ts` + `yarn generate`). Both Admin-panel/worker backups and the standalone `mercato-backup` CLI share the exact same driver contract and target fingerprints.
 
+Status, History, and Schedules use the optional synchronous Contract v1 method
+`resolveStaticDescriptor(settings)` when the registered driver provides it. The host
+loads the definition and validates the settings with `settingsSchema` before invoking
+the method. It must return the same canonical fingerprint and non-secret descriptor
+as `create()`, without constructing a client, reading credential files, or making
+network requests. The first-party Azure Blob, Cloudflare R2, GCS, and SSH adapters
+support this method.
+
+For older drivers that omit the method, the host calls `create()` with the validated
+settings, reads the instance descriptor, and immediately calls `close()` if the
+instance implements it. When a static resolver throws, the destination is reported
+as having invalid settings and the host does not retry through `create()`.
+Connection, authentication, and credential-file checks still run during the
+applicable active operations. CLI `configure --json` continues to use registration
+metadata and required environment hints without loading driver definitions.
+
 ### Supported providers & verification matrix
 
 | Provider ID | Package | Mode | Auth Modes | Automated Verification Status |

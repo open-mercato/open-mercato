@@ -1,6 +1,14 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod'
+import {
+  BACKUP_STORAGE_DRIVER_CONTRACT_VERSION,
+  registerBackupStorageProviderManifest,
+  resetBackupStorageProviderManifestForTests,
+  type BackupStorageDriverDefinition,
+  type BackupStorageTargetDescriptor,
+} from '@open-mercato/shared/lib/backups/storage-driver'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BackupRun } from '../data/entities'
@@ -64,6 +72,7 @@ jest.mock('../lib/runService', () => {
 import { GET as getRuns, POST as postRuns } from '../api/runs/route'
 import { DELETE as deleteRun } from '../api/runs/[id]/route'
 import { GET as getManifest } from '../api/runs/[id]/manifest/route'
+import { GET as getSchedules } from '../api/schedules/route'
 import { GET as getStatus } from '../api/status/route'
 import { resolveBackupConfig } from '../lib/config'
 import { executeBackupRetention } from '../lib/retentionService'
@@ -441,12 +450,112 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
   })
 
   afterEach(async () => {
+    resetBackupStorageProviderManifestForTests()
     for (const key of Object.keys(process.env)) {
       if (!(key in originalEnv)) delete process.env[key]
     }
     Object.assign(process.env, originalEnv)
     await rm(tempDir, { recursive: true, force: true })
   })
+
+  it.each(['static', 'legacy', 'invalid settings', 'invalid descriptor'] as const)(
+    'resolves backup GET routes with a %s driver configuration',
+    async (mode) => {
+      const providerId = 'example/archive'
+      const fingerprint = 'a'.repeat(64)
+      const descriptor: BackupStorageTargetDescriptor = {
+        providerId,
+        fingerprint,
+        kind: 'custom',
+        mode: 'remote',
+        label: 'Offsite',
+        timeoutMs: 1000,
+        capabilities: {
+          multipartUpload: false,
+          chunkVerification: false,
+          orphanedUploadCleanup: false,
+          atomicManifestPublish: true,
+        },
+        destination: { bucket: 'archive', prefix: 'backups' },
+      }
+      const close = jest.fn(async () => {})
+      const create = jest.fn(() => ({
+        descriptor,
+        close,
+        storagePrefixForBackup: jest.fn(),
+        probe: jest.fn(),
+        uploadFile: jest.fn(),
+        listUploadedPaths: jest.fn(),
+        downloadFile: jest.fn(),
+        downloadArtifact: jest.fn(),
+        deleteArtifact: jest.fn(),
+      }))
+      const resolveStaticDescriptor = jest.fn(() => {
+        if (mode === 'invalid descriptor') throw new Error('test-secret-value')
+        return descriptor
+      })
+      const definition: BackupStorageDriverDefinition = {
+        contractVersion: BACKUP_STORAGE_DRIVER_CONTRACT_VERSION,
+        id: providerId,
+        kind: 'custom',
+        mode: 'remote',
+        edition: 'oss',
+        settingsSchema: z.object({ bucket: z.string().min(1) }),
+        create,
+        ...(mode === 'legacy' ? {} : { resolveStaticDescriptor }),
+      }
+      registerBackupStorageProviderManifest([{
+        contractVersion: definition.contractVersion,
+        id: definition.id,
+        kind: definition.kind,
+        mode: definition.mode,
+        edition: definition.edition,
+        packageName: 'example-backup-driver',
+        requiredEnv: [],
+        load: async () => definition,
+        settings: (env) => ({ bucket: env?.OM_BACKUP_EXAMPLE_BUCKET }),
+      }])
+      process.env.OM_BACKUP_DEST_ARCHIVE_DISK_PROVIDER = providerId
+      process.env.OM_BACKUP_DEST_ARCHIVE_DISK_EXAMPLE_BUCKET = mode === 'invalid settings' ? '' : 'archive'
+      const { scheduler } = createMockScheduler()
+      const archivedRun = Object.assign(new BackupRun(), {
+        id: '30000000-0000-4000-8000-000000000001',
+        status: 'completed' as const,
+        trigger: 'manual' as const,
+        storageDestinationId: 'old-archive-id',
+        storageTargetFingerprint: fingerprint,
+        createdAt: new Date(),
+      })
+      const em = createRichInMemoryEm([archivedRun])
+      mockContainer = {
+        resolve: (key: string) => {
+          if (key === 'em') return em
+          if (key === 'schedulerService') return scheduler
+          if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+          return undefined
+        },
+        hasRegistration: (key: string) => key === 'em' || key === 'schedulerService' || key === 'rbacService',
+      }
+      const status = await getStatus(new Request('http://localhost/api/backups/status'))
+      expect(status.status).toBe(200)
+      const body = await status.json()
+      const configured = mode === 'static' || mode === 'legacy'
+      expect(body.destinations).toEqual(expect.arrayContaining([expect.objectContaining({
+        id: 'archive-disk',
+        configured,
+        bucket: configured ? 'archive' : null,
+        errorCode: configured ? null : 'invalid_settings',
+      })]))
+      expect(JSON.stringify(body)).not.toContain('test-secret-value')
+      const runs = await getRuns(new Request('http://localhost/api/backups/runs?destinationId=archive-disk'))
+      expect(runs.status).toBe(200)
+      expect((await runs.json()).items.map((item: { id: string }) => item.id)).toEqual(configured ? [archivedRun.id] : [])
+      expect((await getSchedules(new Request('http://localhost/api/backups/schedules'))).status).toBe(200)
+      expect(create).toHaveBeenCalledTimes(mode === 'legacy' ? 3 : 0)
+      expect(close).toHaveBeenCalledTimes(mode === 'legacy' ? 3 : 0)
+      expect(resolveStaticDescriptor).toHaveBeenCalledTimes(mode === 'static' || mode === 'invalid descriptor' ? 3 : 0)
+    },
+  )
 
   it('enforces persisted FIFO order across busy retries, out-of-order deliveries, and preserves pending runs behind long-running backups', async () => {
     const config = await resolveBackupConfig(multiEnv)

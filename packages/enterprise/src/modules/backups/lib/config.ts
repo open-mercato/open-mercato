@@ -123,7 +123,7 @@ export type BackupPluginTargetConfig = {
   timeoutMs: number
   capabilities: BackupStorageCapabilities
   destination?: BackupStorageTargetDescriptor['destination']
-  driver: BackupStorageDriverInstance
+  driver?: BackupStorageDriverInstance
 }
 
 export type BackupTargetConfig =
@@ -647,7 +647,7 @@ async function resolveSingleProviderTarget(params: {
 
   try {
     const plugin = await resolveRegisteredBackupStorageProvider(providerId, env, options)
-    if (plugin.ok && plugin.driver && plugin.descriptor) {
+    if (plugin.ok && plugin.descriptor) {
       const pluginKind: BackupPluginTargetConfig['kind'] =
         plugin.descriptor.kind === 'directory' || plugin.descriptor.kind === 's3'
           ? 'custom'
@@ -1091,7 +1091,7 @@ export async function resolveBackupConfig(
       target = resolveBuiltinDirectoryTarget(env, targetMissing)
     } else {
       const plugin = await resolveRegisteredBackupStorageProvider(explicitProvider, env, options)
-      if (plugin.ok && plugin.driver && plugin.descriptor) {
+      if (plugin.ok && plugin.descriptor) {
         const pluginKind: BackupPluginTargetConfig['kind'] =
           plugin.descriptor.kind === 'directory' || plugin.descriptor.kind === 's3'
             ? 'custom'
