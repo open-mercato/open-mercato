@@ -234,26 +234,16 @@ export async function withBackupSingleFlightLock<T>(
  */
 export async function allocateBackupEnqueueSequence(tx: EntityManager): Promise<string> {
   if (typeof tx.execute === 'function') {
-    try {
-      const rows = (await tx.execute(
-        `select nextval('backup_runs_enqueue_sequence_seq')::text as seq`,
-      )) as Array<{ seq?: string | number }>
-      const seq = rows?.[0]?.seq
-      if (seq !== undefined && seq !== null && /^\d+$/.test(String(seq))) {
-        return String(seq)
-      }
-    } catch {
-      try {
-        const rows = (await tx.execute(
-          `select (coalesce(max(enqueue_sequence), 0) + 1)::text as seq from backup_runs`,
-        )) as Array<{ seq?: string | number }>
-        const seq = rows?.[0]?.seq
-        if (seq !== undefined && seq !== null && /^\d+$/.test(String(seq))) {
-          return String(seq)
-        }
-      } catch {
-        // Fallback to in-memory counter when test doubles stub tx.execute()
-      }
+    const rows = (await tx.execute(
+      `select case
+         when to_regclass('backup_runs_enqueue_sequence_seq') is not null
+         then nextval(to_regclass('backup_runs_enqueue_sequence_seq'))::text
+         else (coalesce((select max(enqueue_sequence) from backup_runs), 0) + 1)::text
+       end as seq`,
+    )) as Array<{ seq?: string | number }> | undefined
+    const seq = rows?.[0]?.seq
+    if (seq !== undefined && seq !== null && /^\d+$/.test(String(seq))) {
+      return String(seq)
     }
   }
   fallbackEnqueueSequence += 1n

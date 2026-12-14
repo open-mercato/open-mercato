@@ -11,6 +11,8 @@ import { Migration20261208140000_backup_attempt_ownership } from '@open-mercato/
 import { Migration20261208142000_backup_execution_attempt } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208142000_backup_execution_attempt'
 import { Migration20261208141000_backup_deletion_claim } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208141000_backup_deletion_claim'
 import { Migration20261208143000_backup_storage_target } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208143000_backup_storage_target'
+import { Migration20261208160000_backup_storage_provider } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208160000_backup_storage_provider'
+import { Migration20261209120000_backup_storage_destination } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261209120000_backup_storage_destination'
 
 test('backup ledger migrations preserve existing data until the table migration is rolled back', async () => {
   const schema = `backup_migrate_${randomUUID().replaceAll('-', '')}`
@@ -29,6 +31,8 @@ test('backup ledger migrations preserve existing data until the table migration 
   const ownership = new Migration20261208140000_backup_attempt_ownership(driver, orm.config)
   const deletion = new Migration20261208141000_backup_deletion_claim(driver, orm.config)
   const target = new Migration20261208143000_backup_storage_target(driver, orm.config)
+  const provider = new Migration20261208160000_backup_storage_provider(driver, orm.config)
+  const destination = new Migration20261209120000_backup_storage_destination(driver, orm.config)
   const apply = async (migration: Migration, direction: 'up' | 'down') => {
     migration.reset()
     await migration[direction]()
@@ -97,6 +101,32 @@ test('backup ledger migrations preserve existing data until the table migration 
       'select storage_target_fingerprint from backup_runs where id in (?, ?)', [ledgerId, anotherRun],
     )).toEqual([{ storage_target_fingerprint: null }, { storage_target_fingerprint: null }])
     await connection.execute('update backup_runs set storage_target_fingerprint = ? where id = ?', ['fixture', anotherRun])
+    await apply(provider, 'up')
+    expect(await columns()).toContainEqual({ column_name: 'storage_provider_id', data_type: 'text', is_nullable: 'YES' })
+    await apply(destination, 'up')
+    expect(await columns()).toEqual(expect.arrayContaining([
+      { column_name: 'storage_destination_id', data_type: 'text', is_nullable: 'YES' },
+      { column_name: 'enqueue_sequence', data_type: 'bigint', is_nullable: 'YES' },
+    ]))
+    expect(await indexes()).toEqual(expect.arrayContaining([
+      { indexname: 'backup_runs_destination_status_finished_idx' },
+      { indexname: 'backup_runs_pending_enqueue_seq_idx' },
+    ]))
+    await connection.execute(
+      `update backup_runs set storage_destination_id = 'local-disk', enqueue_sequence = nextval('backup_runs_enqueue_sequence_seq') where id = ?`,
+      [anotherRun],
+    )
+    const [destRow] = await connection.execute<{ storage_destination_id: string; enqueue_sequence: string }[]>(
+      'select storage_destination_id, enqueue_sequence::text as enqueue_sequence from backup_runs where id = ?',
+      [anotherRun],
+    )
+    expect(destRow).toEqual({ storage_destination_id: 'local-disk', enqueue_sequence: '1' })
+    await apply(destination, 'down')
+    expect((await columns()).some((column) => column.column_name === 'storage_destination_id' || column.column_name === 'enqueue_sequence')).toBe(false)
+    expect(await indexes()).not.toContainEqual({ indexname: 'backup_runs_destination_status_finished_idx' })
+    expect(await indexes()).not.toContainEqual({ indexname: 'backup_runs_pending_enqueue_seq_idx' })
+    await apply(provider, 'down')
+    expect((await columns()).some((column) => column.column_name === 'storage_provider_id')).toBe(false)
     await apply(target, 'down')
     expect((await columns()).some((column) => column.column_name === 'storage_target_fingerprint')).toBe(false)
     expect(await connection.execute('select id from backup_runs where id in (?, ?)', [ledgerId, anotherRun]))
