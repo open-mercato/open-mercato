@@ -40,7 +40,9 @@ import {
   DefaultCustomerCreditService,
   emitPendingCreditEvents,
   isCustomerCreditServiceError,
+  type AdjustCreditInput,
   type ReserveCreditInput,
+  type SettleCreditInput,
 } from '../customerCreditService'
 import type { CustomerGroupsService } from '../customerGroupsService'
 
@@ -838,6 +840,336 @@ describe('customerCreditService', () => {
 
       expect(emittedEventIds()).toEqual(['customer_groups.credit.reserved'])
       expect(service.drainPendingEvents()).toEqual([])
+    })
+  })
+
+  describe('settleCredit', () => {
+    const PAYMENT_ID = '99999999-9999-4999-8999-999999999999'
+
+    function settleInput(overrides: Partial<SettleCreditInput> = {}): SettleCreditInput {
+      return {
+        scope: SCOPE,
+        buyer: { customerId: COMPANY_ID },
+        amount: money('40.00'),
+        sourceType: 'payment',
+        sourceId: PAYMENT_ID,
+        idempotencyKey: 'payment:1',
+        ...overrides,
+      }
+    }
+
+    test('an account-level settle lowers exposure and emits credit.settled', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      seedEntry(em, account, { amount: '100.00' })
+
+      const result = await buildService(em).settleCredit(settleInput())
+
+      expect(result.settled).toBe(true)
+      expect(result.entry).toMatchObject({ entryType: 'settle', relatedEntryId: null, creditAccountId: account.id })
+      expectMoney(result.entry.amount, '-40')
+      expectMoney(result.entry.balanceAfter, '60')
+      expect(em.entries.find((entry) => entry.id === result.entry.entryId)).toMatchObject({
+        sourceType: 'payment',
+        sourceId: PAYMENT_ID,
+        createdByActorType: 'system',
+      })
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.settled'])
+      expect(mockEmitCustomerGroupsEvent.mock.calls[0][1]).toMatchObject({
+        entryId: result.entry.entryId,
+        amount: { amount: '-40', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        exposureAfter: { amount: '60', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        sourceType: 'payment',
+      })
+    })
+
+    test('a settle for a reservation links it and leaves only the rest to release', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const reservation = await service.reserveCredit(reserveInput())
+
+      const settle = await service.settleCredit(settleInput({ reserveIdempotencyKey: 'checkout:attempt-1' }))
+      const release = await service.releaseCredit({ scope: SCOPE, reserveIdempotencyKey: 'checkout:attempt-1', reason: 'cancelled' })
+
+      expect(settle.entry.relatedEntryId).toBe(reservation.entry?.entryId)
+      expect(em.entries.find((entry) => entry.id === release.entryId)?.amount).toEqual({
+        amount: '-60',
+        currencyCode: 'USD',
+        currencyDecimalPlaces: 2,
+      })
+    })
+
+    test('a settle above the open amount answers settle_exceeds_reservation and writes nothing', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      const service = buildService(em)
+      const reservation = await service.reserveCredit(reserveInput())
+      seedEntry(em, account, { entryType: 'settle', amount: '-70.00', relatedEntryId: reservation.entry?.entryId })
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      await expect(
+        service.settleCredit(settleInput({ amount: money('30.01'), reserveIdempotencyKey: 'checkout:attempt-1' })),
+      ).rejects.toMatchObject({ code: 'settle_exceeds_reservation' })
+      await expect(
+        service.settleCredit(settleInput({ amount: money('30.00'), reserveIdempotencyKey: 'checkout:attempt-1' })),
+      ).resolves.toMatchObject({ settled: true })
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.settled'])
+    })
+
+    test('a reservation key that names no reservation of the account answers reservation_not_found', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const otherAccount = seedAccount(em, { customerId: PERSON_ID })
+      seedEntry(em, otherAccount, { entryType: 'reserve', amount: '100.00', idempotencyKey: 'checkout:person' })
+      const service = buildService(em)
+
+      await expect(service.settleCredit(settleInput({ reserveIdempotencyKey: 'checkout:unknown' }))).rejects.toMatchObject({
+        name: 'CustomerCreditServiceError',
+        code: 'reservation_not_found',
+      })
+      await expect(service.settleCredit(settleInput({ reserveIdempotencyKey: 'checkout:person' }))).rejects.toMatchObject({
+        code: 'reservation_not_found',
+      })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test.each([['0'], ['-1']])('refuses an amount of %s with invalid_amount', async (amount) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      await expect(buildService(em).settleCredit(settleInput({ amount: money(amount) }))).rejects.toMatchObject({
+        code: 'invalid_amount',
+      })
+      expect(em.lockedAccountReads).toHaveLength(0)
+    })
+
+    test('rescales half-up and refuses an amount that rescales to zero', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+
+      const result = await service.settleCredit(settleInput({ amount: money('0.005', 'USD', 3) }))
+      await expect(
+        service.settleCredit(settleInput({ amount: money('0.004', 'USD', 3), idempotencyKey: 'payment:2' })),
+      ).rejects.toMatchObject({ code: 'invalid_amount' })
+
+      expectMoney(result.entry.amount, '-0.01')
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('a replay returns the original entry without writing or emitting', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const first = await service.settleCredit(settleInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const replay = await service.settleCredit(settleInput({ amount: money('40.001', 'USD', 3) }))
+
+      expect(replay).toEqual({ settled: false, entry: first.entry })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['another amount', { amount: money('41.00') }],
+      ['another source', { sourceType: 'invoice' as const }],
+      ['another account', { buyer: { customerId: PERSON_ID } }],
+    ])('the same key with %s answers idempotency_key_mismatch', async (_label, change) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      seedAccount(em, { customerId: PERSON_ID })
+      const service = buildService(em)
+      await service.settleCredit(settleInput())
+
+      await expect(service.settleCredit(settleInput(change))).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('a lost unique-key race on another account answers idempotency_key_mismatch, not a raw error', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const otherAccount = seedAccount(em, { customerId: PERSON_ID })
+      seedEntry(em, otherAccount, { entryType: 'settle', amount: '-40.00', idempotencyKey: 'payment:1', sourceType: 'payment', sourceId: PAYMENT_ID })
+      const service = buildService(em)
+      hideKeyLookupOnce(service)
+
+      await expect(service.settleCredit(settleInput())).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('answers no_account without a live account in the currency', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { currencyCode: 'EUR' })
+
+      await expect(buildService(em).settleCredit(settleInput())).rejects.toMatchObject({ code: 'no_account' })
+    })
+  })
+
+  describe('adjustCredit', () => {
+    const STAFF_USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+    function adjustInput(overrides: Partial<AdjustCreditInput> = {}): AdjustCreditInput {
+      return {
+        scope: SCOPE,
+        buyer: { customerId: COMPANY_ID },
+        amount: money('25.00'),
+        note: 'manual correction',
+        idempotencyKey: 'adjust:client:1',
+        createdByUserId: STAFF_USER_ID,
+        ...overrides,
+      }
+    }
+
+    test('appends a staff adjustment and emits credit.adjusted', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em)
+      seedEntry(em, account, { amount: '10.00' })
+
+      const result = await buildService(em).adjustCredit(adjustInput())
+
+      expect(result.entry).toMatchObject({ entryType: 'adjust', relatedEntryId: null, idempotencyKey: 'adjust:client:1' })
+      expectMoney(result.entry.amount, '25')
+      expectMoney(result.entry.balanceAfter, '35')
+      expect(em.entries.find((entry) => entry.id === result.entry.entryId)).toMatchObject({
+        sourceType: 'manual',
+        sourceId: null,
+        createdByActorType: 'staff_user',
+        createdByUserId: STAFF_USER_ID,
+        note: 'manual correction',
+      })
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.adjusted'])
+      expect(mockEmitCustomerGroupsEvent.mock.calls[0][1]).toMatchObject({ sourceType: 'manual', sourceId: null, relatedEntryId: null })
+      expect(JSON.stringify(mockEmitCustomerGroupsEvent.mock.calls[0][1])).not.toContain('manual correction')
+    })
+
+    test('a negative adjustment may take exposure below zero (prepaid credit)', async () => {
+      const em = new FakeCreditEntityManager()
+      const account = seedAccount(em, { creditLimit: '100.00' })
+      const service = buildService(em)
+
+      const result = await service.adjustCredit(adjustInput({ amount: money('-30.00') }))
+      const view = await service.getAccountExposure({ scope: SCOPE, creditAccountId: String(account.id) })
+
+      expectMoney(result.entry.balanceAfter, '-30')
+      expectMoney(view.exposure, '-30')
+      expectMoney(view.available, '130')
+    })
+
+    test.each([
+      ['-0.005', '-0.01'],
+      ['0.005', '0.01'],
+    ])('rescales %s half away from zero to %s', async (amount, stored) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      const result = await buildService(em).adjustCredit(adjustInput({ amount: money(amount, 'USD', 3) }))
+
+      expectMoney(result.entry.amount, stored)
+    })
+
+    test.each([
+      ['zero', money('0')],
+      ['an amount that rescales to zero', money('0.004', 'USD', 3)],
+    ])('refuses %s with invalid_amount', async (_label, amount) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+
+      await expect(buildService(em).adjustCredit(adjustInput({ amount }))).rejects.toMatchObject({ code: 'invalid_amount' })
+      expect(em.entries).toHaveLength(0)
+    })
+
+    test('answers no_account without a live account in the currency', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em, { isOnHold: true, currencyCode: 'EUR' })
+
+      await expect(buildService(em).adjustCredit(adjustInput())).rejects.toMatchObject({ code: 'no_account' })
+    })
+
+    test('rule 8: a replayed client key returns the original entry without a second post', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const first = await service.adjustCredit(adjustInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const replay = await service.adjustCredit(adjustInput({ note: 'retried' }))
+
+      expect(replay.entry).toEqual(first.entry)
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      ['another amount', { amount: money('26.00') }],
+      ['another related entry', { relatedEntryId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }],
+    ])('the same key on the same account with %s answers idempotency_key_mismatch', async (_label, change) => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      await service.adjustCredit(adjustInput())
+
+      await expect(service.adjustCredit(adjustInput(change))).rejects.toMatchObject({ code: 'idempotency_key_mismatch' })
+      expect(em.entries).toHaveLength(1)
+    })
+
+    test('the same key on another account hits the unique key and answers idempotency_key_mismatch', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      seedAccount(em, { customerId: PERSON_ID })
+      const service = buildService(em)
+      await service.adjustCredit(adjustInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+      const savepointsBefore = em.savepoints
+
+      await expect(service.adjustCredit(adjustInput({ buyer: { customerId: PERSON_ID } }))).rejects.toMatchObject({
+        name: 'CustomerCreditServiceError',
+        code: 'idempotency_key_mismatch',
+      })
+      expect(em.savepoints).toBe(savepointsBefore + 1)
+      expect(em.entries).toHaveLength(1)
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+    })
+
+    test('the undo appends the inverse entry under undo:<entryId> and never deletes', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      const original = await service.adjustCredit(adjustInput())
+      mockEmitCustomerGroupsEvent.mockClear()
+
+      const undo = await service.adjustCredit(adjustInput({
+        amount: money('-25.00'),
+        idempotencyKey: `undo:${original.entry.entryId}`,
+        relatedEntryId: original.entry.entryId,
+        note: 'undo',
+      }))
+
+      expect(undo.entry).toMatchObject({ relatedEntryId: original.entry.entryId, idempotencyKey: `undo:${original.entry.entryId}` })
+      expectMoney(undo.entry.balanceAfter, '0')
+      expect(em.entries).toHaveLength(2)
+      expect(emittedEventIds()).toEqual(['customer_groups.credit.adjusted'])
+      expect(mockEmitCustomerGroupsEvent.mock.calls[0][1]).toMatchObject({ relatedEntryId: original.entry.entryId })
+    })
+
+    test('on a joined transaction the adjustment is queued for the caller', async () => {
+      const em = new FakeCreditEntityManager()
+      seedAccount(em)
+      const service = buildService(em)
+      await em.begin()
+
+      const result = await service.adjustCredit(adjustInput())
+      await em.commit()
+
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+      expect(service.drainPendingEvents()).toEqual([
+        expect.objectContaining({
+          eventId: 'customer_groups.credit.adjusted',
+          payload: expect.objectContaining({ entryId: result.entry.entryId }),
+        }),
+      ])
     })
   })
 })

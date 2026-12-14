@@ -9,6 +9,7 @@ import {
   addMoney,
   compareMoney,
   isPositiveMoney,
+  isZeroMoney,
   moneyEquals,
   negateMoney,
   rescaleMoney,
@@ -114,6 +115,32 @@ export type ReleaseCreditInput = {
 
 export type ReleaseCreditResult = { released: boolean; entryId: string | null }
 
+export type SettleCreditInput = {
+  scope: CommerceScope
+  buyer: CreditBuyerInput
+  amount: Money
+  sourceType: 'invoice' | 'payment'
+  sourceId: string
+  idempotencyKey: string
+  reserveIdempotencyKey?: string
+}
+
+export type SettleCreditResult = { settled: boolean; entry: CreditEntryView }
+
+// `idempotencyKey` is `adjust:client:{key}`, `adjust:auto:{uuid}` or, for the undo of an
+// adjust, `undo:{entryId}` with `relatedEntryId` set (spec §5.5); the command builds it.
+export type AdjustCreditInput = {
+  scope: CommerceScope
+  buyer: CreditBuyerInput
+  amount: Money
+  note: string
+  idempotencyKey: string
+  relatedEntryId?: string | null
+  createdByUserId?: string | null
+}
+
+export type AdjustCreditResult = { entry: CreditEntryView }
+
 export type LinkCreditReservationToOrderInput = {
   scope: CommerceScope
   idempotencyKey: string
@@ -217,6 +244,8 @@ export interface CustomerCreditService {
   getAccountExposures(input: GetAccountExposuresInput): Promise<Map<string, AccountExposureView>>
   reserveCredit(input: ReserveCreditInput): Promise<ReserveCreditResult>
   releaseCredit(input: ReleaseCreditInput): Promise<ReleaseCreditResult>
+  settleCredit(input: SettleCreditInput): Promise<SettleCreditResult>
+  adjustCredit(input: AdjustCreditInput): Promise<AdjustCreditResult>
   linkCreditReservationToOrder(input: LinkCreditReservationToOrderInput): Promise<LinkCreditReservationToOrderResult>
 }
 
@@ -388,6 +417,16 @@ function toPositiveAccountMoney(amount: Money, account: CustomerCreditAccount, o
   const rescaled = toAccountMoney(amount, account)
   assertPositiveInput(rescaled, operation)
   return rescaled
+}
+
+function assertNonZeroInput(amount: Money): void {
+  if (isZeroMoney(amount)) {
+    throw new CustomerCreditServiceError('invalid_amount', '[internal] adjustCredit: amount must not be zero')
+  }
+}
+
+function noAccount(operation: string): CustomerCreditServiceError {
+  return new CustomerCreditServiceError('no_account', `[internal] ${operation}: no credit account for this customer and currency`)
 }
 
 export class DefaultCustomerCreditService implements TransactionalCustomerCreditService {
@@ -601,6 +640,145 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
     return result
   }
 
+  async settleCredit(input: SettleCreditInput): Promise<SettleCreditResult> {
+    const { scope, amount } = input
+    assertPositiveInput(amount, 'settleCredit')
+    const currencyCode = amount.currency.code
+    const customerId = await this.resolveAccountHolder(input.buyer, scope)
+
+    const joined = this.em.isInTransaction()
+    const events: PendingCreditEvent[] = []
+    let result!: SettleCreditResult
+
+    await withAtomicFlush(
+      this.em,
+      [
+        async () => {
+          const account = await this.lockAccountByHolder(scope, customerId, currencyCode)
+          if (!account) throw noAccount('settleCredit')
+          const settled = toPositiveAccountMoney(amount, account, 'settleCredit')
+          const signedAmount = negateMoney(settled)
+
+          const existing = await this.findEntryByKey(scope, input.idempotencyKey)
+          if (existing) {
+            result = this.replaySettlement(existing, account, signedAmount, input)
+            return
+          }
+
+          let reservation: CustomerCreditLedgerEntry | null = null
+          if (input.reserveIdempotencyKey != null) {
+            reservation = await this.findReservationByKey(scope, input.reserveIdempotencyKey, account.id)
+            if (!reservation) {
+              throw new CustomerCreditServiceError(
+                'reservation_not_found',
+                '[internal] settleCredit: reserveIdempotencyKey names no reservation of this account',
+              )
+            }
+            if (compareMoney(settled, await this.computeOpenAmount(scope, reservation)) > 0) {
+              throw new CustomerCreditServiceError(
+                'settle_exceeds_reservation',
+                '[internal] settleCredit: amount exceeds the open amount of the reservation',
+              )
+            }
+          }
+
+          const balanceAfter = addMoney(await this.sumExposure(account), signedAmount)
+          let entry: CustomerCreditLedgerEntry
+          try {
+            entry = await this.insertEntry({
+              account,
+              entryType: 'settle',
+              amount: signedAmount,
+              balanceAfter,
+              sourceType: input.sourceType,
+              sourceId: input.sourceId,
+              relatedEntryId: reservation?.id ?? null,
+              idempotencyKey: input.idempotencyKey,
+              createdByActorType: 'system',
+            })
+          } catch (err) {
+            if (!isLedgerKeyConflict(err)) throw err
+            const raced = await this.findEntryByKey(scope, input.idempotencyKey)
+            if (!raced) throw err
+            result = this.replaySettlement(raced, account, signedAmount, input)
+            return
+          }
+          result = { settled: true, entry: toEntryView(entry) }
+          events.push(entryEvent('customer_groups.credit.settled', account, entry))
+        },
+      ],
+      { transaction: true, label: 'customer_groups.credit.settle' },
+    )
+
+    await this.publish(events, joined)
+    return result
+  }
+
+  async adjustCredit(input: AdjustCreditInput): Promise<AdjustCreditResult> {
+    const { scope, amount } = input
+    assertNonZeroInput(amount)
+    const currencyCode = amount.currency.code
+    const customerId = await this.resolveAccountHolder(input.buyer, scope)
+
+    const joined = this.em.isInTransaction()
+    const events: PendingCreditEvent[] = []
+    let result!: AdjustCreditResult
+
+    await withAtomicFlush(
+      this.em,
+      [
+        async () => {
+          const account = await this.lockAccountByHolder(scope, customerId, currencyCode)
+          if (!account) throw noAccount('adjustCredit')
+          const adjustment = toAccountMoney(amount, account)
+          assertNonZeroInput(adjustment)
+
+          const existing = await findOneWithDecryption(
+            this.em,
+            CustomerCreditLedgerEntry,
+            { tenantId: scope.tenantId, creditAccountId: account.id, idempotencyKey: input.idempotencyKey },
+            { refresh: true },
+            scope,
+          )
+          if (existing) {
+            result = { entry: this.replayAdjustment(existing, account, adjustment, input) }
+            return
+          }
+
+          const balanceAfter = addMoney(await this.sumExposure(account), adjustment)
+          let entry: CustomerCreditLedgerEntry
+          try {
+            entry = await this.insertEntry({
+              account,
+              entryType: 'adjust',
+              amount: adjustment,
+              balanceAfter,
+              sourceType: 'manual',
+              sourceId: null,
+              relatedEntryId: input.relatedEntryId ?? null,
+              idempotencyKey: input.idempotencyKey,
+              createdByActorType: 'staff_user',
+              createdByUserId: input.createdByUserId ?? null,
+              note: input.note,
+            })
+          } catch (err) {
+            if (!isLedgerKeyConflict(err)) throw err
+            const raced = await this.findEntryByKey(scope, input.idempotencyKey)
+            if (!raced) throw err
+            result = { entry: this.replayAdjustment(raced, account, adjustment, input) }
+            return
+          }
+          result = { entry: toEntryView(entry) }
+          events.push(entryEvent('customer_groups.credit.adjusted', account, entry))
+        },
+      ],
+      { transaction: true, label: 'customer_groups.credit.adjust' },
+    )
+
+    await this.publish(events, joined)
+    return result
+  }
+
   async linkCreditReservationToOrder(
     input: LinkCreditReservationToOrderInput,
   ): Promise<LinkCreditReservationToOrderResult> {
@@ -665,6 +843,37 @@ export class DefaultCustomerCreditService implements TransactionalCustomerCredit
   private replayRelease(existing: CustomerCreditLedgerEntry, reservation: CustomerCreditLedgerEntry): ReleaseCreditResult {
     if (existing.entryType !== 'release' || existing.relatedEntryId !== reservation.id) throw idempotencyKeyMismatch()
     return { released: false, entryId: existing.id }
+  }
+
+  private replaySettlement(
+    existing: CustomerCreditLedgerEntry,
+    account: CustomerCreditAccount,
+    signedAmount: Money,
+    input: SettleCreditInput,
+  ): SettleCreditResult {
+    const matches =
+      existing.creditAccountId === account.id &&
+      existing.entryType === 'settle' &&
+      existing.sourceType === input.sourceType &&
+      (existing.sourceId ?? null) === input.sourceId &&
+      moneyEquals(moneyFromColumns(existing.amount), signedAmount)
+    if (!matches) throw idempotencyKeyMismatch()
+    return { settled: false, entry: toEntryView(existing) }
+  }
+
+  private replayAdjustment(
+    existing: CustomerCreditLedgerEntry,
+    account: CustomerCreditAccount,
+    adjustment: Money,
+    input: AdjustCreditInput,
+  ): CreditEntryView {
+    const matches =
+      existing.creditAccountId === account.id &&
+      existing.entryType === 'adjust' &&
+      (existing.relatedEntryId ?? null) === (input.relatedEntryId ?? null) &&
+      moneyEquals(moneyFromColumns(existing.amount), adjustment)
+    if (!matches) throw idempotencyKeyMismatch()
+    return toEntryView(existing)
   }
 
   protected async publish(events: PendingCreditEvent[], joined: boolean): Promise<void> {
