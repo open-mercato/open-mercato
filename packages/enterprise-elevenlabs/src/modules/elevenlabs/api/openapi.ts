@@ -83,3 +83,32 @@ export const provisioningDiffSchema = z.object({
   warnings: z.array(z.string()),
   errors: z.array(z.object({ code: z.string(), toolName: z.string().optional() })),
 })
+
+export const conversationStatusSchema = z.enum([
+  'requested',
+  'in_progress',
+  'ending',
+  'completed',
+  'declined',
+  'missed',
+  'failed',
+  'expired',
+])
+
+export const conversationInviteeRequestSchema = z.object({
+  token: z.string().optional().describe('Single-use link token for a `link` invitee (alternatively the X-OM-Conversation-Link header)'),
+})
+
+export const conversationInviteeErrors: OpenApiResponseDoc[] = [
+  { status: 400, description: 'Invalid conversation id', schema: errorResponseSchema },
+  { status: 401, description: 'No session, API key or link token presented', schema: errorResponseSchema },
+  { status: 403, description: 'The caller is not the bound invitee (another user, another API key, or a wrong, reused or rotated link)', schema: errorResponseSchema },
+  { status: 404, description: 'Enterprise modules disabled or conversation not found', schema: errorResponseSchema },
+  { status: 409, description: 'Integration disabled, conversation no longer in a state that allows the action, or missed', schema: errorResponseSchema },
+  { status: 502, description: 'ElevenLabs rejected or failed the token request', schema: errorResponseSchema },
+]
+
+export const toolRouteResponseSchema = z.union([
+  z.object({ ok: z.literal(true), result: z.unknown() }),
+  z.object({ ok: z.literal(false), error: z.enum(['not_allowed', 'expired', 'invalid_arguments', 'conflict', 'unavailable']) }),
+])

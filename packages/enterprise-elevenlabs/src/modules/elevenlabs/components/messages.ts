@@ -20,6 +20,11 @@ const ERROR_COPY: Record<string, { key: string; fallback: string }> = {
     fallback: 'Set OM_ELEVENLABS_PUBLIC_BASE_URL (or APP_URL) so ElevenLabs can reach Open Mercato.',
   },
   tool_not_available: { key: 'elevenlabs.errors.toolNotAvailableShort', fallback: 'Some selected tools are not available to external runtimes.' },
+  concurrency_limit: { key: 'elevenlabs.errors.concurrencyLimit', fallback: 'Too many voice conversations are active. Try again later.' },
+  binding_unavailable: { key: 'elevenlabs.errors.bindingUnavailable', fallback: 'This voice agent binding is not active.' },
+  already_answered: { key: 'elevenlabs.errors.alreadyAnswered', fallback: 'This conversation was already answered or has ended.' },
+  conversation_missed: { key: 'elevenlabs.errors.conversationMissed', fallback: 'The call was not answered in time.' },
+  not_invitee: { key: 'elevenlabs.errors.notInvitee', fallback: 'This conversation is meant for someone else.' },
 }
 
 export function describeApiError(body: ApiErrorBody | null | undefined, t: Translate, fallbackKey: string, fallback: string): string {

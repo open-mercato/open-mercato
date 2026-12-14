@@ -86,6 +86,7 @@ export type BindingListItem = {
   maxDurationSeconds: number
   ringTimeoutSeconds: number
   provisionedTools: Record<string, string>
+  toolEndpointPath: string
   snapshotVersionId: string | null
   snapshotFetchedAt: string | null
   remoteUpdatedAt: string | null
@@ -111,6 +112,7 @@ function toItem(record: ElevenLabsAgentBinding, withMirror: boolean): BindingLis
     maxDurationSeconds: record.maxDurationSeconds,
     ringTimeoutSeconds: record.ringTimeoutSeconds,
     provisionedTools: { ...(record.provisionedTools ?? {}) },
+    toolEndpointPath: `/api/elevenlabs/b/${encodeURIComponent(record.routeKey)}/tools`,
     snapshotVersionId: record.snapshotVersionId ?? null,
     snapshotFetchedAt: record.snapshotFetchedAt ? record.snapshotFetchedAt.toISOString() : null,
     remoteUpdatedAt: record.remoteUpdatedAt ? record.remoteUpdatedAt.toISOString() : null,
@@ -186,6 +188,7 @@ const bindingListItemSchema = z.object({
   maxDurationSeconds: z.number(),
   ringTimeoutSeconds: z.number(),
   provisionedTools: z.record(z.string(), z.string()),
+  toolEndpointPath: z.string().describe('Path prefix of the binding server-tool endpoint (append /{toolName}); calls also need the tool secret header'),
   snapshotVersionId: z.string().nullable(),
   snapshotFetchedAt: z.string().nullable(),
   remoteUpdatedAt: z.string().nullable(),

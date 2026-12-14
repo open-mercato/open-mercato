@@ -10,6 +10,15 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 100,
     },
   ],
+  'agent_orchestrator.agent.detail:tabs': [
+    {
+      widgetId: 'elevenlabs.injection.voice-tab',
+      kind: 'tab',
+      groupId: 'elevenlabs-voice',
+      groupLabel: 'elevenlabs.voiceTab.label',
+      priority: 50,
+    },
+  ],
 }
 
 export default injectionTable

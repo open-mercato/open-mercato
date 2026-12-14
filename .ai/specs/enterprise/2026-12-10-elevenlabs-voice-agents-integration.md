@@ -735,6 +735,10 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 1.4 - expiry sweeper `agent-external-run-expiry` | Done | 2026-12-14 | System schedule every 60 s (registered with the other AO schedules); SQL filter on `external_expires_at` (batch 200), `fail('external_timeout')` then runner `cancel()`; also fails external runs stuck in `running` > 5 min after their claim with `external_settlement_interrupted` |
 | Phase 1.5 - `agentExternalToolGateway` | Done | 2026-12-14 | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no extra table. Callable only in `waiting_external` before `external_expires_at`, else `run_not_active` (`lib/runtime/externalToolRunAccess.ts`); runtime key = `external_runner`, falling back to the run's `runtime`. Per-run tool rate limit (default 30/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService`; replays not counted). Gap: write tools run as the agent principal with audit correlation; not under the no-bypass guard. |
 | Phase 1.6 - AO injection spots, `waiting_external` rendering | Done | 2026-12-14 | `extension-points.ts`; agent detail tabs, run detail sections, playground panels; run status badge + i18n (en, pl, de, es, ko) also covers `cancelled` |
+| Phase 3.1 - runtime runner, generic agent, conversation lifecycle | Done | 2026-12-14 | `lib/runtime-runner.ts` (runner key `elevenlabs`, registered from `di.ts`), `ai-agents.ts` (`elevenlabs.voice_conversation`), commands `elevenlabs.conversation.create|transition|reissue_link`, `lib/conversation-settings.ts` (state machine, deadlines, concurrency limit) |
+| Phase 3.2 - accept / decline / client-ended, invitee binding, ring timeout | Done | 2026-12-14 | `api/conversations/**`, `lib/invitee.ts`, `lib/invitee-route.ts`, worker `elevenlabs-ring-timeout`; post-call fallback worker is a Phase 4 stub |
+| Phase 3.3 - server-tool route | Done | 2026-12-14 | `api/b/[routeKey]/tools/[toolName]/route.ts` + `lib/tool-route.ts`, `lib/tool-call.ts`; provisioning itself shipped in Phase 2 |
+| Phase 3.4 - test call panel, AO "Voice" tab | Done | 2026-12-14 | `components/TestCallPanel.tsx`, `components/voiceSession.ts` (lazy `@elevenlabs/client`), widget `elevenlabs.injection.voice-tab` on `agent_orchestrator.agent.detail:tabs` |
 
 **Implementation notes (Part A).**
 - The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
@@ -802,6 +806,56 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   per-caller ACL is enforced at call time (Phase 3); ElevenLabs PATCH merge semantics for `prompt` not verified
   live; conversations table is privacy-exempt until the Phase 3/4 erasure handler.
 
+**Implementation notes (Phase 3, Part C), done 2026-12-14.**
+
+- **Runner and agent**: `createElevenLabsRuntimeRunner()` is registered once per process (instance on `globalThis`) for
+  runner key `elevenlabs`; the module now `requires` `agent_orchestrator`. `elevenlabs.voice_conversation`
+  (`runtime: 'external'`, `externalRunner: 'elevenlabs'`, feature `elevenlabs.conversations.start`) takes
+  `{ bindingKey | bindingId, subject?, variables?, invitee? }`. The binding's `aoAgentId` must equal the started agent
+  (`binding_agent_mismatch`). `start()` writes the conversation through `elevenlabs.conversation.create` inside AO
+  `withAuditedCommand` and returns `pending` with `externalRunId` = conversation id and `expiresAt` = ring timeout +
+  max duration + 300 s grace. `cancel()` moves the conversation to `expired` (`external_timeout`) or `failed`.
+- **Statuses**: `requested -> in_progress | declined | missed | failed | expired`; `in_progress -> ending | completed |
+  failed | expired`; `ending -> completed | failed | expired`; `failed | expired -> completed` (late post-call data).
+  `deadline_at` is the ring deadline while `requested`, then answered time + max duration + grace. Transitions run
+  under a row lock, are idempotent for the same status and answer 409 `invalid_transition` otherwise. Events
+  `elevenlabs.conversation.*` are emitted after commit.
+- **Concurrency**: active = `requested | in_progress | ending`, counted per tenant under a transaction advisory lock;
+  `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (default 5) -> 429 `concurrency_limit`.
+- **Invitee**: `user` (default for a user caller), `api_key` (default for an API key caller), `link` (default for a
+  workflow). A link stores only the sha256 of a 32-byte token; the token is returned once by
+  `POST /api/elevenlabs/conversations` and can be reissued (old token invalidated) with
+  `POST /api/elevenlabs/conversations/{id}/link`. Accept/decline/client-ended take it from `X-OM-Conversation-Link`
+  or body `token`, never from the query string.
+- **Accept** mints the token with the server-side key (`GET /v1/convai/conversation/token`), stores the returned
+  `conversation_id` as `remote_conversation_id` in the same transition to `in_progress`, and returns the token, the
+  remote id and the resolved dynamic variables only. Accept after the ring deadline marks the conversation `missed`.
+  Decline completes the AO run with outcome `declined`; the ring-timeout job completes it with `missed`.
+- **Client-ended** moves `in_progress -> ending` and schedules `elevenlabs-post-call-fallback` (120 s). The worker is a
+  Phase 4 stub: `runPostCallFallback(container: ServiceResolver, payload: PostCallFallbackJob)` with
+  `PostCallFallbackJob = { conversationId, tenantId, organizationId, remoteConversationId }`.
+- **Server-tool route** (public): route key (16-64 url-safe chars) -> binding -> tenant; constant-time compare against
+  the current and, within 24 h of rotation, previous tool secret (401 otherwise, body not read before); conversation by
+  (binding, `conversation_id`) in `in_progress` before `deadline_at`; idempotency key
+  `sha256(conversation_id \0 toolName \0 canonical JSON args)`; AO `agentExternalToolGateway` with the binding
+  allow-list and the stored scope and subject. Refusals are `200 { ok: false, error }` with `not_allowed | expired |
+  invalid_arguments | conflict | unavailable` (`RATE_LIMITED` / `RATE_LIMIT_UNAVAILABLE` -> `unavailable`).
+- **Bindings API** additively returns `toolEndpointPath` (`/api/elevenlabs/b/{routeKey}/tools`).
+- **UI**: test call panel in the wizard (replaces the placeholder) and on the binding page; AO agent detail "Voice"
+  tab lists the bindings of that agent. Microphone denied -> text-only session. The AO agent page now passes injected
+  tab labels through `t()`, so i18n keys work as `groupLabel`.
+- **Dependencies**: `@elevenlabs/client` pinned to `1.39.2` (newer releases were inside the repo's 5-day npm age
+  gate), `@open-mercato/enterprise`, `@open-mercato/queue`. No migration in this phase.
+- **Tests**: unit (`conversation-commands`, `invitee-and-tool-call`, `tool-route`, `runner-and-service`);
+  integration `TC-ELEVENLABS-003` (conversations, invitee, link reissue) and `TC-ELEVENLABS-004` (server-tool route,
+  secret rotation, refusals) against the fake ElevenLabs server (token endpoint added).
+- **Open points**: the generic agent's principal has only `elevenlabs.view`, so tools needing other features are
+  refused by ACL; apps declare their own agent with a fitting principal. The Voice tab is injected on every agent and
+  shows a note for non-ElevenLabs agents (no visibility predicate on injected tabs). Conversations left in `ending`
+  count toward the concurrency limit until Phase 4 settles them or the AO sweeper expires them. The server-tool route
+  has no per-IP rate limit (the per-run gateway limit applies after authentication). Enabling
+  `OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS` now also needs `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
+
 ## Changelog
 
 - 2026-12-10 - Skeleton, gap map and open questions.
@@ -839,3 +893,6 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   runner key.
 - 2026-12-14 - Phase 2 implemented: `@open-mercato/enterprise-elevenlabs` package, credentials and health check, env preset,
   typed client, bindings with mirror, drift and tool provisioning, Agents tab, connect wizard and binding page.
+- 2026-12-14 - Phase 3 implemented: ElevenLabs runtime runner and `elevenlabs.voice_conversation`, conversation
+  lifecycle commands, invitee binding with single-use links, accept/decline/client-ended, ring timeout, public
+  server-tool route, test call panel and AO "Voice" tab; post-call fallback worker stubbed for Phase 4.

@@ -84,8 +84,11 @@
     }
   },
   "dependencies": {
+    "@elevenlabs/client": "1.39.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/core": "workspace:*",
+    "@open-mercato/enterprise": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
     "@open-mercato/ui": "workspace:*"
   },
   "peerDependencies": {

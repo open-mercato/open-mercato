@@ -1,0 +1,351 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AgentExternalRunService } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/agentExternalRunService'
+import { ElevenLabsAgentBinding, ElevenLabsConversation, type ElevenLabsConversationStatus } from '../data/entities'
+import type { TransitionConversationInput, TransitionConversationResult } from '../commands/conversations'
+import { CONVERSATION_INVALID_TRANSITION_CODE, getConversationJobEnqueuer } from '../commands/conversations'
+import { computeAnsweredDeadline, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS } from './conversation-settings'
+import { generateLinkToken, hashLinkToken } from './invitee'
+import type { ElevenLabsClientFactory } from './credentials'
+import type { DynamicVariables } from './variables'
+
+const logger = createLogger('elevenlabs').child({ component: 'conversations' })
+
+export const AGENT_EXTERNAL_RUN_SERVICE_KEY = 'agentExternalRunService'
+
+/** Anything that resolves DI keys: an Awilix container or a worker job context. */
+export type ServiceResolver = { resolve: <T = unknown>(name: string) => T }
+
+/** Server-side conversation context (encrypted column). Never returned to the browser as a whole. */
+export type ConversationContext = {
+  variables: Record<string, unknown>
+  subject: { entityType: string; id: string; fields?: Record<string, string | number | boolean> } | null
+  dynamicVariables: DynamicVariables
+}
+
+export type ConversationOutcome = 'completed' | 'declined' | 'missed' | 'ended_by_user' | 'failed'
+
+type CommandBusLike = {
+  execute: <TInput, TResult>(commandId: string, options: { input: TInput; ctx: CommandRuntimeContext }) => Promise<{ result: TResult }>
+}
+
+export function readConversationContext(record: Pick<ElevenLabsConversation, 'context'>): ConversationContext {
+  const raw = record.context && typeof record.context === 'object' ? record.context : {}
+  const variables = raw.variables && typeof raw.variables === 'object' && !Array.isArray(raw.variables)
+    ? (raw.variables as Record<string, unknown>)
+    : {}
+  const dynamicVariables = raw.dynamicVariables && typeof raw.dynamicVariables === 'object' && !Array.isArray(raw.dynamicVariables)
+    ? (raw.dynamicVariables as DynamicVariables)
+    : {}
+  const subjectRaw = raw.subject
+  const subject = subjectRaw && typeof subjectRaw === 'object' && !Array.isArray(subjectRaw)
+    && typeof (subjectRaw as Record<string, unknown>).entityType === 'string'
+    && typeof (subjectRaw as Record<string, unknown>).id === 'string'
+    ? (subjectRaw as ConversationContext['subject'])
+    : null
+  return { variables, subject, dynamicVariables }
+}
+
+/** Command context for server-side writers (runner, workers, public routes): no end-user actor. */
+export function buildSystemCommandContext(
+  container: ServiceResolver,
+  scope: { tenantId: string; organizationId: string },
+  request?: Request,
+): CommandRuntimeContext {
+  return {
+    container,
+    auth: null,
+    organizationScope: null,
+    selectedOrganizationId: scope.organizationId,
+    organizationIds: [scope.organizationId],
+    tenantId: scope.tenantId,
+    ...(request ? { request } : {}),
+  } as unknown as CommandRuntimeContext
+}
+
+export async function executeConversationCommand<TInput, TResult>(
+  container: ServiceResolver,
+  commandId: string,
+  input: TInput,
+  scope: { tenantId: string; organizationId: string },
+): Promise<TResult> {
+  const commandBus = container.resolve<CommandBusLike>('commandBus')
+  const { result } = await commandBus.execute<TInput, TResult>(commandId, {
+    input,
+    ctx: buildSystemCommandContext(container, scope),
+  })
+  return result
+}
+
+export async function transitionConversation(
+  container: ServiceResolver,
+  input: TransitionConversationInput,
+): Promise<TransitionConversationResult> {
+  return executeConversationCommand<TransitionConversationInput, TransitionConversationResult>(
+    container,
+    'elevenlabs.conversation.transition',
+    input,
+    { tenantId: input.tenantId, organizationId: input.organizationId },
+  )
+}
+
+export function isInvalidTransitionError(error: unknown): boolean {
+  if (!isCrudHttpError(error)) return false
+  const body = error.body as Record<string, unknown> | undefined
+  return body?.code === CONVERSATION_INVALID_TRANSITION_CODE
+}
+
+function reportFailure(error: unknown, code: string, attributes: Record<string, string>): void {
+  logger.warn('conversation step failed', { code, ...attributes, err: error instanceof Error ? error.message : String(error) })
+  getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code, attributes })
+}
+
+function resolveRunService(container: ServiceResolver): AgentExternalRunService | null {
+  try {
+    return container.resolve<AgentExternalRunService>(AGENT_EXTERNAL_RUN_SERVICE_KEY)
+  } catch {
+    return null
+  }
+}
+
+/** Settles the AO run with a provider-neutral outcome. Failures are reported; the conversation state stands. */
+export async function completeRun(container: ServiceResolver, runId: string | null | undefined, outcome: ConversationOutcome): Promise<void> {
+  if (!runId) return
+  const service = resolveRunService(container)
+  if (!service) {
+    logger.warn('agentExternalRunService is not registered; the AO run is left to the expiry sweeper', { runId })
+    return
+  }
+  try {
+    await service.complete(runId, { status: 'ok', output: { outcome } })
+  } catch (error) {
+    reportFailure(error, 'elevenlabs.run_complete_failed', { runId, outcome })
+  }
+}
+
+export async function failRun(container: ServiceResolver, runId: string | null | undefined, code: string): Promise<void> {
+  if (!runId) return
+  const service = resolveRunService(container)
+  if (!service) return
+  try {
+    await service.fail(runId, code)
+  } catch (error) {
+    reportFailure(error, 'elevenlabs.run_fail_failed', { runId })
+  }
+}
+
+export async function reportRunProgress(container: ServiceResolver, runId: string | null | undefined, data: Record<string, unknown>): Promise<void> {
+  if (!runId) return
+  const service = resolveRunService(container)
+  if (!service) return
+  try {
+    await service.progress(runId, data)
+  } catch (error) {
+    logger.debug('run progress emit failed', { runId, err: error instanceof Error ? error.message : String(error) })
+  }
+}
+
+export async function loadConversation(em: EntityManager, id: string): Promise<ElevenLabsConversation | null> {
+  return findOneWithDecryption(em, ElevenLabsConversation, { id })
+}
+
+export async function loadBindingFor(em: EntityManager, conversation: ElevenLabsConversation): Promise<ElevenLabsAgentBinding | null> {
+  return findOneWithDecryption(
+    em,
+    ElevenLabsAgentBinding,
+    { id: conversation.bindingId, tenantId: conversation.tenantId, organizationId: conversation.organizationId },
+    undefined,
+    { tenantId: conversation.tenantId, organizationId: conversation.organizationId },
+  )
+}
+
+function scopeOf(conversation: ElevenLabsConversation): { id: string; tenantId: string; organizationId: string } {
+  return { id: conversation.id, tenantId: conversation.tenantId, organizationId: conversation.organizationId }
+}
+
+/**
+ * Ring timeout: a conversation still `requested` at its ring deadline is `missed`, and the run
+ * completes with outcome `missed`. Idempotent and safe against a concurrent accept (the transition
+ * expects `requested`).
+ */
+export async function markMissed(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<'missed' | 'skipped'> {
+  if (conversation.status !== 'requested') return 'skipped'
+  try {
+    const result = await transitionConversation(container, {
+      ...scopeOf(conversation),
+      to: 'missed',
+      from: ['requested'],
+      outcome: 'missed',
+      endedAt: new Date(),
+    })
+    if (!result.changed) return 'skipped'
+    await completeRun(container, result.agentRunId, 'missed')
+    return 'missed'
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return 'skipped'
+    throw error
+  }
+}
+
+export type AcceptOutcome =
+  | { ok: true; conversationToken: string; remoteConversationId: string; dynamicVariables: DynamicVariables; expiresAt: string }
+  | { ok: false; code: 'not_requested' | 'missed' | 'binding_unavailable' | 'remote_conversation_missing' }
+
+/**
+ * Accept: mints the ElevenLabs conversation token with the server-side API key and binds the
+ * returned `conversation_id` to this conversation BEFORE the call starts, so every server-tool call
+ * resolves to it. The browser gets the token and the display variables only; the context stays here.
+ */
+export async function acceptConversation(params: {
+  container: ServiceResolver
+  em: EntityManager
+  conversation: ElevenLabsConversation
+  now?: Date
+}): Promise<AcceptOutcome> {
+  const { container, em, conversation } = params
+  const now = params.now ?? new Date()
+  if (conversation.status !== 'requested') return { ok: false, code: 'not_requested' }
+  if (conversation.deadlineAt.getTime() <= now.getTime()) {
+    await markMissed(container, conversation)
+    return { ok: false, code: 'missed' }
+  }
+  const binding = await loadBindingFor(em, conversation)
+  if (!binding || binding.deletedAt || !binding.isActive) return { ok: false, code: 'binding_unavailable' }
+
+  const clientFactory = container.resolve<ElevenLabsClientFactory>('elevenLabsClientFactory')
+  const client = await clientFactory({ tenantId: conversation.tenantId, organizationId: conversation.organizationId })
+  const minted = await client.getConversationToken(binding.remoteAgentId, { branchId: binding.remoteBranchId ?? null })
+  if (!minted.conversationId) return { ok: false, code: 'remote_conversation_missing' }
+
+  const answeredAt = new Date()
+  const deadlineAt = computeAnsweredDeadline(binding, answeredAt)
+  try {
+    await transitionConversation(container, {
+      ...scopeOf(conversation),
+      to: 'in_progress',
+      from: ['requested'],
+      remoteConversationId: minted.conversationId,
+      answeredAt,
+      deadlineAt,
+    })
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return { ok: false, code: 'not_requested' }
+    throw error
+  }
+  await reportRunProgress(container, conversation.agentRunId, { status: 'on_call', conversationId: conversation.id })
+  return {
+    ok: true,
+    conversationToken: minted.token,
+    remoteConversationId: minted.conversationId,
+    dynamicVariables: readConversationContext(conversation).dynamicVariables,
+    expiresAt: deadlineAt.toISOString(),
+  }
+}
+
+export async function declineConversation(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<{ ok: boolean }> {
+  try {
+    const result = await transitionConversation(container, {
+      ...scopeOf(conversation),
+      to: 'declined',
+      from: ['requested'],
+      outcome: 'declined',
+      endedAt: new Date(),
+    })
+    if (result.changed) await completeRun(container, result.agentRunId, 'declined')
+    return { ok: true }
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return { ok: false }
+    throw error
+  }
+}
+
+/**
+ * The browser says the call ended. Only a fast path: the conversation moves to `ending` and the
+ * post-call fallback is scheduled; the post-call webhook (Phase 4) settles outcome and transcript.
+ */
+export async function reportClientEnded(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<{ ok: boolean; status: ElevenLabsConversationStatus }> {
+  if (conversation.status === 'ending') return { ok: true, status: 'ending' }
+  let result: TransitionConversationResult
+  try {
+    result = await transitionConversation(container, {
+      ...scopeOf(conversation),
+      to: 'ending',
+      from: ['in_progress'],
+      endedAt: new Date(),
+    })
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return { ok: false, status: conversation.status }
+    throw error
+  }
+  if (result.changed) {
+    await reportRunProgress(container, conversation.agentRunId, { status: 'ending', conversationId: conversation.id })
+    if (conversation.remoteConversationId) {
+      try {
+        await getConversationJobEnqueuer().enqueuePostCallFallback(
+          {
+            conversationId: conversation.id,
+            tenantId: conversation.tenantId,
+            organizationId: conversation.organizationId,
+            remoteConversationId: conversation.remoteConversationId,
+          },
+          ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS,
+        )
+      } catch (error) {
+        reportFailure(error, 'elevenlabs.post_call_fallback_enqueue_failed', { conversationId: conversation.id })
+      }
+    }
+  }
+  return { ok: true, status: 'ending' }
+}
+
+/**
+ * Issues a new accept link for a `link` invitee and invalidates the previous one (only the hash is
+ * stored). Lets the external app that delivers the invitation obtain the token for a conversation a
+ * workflow started.
+ */
+export async function reissueLink(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<{ ok: true; linkToken: string; expiresAt: string } | { ok: false; code: 'not_link' | 'not_requested' }> {
+  if (conversation.inviteeKind !== 'link') return { ok: false, code: 'not_link' }
+  if (conversation.status !== 'requested' || conversation.deadlineAt.getTime() <= Date.now()) return { ok: false, code: 'not_requested' }
+  const linkToken = generateLinkToken()
+  try {
+    await executeConversationCommand(container, 'elevenlabs.conversation.reissue_link', {
+      ...scopeOf(conversation),
+      inviteeRef: hashLinkToken(linkToken),
+    }, conversation)
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return { ok: false, code: 'not_requested' }
+    throw error
+  }
+  return { ok: true, linkToken, expiresAt: conversation.deadlineAt.toISOString() }
+}
+
+/**
+ * AO cancelled the run (expiry sweeper, workflow cancellation). The run is already settled by AO,
+ * so only the conversation moves: `expired` for the AO deadline, `failed` otherwise. A conversation
+ * that is already terminal is left alone.
+ */
+export async function cancelConversationForRun(
+  container: ServiceResolver,
+  conversation: ElevenLabsConversation,
+  reason: string,
+): Promise<void> {
+  const to: ElevenLabsConversationStatus = reason === 'external_timeout' ? 'expired' : 'failed'
+  if (!['requested', 'in_progress', 'ending'].includes(conversation.status)) return
+  const lastError = /^[a-z][a-z0-9_.-]{0,99}$/.test(reason) ? reason : 'cancelled'
+  try {
+    await transitionConversation(container, {
+      ...scopeOf(conversation),
+      to,
+      outcome: 'failed',
+      lastError,
+      endedAt: new Date(),
+    })
+  } catch (error) {
+    if (isInvalidTransitionError(error)) return
+    throw error
+  }
+}

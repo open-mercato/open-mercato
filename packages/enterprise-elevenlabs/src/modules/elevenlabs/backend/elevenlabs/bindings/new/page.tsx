@@ -13,11 +13,11 @@ import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
-import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StepIndicator, type StepIndicatorStep } from '@open-mercato/ui/primitives/step-indicator'
 import { AgentMirrorPanel } from '../../../../components/AgentMirrorPanel'
 import { ProvisioningPanel } from '../../../../components/ProvisioningPanel'
+import { TestCallPanel } from '../../../../components/TestCallPanel'
 import {
   buildBindingFields,
   buildBindingGroups,
@@ -266,17 +266,15 @@ export default function ConnectAgentWizardPage() {
                 </p>
                 <ProvisioningPanel bindingId={bindingId} provisionedTools={{}} canManage onChanged={() => undefined} />
               </section>
-              <section className="space-y-2 rounded-lg border border-dashed p-4" data-testid="elevenlabs-wizard-test-call-placeholder">
+              <section className="space-y-3 rounded-lg border p-4" data-testid="elevenlabs-wizard-test-call">
                 <h2 className="flex items-center gap-2 text-base font-semibold">
                   <Phone className="size-4" />
                   {t('elevenlabs.wizard.testCallTitle', 'Test call')}
                 </h2>
-                <Alert status="information">
-                  <AlertTitle>{t('elevenlabs.wizard.testCallLaterTitle', 'Not available yet')}</AlertTitle>
-                  <AlertDescription>
-                    {t('elevenlabs.wizard.testCallLaterBody', 'Test calls arrive with in-app voice conversations in a later release.')}
-                  </AlertDescription>
-                </Alert>
+                <p className="text-sm text-muted-foreground">
+                  {t('elevenlabs.wizard.testCallHelp', 'Provision the tools first, then talk to the agent from this browser.')}
+                </p>
+                <TestCallPanel bindingId={bindingId} />
               </section>
               <Button type="button" onClick={() => router.push(`/backend/elevenlabs/bindings/${encodeURIComponent(bindingId)}`)}>
                 {t('elevenlabs.wizard.finish', 'Open binding')}

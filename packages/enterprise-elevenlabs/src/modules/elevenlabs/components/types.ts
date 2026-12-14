@@ -35,6 +35,7 @@ export type BindingItem = {
   maxDurationSeconds: number
   ringTimeoutSeconds: number
   provisionedTools: Record<string, string>
+  toolEndpointPath?: string
   snapshotVersionId: string | null
   snapshotFetchedAt: string | null
   remoteUpdatedAt: string | null

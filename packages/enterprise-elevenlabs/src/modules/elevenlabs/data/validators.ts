@@ -114,3 +114,15 @@ export const bindingListQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
   id: z.uuid().optional(),
 })
+
+/**
+ * Result of a voice conversation run. `outcome` is provider-neutral (`completed`, `declined`,
+ * `missed`, `ended_by_user`, `failed`, or an agent-defined value such as `booked`); `summary` and
+ * `data` come from the post-call analysis.
+ */
+export const voiceConversationResultSchema = z.object({
+  outcome: z.string().trim().min(1).max(100),
+  summary: z.string().max(4000).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+})
+export type VoiceConversationResult = z.infer<typeof voiceConversationResultSchema>

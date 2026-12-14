@@ -120,6 +120,12 @@ export async function startFakeElevenLabs(options: { expectedApiKey: string; age
         return sendJson(res, 200, tools.get(id))
       }
     }
+    if (url.pathname === '/v1/convai/conversation/token' && req.method === 'GET') {
+      const agentId = url.searchParams.get('agent_id') ?? ''
+      if (!agents.has(agentId)) return sendJson(res, 404, { detail: { status: 'agent_not_found' } })
+      counter += 1
+      return sendJson(res, 200, { token: `conv_token_qa_${counter}`, conversation_id: `conv_qa_${Date.now()}_${counter}` })
+    }
     if (url.pathname === '/v1/workspace/webhooks' && req.method === 'POST') {
       counter += 1
       const id = `wh_qa_${counter}`

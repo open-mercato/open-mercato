@@ -366,7 +366,7 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
             )}
             {injectedTabs.map((tab) => (
               <TabsTrigger key={tab.id} value={tab.id}>
-                {tab.label}
+                {t(tab.label, tab.label)}
               </TabsTrigger>
             ))}
           </TabsList>

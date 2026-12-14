@@ -12,6 +12,7 @@ import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { AgentMirrorPanel } from '../../../../components/AgentMirrorPanel'
 import { DriftBanner } from '../../../../components/DriftBanner'
 import { ProvisioningPanel } from '../../../../components/ProvisioningPanel'
+import { TestCallPanel } from '../../../../components/TestCallPanel'
 import { useCanManageBindings } from '../../../../components/useCanManageBindings'
 import { buildBindingFields, buildBindingGroups, toBindingPayload, type BindingFormValues } from '../../../../components/bindingForm'
 import type { BindingItem, BindingListResponse } from '../../../../components/types'
@@ -151,6 +152,10 @@ export default function BindingDetailPage({ params }: { params?: { id?: string }
               canManage={canManageBindings}
               onChanged={load}
             />
+          </section>
+          <section className="space-y-3 rounded-lg border p-4">
+            <h2 className="text-base font-semibold">{t('elevenlabs.detail.testCallTitle', 'Test call')}</h2>
+            <TestCallPanel bindingId={binding.id} disabled={!binding.isActive} />
           </section>
           <section className="space-y-3 rounded-lg border p-4">
             <h2 className="text-base font-semibold">{t('elevenlabs.detail.mirrorTitle', 'ElevenLabs agent')}</h2>
