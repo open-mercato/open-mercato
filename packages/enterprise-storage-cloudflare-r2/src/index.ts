@@ -42,6 +42,8 @@ export const CLOUDFLARE_R2_REGION = 'auto' as const
 export const CLOUDFLARE_R2_JURISDICTIONS = ['default', 'eu', 'fedramp'] as const
 export const CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_R2_ALLOWED_CREDENTIAL_PREFIXES' as const
+export const CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS =
+  'OM_STORAGE_CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES' as const
 
 export type CloudflareR2Jurisdiction = (typeof CLOUDFLARE_R2_JURISDICTIONS)[number]
 
@@ -312,11 +314,30 @@ export const cloudflareR2ConfigSchema = z
 
 export type CloudflareR2Config = z.infer<typeof cloudflareR2ConfigSchema>
 
+function readCloudflareR2AllowedCredentialPrefixesFromEnv(
+  env: Record<string, string | undefined>,
+): string[] {
+  const merged = new Set<string>()
+  for (const envName of [
+    CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV,
+    CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS,
+  ]) {
+    for (const prefix of parseAllowedCredentialPrefixes(env[envName])) {
+      merged.add(prefix)
+    }
+  }
+  return [...merged]
+}
+
 export function readCloudflareR2SettingsFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): Record<string, unknown> {
   const allowInternal = isAllowInternalStorageEndpointsEnabled(env)
-  const rawAllowedPrefixes = env[CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV]?.trim()
+  const rawAllowedParts = [
+    env[CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV]?.trim(),
+    env[CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]?.trim(),
+  ].filter((part): part is string => Boolean(part))
+  const rawAllowedPrefixes = rawAllowedParts.length > 0 ? rawAllowedParts.join(',') : undefined
   return {
     accountId: env.OM_STORAGE_R2_ACCOUNT_ID?.trim() || undefined,
     bucket: env.OM_STORAGE_R2_BUCKET?.trim() || undefined,
@@ -432,8 +453,8 @@ export interface ResolveCloudflareR2CredentialsOptions {
   readonly credentialsEnvPrefix?: string
   readonly env?: Record<string, string | undefined>
   /**
-   * When set to `false`, enforces the superadmin/allowlist policy directly inside
-   * credential resolution (in addition to `storage-host`'s policy gate).
+   * Only when explicitly `true` may an unallowlisted `credentialsEnvPrefix` be used;
+   * otherwise (`false` or `undefined`), fails closed unless the prefix is allowlisted.
    */
   readonly isSuperAdmin?: boolean
   readonly allowedCredentialPrefixes?: readonly string[]
@@ -457,11 +478,11 @@ export function resolveCloudflareR2Credentials(
       )
     }
 
-    if (options.isSuperAdmin === false) {
+    if (options.isSuperAdmin !== true) {
       const mergedAllowlist = [
         ...(options.allowedCredentialPrefixes ?? []),
         ...(options.settings.allowedCredentialPrefixes ?? []),
-        ...parseAllowedCredentialPrefixes(env[CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV]),
+        ...readCloudflareR2AllowedCredentialPrefixesFromEnv(env),
       ]
       assertCredentialsEnvPrefixAllowed(prefix, {
         allowedPrefixes: mergedAllowlist,
@@ -558,6 +579,7 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
   private readonly pathPrefix: string
   private readonly scope: StorageDriverScope | null
   private readonly defaultNamespace?: string
+  private readonly timeoutMs: number
   private readonly logger?: StorageDriverLogger
 
   constructor(options: CloudflareR2DriverOptions) {
@@ -645,6 +667,7 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     this.pathPrefix = pathPrefix
     this.scope = validatedScope
     this.defaultNamespace = options.namespace?.trim() || undefined
+    this.timeoutMs = settings.timeoutMs ?? DEFAULT_SIGV4_TIMEOUT_MS
     this.logger = options.logger
 
     this.client = new SigV4StorageClient({
@@ -655,7 +678,7 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
       secretAccessKey: credentials.secretAccessKey,
       sessionToken: credentials.sessionToken,
       forcePathStyle: true,
-      timeoutMs: settings.timeoutMs ?? DEFAULT_SIGV4_TIMEOUT_MS,
+      timeoutMs: this.timeoutMs,
       partSizeBytes: settings.partSizeBytes ?? DEFAULT_SIGV4_MULTIPART_PART_SIZE_BYTES,
       allowInternalEndpoints: allowInternal,
       env,
@@ -722,19 +745,34 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     }
   }
 
+  private resolveEffectiveNamespace(partitionCode?: string | null): string | undefined {
+    const provided = typeof partitionCode === 'string' ? partitionCode.trim() : ''
+    if (this.defaultNamespace) {
+      if (provided && provided !== this.defaultNamespace) {
+        throw new StorageDriverError(
+          'scope_violation',
+          `Storage operation partitionCode "${provided}" does not match active driver namespace "${this.defaultNamespace}".`,
+        )
+      }
+      return this.defaultNamespace
+    }
+    return provided || undefined
+  }
+
   prepareStoragePath(payload: {
     partitionCode: string
     orgId: string | null | undefined
     tenantId: string | null | undefined
     fileName: string
   }): string {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveOrgId, effectiveTenantId } = this.resolveWriteScope(
       payload.orgId,
       payload.tenantId,
     )
     return buildStorageObjectKey({
       pathPrefix: this.pathPrefix,
-      partitionCode: payload.partitionCode,
+      partitionCode: effectiveNamespace ?? payload.partitionCode,
       orgId: effectiveOrgId,
       tenantId: effectiveTenantId,
       fileName: payload.fileName,
@@ -750,13 +788,17 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
     const result = await this.client.putObject({
       key,
@@ -784,13 +826,17 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
     const result = await this.client.putStream({
       key,
@@ -815,9 +861,10 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ buffer: Buffer; contentType?: string }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     const result = await this.client.getObject({ key })
     return {
@@ -827,9 +874,10 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
   }
 
   async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     const result = await this.client.getStream({ key })
     return result.stream
@@ -840,13 +888,26 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     storagePath: string,
   ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
     const stream = await this.readStream(partitionCode, storagePath)
-    return toLocalPathFromStream(stream, storagePath, { prefix: 'om-r2-' })
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort(new StorageDriverError('timeout', 'Cloudflare R2 stream download timed out.'))
+    }, this.timeoutMs)
+    timer.unref()
+    try {
+      return await toLocalPathFromStream(stream, storagePath, {
+        prefix: 'om-r2-',
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     try {
       await this.client.deleteObject({ key })
@@ -868,17 +929,19 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     await this.client.deleteObject({ key })
   }
 
   async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     await this.client.deletePendingUpload({ key })
   }
@@ -895,6 +958,7 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
     const scopedPrefix = assertStorageListPrefixScoped(input.prefix, this.scope, {
       pathPrefix: this.pathPrefix,
       namespace: this.defaultNamespace,
+      requireScopeSegments: true,
     })
     const result = await this.client.listObjects({
       prefix: scopedPrefix,
@@ -978,7 +1042,7 @@ export const cloudflareR2StorageDriver: StorageDriverDefinition<
     // Propagate StorageDriverError('unsafe_endpoint') directly so resolveStorageProvider
     // surfaces `unsafe_endpoint` while sync validator bridges catch it as `false`.
     assertStaticallySafeStorageEndpoint(endpoint, {
-      allowInternal: context.settings.allowInternalEndpoints,
+      allowInternal: context.settings.allowInternalEndpoints === true,
     })
 
     if (context.stage === 'resolved') {
@@ -997,6 +1061,10 @@ export const cloudflareR2StorageDriver: StorageDriverDefinition<
   },
   create({ settings, rawConfig }, host: StorageDriverHost): StorageDriverInstance {
     assertEnterpriseStorageEnabled(host.env, CLOUDFLARE_R2_PACKAGE_NAME)
+    const privilegedHost = host as StorageDriverHost & {
+      readonly isSuperAdmin?: boolean
+      readonly trustedPartitionConfig?: boolean
+    }
     return new CloudflareR2StorageDriver({
       settings,
       config: rawConfig,
@@ -1004,6 +1072,8 @@ export const cloudflareR2StorageDriver: StorageDriverDefinition<
       scope: host.scope ?? null,
       namespace: host.namespace ?? host.partitionCode,
       logger: host.logger,
+      isSuperAdmin:
+        privilegedHost.isSuperAdmin === true || privilegedHost.trustedPartitionConfig === true,
     })
   },
 })

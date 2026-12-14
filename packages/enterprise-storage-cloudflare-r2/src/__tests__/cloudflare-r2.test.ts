@@ -26,6 +26,7 @@ import { describeEnterpriseStorageDriverContract } from '@open-mercato/enterpris
 import packageJson from '../../package.json'
 import cloudflareR2StorageDriver, {
   CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV,
+  CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS,
   CLOUDFLARE_R2_DRIVER_KEY,
   CLOUDFLARE_R2_PROVIDER_ID,
   CloudflareR2StorageDriver,
@@ -33,6 +34,7 @@ import cloudflareR2StorageDriver, {
   cloudflareR2SettingsSchema,
   normalizeCloudflareR2Binding,
   readCloudflareR2SettingsFromEnv,
+  resolveCloudflareR2Credentials,
   resolveCloudflareR2Endpoint,
 } from '../index'
 
@@ -866,10 +868,37 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
         }),
       ).rejects.toMatchObject({ code: 'permission_denied' })
 
-      // Direct driver constructor with isSuperAdmin: false also rejects unallowlisted prefix
-      expect(
-        () =>
-          new CloudflareR2StorageDriver({
+      // Direct driver constructor with isSuperAdmin: false OR omitted (undefined) fails closed
+      for (const superAdminFlag of [false, undefined] as const) {
+        expect(
+          () =>
+            new CloudflareR2StorageDriver({
+              settings: {
+                accountId: TEST_ACCOUNT_ID,
+                bucket,
+                endpoint: mockServer.baseUrl,
+                allowInternalEndpoints: true,
+              },
+              config: { credentialsEnvPrefix: 'TENANT_A' },
+              env: noAllowEnv,
+              ...(superAdminFlag !== undefined ? { isSuperAdmin: superAdminFlag } : {}),
+            }),
+        ).toThrow(/not allowlisted/i)
+      }
+
+      // Direct resolveCloudflareR2Credentials with isSuperAdmin undefined also fails closed
+      expect(() =>
+        resolveCloudflareR2Credentials({
+          settings: { accountId: TEST_ACCOUNT_ID, bucket },
+          credentialsEnvPrefix: 'TENANT_A',
+          env: noAllowEnv,
+        }),
+      ).toThrow(/not allowlisted/i)
+
+      // Direct driver create() without host privilege also fails closed
+      expect(() =>
+        cloudflareR2StorageDriver.create(
+          {
             settings: {
               accountId: TEST_ACCOUNT_ID,
               bucket,
@@ -877,12 +906,13 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
               allowInternalEndpoints: true,
             },
             config: { credentialsEnvPrefix: 'TENANT_A' },
-            env: noAllowEnv,
-            isSuperAdmin: false,
-          }),
+            rawConfig: { credentialsEnvPrefix: 'TENANT_A' },
+          },
+          { logger: SILENT_LOGGER, env: noAllowEnv },
+        ),
       ).toThrow(/not allowlisted/i)
 
-      // Allowlisted prefix succeeds for non-superadmin and signs with TENANT_A_AK
+      // Allowlisted prefix succeeds via OM_STORAGE_R2_ALLOWED_CREDENTIAL_PREFIXES
       const allowEnv = createBaseEnv({
         [CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV]: 'TENANT_A',
         TENANT_A_ACCESS_KEY_ID: 'TENANT_A_AK',
@@ -905,6 +935,33 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
         'Credential=TENANT_A_AK/',
       )
 
+      // Allowlisted prefix ALSO succeeds via OM_STORAGE_CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES
+      const aliasAllowEnv = createBaseEnv({
+        [CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]: 'TENANT_ALIAS',
+        TENANT_ALIAS_ACCESS_KEY_ID: 'TENANT_ALIAS_AK',
+        TENANT_ALIAS_SECRET_ACCESS_KEY: 'TENANT_ALIAS_SK',
+      })
+      const aliasSettings = cloudflareR2SettingsSchema.parse(
+        readCloudflareR2SettingsFromEnv(aliasAllowEnv),
+      )
+      expect(aliasSettings.allowedCredentialPrefixes).toEqual(['TENANT_ALIAS'])
+      const aliasDriver = await resolveStorageProvider(CLOUDFLARE_R2_DRIVER_KEY, {
+        env: aliasAllowEnv,
+        config: { credentialsEnvPrefix: 'TENANT_ALIAS' },
+        isSuperAdmin: false,
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+      })
+      await aliasDriver.store({
+        partitionCode: 'docs',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'alias-allowlisted.txt',
+        buffer: Buffer.from('ok-alias'),
+      })
+      expect(mockServer.requests.at(-1)?.headers.authorization).toContain(
+        'Credential=TENANT_ALIAS_AK/',
+      )
+
       // Superadmin succeeds without allowlist and signs with ADMIN_R2_AK
       const adminEnv = createBaseEnv({
         OM_STORAGE_R2_ACCESS_KEY_ID: undefined,
@@ -912,12 +969,19 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
         ADMIN_R2_ACCESS_KEY_ID: 'ADMIN_R2_AK',
         ADMIN_R2_SECRET_ACCESS_KEY: 'ADMIN_R2_SK',
       })
-      const superDriver = await resolveStorageProvider(CLOUDFLARE_R2_DRIVER_KEY, {
-        env: adminEnv,
-        config: { credentialsEnvPrefix: 'ADMIN_R2' },
-        isSuperAdmin: true,
-        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
-      })
+      const superDriver = await cloudflareR2StorageDriver.create(
+        {
+          settings: cloudflareR2SettingsSchema.parse(readCloudflareR2SettingsFromEnv(adminEnv)),
+          config: { credentialsEnvPrefix: 'ADMIN_R2' },
+          rawConfig: { credentialsEnvPrefix: 'ADMIN_R2' },
+        },
+        {
+          logger: SILENT_LOGGER,
+          env: adminEnv,
+          scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+          isSuperAdmin: true,
+        } as Parameters<typeof cloudflareR2StorageDriver.create>[1],
+      )
       await superDriver.store({
         partitionCode: 'docs',
         orgId: TEST_ORG_ID,
@@ -1035,6 +1099,144 @@ describe('@open-mercato/enterprise-storage-cloudflare-r2', () => {
 
       await client.deleteObject({ namespace: 'invoices', key: uploaded.key })
       await client.deleteObject({ namespace: 'banners', key: publicAsset.key })
+    })
+
+    it('enforces defaultNamespace across all object operations and rejects empty/foreign partitionCode bypasses', async () => {
+      const scope = { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID }
+      const driver = new CloudflareR2StorageDriver({
+        settings: {
+          accountId: TEST_ACCOUNT_ID,
+          bucket,
+          accessKeyId: 'R2_NS_AK',
+          secretAccessKey: 'R2_NS_SK',
+          endpoint: mockServer.baseUrl,
+          allowInternalEndpoints: true,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'invoices',
+      })
+
+      const ownStored = await driver.store({
+        partitionCode: 'invoices',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'own.txt',
+        buffer: Buffer.from('own-ns'),
+      })
+      const foreignNsKey = `other/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_abc123456789_secret.txt`
+      mockServer.objects.set(foreignNsKey, {
+        body: Buffer.from('other-ns'),
+        contentType: 'text/plain',
+        etag: '"other"',
+        lastModified: new Date(),
+      })
+
+      // Empty partitionCode defaults to defaultNamespace ('invoices'): own key succeeds, foreign-ns key fails
+      const ownRead = await driver.read('', ownStored.storagePath)
+      expect(ownRead.buffer.toString('utf8')).toBe('own-ns')
+      await expect(driver.read('', foreignNsKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.readStream('', foreignNsKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.toLocalPath('', foreignNsKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.delete('', foreignNsKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.deleteStrict('', foreignNsKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.deletePendingUpload('', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+
+      // Foreign partitionCode fails closed across ALL object operations
+      expect(() =>
+        driver.prepareStoragePath({
+          partitionCode: 'other',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+        }),
+      ).toThrow(/namespace/i)
+      await expect(
+        driver.store({
+          partitionCode: 'other',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+          buffer: Buffer.from('x'),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(
+        driver.storeStream({
+          partitionCode: 'other',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+          stream: Readable.from([Buffer.from('x')]),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.read('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.readStream('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.toLocalPath('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.delete('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deleteStrict('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deletePendingUpload('other', foreignNsKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+
+      // listObjects requires tenant/org scope segments on scoped driver
+      await expect(driver.listObjects({ prefix: '' })).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.listObjects({ prefix: 'invoices/' })).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      const validList = await driver.listObjects({
+        prefix: `invoices/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}`,
+      })
+      expect(validList.files.map((f) => f.key)).toEqual([ownStored.storagePath])
+    })
+
+    it('passes explicit allowInternal in validateConfig without reading ambient process.env', () => {
+      const prev = process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+      process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = 'true'
+      try {
+        expect(() =>
+          cloudflareR2StorageDriver.validateConfig({
+            config: {},
+            settings: {
+              endpoint: 'http://127.0.0.1:9000',
+              bucket: 'r2-bucket',
+              accessKeyId: 'ak',
+              secretAccessKey: 'sk',
+            },
+            stage: 'resolved',
+          }),
+        ).toThrow(/not allowed|private|reserved/i)
+
+        expect(
+          cloudflareR2StorageDriver.validateConfig({
+            config: {},
+            settings: {
+              endpoint: 'http://127.0.0.1:9000',
+              bucket: 'r2-bucket',
+              accessKeyId: 'ak',
+              secretAccessKey: 'sk',
+              allowInternalEndpoints: true,
+            },
+            stage: 'resolved',
+          }),
+        ).toBe(true)
+      } finally {
+        if (prev === undefined) delete process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+        else process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = prev
+      }
     })
   })
 

@@ -154,6 +154,16 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
       expect(() => normalizeObjectPathPrefix('foo\\bar')).toThrow(/unsafe characters/i)
       expect(sanitizeObjectFileName('../../..')).toBe('file')
       expect(sanitizeObjectFileName('')).toBe('file')
+
+      // Reject org_* / tenant_* namespaces
+      for (const badNs of ['org_123', 'tenant_456', 'public']) {
+        expect(() =>
+          buildStorageObjectKey({ namespace: badNs, fileName: 'a.txt' }),
+        ).toThrow(/safe path segment/i)
+        expect(() =>
+          assertStorageKeyScoped('invoices/org_o1/tenant_t1/a.txt', scope, { namespace: badNs }),
+        ).toThrow(/safe path segment/i)
+      }
     })
 
     it('enforces tenant, organization, namespace, and pathPrefix containment on keys', () => {
@@ -226,6 +236,45 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
         }),
       ).toThrow(/must include/i)
 
+      // Scoped listObjects requires org/tenant segments by default to prevent foreign-tenant token leaks
+      expect(() =>
+        assertStorageListPrefixScoped('app/invoices/', scope, {
+          pathPrefix: 'app',
+          namespace: 'invoices',
+        }),
+      ).toThrow(/must include/i)
+      expect(() =>
+        assertStorageListPrefixScoped('', scope, {
+          pathPrefix: 'app',
+        }),
+      ).toThrow(/must include/i)
+
+      // Clamp empty and bare pathPrefix to pathPrefix + trailing '/'
+      expect(assertStorageListPrefixScoped('', null, { pathPrefix: 'app' })).toBe('app/')
+      expect(assertStorageListPrefixScoped('app', null, { pathPrefix: 'app' })).toBe('app/')
+      expect(assertStorageListPrefixScoped('', null, { pathPrefix: 'app', namespace: 'invoices' })).toBe(
+        'app/invoices/',
+      )
+      expect(
+        assertStorageListPrefixScoped('app/invoices', null, { pathPrefix: 'app', namespace: 'invoices' }),
+      ).toBe('app/invoices/')
+
+      // Clamp boundary-less tenant prefix to trailing '/' so sibling tenant_ten-2220/ cannot match
+      expect(
+        assertStorageListPrefixScoped('app/invoices/org_org-111/tenant_ten-222', scope, {
+          pathPrefix: 'app',
+          namespace: 'invoices',
+        }),
+      ).toBe('app/invoices/org_org-111/tenant_ten-222/')
+
+      // Preserve filename sub-prefix after tenant segment without forcing trailing '/'
+      expect(
+        assertStorageListPrefixScoped('app/invoices/org_org-111/tenant_ten-222/inv', scope, {
+          pathPrefix: 'app',
+          namespace: 'invoices',
+        }),
+      ).toBe('app/invoices/org_org-111/tenant_ten-222/inv')
+
       expect(() =>
         assertStorageListPrefixScoped('other-prefix/invoices/', scope, { pathPrefix: 'app' }),
       ).toThrow(/pathPrefix/i)
@@ -262,6 +311,8 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
       'http://192.168.1.50:9000',
       'http://169.254.169.254/latest/meta-data/',
       'http://[fd00:ec2::254]/latest/meta-data/',
+      'http://metadata/computeMetadata/v1/',
+      'http://metadata./computeMetadata/v1/',
       'http://metadata.google.internal/computeMetadata/v1/',
       'http://metadata.goog/computeMetadata/v1/',
       'http://[::ffff:127.0.0.1]:9000',
@@ -395,6 +446,48 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
         code: 'custody_permissions_unsafe',
       })
     })
+
+    it('rejects SUID/SGID/sticky special mode bits, uid mismatch, and symlinked parent directories', async () => {
+      // Special bits (0o7000): sticky (0o1600), SGID (0o2600), SUID (0o4600)
+      for (const specialMode of [0o1600, 0o2600, 0o4600]) {
+        const file = join(workDir, `special-${specialMode.toString(8)}.json`)
+        await writeFile(file, '{}', { mode: 0o600 })
+        await chmod(file, specialMode)
+        const stat = await lstat(file)
+        if ((stat.mode & 0o7000) !== 0) {
+          await expect(assertSafeCustodyFile(file, 'GCP key file')).rejects.toMatchObject({
+            code: 'custody_permissions_unsafe',
+          })
+        }
+      }
+
+      // Symlinked parent directory
+      const realSubDir = await mkdtemp(join(workDir, 'real-parent-'))
+      await chmod(realSubDir, 0o700)
+      const innerFile = join(realSubDir, 'key.json')
+      await writeFile(innerFile, '{}', { mode: 0o600 })
+      await chmod(innerFile, 0o600)
+      const linkParentDir = join(workDir, 'symlink-parent')
+      await symlink(realSubDir, linkParentDir)
+      await expect(
+        assertSafeCustodyFile(join(linkParentDir, 'key.json'), 'GCP key file'),
+      ).rejects.toMatchObject({
+        code: 'custody_permissions_unsafe',
+      })
+
+      // UID ownership mismatch
+      if (typeof process.getuid === 'function') {
+        const actualUid = process.getuid()
+        const uidSpy = jest.spyOn(process, 'getuid').mockReturnValue(actualUid + 1)
+        try {
+          await expect(assertSafeCustodyFile(innerFile, 'GCP key file')).rejects.toMatchObject({
+            code: 'custody_permissions_unsafe',
+          })
+        } finally {
+          uidSpy.mockRestore()
+        }
+      }
+    })
   })
 
   describe('Streaming temp file helper (toLocalPathFromStream)', () => {
@@ -438,6 +531,36 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
         }),
       ).rejects.toMatchObject({ code: 'download_failed' })
       expect(await readdir(workDir)).toEqual([])
+    })
+
+    it('sanitizes traversal prefix and allows cleanup() retry after transient rm error', async () => {
+      const subBase = await mkdtemp(join(workDir, 'sub-base-'))
+      await chmod(subBase, 0o700)
+
+      const result = await toLocalPathFromStream(Readable.from([Buffer.from('retry-ok')]), 'doc.txt', {
+        baseTmpDir: subBase,
+        prefix: '../../escape/../',
+      })
+      const tempDir = dirname(result.filePath)
+      expect(dirname(tempDir)).toBe(subBase)
+
+      // Force a transient rm failure by revoking write permission on parent dir (non-root users)
+      const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+      if (!isRoot) {
+        await chmod(subBase, 0o500)
+        try {
+          await expect(result.cleanup()).rejects.toThrow()
+        } finally {
+          await chmod(subBase, 0o700)
+        }
+        // Directory still exists and a retry succeeds
+        await expect(lstat(tempDir)).resolves.toBeDefined()
+        await expect(result.cleanup()).resolves.toBeUndefined()
+        await expect(lstat(tempDir)).rejects.toThrow()
+      } else {
+        await result.cleanup()
+        await expect(lstat(tempDir)).rejects.toThrow()
+      }
     })
   })
 })

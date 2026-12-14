@@ -28,15 +28,27 @@ export async function toLocalPathFromStream(
   options: ToLocalPathFromStreamOptions = {},
 ): Promise<LocalTempFileResult> {
   const baseDir = options.baseTmpDir ?? tmpdir()
-  const dirPrefix = options.prefix ?? 'om-storage-'
+  const rawPrefix = typeof options.prefix === 'string' ? options.prefix.trim() : ''
+  const sanitizedPrefix = rawPrefix.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+  const dirPrefix =
+    sanitizedPrefix.length > 0 && !/^_+$/.test(sanitizedPrefix) ? sanitizedPrefix : 'om-storage-'
   const safeName = sanitizeObjectFileName(fileNameHint ?? 'object.bin')
   const tempDir = await mkdtemp(join(baseDir, dirPrefix))
 
   let cleaned = false
+  let pendingCleanup: Promise<void> | null = null
   const cleanup = async (): Promise<void> => {
     if (cleaned) return
-    cleaned = true
-    await rm(tempDir, { recursive: true, force: true })
+    if (!pendingCleanup) {
+      pendingCleanup = rm(tempDir, { recursive: true, force: true })
+        .then(() => {
+          cleaned = true
+        })
+        .finally(() => {
+          pendingCleanup = null
+        })
+    }
+    await pendingCleanup
   }
 
   try {

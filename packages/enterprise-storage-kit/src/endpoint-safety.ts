@@ -21,6 +21,7 @@ const STORAGE_SUBJECT = 'Storage endpoint'
 
 /** Additional cloud metadata hostnames not matched solely by TLD suffixes. */
 const EXTRA_BLOCKED_METADATA_HOSTS = new Set<string>([
+  'metadata',
   'metadata.goog',
   'metadata.google.internal',
   'metadata.azure.internal',

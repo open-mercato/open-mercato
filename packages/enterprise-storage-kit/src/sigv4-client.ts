@@ -125,6 +125,65 @@ function formatCanonicalQuery(queryParams?: Record<string, string>): string {
     .join('&')
 }
 
+const PATH_STYLE_BUCKET_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$/
+const VIRTUAL_HOST_BUCKET_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
+const HEADER_CRLF_PATTERN = /[\r\n]/
+
+function validateSigV4BucketName(rawBucket: string, usePathStyle: boolean): string {
+  const bucket = typeof rawBucket === 'string' ? rawBucket.trim() : ''
+  if (!bucket || bucket.length > 63 || bucket.includes('..')) {
+    throw new StorageDriverError(
+      'invalid_settings',
+      'SigV4 storage client requires a valid S3-compatible bucket name.',
+    )
+  }
+  const pattern = usePathStyle ? PATH_STYLE_BUCKET_PATTERN : VIRTUAL_HOST_BUCKET_PATTERN
+  if (!pattern.test(bucket)) {
+    throw new StorageDriverError(
+      'invalid_settings',
+      usePathStyle
+        ? 'SigV4 bucket name contains disallowed characters.'
+        : 'SigV4 virtual-hosted bucket name must be a valid lowercase DNS hostname label sequence.',
+    )
+  }
+  return bucket
+}
+
+function normalizeSigV4Header(name: string, value: string): readonly [string, string] {
+  if (HEADER_CRLF_PATTERN.test(name) || HEADER_CRLF_PATTERN.test(value)) {
+    throw new StorageDriverError(
+      'invalid_config',
+      'SigV4 header names and values cannot contain CR or LF characters.',
+    )
+  }
+  return [name.trim().toLowerCase(), value.trim().replace(/[ \t]+/g, ' ')] as const
+}
+
+function scrubCredentialLiterals(message: string, literals: readonly string[] = []): string {
+  let scrubbed = scrubStorageSecrets(message)
+  for (const raw of literals) {
+    if (!raw) continue
+    scrubbed = scrubbed.replaceAll(raw, '[REDACTED]')
+    const encoded = encodeRfc3986(raw)
+    if (encoded !== raw) {
+      scrubbed = scrubbed.replaceAll(encoded, '[REDACTED]')
+    }
+    const uriEncoded = encodeURIComponent(raw)
+    if (uriEncoded !== raw && uriEncoded !== encoded) {
+      scrubbed = scrubbed.replaceAll(uriEncoded, '[REDACTED]')
+    }
+  }
+  return scrubbed
+}
+
+function isAbortOrTimeoutError(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    signal?.aborted === true ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  )
+}
+
 export function buildSigV4Url(
   config: Pick<SigV4StorageClientConfig, 'bucket' | 'endpoint' | 'forcePathStyle'>,
   key: string,
@@ -133,17 +192,30 @@ export function buildSigV4Url(
   const encodedKey = key ? encodeS3KeyPath(key) : ''
   const base = new URL(config.endpoint)
   const usePathStyle = config.forcePathStyle !== false
+  const bucket = validateSigV4BucketName(config.bucket, usePathStyle)
 
   let url: URL
   let canonicalUri: string
   if (usePathStyle) {
     const basePath = trimTrailingSlashes(base.pathname)
-    const fullPath = `${basePath}/${encodeRfc3986(config.bucket)}${encodedKey ? `/${encodedKey}` : ''}`
+    const fullPath = `${basePath}/${encodeRfc3986(bucket)}${encodedKey ? `/${encodedKey}` : ''}`
     url = new URL(base.origin)
     url.pathname = fullPath
     canonicalUri = fullPath
   } else {
-    url = new URL(`${base.protocol}//${config.bucket}.${base.host}`)
+    const expectedHost = `${bucket}.${base.host}`
+    url = new URL(`${base.protocol}//${expectedHost}`)
+    if (
+      url.username !== '' ||
+      url.password !== '' ||
+      url.protocol !== base.protocol ||
+      url.host.toLowerCase() !== expectedHost.toLowerCase()
+    ) {
+      throw new StorageDriverError(
+        'invalid_settings',
+        'SigV4 virtual-hosted bucket name produced an invalid target authority.',
+      )
+    }
     const basePath = trimTrailingSlashes(base.pathname)
     const fullPath = `${basePath}/${encodedKey}`
     url.pathname = fullPath
@@ -190,10 +262,12 @@ export function signSigV4Headers(params: {
     'x-amz-content-sha256': params.payloadHash,
   }
   if (params.config.sessionToken) {
-    baseHeaders['x-amz-security-token'] = params.config.sessionToken
+    const [tokenKey, tokenVal] = normalizeSigV4Header('x-amz-security-token', params.config.sessionToken)
+    baseHeaders[tokenKey] = tokenVal
   }
   for (const [k, v] of Object.entries(params.headers)) {
-    baseHeaders[k.toLowerCase()] = v.trim()
+    const [normKey, normVal] = normalizeSigV4Header(k, v)
+    baseHeaders[normKey] = normVal
   }
 
   const sortedHeaderKeys = Object.keys(baseHeaders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -241,13 +315,22 @@ export function signSigV4PresignedUrl(params: {
   readonly headers?: Record<string, string>
   readonly now?: Date
 }): string {
-  const expires = Math.max(
-    1,
-    Math.min(
-      MAX_SIGV4_PRESIGN_EXPIRES_SECONDS,
-      Math.floor(params.expiresInSeconds ?? DEFAULT_SIGV4_PRESIGN_EXPIRES_SECONDS),
-    ),
-  )
+  let expires: number
+  if (params.expiresInSeconds === undefined) {
+    expires = DEFAULT_SIGV4_PRESIGN_EXPIRES_SECONDS
+  } else {
+    if (
+      typeof params.expiresInSeconds !== 'number' ||
+      !Number.isFinite(params.expiresInSeconds) ||
+      params.expiresInSeconds < 1
+    ) {
+      throw new StorageDriverError(
+        'invalid_config',
+        'Presigned URL expiresInSeconds must be a finite number >= 1.',
+      )
+    }
+    expires = Math.min(MAX_SIGV4_PRESIGN_EXPIRES_SECONDS, Math.floor(params.expiresInSeconds))
+  }
   const { amzDate, dateStamp } = formatAmzDate(params.now ?? new Date())
   const credentialScope = `${dateStamp}/${params.config.region}/s3/aws4_request`
 
@@ -258,7 +341,8 @@ export function signSigV4PresignedUrl(params: {
   }
   for (const [k, v] of Object.entries(params.headers ?? {})) {
     if (v !== undefined && v !== '') {
-      headerMap[k.toLowerCase()] = v.trim()
+      const [normKey, normVal] = normalizeSigV4Header(k, v)
+      headerMap[normKey] = normVal
     }
   }
 
@@ -342,13 +426,20 @@ async function* webReadableToAsyncIterable(
   body: ReadableStream<Uint8Array>,
 ): AsyncIterable<Uint8Array> {
   const reader = body.getReader()
+  let completed = false
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        completed = true
+        break
+      }
       if (value && value.byteLength > 0) yield value
     }
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => undefined)
+    }
     reader.releaseLock()
   }
 }
@@ -386,14 +477,17 @@ function mapHttpErrorToStorageDriverError(params: {
   readonly bodyText: string
   readonly operation: string
   readonly fallbackCode: StorageDriverErrorCode
+  readonly scrubLiterals?: readonly string[]
+  readonly treat404AsNotFound?: boolean
 }): StorageDriverError {
   const xmlCode = extractXmlTag(params.bodyText, 'Code')?.trim() ?? ''
   const xmlMessage = extractXmlTag(params.bodyText, 'Message')?.trim() ?? ''
   const detailSuffix = xmlCode
     ? ` (${xmlCode}${xmlMessage ? `: ${xmlMessage}` : ''})`
     : ''
-  const message = scrubStorageSecrets(
+  const message = scrubCredentialLiterals(
     `${params.operation} failed (HTTP ${params.status})${detailSuffix}.`,
+    params.scrubLiterals,
   )
 
   if (
@@ -404,10 +498,13 @@ function mapHttpErrorToStorageDriverError(params: {
   ) {
     return new StorageDriverError('object_already_exists', message)
   }
+  if (xmlCode === 'NoSuchBucket') {
+    return new StorageDriverError(params.fallbackCode, message)
+  }
   if (
-    params.status === 404 ||
     xmlCode === 'NoSuchKey' ||
-    xmlCode === 'NotFound'
+    xmlCode === 'NotFound' ||
+    (params.treat404AsNotFound !== false && params.status === 404 && !xmlCode)
   ) {
     return new StorageDriverError('object_not_found', message)
   }
@@ -429,13 +526,25 @@ function mapHttpErrorToStorageDriverError(params: {
 }
 
 export class SigV4StorageClient {
+  private readonly bucket: string
+  private readonly region: string
+  private readonly endpoint: string
+  private readonly forcePathStyle: boolean
   private readonly timeoutMs: number
   private readonly partSizeBytes: number
+  private readonly allowInternalEndpoints?: boolean
+  private readonly env?: Record<string, string | undefined>
+  private readonly lookupHost?: HostLookup
+  private readonly fetchImpl?: typeof fetch
 
-  constructor(readonly config: SigV4StorageClientConfig) {
-    if (!config.bucket?.trim()) {
-      throw new StorageDriverError('invalid_settings', 'SigV4 storage client requires a non-empty bucket.')
-    }
+  #accessKeyId: string
+  #secretAccessKey: string
+  #sessionToken?: string | null
+
+  constructor(config: SigV4StorageClientConfig) {
+    const usePathStyle = config.forcePathStyle !== false
+    const bucket = validateSigV4BucketName(config.bucket, usePathStyle)
+
     if (!config.region?.trim()) {
       throw new StorageDriverError('invalid_settings', 'SigV4 storage client requires a non-empty region.')
     }
@@ -454,8 +563,54 @@ export class SigV4StorageClient {
       env: config.env,
     })
 
+    const targetUrl = buildSigV4Url(
+      { bucket, endpoint: config.endpoint, forcePathStyle: usePathStyle },
+      '',
+    ).url
+    assertStaticallySafeStorageEndpoint(targetUrl.origin, {
+      allowInternal: config.allowInternalEndpoints,
+      env: config.env,
+    })
+
+    this.bucket = bucket
+    this.region = config.region.trim()
+    this.endpoint = config.endpoint.trim()
+    this.forcePathStyle = usePathStyle
+    this.allowInternalEndpoints = config.allowInternalEndpoints
+    this.env = config.env
+    this.lookupHost = config.lookupHost
+    this.fetchImpl = config.fetchImpl
     this.timeoutMs = config.timeoutMs ?? DEFAULT_SIGV4_TIMEOUT_MS
     this.partSizeBytes = Math.max(1, config.partSizeBytes ?? DEFAULT_SIGV4_MULTIPART_PART_SIZE_BYTES)
+
+    this.#accessKeyId = config.accessKeyId.trim()
+    this.#secretAccessKey = config.secretAccessKey.trim()
+    this.#sessionToken = config.sessionToken?.trim() || null
+  }
+
+  private getSigningConfig(): Pick<
+    SigV4StorageClientConfig,
+    'bucket' | 'region' | 'endpoint' | 'accessKeyId' | 'secretAccessKey' | 'sessionToken' | 'forcePathStyle'
+  > {
+    return {
+      bucket: this.bucket,
+      region: this.region,
+      endpoint: this.endpoint,
+      accessKeyId: this.#accessKeyId,
+      secretAccessKey: this.#secretAccessKey,
+      sessionToken: this.#sessionToken,
+      forcePathStyle: this.forcePathStyle,
+    }
+  }
+
+  private getSecretLiterals(): readonly string[] {
+    const literals: string[] = [this.#secretAccessKey, this.#accessKeyId]
+    if (this.#sessionToken) literals.push(this.#sessionToken)
+    return literals
+  }
+
+  private scrubMessage(message: string): string {
+    return scrubCredentialLiterals(message, this.getSecretLiterals())
   }
 
   private createTimeoutSignal(signal?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
@@ -489,8 +644,9 @@ export class SigV4StorageClient {
     readonly signal?: AbortSignal
     readonly fallbackCode: StorageDriverErrorCode
   }): Promise<Response> {
+    const signingConfig = this.getSigningConfig()
     const { url, canonicalUri, canonicalQuery } = buildSigV4Url(
-      this.config,
+      signingConfig,
       params.key,
       params.queryParams,
     )
@@ -508,7 +664,7 @@ export class SigV4StorageClient {
       canonicalQuery,
       headers: params.headers ?? {},
       payloadHash,
-      config: this.config,
+      config: signingConfig,
     })
     const { host: _host, ...fetchHeaders } = signed
     const timed = this.createTimeoutSignal(params.signal)
@@ -523,20 +679,27 @@ export class SigV4StorageClient {
           signal: timed.signal,
         },
         {
-          allowInternal: this.config.allowInternalEndpoints,
-          env: this.config.env,
-          lookupHost: this.config.lookupHost,
-          fetchImpl: this.config.fetchImpl,
+          allowInternal: this.allowInternalEndpoints,
+          env: this.env,
+          lookupHost: this.lookupHost,
+          fetchImpl: this.fetchImpl,
         },
       )
     } catch (error) {
-      if (isStorageDriverError(error)) throw error
-      const isAbort =
-        timed.signal.aborted ||
-        (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+      if (isStorageDriverError(error)) {
+        const scrubbedMsg = this.scrubMessage(error.message)
+        if (scrubbedMsg !== error.message) {
+          throw new StorageDriverError(error.code, scrubbedMsg, {
+            cause: error.cause,
+            missing: error.missing,
+          })
+        }
+        throw error
+      }
+      const isAbort = isAbortOrTimeoutError(error, timed.signal)
       throw new StorageDriverError(
         isAbort ? 'timeout' : params.fallbackCode,
-        `Object storage ${params.method} request failed.`,
+        this.scrubMessage(`Object storage ${params.method} request failed.`),
         { cause: error },
       )
     } finally {
@@ -566,6 +729,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'PutObject',
         fallbackCode: 'upload_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
     void res.body?.cancel().catch(() => undefined)
@@ -579,22 +744,34 @@ export class SigV4StorageClient {
     readonly multipart: boolean
   }> {
     const iterator = fixedSizeChunks(input.stream, this.partSizeBytes, input.signal)
-    const first = await iterator.next()
-
-    // Empty stream -> single conditional PutObject
-    if (first.done) {
-      const putResult = await this.putObject({
-        key: input.key,
-        body: Buffer.alloc(0),
-        contentType: input.contentType,
-        createOnly: input.createOnly,
-        signal: input.signal,
+    let first: IteratorResult<Buffer>
+    let second: IteratorResult<Buffer>
+    try {
+      first = await iterator.next()
+      if (first.done) {
+        const putResult = await this.putObject({
+          key: input.key,
+          body: Buffer.alloc(0),
+          contentType: input.contentType,
+          createOnly: input.createOnly,
+          signal: input.signal,
+        })
+        return { ...putResult, bytes: 0, multipart: false }
+      }
+      second = await iterator.next()
+    } catch (error) {
+      if (isStorageDriverError(error)) throw error
+      if (isAbortOrTimeoutError(error, input.signal)) {
+        throw new StorageDriverError('timeout', 'Stream upload timed out or was aborted.', {
+          cause: error,
+        })
+      }
+      throw new StorageDriverError('upload_failed', this.scrubMessage('Stream upload failed.'), {
+        cause: error,
       })
-      return { ...putResult, bytes: 0, multipart: false }
     }
 
-    // Peek second chunk: if stream fits in a single chunk, use atomic PutObject
-    const second = await iterator.next()
+    // If stream fits in a single chunk, use atomic PutObject
     if (second.done) {
       const putResult = await this.putObject({
         key: input.key,
@@ -624,6 +801,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'CreateMultipartUpload',
         fallbackCode: 'upload_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
     const initXml = await initRes.text()
@@ -651,6 +830,8 @@ export class SigV4StorageClient {
           bodyText: text,
           operation: `UploadPart(${partNumber})`,
           fallbackCode: 'upload_failed',
+          scrubLiterals: this.getSecretLiterals(),
+          treat404AsNotFound: false,
         })
       }
       void partRes.body?.cancel().catch(() => undefined)
@@ -706,6 +887,8 @@ export class SigV4StorageClient {
           bodyText: completeBody,
           operation: 'CompleteMultipartUpload',
           fallbackCode: 'upload_failed',
+          scrubLiterals: this.getSecretLiterals(),
+          treat404AsNotFound: false,
         })
       }
       // S3-compatible services can return 200 OK with an XML <Error> body on CompleteMultipartUpload
@@ -715,6 +898,8 @@ export class SigV4StorageClient {
           bodyText: completeBody,
           operation: 'CompleteMultipartUpload',
           fallbackCode: 'upload_failed',
+          scrubLiterals: this.getSecretLiterals(),
+          treat404AsNotFound: false,
         })
       }
       const etag = extractXmlTag(completeBody, 'ETag') ?? completeRes.headers.get('etag') ?? undefined
@@ -722,7 +907,14 @@ export class SigV4StorageClient {
     } catch (error) {
       await this.abortMultipartUpload({ key: input.key, uploadId }).catch(() => undefined)
       if (isStorageDriverError(error)) throw error
-      throw new StorageDriverError('upload_failed', 'Multipart upload failed.', { cause: error })
+      if (isAbortOrTimeoutError(error, input.signal)) {
+        throw new StorageDriverError('timeout', 'Multipart upload timed out or was aborted.', {
+          cause: error,
+        })
+      }
+      throw new StorageDriverError('upload_failed', this.scrubMessage('Multipart upload failed.'), {
+        cause: error,
+      })
     }
   }
 
@@ -743,6 +935,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'GetObject',
         fallbackCode: 'download_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: true,
       })
     }
     const buffer = Buffer.from(await res.arrayBuffer())
@@ -772,6 +966,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'GetObject',
         fallbackCode: 'download_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: true,
       })
     }
     const contentType = res.headers.get('content-type') ?? undefined
@@ -794,7 +990,18 @@ export class SigV4StorageClient {
       fallbackCode: 'delete_failed',
     })
     if (res.status === 404) {
-      void res.body?.cancel().catch(() => undefined)
+      const text = await res.text().catch(() => '')
+      const xmlCode = extractXmlTag(text, 'Code')?.trim() ?? ''
+      if (xmlCode === 'NoSuchBucket') {
+        throw mapHttpErrorToStorageDriverError({
+          status: res.status,
+          bodyText: text,
+          operation: 'DeleteObject',
+          fallbackCode: 'delete_failed',
+          scrubLiterals: this.getSecretLiterals(),
+          treat404AsNotFound: false,
+        })
+      }
       return
     }
     if (!res.ok) {
@@ -804,6 +1011,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'DeleteObject',
         fallbackCode: 'delete_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
     void res.body?.cancel().catch(() => undefined)
@@ -833,6 +1042,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'ListObjectsV2',
         fallbackCode: 'download_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
 
@@ -887,6 +1098,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'ListMultipartUploads',
         fallbackCode: 'delete_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
     const xml = await res.text()
@@ -924,7 +1137,18 @@ export class SigV4StorageClient {
       fallbackCode: 'delete_failed',
     })
     if (res.status === 404) {
-      void res.body?.cancel().catch(() => undefined)
+      const text = await res.text().catch(() => '')
+      const xmlCode = extractXmlTag(text, 'Code')?.trim() ?? ''
+      if (xmlCode === 'NoSuchBucket') {
+        throw mapHttpErrorToStorageDriverError({
+          status: res.status,
+          bodyText: text,
+          operation: 'AbortMultipartUpload',
+          fallbackCode: 'delete_failed',
+          scrubLiterals: this.getSecretLiterals(),
+          treat404AsNotFound: false,
+        })
+      }
       return
     }
     if (!res.ok) {
@@ -936,6 +1160,8 @@ export class SigV4StorageClient {
         bodyText: text,
         operation: 'AbortMultipartUpload',
         fallbackCode: 'delete_failed',
+        scrubLiterals: this.getSecretLiterals(),
+        treat404AsNotFound: false,
       })
     }
     void res.body?.cancel().catch(() => undefined)
@@ -987,7 +1213,7 @@ export class SigV4StorageClient {
       })
       void res.body?.cancel().catch(() => undefined)
       if (res.ok) {
-        return { ok: true, detail: `Bucket ${this.config.bucket} reachable.` }
+        return { ok: true, detail: `Bucket ${this.bucket} reachable.` }
       }
       if (res.status === 401) {
         return { ok: false, code: 'auth_failed', detail: 'Bucket authentication failed (HTTP 401).' }
@@ -998,21 +1224,23 @@ export class SigV4StorageClient {
       return { ok: false, code: 'probe_failed', detail: `Bucket probe failed (HTTP ${res.status}).` }
     } catch (error) {
       if (isStorageDriverError(error)) {
-        return { ok: false, code: error.code, detail: error.message }
+        return { ok: false, code: error.code, detail: this.scrubMessage(error.message) }
       }
       return {
         ok: false,
         code: 'probe_failed',
-        detail: scrubStorageSecrets(error instanceof Error ? error.message : String(error)),
+        detail: this.scrubMessage(error instanceof Error ? error.message : String(error)),
       }
     }
   }
 
   async getSignedUrl(input: SigV4PresignInput): Promise<string> {
-    await assertSafeStorageEndpoint(this.config.endpoint, {
-      allowInternal: this.config.allowInternalEndpoints,
-      env: this.config.env,
-      lookupHost: this.config.lookupHost,
+    const signingConfig = this.getSigningConfig()
+    const target = buildSigV4Url(signingConfig, input.key)
+    await assertSafeStorageEndpoint(target.url.origin, {
+      allowInternal: this.allowInternalEndpoints,
+      env: this.env,
+      lookupHost: this.lookupHost,
     })
 
     const headers: Record<string, string> = {}
@@ -1027,7 +1255,7 @@ export class SigV4StorageClient {
     return signSigV4PresignedUrl({
       method: input.operation === 'upload' ? 'PUT' : 'GET',
       key: input.key,
-      config: this.config,
+      config: signingConfig,
       expiresInSeconds: input.expiresInSeconds,
       headers,
       now: input.now,
