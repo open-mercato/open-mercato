@@ -13,7 +13,7 @@ import type { CartLockPurpose } from '../data/entities'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -255,6 +255,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     assertFreshLockable(cart, input.checkoutSessionId, new Date())
     const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
+    const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
     // §9/§6a.2/§6a.5/D-R4-22: forces a whole-cart re-price AND (via `prepareCartReprice`'s
@@ -284,6 +285,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
           assertFreshLockable(cart, input.checkoutSessionId, now)
+          assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
           if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
           lockedFrom =
             cart.status === 'locked'
