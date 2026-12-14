@@ -6,7 +6,7 @@ import { WebhookEntity } from '../../../../data/entities'
 import { resetWebhookDeliveryForRetry } from '../../../../lib/delivery'
 import { enqueueWebhookDelivery } from '../../../../lib/queue'
 import { isWebhookIntegrationEnabled } from '../../../../lib/integration-state'
-import { findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../../helpers'
+import { canRevealWebhookCredentialHeaders, findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../../helpers'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['webhooks.manage'] },
@@ -73,6 +73,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     {},
     { tenantId: delivery.tenantId, organizationId: delivery.organizationId },
   )
+  const revealSecrets = await canRevealWebhookCredentialHeaders(scope.container, scope.auth, delivery)
   const reset = await resetWebhookDeliveryForRetry(em, delivery, webhook?.timeoutMs ?? MAX_WEBHOOK_TIMEOUT_MS)
   if (!reset) {
     const { translate } = await resolveTranslations()
@@ -90,7 +91,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   return json({
     success: true,
-    delivery: serializeDeliveryDetail(delivery),
+    delivery: serializeDeliveryDetail(delivery, revealSecrets),
   })
 }
 

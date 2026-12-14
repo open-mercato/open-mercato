@@ -347,6 +347,7 @@
   "documents.relatedRecords.actions.insertData": "데이터 삽입",
   "documents.relatedRecords.actions.link": "레코드 연결",
   "documents.relatedRecords.actions.unlink": "연결 해제",
+  "documents.relatedRecords.confirmUnlink": "‘{record}’의 연결을 해제하시겠습니까?",
   "documents.relatedRecords.empty": "아직 관련 레코드가 없습니다.",
   "documents.relatedRecords.error.link": "레코드를 연결하지 못했습니다.",
   "documents.relatedRecords.error.load": "관련 레코드를 불러오지 못했습니다.",
