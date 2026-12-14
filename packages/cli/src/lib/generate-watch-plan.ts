@@ -2,7 +2,7 @@ export type GenerateWatchCategory =
   | 'api-route' | 'frontend-page' | 'backend-page' | 'commands' | 'di' | 'entities'
   | 'search' | 'events' | 'subscribers' | 'workers' | 'dashboard-widgets'
   | 'injection-widgets' | 'cli' | 'i18n' | 'registry-convention' | 'extension'
-  | 'openapi' | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'generator-plugin' | 'configuration' | 'unknown'
+  | 'openapi' | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'generator-plugin' | 'configuration' | 'unknown'
 
 export type GenerateWatchRecord = {
   key: string
@@ -29,7 +29,7 @@ export type GenerateWatchChange = {
 
 export type GenerateWatchGroup =
   | 'entity-ids' | 'registry' | 'entities' | 'di' | 'package-sources'
-  | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'openapi'
+  | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'search-token-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'openapi'
 
 export type GenerateWatchPlan = {
   mode: 'full' | 'incremental' | 'none'
@@ -40,7 +40,7 @@ export type GenerateWatchPlan = {
 }
 
 const GROUP_ORDER: readonly GenerateWatchGroup[] = [
-  'entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'openapi',
+  'entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'openapi',
 ]
 
 const REGISTRY_ORDER = [
@@ -51,7 +51,7 @@ const REGISTRY_ORDER = [
   'registry.translatable-fields', 'registry.enrichers', 'registry.interceptors',
   'registry.component-overrides', 'registry.inbox-actions', 'registry.guards',
   'registry.command-interceptors', 'registry.page-middleware', 'registry.dashboard-widgets',
-  'registry.injection-widgets', 'registry.workflows',
+  'registry.injection-widgets', 'registry.workflows', 'registry.tour-anchors', 'registry.guided-tours',
 ] as const
 
 const EXTENSION_IDS: readonly string[] = REGISTRY_ORDER.filter((id) => id.startsWith('registry.'))
@@ -94,6 +94,7 @@ export function planGenerateWatchChanges(
       case 'search-token-providers':
       case 'scheduler-providers':
       case 'rate-limit-admission-providers':
+      case 'rate-limit-providers':
         groups.add(change.category)
         break
       case 'kms-drivers':

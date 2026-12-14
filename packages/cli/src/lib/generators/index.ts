@@ -22,3 +22,4 @@ export {
   generateRateLimitAdmissionProviders,
   type RateLimitAdmissionProvidersOptions,
 } from './rate-limit-admission-providers'
+export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
