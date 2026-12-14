@@ -82,9 +82,6 @@ function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
   return em
 }
 
-<<<<<<< HEAD
-type DbRow = { id: string; status: string; processingStartedAt: Date | null }
-=======
 type DbRow = {
   id: string
   status: string
@@ -98,7 +95,6 @@ function sameValue(left: unknown, right: unknown) {
   if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime()
   return left === right
 }
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
 
 // EntityManager mock backed by a single persisted row. `nativeUpdate` honours the
 // status guard in its WHERE clause (so it returns 0 when the row has already moved
@@ -112,18 +108,12 @@ function createRowBackedEm(dbRow: DbRow, trackedEntity?: OnboardingRequest): Ent
   })
   const nativeUpdate = jest.fn(
     async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
-<<<<<<< HEAD
-      const matches = Object.entries(where).every(
-        ([key, value]) => (dbRow as unknown as Record<string, unknown>)[key] === value,
-      )
-=======
       const matches = Object.entries(where).every(([key, value]) => {
         if (key === 'expiresAt' && value && typeof value === 'object' && '$gt' in value && value.$gt instanceof Date) {
           return dbRow.expiresAt != null && dbRow.expiresAt > value.$gt
         }
         return sameValue((dbRow as unknown as Record<string, unknown>)[key] ?? null, value)
       })
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
       if (!matches) return 0
       if ('status' in data) dbRow.status = data.status as string
       if ('processingStartedAt' in data) dbRow.processingStartedAt = (data.processingStartedAt as Date | null) ?? null
@@ -246,45 +236,6 @@ describe('OnboardingService', () => {
       const em = createMockEm({ transactional: jest.fn().mockRejectedValue(otherError) })
 
       await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput())).rejects.toBe(otherError)
-    })
-  })
-
-  describe('terms snapshot', () => {
-    const termsSnapshot = {
-      termsDocumentId: 'doc-2',
-      termsDocumentVersion: 2,
-      termsDocumentContentHash: 'hash-2',
-    }
-
-    it('stores the terms snapshot on a new signup', async () => {
-      const em = createMockEm()
-      await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
-      expect(em.create.mock.calls[0][1]).toMatchObject(termsSnapshot)
-    })
-
-    it('stores the new terms snapshot when an expired signup is started again', async () => {
-      const existing = makeRequest({
-        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
-        expiresAt: new Date(Date.now() - 1000),
-        termsDocumentId: 'doc-1',
-        termsDocumentVersion: 1,
-        termsDocumentContentHash: 'hash-1',
-      })
-      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
-      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
-      expect(request).toMatchObject(termsSnapshot)
-    })
-
-    it('keeps the accepted terms snapshot when an active pending signup gets a reminder', async () => {
-      const accepted = {
-        termsDocumentId: 'doc-1',
-        termsDocumentVersion: 1,
-        termsDocumentContentHash: 'hash-1',
-      }
-      const existing = makeRequest({ lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000), ...accepted })
-      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
-      const { request } = await new OnboardingService(em).createOrUpdateRequest(makeStartInput(), { termsSnapshot })
-      expect(request).toMatchObject(accepted)
     })
   })
 

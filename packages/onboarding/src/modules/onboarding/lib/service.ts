@@ -1,22 +1,17 @@
 import { randomBytes, createHash } from 'node:crypto'
-<<<<<<< HEAD
 import { hash } from 'bcryptjs'
-import { EntityManager } from '@mikro-orm/postgresql'
-=======
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { EntityManager, LockMode } from '@mikro-orm/postgresql'
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
-import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
 
 type CreateRequestOptions = {
   expiresInHours?: number
 }
 
+const ONBOARDING_PROCESSING_LOCK_MS = 15 * 60 * 1000
 const RESEND_WINDOW_MS = 10 * 60 * 1000
 const EMAIL_HASH_UNIQUE_CONSTRAINT = 'onboarding_requests_email_hash_unique'
 
@@ -27,68 +22,7 @@ export class OnboardingService {
     const expiresInHours = options.expiresInHours ?? 24
     const token = randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
-<<<<<<< HEAD
-    const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000)
-    const now = new Date()
     const passwordHash = await hash(input.password, 10)
-    const emailHash = hashForLookup(input.email)
-
-    const existing = await findOneWithDecryption(this.em, OnboardingRequest, {
-      $or: [
-        { emailHash: { $in: lookupHashCandidates(input.email) } },
-        { email: input.email, emailHash: null },
-      ],
-    })
-    if (existing) {
-      const lastSentAt = existing.lastEmailSentAt ?? existing.updatedAt ?? existing.createdAt
-      if (['pending', 'processing'].includes(existing.status) && lastSentAt && lastSentAt.getTime() > Date.now() - 10 * 60 * 1000) {
-        const remainingMs = 10 * 60 * 1000 - (Date.now() - lastSentAt.getTime())
-        const waitMinutes = Math.max(1, Math.ceil(remainingMs / (60 * 1000)))
-        throw new Error(`PENDING_REQUEST:${waitMinutes}`)
-      }
-      existing.tokenHash = tokenHash
-      existing.status = 'pending'
-      existing.firstName = input.firstName
-      existing.lastName = input.lastName
-      existing.organizationName = input.organizationName
-      existing.locale = input.locale ?? existing.locale ?? 'en'
-      existing.termsAccepted = true
-      existing.marketingConsent = input.marketingConsent ?? false
-      existing.passwordHash = passwordHash
-      existing.emailHash = emailHash
-      existing.expiresAt = expiresAt
-      existing.completedAt = null
-      existing.processingStartedAt = null
-      existing.tenantId = null
-      existing.organizationId = null
-      existing.userId = null
-      existing.lastEmailSentAt = now
-      existing.preparationStartedAt = null
-      existing.preparationCompletedAt = null
-      existing.readyEmailSentAt = null
-      await this.em.flush()
-      return { request: existing, token }
-    }
-
-    const request = this.em.create(OnboardingRequest, {
-      email: input.email,
-      emailHash,
-      tokenHash,
-      status: 'pending',
-      firstName: input.firstName,
-      lastName: input.lastName,
-      organizationName: input.organizationName,
-      locale: input.locale ?? 'en',
-      termsAccepted: true,
-      marketingConsent: input.marketingConsent ?? false,
-      passwordHash,
-      expiresAt,
-      processingStartedAt: null,
-      lastEmailSentAt: now,
-      createdAt: now,
-      updatedAt: now,
-=======
-    const passwordHash = await getPasswordHasher().hash(input.password)
     const emailHash = hashForLookup(input.email)
 
     return this.em.transactional(async (em) => {
@@ -131,9 +65,6 @@ export class OnboardingService {
         locale: input.locale ?? existing?.locale ?? 'en',
         termsAccepted: true,
         marketingConsent: input.marketingConsent ?? false,
-        termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
-        termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
-        termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
         passwordHash,
         expiresAt,
         processingStartedAt: null,
@@ -164,7 +95,6 @@ export class OnboardingService {
     }).catch((error: unknown) => {
       if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) throw new Error('PENDING_REQUEST:1')
       throw error
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
     })
   }
 

@@ -85,3 +85,8 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 ### 2026-04-01
 - Redirect activation to a preparation screen until deferred demo seeding completes.
 - Send a tenant-scoped ready email after deferred onboarding preparation succeeds.
+
+### 2026-12-14 — pending signup credential preservation on v0.10
+- Serialize create/reminder writes with the existing transaction and pessimistic row lock. An active pending request keeps its original password, name, organization, consent and locale; only its reminder token/expiry/email time rotates after cooldown. Processing requests are not reset during provisioning.
+- Verification claims require the token and expiry still read by that request. Email failure reset uses a token-bound native update through the service because the transactional entity belongs to a fork. Keep the existing release password hasher and termsAccepted schema; do not import main-only terms-version storage or provisioning heartbeat architecture.
+- Regression coverage: service pending/expired/cooldown/processing/concurrent-insert and token claims; actual signup privacy/reminder/email-failure route and verification retry tests; self-contained TC-ONB-003 live credential ownership integration. Live QA remains required for this adapted release head.

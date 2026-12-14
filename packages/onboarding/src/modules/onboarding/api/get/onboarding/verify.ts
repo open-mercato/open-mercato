@@ -22,16 +22,6 @@ import { UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { computeConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import { resolveConsentClientIp } from '@open-mercato/onboarding/modules/onboarding/lib/consentClientIp'
 import { runBestEffortProvisioningStep } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning'
-<<<<<<< HEAD
-=======
-import {
-  ProvisioningLeaseLostError,
-  isProvisioningLeaseActive,
-  startProvisioningLeaseHeartbeat,
-  type ProvisioningLease,
-  ONBOARDING_PROCESSING_LOCK_MS,
-} from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -46,6 +36,7 @@ export const metadata = {
   },
 }
 
+const ONBOARDING_PROCESSING_LOCK_MS = 15 * 60 * 1000
 const SEED_DEFAULTS_TIMEOUT_MS = 15_000
 
 function createTimeoutPromise(label: string, timeoutMs: number): Promise<never> {
