@@ -40,23 +40,30 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }))
 
+const comboboxLoaders = new Map<string, (query?: string) => Promise<Array<{ value: string; label: string }>>>()
+
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   ComboboxInput: ({
     placeholder,
     value,
     onChange,
+    loadSuggestions,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
-  }) => (
-    <input
-      placeholder={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      data-testid={`combobox-${placeholder}`}
-    />
-  ),
+    loadSuggestions?: (query?: string) => Promise<Array<{ value: string; label: string }>>
+  }) => {
+    if (loadSuggestions) comboboxLoaders.set(placeholder, loadSuggestions)
+    return (
+      <input
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={`combobox-${placeholder}`}
+      />
+    )
+  },
 }))
 
 jest.mock('@open-mercato/ui/primitives/select', () => ({
@@ -79,13 +86,14 @@ jest.mock('../../../lib/inventoryMutationUi', () => ({
 
 const mockFetchBalanceAvailable = jest.fn()
 const mockFetchLocationCapacitySnapshot = jest.fn()
+const mockLoadLocationOptions = jest.fn(async () => [])
 
 jest.mock('../inventoryMutationLoaders', () => ({
   BalanceLookupError: class BalanceLookupError extends Error {},
   fetchBalanceAvailable: (...args: unknown[]) => mockFetchBalanceAvailable(...args),
   fetchLocationCapacitySnapshot: (...args: unknown[]) => mockFetchLocationCapacitySnapshot(...args),
   loadCatalogVariantOptions: jest.fn(async () => []),
-  loadLocationOptions: jest.fn(async () => []),
+  loadLocationOptions: (...args: unknown[]) => mockLoadLocationOptions(...args),
   loadWarehouseOptions: jest.fn(async () => []),
   resolveCatalogVariantLabel: jest.fn(async () => null),
   resolveLocationLabel: jest.fn(async () => null),
@@ -313,5 +321,37 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
 
     const payload = await submitMove()
     expect(payload).toMatchObject({ catalogVariantId: variantA, lotId })
+  })
+
+  it('keeps inactive locations available as move sources while excluding them as move destinations (#12066)', async () => {
+    comboboxLoaders.clear()
+    mockLoadLocationOptions.mockClear()
+    render(
+      <MoveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="11111111-1111-4111-8111-111111111111"
+      />,
+    )
+
+    const loadSource = comboboxLoaders.get('Select source location')
+    const loadDestination = comboboxLoaders.get('Select destination location')
+    expect(loadSource).toBeDefined()
+    expect(loadDestination).toBeDefined()
+
+    await loadSource!('BIN')
+    expect(mockLoadLocationOptions).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      'BIN',
+      { inactiveLabel: 'Inactive' },
+    )
+
+    await loadDestination!('BIN')
+    expect(mockLoadLocationOptions).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      'BIN',
+      { activeOnly: true },
+    )
   })
 })

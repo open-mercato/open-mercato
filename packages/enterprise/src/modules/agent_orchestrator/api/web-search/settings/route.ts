@@ -14,9 +14,9 @@ import {
 } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   describeOptionsSchema,
-  instantiateAdapter,
   maskSecrets,
   resolveAdapterModules,
+  SECRET_PLACEHOLDER,
   unmaskSecrets,
   searchPolicySchema,
   type AdapterRegistryEntry,
@@ -26,12 +26,13 @@ import {
   WEB_SEARCH_CONFIG_NAME,
   resolveWebSearchSettings,
   storedSettingsSchema,
+  type WebSearchSettings,
 } from '../../../lib/webSearch/policy'
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
 import { adapterSecretFields, canEncryptSecrets, describeSecretsWithoutKey, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
+import { buildWebSearchAdapter } from '../../../lib/webSearch/registry'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -144,19 +145,13 @@ function loadRegistry(container: AwilixContainer) {
  * operator sees after installing an adapter that still needs a key — the same
  * check the engine uses at request time, so the two can never disagree.
  */
-function catalogue(container: AwilixContainer, adapterOptions: Readonly<Record<string, unknown>>) {
+function catalogue(container: AwilixContainer, settings: WebSearchSettings) {
   const registry = loadRegistry(container)
   return {
     installed: registry.loaded.map((entry) => {
       const fields = describeOptionsSchema(entry.module)
-      const stored = (adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
-      // Must mirror what the engine injects, or an adapter whose requirement is a
-      // host capability rather than stored config (model-native needs a model
-      // resolver) reports "not configured" here while working fine at runtime.
-      const built = instantiateAdapter(entry, {
-        ...stored,
-        ...hostCapabilitiesFor(entry.module.id, container),
-      })
+      const stored = (settings.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
+      const built = buildWebSearchAdapter(entry, settings, container)
       const readiness = built.adapter.readiness()
       return {
         id: entry.module.id,
@@ -191,7 +186,7 @@ export async function GET(req: Request) {
   // rather than a fresh version paired with stale values.
   const updatedAt = await readVersionForResponse(container, auth.tenantId ?? null)
   const settings = await resolveWebSearchSettings(container, auth.tenantId ?? null)
-  const { installed, rejected } = catalogue(container, settings.adapterOptions)
+  const { installed, rejected } = catalogue(container, settings)
 
   return NextResponse.json({
     policy: settings.policy,
@@ -261,7 +256,23 @@ export async function PUT(req: Request) {
     const incoming = incomingOptions[entry.module.id]
     if (!incoming) continue
     const stored = (current.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
-    adapterOptions[entry.module.id] = unmaskSecrets(incoming, stored, describeOptionsSchema(entry.module))
+    const fields = describeOptionsSchema(entry.module)
+    const urlChanged = fields.some(
+      (field) => (field.format === 'url' || /url$/i.test(field.name)) && incoming[field.name] !== stored[field.name],
+    )
+    if (urlChanged && fields.some((field) => field.secret && incoming[field.name] === SECRET_PLACEHOLDER)) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'agent_orchestrator.webSearch.errors.reenterCredentials',
+            'Re-enter credentials when changing an adapter URL.',
+          ),
+        },
+        { status: 400 },
+      )
+    }
+    adapterOptions[entry.module.id] = unmaskSecrets(incoming, stored, fields)
   }
 
   /**
@@ -357,7 +368,7 @@ export async function PUT(req: Request) {
   await invalidateWebSearchHealthCache(container, auth.tenantId)
 
   const settings = await resolveWebSearchSettings(container, auth.tenantId)
-  const { installed } = catalogue(container, settings.adapterOptions)
+  const { installed } = catalogue(container, settings)
   return NextResponse.json({
     policy: settings.policy,
     guardrails: settings.guardrails,
@@ -379,7 +390,13 @@ const settingsResponseSchema = z.object({
         id: z.string(),
         kind: z.string(),
         packageName: z.string(),
-        fields: z.array(z.object({ name: z.string(), kind: z.string(), required: z.boolean(), secret: z.boolean() })),
+        fields: z.array(z.object({
+          name: z.string(),
+          kind: z.string(),
+          required: z.boolean(),
+          secret: z.boolean(),
+          default: z.union([z.boolean(), z.string()]).optional(),
+        })),
         options: z.record(z.string(), z.unknown()),
         configured: z.boolean(),
         configurationHint: z.string().nullable(),
@@ -414,7 +431,7 @@ export const openApi: OpenApiRouteDoc = {
         'Writes the tenant-scoped policy row. Validated against the engine policy schema; unknown adapters are accepted so a policy can be written before its package is installed. Send the loaded `updatedAt` in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale save; while `updatedAt` is null, send 1970-01-01T00:00:00.000Z.',
       responses: [{ status: 200, description: 'Saved settings', schema: settingsResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid settings or missing tenant', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid settings, missing tenant, or masked credentials echoed while changing an adapter URL', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'The settings changed since the version sent in the optimistic-lock header', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },

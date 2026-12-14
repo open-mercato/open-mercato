@@ -11,6 +11,7 @@
       "yarn generate",
       "yarn build:packages",
       "yarn i18n:check-sync",
+      "yarn i18n:check-values --baseline",
       "yarn i18n:check-usage",
       "yarn typecheck",
       "yarn test",

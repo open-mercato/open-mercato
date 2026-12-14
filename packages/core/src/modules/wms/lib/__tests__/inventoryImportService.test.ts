@@ -49,13 +49,18 @@ function createCtx() {
   }
 }
 
-function mockWarehouseLocationVariant(currentOnHand = 0) {
+function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationActive?: boolean }) {
   findOneWithDecryption.mockImplementation(async (_em, entity) => {
     if (entity === Warehouse) {
       return { id: WAREHOUSE_ID, code: 'WH-MAIN' }
     }
     if (entity === WarehouseLocation) {
-      return { id: LOCATION_ID, code: 'BIN-1', warehouse: WAREHOUSE_ID }
+      return {
+        id: LOCATION_ID,
+        code: 'BIN-1',
+        warehouse: WAREHOUSE_ID,
+        ...(options?.locationActive !== undefined ? { isActive: options.locationActive } : {}),
+      }
     }
     if (entity === InventoryBalance) {
       if (currentOnHand <= 0) return null
@@ -239,6 +244,59 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.resolved?.delta).toBe(-3)
   })
 
+  it('scopes warehouse, location and lot lookups to tenant and organization and the current on-hand bucket lookup to the tenant', async () => {
+    mockWarehouseLocationVariant(8)
+    const baseLookup = findOneWithDecryption.getMockImplementation()!
+    findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryLot) return { id: 'lot-1', lotNumber: 'LOT-1', catalogVariantId: VARIANT_ID }
+      return baseLookup(em, entity, where)
+    })
+    const ctx = createCtx()
+    await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          lotNumber: 'LOT-1',
+          quantity: '5',
+        },
+        {
+          warehouseId: WAREHOUSE_ID,
+          locationId: LOCATION_ID,
+          sku: 'SKU-001',
+          lotId: 'lot-1',
+          quantity: '6',
+        },
+      ],
+    })
+
+    const warehouseLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === Warehouse)
+    expect(warehouseLookups).toHaveLength(2)
+    for (const call of warehouseLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
+    const locationLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === WarehouseLocation)
+    expect(locationLookups).toHaveLength(2)
+    for (const call of locationLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
+    const lotLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryLot)
+    expect(lotLookups).toHaveLength(2)
+    for (const call of lotLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
+    }
+    const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    expect(balanceLookups.length).toBeGreaterThan(0)
+    for (const call of balanceLookups) {
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
+    }
+  })
+
   it('does not warn about overwriting when reconcile mode target matches an empty bucket', async () => {
     mockWarehouseLocationVariant(0)
     const ctx = createCtx()
@@ -310,6 +368,90 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.status).toBe('valid')
     expect(result.rows[0]?.errors).toHaveLength(0)
     expect(result.rows[0]?.resolved?.delta).toBe(2.5)
+  })
+
+  it('flags additive rows that would add stock to an inactive location (#12067)', async () => {
+    mockWarehouseLocationVariant(0, { locationActive: false })
+    const ctx = createCtx()
+    const result = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity: '5',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.summary.errorRows).toBe(1)
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toContain('inactive_location')
+    expect(result.rows[0]?.resolved).toBeUndefined()
+  })
+
+  it('skips zero-quantity additive rows on an inactive location instead of failing (#12067)', async () => {
+    mockWarehouseLocationVariant(3, { locationActive: false })
+    const ctx = createCtx()
+    const result = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity: '0',
+        },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.rows[0]?.status).toBe('skip')
+    expect(result.rows[0]?.errors).toHaveLength(0)
+  })
+
+  it('flags reconcile rows that raise stock in an inactive location while still allowing stock reductions (#12067)', async () => {
+    mockWarehouseLocationVariant(8, { locationActive: false })
+    const ctx = createCtx()
+
+    const raising = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity: '12',
+        },
+      ],
+    })
+    expect(raising.ok).toBe(false)
+    expect(raising.rows[0]?.status).toBe('error')
+    expect(raising.rows[0]?.errors).toContain('inactive_location')
+
+    const draining = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity: '5',
+        },
+      ],
+    })
+    expect(draining.ok).toBe(true)
+    expect(draining.rows[0]?.status).toBe('warning')
+    expect(draining.rows[0]?.errors).toHaveLength(0)
+    expect(draining.rows[0]?.resolved?.delta).toBe(-3)
   })
 })
 
@@ -387,6 +529,49 @@ describe('applyInventoryImport', () => {
       expect.objectContaining({ input: expect.objectContaining({ delta: 5 }) }),
     )
     expect(result.summary.applied).toBe(1)
+  })
+
+  it('reports the branded error code of a CrudHttpError thrown from another bundle', async () => {
+    mockWarehouseLocationVariant(0)
+    const foreignError = Object.assign(new Error('insufficient'), {
+      [Symbol.for('@open-mercato/CrudHttpError')]: true,
+      status: 409,
+      body: { error: 'insufficient_stock' },
+    })
+    const ctx = {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return {}
+          if (name === 'queryEngine') return queryEngine
+          if (name === 'commandBus') return { execute: jest.fn(async () => { throw foreignError }) }
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      },
+      auth: { sub: USER_ID, tenantId: TENANT, orgId: ORG },
+      organizationScope: null,
+      selectedOrganizationId: ORG,
+      organizationIds: [ORG],
+    }
+
+    const result = await applyInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      importBatchId: '88888888-8888-4888-8888-888888888888',
+      performedBy: USER_ID,
+      continueOnError: true,
+      rows: [
+        {
+          rowNumber: 1,
+          warehouseId: WAREHOUSE_ID,
+          locationId: LOCATION_ID,
+          catalogVariantId: VARIANT_ID,
+          quantity: 5,
+          delta: 5,
+        },
+      ],
+    })
+
+    expect(result.rows[0]).toMatchObject({ status: 'failed', error: 'insufficient_stock' })
   })
 
   // Reconcile mode restores the pre-#4105 opening-balance semantics, but only when the

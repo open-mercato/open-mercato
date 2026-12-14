@@ -43,7 +43,8 @@ jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
 }))
 
 jest.mock('../shared', () => ({
-  commandScopeWhere: jest.fn(() => ({})),
+  ...jest.requireActual('../shared'),
+  ensureOrganizationBelongsToTenant: jest.fn(async () => {}),
   ensureOrganizationScope: jest.fn(),
   ensureTenantScope: jest.fn(),
   requireTimelineParentEntity: jest.fn(async () => ({ id: ENTITY, tenantId: TENANT, organizationId: ORG, kind: 'person' })),

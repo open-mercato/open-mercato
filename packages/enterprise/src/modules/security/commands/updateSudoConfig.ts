@@ -3,24 +3,22 @@ import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { sudoConfigUpdateSchema } from '../data/validators'
-import type { SudoChallengeService } from '../services/SudoChallengeService'
 import {
-  resolveSudoWriteScope,
+  authorizeSudoConfigWrite,
   buildSudoConfigAuditLog,
-  captureSudoConfigBeforeWrite,
-  captureSudoConfigSnapshot,
   denySudoConfigReplay,
   parseSudoConfigCommandInput,
-  readSudoConfigForAudit,
   readSudoConfigUndoPayload,
+  readSudoConfigWriteSnapshots,
   restoreSudoConfigSnapshot,
-  type SudoConfigUndoPayload,
+  writeSudoConfig,
 } from './sudoConfig.shared'
 
 export const commandId = 'security.sudo.config.update'
 
 const commandSchema = z.object({
   id: z.string().uuid(),
+  expectedUpdatedAt: z.iso.datetime().optional(),
   data: sudoConfigUpdateSchema,
 })
 
@@ -29,28 +27,22 @@ registerCommand({
   isUndoable: false,
   authorizeReplay: denySudoConfigReplay,
 
-  prepare(rawInput, ctx) {
+  async prepare(rawInput, ctx) {
     const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
-    return captureSudoConfigBeforeWrite(ctx, id)
+    await authorizeSudoConfigWrite(ctx, id)
+    return {}
   },
 
   async execute(rawInput, ctx) {
     const actor = ctx.auth?.sub
     if (!actor) throw new CrudHttpError(401, { error: 'Unauthorized' })
-
-    const { id, data } = parseSudoConfigCommandInput(commandSchema, rawInput)
-    const scope = await resolveSudoWriteScope(ctx)
-    await ctx.container.resolve<SudoChallengeService>('sudoChallengeService').updateConfig(id, data, actor, scope)
-    return { ok: true as const }
+    const input = parseSudoConfigCommandInput(commandSchema, rawInput)
+    return writeSudoConfig(ctx, input.id, input.expectedUpdatedAt, { data: input.data, configuredBy: actor })
   },
 
-  async buildLog({ input, snapshots, ctx }) {
+  buildLog({ input, result, ctx }) {
     const { id } = commandSchema.parse(input)
-    const updated = await readSudoConfigForAudit(ctx, id)
-    return buildSudoConfigAuditLog(ctx, 'update', id, {
-      before: (snapshots.before as SudoConfigUndoPayload['before']) ?? null,
-      after: updated ? captureSudoConfigSnapshot(updated) : null,
-    })
+    return buildSudoConfigAuditLog(ctx, 'update', id, readSudoConfigWriteSnapshots(result) ?? {})
   },
 
   async undo({ logEntry, ctx }) {

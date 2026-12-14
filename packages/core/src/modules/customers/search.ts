@@ -7,6 +7,7 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, EXAMPLE_TODO_SOURCE } from './lib/interactionCompatibility'
@@ -185,6 +186,10 @@ type CustomerEntityQueryOptions = {
   profileId?: string | null
 }
 
+function searchAccessSubject(ctx: SearchContext) {
+  return systemAccessSubject(ctx.tenantId ?? null, 'customers-search')
+}
+
 async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntityQueryOptions): Promise<LoadedCustomerEntity | null> {
   if (!ctx.queryEngine) return null
   const filters: Record<string, unknown> = {}
@@ -204,6 +209,7 @@ async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntity
     const result = await ctx.queryEngine.query('customers:customer_entity', {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId ?? undefined,
+      accessSubject: searchAccessSubject(ctx),
       filters,
       includeCustomFields: true,
       ...(shouldJoinProfileSource ? { customFieldSources: CUSTOMER_CUSTOM_FIELD_SOURCES } : {}),
@@ -335,6 +341,7 @@ async function loadRecord(ctx: SearchContext, entityId: string, recordId?: strin
   const res = await ctx.queryEngine.query(entityId, {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId ?? undefined,
+    accessSubject: searchAccessSubject(ctx),
     filters: { id: recordId },
     includeCustomFields: true,
     page: { page: 1, pageSize: 1 },
@@ -757,6 +764,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['primary_email', 'primary_phone', 'personal_email'],
         excluded: ['date_of_birth', 'government_id', 'ssn', 'tax_id'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_people',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.people.view'],
     },
@@ -841,6 +872,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['tax_id', 'registration_number'],
         excluded: ['bank_account', 'billing_info', 'credit_info'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_companies',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.companies.view'],
     },
@@ -859,8 +914,6 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         if (parent?.display_name) lines.push(`Customer: ${parent.display_name}`)
         lines.push(`Note: ${ctx.record.body ?? ''}`)
-        if (ctx.record.appearance_icon) lines.push(`Icon: ${ctx.record.appearance_icon}`)
-        if (ctx.record.appearance_color) lines.push(`Color: ${ctx.record.appearance_color}`)
 
         const presenter: SearchResultPresenter | undefined = parent?.display_name
           ? {
@@ -920,6 +973,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['body'],
         hashOnly: [],
         excluded: [],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -1010,6 +1065,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['title', 'description', 'pipeline_stage', 'status', 'source'],
         hashOnly: [],
         excluded: ['value_amount', 'value_currency'],
+        enumFields: ['status', 'pipeline_stage', 'source', 'value_currency'],
+        longTextFields: ['description', 'loss_notes'],
       },
       aclFeatures: ['customers.deals.view'],
     },
@@ -1094,6 +1151,9 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['subject', 'body', 'activity_type'],
         hashOnly: [],
         excluded: [],
+        enumFields: ['activity_type'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -1163,6 +1223,30 @@ export const searchConfig: SearchModuleConfig = {
         searchable: [],
         hashOnly: [],
         excluded: [],
+      },
+      aclFeatures: ['customers.activities.view'],
+    },
+
+    // =========================================================================
+    // Policy-Only Entities (excluded from global Cmd+K / fulltext / vector)
+    // =========================================================================
+    {
+      entityId: 'customers:customer_entity',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      aclFeatures: ['customers.people.view'],
+    },
+    {
+      entityId: 'customers:customer_interaction',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['interaction_type', 'body_format', 'channel_provider_key', 'status', 'source', 'visibility'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },

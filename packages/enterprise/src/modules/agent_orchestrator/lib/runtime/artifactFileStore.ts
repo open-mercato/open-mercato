@@ -52,6 +52,7 @@ type StorageServiceLike = {
     scope: StorageTenantScope
   }): Promise<{ key: string }>
   download(input: { key: string; scope: StorageTenantScope }): Promise<{ buffer: Buffer; contentType?: string }>
+  delete(input: { key: string; scope: StorageTenantScope }): Promise<void>
 }
 
 type StorageProxyLike = {
@@ -216,4 +217,17 @@ export async function getArtifactBytes(
     })
     return null
   }
+}
+
+export async function deleteArtifactBytes(
+  container: MinimalContainer,
+  scope: ArtifactFileScope,
+  storageKey: string,
+): Promise<void> {
+  const proxy = tryResolve<StorageProxyLike>(container, 'storageService')
+  if (!proxy || typeof proxy._resolveService !== 'function') {
+    throw new Error('[internal] agent_artifact_storage_unavailable')
+  }
+  const service = await proxy._resolveService(scope)
+  await service.delete({ key: storageKey, scope })
 }

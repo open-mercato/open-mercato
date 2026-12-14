@@ -1,12 +1,16 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { InjectionFieldWidget, InjectionWidgetModule, ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudForm, type CrudFormProps } from '../CrudForm'
+import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
+import { withScopedApiHeaders } from '../utils/api'
 
 const mockPush = jest.fn()
 const mockChrome = { grantedFeatures: ['extension.*'] }
@@ -56,6 +60,140 @@ beforeEach(() => {
   register([], {})
 })
 afterEach(async () => { await act(async () => register([], {})) })
+
+it('keeps overlapping submit and delete requests isolated, including a retried child write', async () => {
+  const roleVersion = '2026-11-29T00:00:01.000Z'
+  const deleteVersion = '2026-11-29T00:00:02.000Z'
+  const childVersion = '2026-11-29T00:00:03.000Z'
+  const beforeSave = jest.fn(async () => ({ ok: true, requestHeaders: { 'x-submit-widget': 'save' } }))
+  const beforeDelete = jest.fn(async () => ({ ok: true, requestHeaders: { 'x-delete-widget': 'delete' } }))
+  const onLoad = jest.fn()
+  const gate = Promise.withResolvers<void>()
+  let childAttempts = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(async (endpoint) => {
+    if (endpoint === '/api/test/child' && ++childAttempts === 1) return new Response('{}', { status: 503 })
+    return new Response('{}')
+  })
+  globalThis.fetch = fetchMock
+  const submitCompleted = jest.fn()
+  const startSubmit = jest.fn()
+  const startDelete = jest.fn()
+  register([fieldWidget('test.priority', { onLoad, onBeforeSave: beforeSave, onBeforeDelete: beforeDelete })], {
+    [`${SPOT}:fields`]: 'test.priority',
+  })
+
+  try {
+    const submitting = renderForm({
+      formId: 'submit-form', requestLocalMutations: true, initialValues: { id: 'role', updatedAt: roleVersion },
+      onSubmitSuccess: submitCompleted,
+      onSubmit: async (values, context) => {
+        startSubmit()
+        await gate.promise
+        if (!context?.mutation || !context.mutationFor) throw new Error('Expected request-local submit clients')
+        await context.mutation.write('/api/test/role', values, { method: 'PUT' })
+        const child = context.mutationFor(childVersion)
+        await expect(child.write('/api/test/child', {}, { method: 'PUT' })).rejects.toMatchObject({ status: 503 })
+        await child.write('/api/test/child', {}, { method: 'PUT' })
+        await context.mutationFor(null).write('/api/test/new-child', {}, { method: 'PUT' })
+      },
+    })
+    const deleting = renderForm({
+      formId: 'delete-form', requestLocalMutations: true, initialValues: { id: 'other', updated_at: deleteVersion },
+      onDelete: async (context) => {
+        startDelete()
+        await gate.promise
+        if (!context) throw new Error('Expected a request-local delete client')
+        await context.mutation.request('/api/test/other?id=other', { method: 'DELETE' })
+      },
+    })
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2))
+    fireEvent.submit(submitting.container.querySelector('form')!)
+    fireEvent.click(deleting.container.querySelector('button[type="button"]')!)
+    await waitFor(() => {
+      expect(startSubmit).toHaveBeenCalledTimes(1)
+      expect(startDelete).toHaveBeenCalledTimes(1)
+    })
+    await apiCall('/api/test/unrelated')
+    await withScopedApiRequestHeaders({ 'x-legacy-call-scope': 'legacy' }, () =>
+      withScopedApiHeaders({ 'x-legacy-fetch-scope': 'legacy' }, async () => {
+        await act(async () => { gate.resolve() })
+        await waitFor(() => expect(submitCompleted).toHaveBeenCalledTimes(1))
+      }),
+    )
+
+    const requests = fetchMock.mock.calls.map(([endpoint, init]) => ({
+      endpoint,
+      headers: new Headers(init?.headers),
+    }))
+    function expectHeaders(endpoint: string, version: string | null, submit: string | null, remove: string | null, count = 1) {
+      const matching = requests.filter((request) => request.endpoint === endpoint)
+      expect(matching).toHaveLength(count)
+      for (const { headers } of matching) {
+        expect(headers.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(version)
+        expect(headers.get('x-submit-widget')).toBe(submit)
+        expect(headers.get('x-delete-widget')).toBe(remove)
+        expect(headers.get('x-legacy-call-scope')).toBeNull()
+        expect(headers.get('x-legacy-fetch-scope')).toBeNull()
+      }
+    }
+    expectHeaders('/api/test/unrelated', null, null, null)
+    expectHeaders('/api/test/role', roleVersion, 'save', null)
+    expectHeaders('/api/test/other?id=other', deleteVersion, null, 'delete')
+    expectHeaders('/api/test/child', childVersion, 'save', null, 2)
+    expectHeaders('/api/test/new-child', null, 'save', null)
+    expect(beforeSave).toHaveBeenCalledTimes(1)
+    expect(beforeDelete).toHaveBeenCalledTimes(1)
+  } finally {
+    gate.resolve()
+    globalThis.fetch = originalFetch
+  }
+})
+
+it.each([
+  { transition: 'unchanged draft', guardCalls: 1 },
+  { transition: 'different organization', guardCalls: 0 },
+  { transition: 'later input', guardCalls: 0 },
+])('preserves the draft and checks a pending save for the $transition', async ({ transition, guardCalls }) => {
+  const ready = Promise.withResolvers<void>()
+  const onBeforeSave = jest.fn(async () => false)
+  const onSubmit = jest.fn()
+  const widget = fieldWidget('test.slow-guard', { onBeforeSave })
+  const entry: ModuleInjectionWidgetEntry = {
+    moduleId: 'test',
+    key: widget.metadata.id,
+    widgetId: widget.metadata.id,
+    source: 'package',
+    loader: async () => {
+      await ready.promise
+      return widget
+    },
+  }
+  registerCoreInjectionWidgets([entry])
+  registerCoreInjectionTables([{ moduleId: 'test', table: { [`${SPOT}:fields`]: widget.metadata.id } }], [entry])
+  const { container } = renderForm({ resourceKind: 'test.person', resourceId: 'record-1', onSubmit })
+  const form = container.querySelector('form')!
+  try {
+    const name = screen.getByDisplayValue('Original')
+    expect(name.closest('[inert]')).toBeNull()
+    expect(form).toHaveAttribute('aria-busy', 'true')
+    fireEvent.change(name, { target: { value: 'Draft' } })
+    await act(async () => { fireEvent.submit(form) })
+    await act(async () => { fireEvent.submit(form) })
+    expect(onBeforeSave).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    if (transition === 'later input') fireEvent.change(name, { target: { value: 'Later edit' } })
+    if (transition === 'different organization') {
+      act(() => emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'next-org' }))
+    }
+  } finally {
+    ready.resolve()
+  }
+  await waitFor(() => expect(form).not.toHaveAttribute('aria-busy'))
+  expect(screen.getByDisplayValue(transition === 'later input' ? 'Later edit' : 'Draft')).toBeInTheDocument()
+  await waitFor(() => expect(onBeforeSave).toHaveBeenCalledTimes(guardCalls))
+  expect(onSubmit).not.toHaveBeenCalled()
+})
 
 it('runs rendered and headless handlers once in priority order across canonical, legacy and wildcard registrations', async () => {
   const order: string[] = []

@@ -107,6 +107,9 @@ export class ActionLog {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt: Date | null = null
+
+  @Property({ name: 'stripped_at', type: Date, nullable: true })
+  strippedAt: Date | null = null
 }
 
 @Entity({ tableName: 'access_logs' })

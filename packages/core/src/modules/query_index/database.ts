@@ -6,6 +6,35 @@ import { resolveQueryIndexSourceMetadata, resolveQueryIndexReindexScope } from '
 import { isTenantGlobalEntityType } from './lib/tenant-global'
 
 export const databaseDeclarations: DatabaseModuleDeclarations = {
+  storageTables: [
+    {
+      schema: 'public',
+      table: 'search_tokens',
+      tenantColumn: 'tenant_id',
+      tenantType: 'uuid',
+      tenantNullable: true,
+      classification: 'mixed',
+      reason: 'Compact derived search token index supporting tenant rows and tenant-global catalogue rows (nullable tenant_id).',
+    },
+    {
+      schema: 'public',
+      table: 'search_tokens_v2',
+      tenantColumn: 'tenant_id',
+      tenantType: 'uuid',
+      tenantNullable: true,
+      classification: 'mixed',
+      reason: 'Online shadow table populated during search_tokens compact schema cutover (nullable tenant_id).',
+    },
+    {
+      schema: 'public',
+      table: 'search_tokens_legacy',
+      tenantColumn: 'tenant_id',
+      tenantType: 'uuid',
+      tenantNullable: true,
+      classification: 'mixed',
+      reason: 'Pre-swap legacy search_tokens table retained until search-tokens:drop-legacy completes (nullable tenant_id).',
+    },
+  ],
   jobProviders: [{
     matches: (input) => input.queue === 'event:query_index.reindex',
     resolve: async (input) => {

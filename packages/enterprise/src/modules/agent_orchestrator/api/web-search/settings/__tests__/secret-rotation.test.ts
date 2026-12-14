@@ -6,6 +6,7 @@ import { createModuleConfigService } from '@open-mercato/core/modules/configs/li
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CONTRACT_VERSION,
   READY,
@@ -14,7 +15,8 @@ import {
   defineAdapterModule,
 } from '@open-mercato/web-research'
 import { GET, PUT } from '../route'
-import { resolveWebSearchSettings } from '../../../../lib/webSearch/policy'
+import { GET as getHealth } from '../../health/route'
+import { resolveWebSearchSettings, WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME } from '../../../../lib/webSearch/policy'
 import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -26,22 +28,28 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '22222222-2222-4222-8222-222222222222'
 const URL = 'http://localhost/api/agent_orchestrator/web-search/settings'
+const HEALTH_URL = 'http://localhost/api/agent_orchestrator/web-search/health?probe=auto'
 const SECRET = 'fixture-adapter-key'
+const UNREADABLE_SECRET = 'agent_orchestrator.settings.webSearch.unreadableStoredSecret'
+const createAdapter = jest.fn((_options: { apiKey?: string }) => ({
+  ...createUnavailableAdapter('fixture', 'fixture'),
+  readiness: () => READY,
+}))
 const ADAPTER = defineAdapterModule({
   id: 'fixture',
   kind: 'api',
   contractVersion: CONTRACT_VERSION,
-  optionsSchema: z.object({ apiKey: z.string().min(1) }),
-  createAdapter: () => ({
-    ...createUnavailableAdapter('fixture', 'fixture'),
-    readiness: () => READY,
-  }),
+  optionsSchema: z.object({ apiKey: z.string().min(1).optional() }),
+  createAdapter,
 })
 
 function makeFixture() {
   const rows: ModuleConfig[] = []
   const deks = new Map([[TENANT, generateDek()], [OTHER_TENANT, generateDek()]])
   const retiredReadKeys = new Map<string, string[]>()
+  const getReadDeks = jest.fn(async (tenantId: string) =>
+    [deks.get(tenantId)!, ...(retiredReadKeys.get(tenantId) ?? [])].map((key) => ({ key })),
+  )
   const flush = jest.fn(async () => {})
   const container = createContainer() as AppContainer
   container.register({
@@ -60,12 +68,12 @@ function makeFixture() {
       isEnabled: () => true,
       getWriteDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),
       createDek: async () => null,
-      getReadDeks: async (tenantId: string) =>
-        [deks.get(tenantId)!, ...(retiredReadKeys.get(tenantId) ?? [])].map((key) => ({ key })),
+      getReadDeks,
     })),
     webResearchAdapterEntries: asValue([{ packageName: 'fixture', module: ADAPTER }]),
   })
-  container.register({ moduleConfigService: asValue(createModuleConfigService(container)) })
+  const moduleConfigService = createModuleConfigService(container)
+  container.register({ moduleConfigService: asValue(moduleConfigService) })
   jest.mocked(createRequestContainer).mockResolvedValue(container)
   jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'fixture-user', tenantId: TENANT } as never)
 
@@ -80,7 +88,7 @@ function makeFixture() {
     deks.set(TENANT, generateDek())
     retiredReadKeys.set(TENANT, keepOldForReads ? [previous] : [])
   }
-  return { container, deks, flush, storedKey, rotate }
+  return { container, deks, flush, getReadDeks, moduleConfigService, storedKey, rotate }
 }
 
 function saveSettings(value: unknown) {
@@ -104,6 +112,7 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
     expect(decryptWithAesGcm(sealed, deks.get(OTHER_TENANT)!)).toBeNull()
 
     const readBody: unknown = await (await GET(new Request(URL))).json()
+    expect(createAdapter).toHaveBeenLastCalledWith({ apiKey: SECRET })
     expect(readBody).toMatchObject({ installed: [{ id: 'fixture', options: { apiKey: SECRET_PLACEHOLDER } }] })
     expect(JSON.stringify(readBody)).not.toContain(SECRET)
     expect(JSON.stringify(readBody)).not.toContain(sealed)
@@ -121,6 +130,59 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
     expect((await resolveWebSearchSettings(container, TENANT)).adapterOptions).toEqual({ fixture: { apiKey: SECRET } })
     expect((await saveSettings({ guardrails: { denyDomains: ['example.test'] } })).status).toBe(200)
     expect(decryptWithAesGcm(storedKey(), deks.get(TENANT)!)).toBe(SECRET)
+  })
+
+  it.each(['retired key', 'no read keys', 'temporarily unavailable'] as const)(
+    'reports an unreadable stored credential with %s and skips adapter construction',
+    async (keyState) => {
+      const { getReadDeks, storedKey, rotate } = makeFixture()
+      expect((await saveSettings({
+        adapters: [{ id: 'fixture', enabled: true }],
+        adapterOptions: { fixture: { apiKey: SECRET } },
+      })).status).toBe(200)
+      const sealed = storedKey()
+      rotate(false)
+      if (keyState === 'no read keys') getReadDeks.mockResolvedValue([])
+      if (keyState === 'temporarily unavailable') getReadDeks.mockRejectedValue(new EncryptionUnavailableError())
+      createAdapter.mockClear()
+
+      const settings = await (await GET(new Request(URL))).json()
+      expect(settings).toMatchObject({
+        installed: [{
+          id: 'fixture',
+          options: { apiKey: SECRET_PLACEHOLDER },
+          configured: false,
+          configurationHint: UNREADABLE_SECRET,
+        }],
+      })
+      const health = await (await getHealth(new Request(HEALTH_URL))).json()
+      expect(health).toMatchObject({
+        status: 'degraded',
+        adapters: [{ id: 'fixture', enabled: true, ready: false, ok: false, probed: false, detail: UNREADABLE_SECRET }],
+        problems: [{ id: 'fixture', packageName: 'fixture', reason: UNREADABLE_SECRET }],
+      })
+      expect(createAdapter).not.toHaveBeenCalled()
+      expect(JSON.stringify({ settings, health })).not.toContain(sealed)
+      expect(storedKey()).toBe(sealed)
+    },
+  )
+
+  it('still constructs the adapter with a legacy plaintext credential when no read keys are available', async () => {
+    const { getReadDeks, moduleConfigService } = makeFixture()
+    await moduleConfigService.setValue(
+      WEB_SEARCH_CONFIG_MODULE,
+      WEB_SEARCH_CONFIG_NAME,
+      { adapterOptions: { fixture: { apiKey: SECRET } } },
+      { tenantId: TENANT },
+    )
+    getReadDeks.mockResolvedValue([])
+    createAdapter.mockClear()
+
+    const settings = await (await GET(new Request(URL))).json()
+    expect(settings).toMatchObject({
+      installed: [{ id: 'fixture', options: { apiKey: SECRET_PLACEHOLDER }, configured: true }],
+    })
+    expect(createAdapter).toHaveBeenLastCalledWith({ apiKey: SECRET })
   })
 
   it('refuses an unrelated save that would rewrite an unreadable credential and accepts an explicit replacement', async () => {
@@ -145,14 +207,18 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
 
 describe('web-search settings without a tenant key (D8, D16)', () => {
   const originalVaultAddr = process.env.VAULT_ADDR
+  const originalVaultToken = process.env.VAULT_TOKEN
 
   beforeEach(() => {
     process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    process.env.VAULT_TOKEN = 'test-token'
   })
 
   afterEach(() => {
     if (originalVaultAddr === undefined) delete process.env.VAULT_ADDR
     else process.env.VAULT_ADDR = originalVaultAddr
+    if (originalVaultToken === undefined) delete process.env.VAULT_TOKEN
+    else process.env.VAULT_TOKEN = originalVaultToken
   })
 
   it('answers 503 with a translated message, the code and Retry-After, and stores nothing', async () => {

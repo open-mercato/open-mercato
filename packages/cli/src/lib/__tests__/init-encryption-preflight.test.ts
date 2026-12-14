@@ -18,6 +18,10 @@ describe('runInitEncryptionPreflight', () => {
     [{ ok: false, code: 'unavailable', check: 'sealed', status: 503 } as const, 'sealed', 'vault operator unseal'],
     [{ ok: false, code: 'denied', check: 'token', status: 403 } as const, 'rejected VAULT_TOKEN', 'valid, unexpired VAULT_TOKEN'],
     [{ ok: false, code: 'denied', check: 'capabilities', missingCapabilities: ['create'] } as const, 'missing: create', 'secret/data/tenant_key_*'],
+    [{ ok: false, code: 'unavailable', check: 'token' } as const, 'did not answer the token check (auth/token/lookup-self, no response in time)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'token', status: 500 } as const, 'did not answer the token check (auth/token/lookup-self, HTTP 500)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'capabilities' } as const, 'did not answer the capabilities check (sys/capabilities-self, no response in time)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'capabilities', status: 502 } as const, 'did not answer the capabilities check (sys/capabilities-self, HTTP 502)', 'reachable at VAULT_ADDR'],
   ])('exits 78 for the %o check with its own message and remedy', async (failure, problem, remedy) => {
     const result = await runInitEncryptionPreflight({ env: VAULT_ENV, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault(failure) })
     expect(result.status).toBe('abort')
@@ -28,14 +32,33 @@ describe('runInitEncryptionPreflight', () => {
     expect(text).toContain(remedy)
   })
 
-  it('warns instead of aborting under the plaintext policy', async () => {
-    const result = await runInitEncryptionPreflight({
+  it('does not blame the token policy when Vault did not answer the token or capabilities check', async () => {
+    for (const check of ['token', 'capabilities'] as const) {
+      const result = await runInitEncryptionPreflight({ env: VAULT_ENV, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault({ ok: false, code: 'unavailable', check }) })
+      expect(result.status).toBe('abort')
+      const text = result.lines.join('\n')
+      expect(text).not.toContain('rejected VAULT_TOKEN')
+      expect(text).not.toContain('may not manage tenant keys')
+    }
+  })
+
+  it('aborts under the plaintext policy while search is enabled, and warns when search is disabled', async () => {
+    const abortResult = await runInitEncryptionPreflight({
       env: VAULT_ENV,
       policy: 'plaintext',
       prepareDriver: noDriver,
       createVaultClient: vault({ ok: false, code: 'unavailable', check: 'health' }),
     })
-    expect(result.status).toBe('warn')
+    expect(abortResult).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(abortResult.lines.join('\n')).toContain('Keyed search token hashing cannot fall back to plaintext')
+
+    const warnResult = await runInitEncryptionPreflight({
+      env: { ...VAULT_ENV, OM_SEARCH_ENABLED: 'false' },
+      policy: 'plaintext',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: false, code: 'unavailable', check: 'health' }),
+    })
+    expect(warnResult.status).toBe('warn')
   })
 
   it('passes a healthy Vault', async () => {
@@ -54,6 +77,18 @@ describe('runInitEncryptionPreflight', () => {
     expect(result.lines.join('\n')).toContain('VAULT_TOKEN is missing')
   })
 
+  it('exits 78 for a missing token even when a fallback key is set (D69)', async () => {
+    const result = await runInitEncryptionPreflight({
+      env: { VAULT_ADDR: 'http://vault.test', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'fallback-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }, false),
+    })
+    expect(result).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(result.lines.join('\n')).toContain('VAULT_TOKEN is missing')
+    expect(result.lines.join('\n')).not.toContain('fallback-secret')
+  })
+
   it('counts an env key and the non-production derived fallback as key sources', async () => {
     const createVaultClient = () => { throw new Error('[internal] Vault must not be called') }
     await expect(runInitEncryptionPreflight({ env: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'k' }, policy: 'reject', prepareDriver: noDriver, createVaultClient }))
@@ -66,9 +101,39 @@ describe('runInitEncryptionPreflight', () => {
       .resolves.toMatchObject({ status: 'abort', exitCode: 78 })
   })
 
-  it('needs no key while encryption is disabled', async () => {
-    const result = await runInitEncryptionPreflight({ env: { TENANT_DATA_ENCRYPTION: 'off' }, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault({ ok: true }) })
-    expect(result.status).toBe('ok')
+  it('requires a search-token key when encryption is disabled unless search is disabled', async () => {
+    const missingKey = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(missingKey).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(missingKey.lines.join('\n')).toContain('OM_SEARCH_TOKEN_INSTANCE_KEY')
+
+    const withInstanceKey = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', OM_SEARCH_TOKEN_INSTANCE_KEY: 'instance-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(withInstanceKey.status).toBe('ok')
+
+    const withPepper = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', LOOKUP_HASH_PEPPER: 'pepper-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(withPepper.status).toBe('ok')
+
+    const searchDisabled = await runInitEncryptionPreflight({
+      env: { TENANT_DATA_ENCRYPTION: 'off', OM_SEARCH_ENABLED: 'false' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }),
+    })
+    expect(searchDisabled.status).toBe('ok')
   })
 
   it('names the fill reason in the no-key remedy', async () => {
