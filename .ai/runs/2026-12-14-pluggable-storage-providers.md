@@ -80,23 +80,23 @@ PR: #12513
 - [x] 2.1 Extract @open-mercato/storage-provider-local, add src/providers/storage.ts, and wire dev Docker packaging — 17929a3a75
 - [x] 2.2 Keep deprecated core LocalStorageDriver bridge, add resolveForAttachmentRecord, and register storageProviderService in DI — b0bed05139
 - [x] 2.3 Align @open-mercato/storage-s3 with storage-host and Marketplace credential enhancer — df49647abd
-- [ ] 2.4 Update attachment routes, workers, CLI, and downstream consumers to resolveForAttachmentRecord and unified error codes
+- [x] 2.4 Update attachment routes, workers, CLI, and downstream consumers to resolveForAttachmentRecord and unified error codes — 9aec8ac9b7
 
 ### Phase 3: Provider-Agnostic HTTP API, Dynamic Partition API/UI & OSS Integration Tests
 
-- [ ] 3.1 Promote storage_providers ACLs and implement provider-agnostic /api/storage-providers/* HTTP API including public links
-- [ ] 3.2 Widen /api/attachments/partitions and refactor Partition Settings UI with PartitionStorageDriverSection and 5-locale i18n
-- [ ] 3.3 Add self-contained OSS integration tests (TC-STG-001, TC-ATT-034, TC-ATT-035)
+- [x] 3.1 Promote storage_providers ACLs and implement provider-agnostic /api/storage-providers/* HTTP API including public links — 5f530229ed
+- [x] 3.2 Widen /api/attachments/partitions and refactor Partition Settings UI with PartitionStorageDriverSection and 5-locale i18n — 8fb65008fb
+- [x] 3.3 Add self-contained OSS integration tests (TC-STG-001, TC-ATT-034, TC-ATT-035) — 5d44c60911
 
 ### Phase 4: Private Enterprise Kit, Guard, Cloudflare R2 & Google Cloud Storage
 
 - [x] 4.1 Create @open-mercato/enterprise-storage-kit and extend enterprise-contribution-guard to packages/enterprise-*/ — e15bec48e4
-- [ ] 4.2 Create @open-mercato/enterprise-storage-cloudflare-r2 with conformance suite and TC-ATT-036
-- [ ] 4.3 Create @open-mercato/enterprise-storage-gcs with conformance suite, TC-ATT-037, and retired-key verification
+- [x] 4.2 Create @open-mercato/enterprise-storage-cloudflare-r2 with conformance suite and TC-ATT-036 — a6ed3e49b8
+- [x] 4.3 Create @open-mercato/enterprise-storage-gcs with conformance suite, TC-ATT-037, and retired-key verification — dc20c496c7
 
 ### Phase 5: Private Enterprise Azure Blob, Docs, Agent Harness & Delta Archive
 
-- [ ] 5.1 Create @open-mercato/enterprise-storage-azure-blob with conformance suite and TC-ATT-038
-- [ ] 5.2 Wire 3-stage Dockerfile copies and update env templates, docs, enterprise README, BACKWARD_COMPATIBILITY, and UPGRADE_NOTES
-- [ ] 5.3 Refresh module-facts, monorepo AGENTS.md, and standalone agent harness
-- [ ] 5.4 Archive Delta into .ai/specs/capabilities/storage-providers.md
+- [x] 5.1 Create @open-mercato/enterprise-storage-azure-blob with conformance suite and TC-ATT-038 — 47c2641797
+- [x] 5.2 Wire 3-stage Dockerfile copies and update env templates, docs, enterprise README, BACKWARD_COMPATIBILITY, and UPGRADE_NOTES — 7f2d55c0b4
+- [x] 5.3 Refresh module-facts, monorepo AGENTS.md, and standalone agent harness — 2cd4bf6ce8
+- [x] 5.4 Archive Delta into .ai/specs/capabilities/storage-providers.md — 7f2d55c0b4

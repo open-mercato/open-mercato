@@ -10555,6 +10555,7 @@ __metadata:
     "@open-mercato/search": "workspace:*"
     "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
+    "@open-mercato/storage-provider-local": "workspace:*"
     "@open-mercato/sync-akeneo": "workspace:*"
     "@open-mercato/sync-shopify": "workspace:*"
     "@open-mercato/telemetry": "workspace:*"
@@ -12167,6 +12168,67 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-storage-azure-blob@workspace:packages/enterprise-storage-azure-blob":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-azure-blob@workspace:packages/enterprise-storage-azure-blob"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@azure/storage-blob": "npm:^12.27.0"
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-cloudflare-r2@workspace:packages/enterprise-storage-cloudflare-r2":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-cloudflare-r2@workspace:packages/enterprise-storage-cloudflare-r2"
+  dependencies:
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-gcs@workspace:packages/enterprise-storage-gcs":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-gcs@workspace:packages/enterprise-storage-gcs"
+  dependencies:
+    "@google-cloud/storage": "npm:^7.19.0"
+    "@open-mercato/enterprise-storage-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-storage-kit@workspace:*, @open-mercato/enterprise-storage-kit@workspace:packages/enterprise-storage-kit":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-storage-kit@workspace:packages/enterprise-storage-kit"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.3.0"
+    ts-jest: "npm:^29.4.6"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise@workspace:*, @open-mercato/enterprise@workspace:packages/enterprise":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise@workspace:packages/enterprise"
@@ -12811,6 +12873,19 @@ __metadata:
   resolution: "@open-mercato/starter@workspace:packages/starter"
   bin:
     om-start: ./bin/om-start.mjs
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/storage-provider-local@workspace:*, @open-mercato/storage-provider-local@workspace:packages/storage-provider-local":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/storage-provider-local@workspace:packages/storage-provider-local"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
   languageName: unknown
   linkType: soft
 
