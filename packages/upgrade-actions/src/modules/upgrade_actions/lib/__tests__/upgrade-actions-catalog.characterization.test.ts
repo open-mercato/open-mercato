@@ -94,6 +94,16 @@ const FROZEN_CATALOG = [
     requiredModules: ['customers'],
   },
   {
+    id: 'customers.seed-company-relationship-types',
+    version: '0.11.0',
+    messageKey: 'customers.config.upgradeActions.companyRelationshipTypes.message',
+    ctaKey: 'customers.config.upgradeActions.companyRelationshipTypes.cta',
+    successKey: 'customers.config.upgradeActions.companyRelationshipTypes.success',
+    loadingKey: 'customers.config.upgradeActions.companyRelationshipTypes.loading',
+    scope: 'organization',
+    requiredModules: ['customers'],
+  },
+  {
     id: 'customers.seed-deal-types',
     version: '0.11.0',
     messageKey: 'customers.config.upgradeActions.dealTypes.message',
