@@ -682,6 +682,8 @@ export interface ResolveStorageProviderOptions {
   readonly namespace?: string
   readonly partitionCode?: string
   readonly isSuperAdmin?: boolean
+  /** True only when resolving an already-persisted AttachmentPartition config validated at save time. */
+  readonly trustedPartitionConfig?: boolean
   readonly env?: Record<string, string | undefined>
   /** Internal flag for already-enhanced configs passed from StorageDriverFactory */
   readonly skipSecretKeyCheck?: boolean
@@ -714,7 +716,7 @@ function assertConfigSecurityPolicies(
   for (const fieldKey of restrictedKeys) {
     const rawVal = config[fieldKey]
     if (rawVal === undefined || rawVal === null || rawVal === '') continue
-    if (options.isSuperAdmin === true) continue
+    if (options.isSuperAdmin === true || options.trustedPartitionConfig === true) continue
 
     if (fieldKey === 'credentialsEnvPrefix' && typeof rawVal === 'string') {
       const allowed = readAllowedCredentialPrefixes(registration.driverKey, env)
@@ -836,6 +838,7 @@ export async function resolveStorageProvider(
       scope: options.scope ?? null,
       namespace: options.namespace ?? options.partitionCode,
       partitionCode: options.partitionCode ?? options.namespace,
+      isSuperAdmin: options.isSuperAdmin === true || options.trustedPartitionConfig === true,
     }
 
     return await definition.create(
@@ -908,12 +911,13 @@ export function resolvePreloadedStorageProviderSync(
   const registration = findRegistration(manifest.storageProviders, trimmed)
   if (registration) {
     assertEditionAllowed(registration, env)
+    const rawConfig = options.config ? { ...options.config } : {}
+    assertConfigSecurityPolicies(registration, rawConfig, options, env)
     const state = getHostState()
     const definition = state.loadedDefinitions.get(registration.driverKey)
     if (!definition) {
       return { status: 'not_loaded', registration }
     }
-    const rawConfig = options.config ? { ...options.config } : {}
     const parsedSettings = definition.settingsSchema.safeParse(registration.settings(env))
     if (!parsedSettings.success) {
       throw new StorageDriverError('invalid_settings', `Invalid settings for storage provider "${registration.id}".`)
@@ -934,6 +938,7 @@ export function resolvePreloadedStorageProviderSync(
         scope: options.scope ?? null,
         namespace: options.namespace ?? options.partitionCode,
         partitionCode: options.partitionCode ?? options.namespace,
+        isSuperAdmin: options.isSuperAdmin === true || options.trustedPartitionConfig === true,
       },
     )
     if (created && typeof (created as Promise<StorageDriverInstance>).then === 'function') {

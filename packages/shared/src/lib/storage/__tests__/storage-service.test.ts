@@ -240,4 +240,54 @@ describe('storage-service (storageProviderService & ScopedStorageClient)', () =>
     expect(appLink.mode).toBe('app')
     expect(appLink.url).toMatch(/^\/api\/storage-providers\/public\//)
   })
+
+  it('rejects private upload into public/ prefix, fails closed before write if signing secret is missing, and never deletes colliding objects on object_already_exists', async () => {
+    const svc = createStorageProviderService({ env: baseEnv })
+    const client = await svc.forDefault({ scope: scopeA })
+
+    await expect(
+      client.putObject({
+        namespace: 'docs',
+        key: `public/docs/org_${scopeA.organizationId}/tenant_${scopeA.tenantId}/leak.txt`,
+        fileName: 'leak.txt',
+        buffer: Buffer.from('secret'),
+        visibility: 'private',
+      }),
+    ).rejects.toMatchObject({ code: 'scope_violation' })
+
+    // Missing signing secret must fail BEFORE storing any bytes
+    const svcNoSecret = createStorageProviderService({ env: {} })
+    const clientNoSecret = await svcNoSecret.forDefault({ scope: scopeA })
+    const unstoredKey = `public/banners/org_${scopeA.organizationId}/tenant_${scopeA.tenantId}/never-written.txt`
+    await expect(
+      clientNoSecret.putObject({
+        namespace: 'banners',
+        key: unstoredKey,
+        fileName: 'never-written.txt',
+        buffer: Buffer.from('should-not-persist'),
+        visibility: 'public',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
+    await expect(
+      clientNoSecret.getObject({ key: unstoredKey }),
+    ).rejects.toMatchObject({ code: 'object_not_found' })
+
+    // Pre-populate an object and force a conditional collision — original object MUST survive
+    const existing = await client.putObject({
+      namespace: 'docs',
+      fileName: 'keep.txt',
+      buffer: Buffer.from('original-bytes'),
+    })
+    await expect(
+      client.putObject({
+        namespace: 'docs',
+        key: existing.key,
+        fileName: 'keep.txt',
+        buffer: Buffer.from('attacker-overwrite'),
+      }),
+    ).rejects.toMatchObject({ code: 'object_already_exists' })
+
+    const stillIntact = await client.getObject({ key: existing.key })
+    expect(stillIntact.buffer.toString('utf8')).toBe('original-bytes')
+  })
 })

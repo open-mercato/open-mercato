@@ -61,48 +61,54 @@ type AttachmentReadOptions = {
   scope?: { tenantId: string; organizationId: string }
 }
 
-async function resolveEmailAttachmentFactory(
-  attachment: MessageEmailAttachment,
-  options: AttachmentReadOptions,
-): Promise<StorageDriverFactory | null> {
-  if (options.storageDriverFactory) return options.storageDriverFactory
-  if (options.em) return new StorageDriverFactory(options.em)
-  const driverKey = attachment.storageDriver?.trim()
-  if (driverKey && driverKey !== 'local' && driverKey !== 'legacyPublic') {
-    try {
-      const container = await createRequestContainer()
-      const resolved = container.resolve('storageDriverFactory') as StorageDriverFactory | null
-      if (resolved) return resolved
-      const em = container.resolve('em') as EntityManager | null
-      if (em) return new StorageDriverFactory(em)
-    } catch {
-      return null
-    }
-  }
-  return null
-}
-
 async function readMessageAttachmentBuffer(
   attachment: MessageEmailAttachment,
   options: AttachmentReadOptions,
 ): Promise<Buffer> {
-  const factory = await resolveEmailAttachmentFactory(attachment, options)
-  if (factory) {
-    const driver = typeof factory.resolveForAttachmentRecord === 'function'
-      ? await factory.resolveForAttachmentRecord(
-          { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
-          options.scope,
-        )
-      : await factory.resolveForPartition(attachment.partitionCode, options.scope)
-    const { buffer } = await driver.read(attachment.partitionCode, attachment.storagePath)
-    return buffer
+  const driverKey = attachment.storageDriver?.trim()
+  const isRemoteDriver = Boolean(driverKey && driverKey !== 'local' && driverKey !== 'legacyPublic')
+  let factory: StorageDriverFactory | null = options.storageDriverFactory ?? (options.em ? new StorageDriverFactory(options.em) : null)
+  let containerToDispose: { dispose?: () => Promise<void> | void } | null = null
+
+  try {
+    if (!factory && isRemoteDriver) {
+      const container = await createRequestContainer()
+      containerToDispose = container as { dispose?: () => Promise<void> | void }
+      const resolved = container.resolve('storageDriverFactory') as StorageDriverFactory | null
+      if (resolved) {
+        factory = resolved
+      } else {
+        const em = container.resolve('em') as EntityManager | null
+        if (em) factory = new StorageDriverFactory(em)
+      }
+    }
+
+    if (factory) {
+      const driver = typeof factory.resolveForAttachmentRecord === 'function'
+        ? await factory.resolveForAttachmentRecord(
+            { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+            options.scope,
+          )
+        : await factory.resolveForPartition(attachment.partitionCode, options.scope)
+      const { buffer } = await driver.read(attachment.partitionCode, attachment.storagePath)
+      return buffer
+    }
+
+    if (isRemoteDriver) {
+      throw new Error(`Unable to resolve storage driver factory for remote attachment driver "${driverKey}"`)
+    }
+
+    const absolutePath = resolveAttachmentAbsolutePath(
+      attachment.partitionCode,
+      attachment.storagePath,
+      attachment.storageDriver,
+    )
+    return await fs.readFile(absolutePath)
+  } finally {
+    if (containerToDispose && typeof containerToDispose.dispose === 'function') {
+      await Promise.resolve(containerToDispose.dispose()).catch(() => undefined)
+    }
   }
-  const absolutePath = resolveAttachmentAbsolutePath(
-    attachment.partitionCode,
-    attachment.storagePath,
-    attachment.storageDriver,
-  )
-  return fs.readFile(absolutePath)
 }
 
 async function mapAttachmentsForEmail(

@@ -160,24 +160,64 @@ async function githubRequest(path: string, { token, apiUrl }: GithubRequestOptio
   return response.json()
 }
 
-function buildGithubDeps({ owner, repo, prNumber, token, apiUrl }: {
+export function extractGitHubFilePaths(
+  files: ReadonlyArray<{ filename?: string | null; previous_filename?: string | null }>,
+): string[] {
+  const seen = new Set<string>()
+  for (const file of files) {
+    if (typeof file.filename === 'string' && file.filename.length > 0) {
+      seen.add(file.filename)
+    }
+    if (typeof file.previous_filename === 'string' && file.previous_filename.length > 0) {
+      seen.add(file.previous_filename)
+    }
+  }
+  return [...seen]
+}
+
+const GITHUB_COMMIT_FILES_PAGE_SIZE = 300
+const GITHUB_API_LIST_CAP = 3000
+
+export function buildGithubDeps({
+  owner,
+  repo,
+  prNumber,
+  token,
+  apiUrl,
+  expectedChangedFiles,
+  expectedCommits,
+  request = githubRequest,
+}: {
   owner: string
   repo: string
   prNumber: number
   token: string
   apiUrl: string
+  expectedChangedFiles?: number
+  expectedCommits?: number
+  request?: (path: string, opts: { token: string; apiUrl: string }) => Promise<any>
 }): Omit<EvaluateDeps, 'allowedLogins'> {
   return {
     async listFiles() {
       const files = await paginate((page) =>
-        githubRequest(`/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`, { token, apiUrl }),
+        request(`/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`, { token, apiUrl }),
       )
-      return files.map((f: any) => f.filename)
+      if (typeof expectedChangedFiles === 'number' && files.length < expectedChangedFiles) {
+        throw new Error(
+          `GitHub PR #${prNumber} file list truncated (${files.length} returned < ${expectedChangedFiles} changed_files); refusing to pass enterprise guard.`,
+        )
+      }
+      return extractGitHubFilePaths(files)
     },
     async listCommits() {
       const commits = await paginate((page) =>
-        githubRequest(`/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=100&page=${page}`, { token, apiUrl }),
+        request(`/repos/${owner}/${repo}/pulls/${prNumber}/commits?per_page=100&page=${page}`, { token, apiUrl }),
       )
+      if (typeof expectedCommits === 'number' && commits.length < expectedCommits) {
+        throw new Error(
+          `GitHub PR #${prNumber} commit list truncated (${commits.length} returned < ${expectedCommits} commits); refusing to pass enterprise guard.`,
+        )
+      }
       return commits.map((c: any) => ({
         sha: c.sha,
         authorLogin: c.author?.login ?? null,
@@ -186,8 +226,22 @@ function buildGithubDeps({ owner, repo, prNumber, token, apiUrl }: {
       }))
     },
     async getCommitFiles(sha: string) {
-      const commit = await githubRequest(`/repos/${owner}/${repo}/commits/${sha}`, { token, apiUrl })
-      return (commit.files || []).map((f: any) => f.filename)
+      const collected: Array<{ filename?: string | null; previous_filename?: string | null }> = []
+      for (let page = 1; ; page += 1) {
+        const commit = await request(
+          `/repos/${owner}/${repo}/commits/${sha}?per_page=${GITHUB_COMMIT_FILES_PAGE_SIZE}&page=${page}`,
+          { token, apiUrl },
+        )
+        const batch = Array.isArray(commit?.files) ? commit.files : []
+        collected.push(...batch)
+        if (batch.length < GITHUB_COMMIT_FILES_PAGE_SIZE) break
+        if (collected.length >= GITHUB_API_LIST_CAP) {
+          throw new Error(
+            `GitHub commit ${sha} file list reached API cap (${collected.length} files); refusing to pass enterprise guard.`,
+          )
+        }
+      }
+      return extractGitHubFilePaths(collected)
     },
   }
 }
@@ -206,9 +260,16 @@ export async function main({ env = process.env }: { env?: NodeJS.ProcessEnv } = 
     throw new Error('This script must run on a pull_request event.')
   }
 
+  const expectedChangedFiles = typeof event.pull_request?.changed_files === 'number'
+    ? event.pull_request.changed_files
+    : undefined
+  const expectedCommits = typeof event.pull_request?.commits === 'number'
+    ? event.pull_request.commits
+    : undefined
+
   const { touchesEnterprise, prAuthorViolation, violations } = await evaluate({
     prAuthor: { login: event.pull_request.user?.login ?? null, type: event.pull_request.user?.type ?? null },
-    ...buildGithubDeps({ owner, repo, prNumber, token, apiUrl }),
+    ...buildGithubDeps({ owner, repo, prNumber, token, apiUrl, expectedChangedFiles, expectedCommits }),
     allowedLogins: ALLOWED_LOGINS,
   })
 

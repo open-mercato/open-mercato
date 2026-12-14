@@ -694,4 +694,70 @@ describe('storage-providers HTTP API routes', () => {
       expect(entRes.status).toBe(503)
     })
   })
+
+  describe('Security regressions (org scope, expiring public Cache-Control, token claim filter)', () => {
+    it('propagates 403/422 from resolveAuthorizedOrganizationIdForRequest instead of falling back to auth.orgId', async () => {
+      const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+
+      mockResolveAuthorizedOrg.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Forbidden organization scope' }))
+      const getForbidden = await getCatalog(new Request('http://localhost/api/storage-providers'))
+      expect(getForbidden.status).toBe(403)
+
+      mockResolveAuthorizedOrg.mockResolvedValueOnce(null)
+      const form = new FormData()
+      form.append('namespace', 'exports')
+      form.append('file', new File([Buffer.from('data')], 'doc.txt', { type: 'text/plain' }))
+      const missingOrg = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(missingOrg.status).toBe(403)
+    })
+
+    it('clamps Cache-Control max-age on expiring public links to remaining TTL', async () => {
+      const form = new FormData()
+      form.append('namespace', 'avatars')
+      form.append('visibility', 'public')
+      form.append('file', new File([Buffer.from('timed-avatar')], 'timed.txt', { type: 'text/plain' }))
+      const uploadRes = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(uploadRes.status).toBe(201)
+      const uploaded = await uploadRes.json()
+
+      const shortExpToken = signStoragePublicToken(
+        { p: 'local', k: uploaded.key, t: TENANT_ID, o: ORG_ID, exp: Math.floor(Date.now() / 1000) + 120 },
+        process.env,
+      )
+      const res = await getPublicObject(
+        new Request(`http://localhost/api/storage-providers/public/${shortExpToken}/timed.txt`),
+        { params: { token: shortExpToken, slug: 'timed.txt' } },
+      )
+      expect(res.status).toBe(200)
+      const cc = res.headers.get('cache-control') ?? ''
+      expect(cc).toMatch(/^public, max-age=\d+$/)
+      expect(cc).not.toContain('immutable')
+      const maxAge = Number(cc.split('max-age=')[1])
+      expect(maxAge).toBeGreaterThan(0)
+      expect(maxAge).toBeLessThanOrEqual(120)
+    })
+
+    it('filters pending upload token claims by source and storageDriver', async () => {
+      mockQuotaService.claimPendingByUploadTokenHash.mockClear()
+      const res = await putSignedUpload(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-upload/some-token', {
+          method: 'PUT',
+          body: Buffer.from('abc'),
+        }),
+        { params: { provider: 's3', token: 'some-token' } },
+      )
+      expect(res.status).toBe(410)
+      expect(mockQuotaService.claimPendingByUploadTokenHash).toHaveBeenCalledWith(
+        expect.any(String),
+        undefined,
+        { source: 'storage_service', storageDriver: 's3' },
+      )
+    })
+  })
 })

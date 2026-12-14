@@ -184,8 +184,8 @@ export class StorageDriverFactory {
       throw new AttachmentStorageConfigurationError('edition_unavailable')
     }
 
-    // Manifest-registered non-local drivers resolve lazily via storage-host
-    const hasExplicitLegacyFactory = this.externalDrivers.has(driverKey) || moduleRegistry().drivers.has(driverKey)
+    // Manifest-registered non-local drivers resolve lazily via storage-host unless overridden per-instance
+    const hasExplicitLegacyFactory = this.externalDrivers.has(driverKey)
     if (registration && driverKey !== 'local' && !hasExplicitLegacyFactory) {
       if (scope && (!scope.tenantId || !scope.organizationId)) {
         if (getAttachmentStoragePolicy() === 'strict') {
@@ -199,7 +199,7 @@ export class StorageDriverFactory {
           config,
           partitionCode,
           namespace: partitionCode,
-          skipSecretKeyCheck: true,
+          trustedPartitionConfig: true,
           ...(activeEnhancer ? { credentialEnhancer: activeEnhancer } : {}),
         })
       } catch (error) {
@@ -355,7 +355,7 @@ export class StorageDriverFactory {
     }
 
     try {
-      const preloaded = resolvePreloadedStorageProviderSync(driverKey, { config, skipSecretKeyCheck: true })
+      const preloaded = resolvePreloadedStorageProviderSync(driverKey, { config, trustedPartitionConfig: true })
       if (preloaded.status === 'resolved') return preloaded.driver
       if (preloaded.status === 'not_loaded') {
         throw new AttachmentStorageConfigurationError('driver_not_loaded')

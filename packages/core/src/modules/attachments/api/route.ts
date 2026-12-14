@@ -603,10 +603,16 @@ async function uploadAttachment(req: Request) {
     logger.error('Failed to persist file', { err: error })
     if (preparedStoragePath) {
       try {
-        const deletePending = (uploadDriver as { deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void> }).deletePendingUpload
-        await (deletePending?.(partition.code, preparedStoragePath)
-          ?? uploadDriver.deleteStrict?.(partition.code, preparedStoragePath)
-          ?? uploadDriver.delete(partition.code, preparedStoragePath))
+        const driverWithPending = uploadDriver as {
+          deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+        }
+        if (typeof driverWithPending.deletePendingUpload === 'function') {
+          await driverWithPending.deletePendingUpload(partition.code, preparedStoragePath)
+        } else if (typeof uploadDriver.deleteStrict === 'function') {
+          await uploadDriver.deleteStrict(partition.code, preparedStoragePath)
+        } else {
+          await uploadDriver.delete(partition.code, preparedStoragePath)
+        }
         if (quotaReservation) {
           await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken)
         }

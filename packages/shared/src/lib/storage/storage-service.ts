@@ -641,9 +641,31 @@ function createScopedStorageClient(input: {
             fileName: safeName,
           })
 
+      if (visibility === 'private' && isPublicStorageKey(targetKey)) {
+        throw new StorageDriverError(
+          'scope_violation',
+          'Private objects cannot be written under the reserved public/ prefix.',
+        )
+      }
+
+      // Validate public URL signing secret before writing so post-store URL minting never leaks quota
+      const publicMode: 'cdn' | 'app' = resolveProviderPublicBaseUrl(driver.key, env) ? 'cdn' : 'app'
+      if (visibility === 'public' && publicMode === 'app') {
+        buildPublicUrlForKey({
+          providerKey: driver.key,
+          key: targetKey,
+          scope,
+          fileName: safeName,
+          contentType: req.contentType,
+          mode: 'app',
+          env,
+        })
+      }
+
       const shouldEnforceQuota = req.enforceQuota !== false && Boolean(quota)
       const partitionCode = resolvePartitionCodeForOp(namespace)
       let reservationId: string | null = null
+      let finalized = false
 
       if (shouldEnforceQuota && quota) {
         const reserved = await quota.reserve({
@@ -668,6 +690,7 @@ function createScopedStorageClient(input: {
         })
         if (reservationId && quota) {
           await quota.finalize({ reservationId, scope, actualBytes: req.buffer.length })
+          finalized = true
         }
         const finalKey = stored.storagePath
         const downloadUrl = buildDownloadUrl(driver.key, finalKey)
@@ -679,7 +702,7 @@ function createScopedStorageClient(input: {
                 scope,
                 fileName: safeName,
                 contentType: req.contentType,
-                mode: resolveProviderPublicBaseUrl(driver.key, env) ? 'cdn' : 'app',
+                mode: publicMode,
                 env,
               }).url
             : undefined
@@ -697,16 +720,21 @@ function createScopedStorageClient(input: {
           driverMeta: stored.driverMeta ?? null,
         }
       } catch (error) {
-        if (reservationId && quota) {
-          try {
-            if (typeof driver.deletePendingUpload === 'function') {
-              await driver.deletePendingUpload(partitionCode, targetKey)
-            } else {
-              await driver.deleteStrict(partitionCode, targetKey)
+        if (!finalized) {
+          const isCollision = isStorageDriverError(error) && error.code === 'object_already_exists'
+          if (reservationId && quota) {
+            try {
+              if (!isCollision) {
+                if (typeof driver.deletePendingUpload === 'function') {
+                  await driver.deletePendingUpload(partitionCode, targetKey)
+                } else {
+                  await driver.deleteStrict(partitionCode, targetKey)
+                }
+              }
+              await quota.release({ reservationId, scope })
+            } catch {
+              await quota.scheduleRecovery?.({ reservationId, scope }).catch(() => undefined)
             }
-            await quota.release({ reservationId, scope })
-          } catch {
-            await quota.scheduleRecovery?.({ reservationId, scope }).catch(() => undefined)
           }
         }
         throw error
@@ -730,6 +758,26 @@ function createScopedStorageClient(input: {
             fileName: safeName,
           })
 
+      if (visibility === 'private' && isPublicStorageKey(targetKey)) {
+        throw new StorageDriverError(
+          'scope_violation',
+          'Private objects cannot be written under the reserved public/ prefix.',
+        )
+      }
+
+      const publicMode: 'cdn' | 'app' = resolveProviderPublicBaseUrl(driver.key, env) ? 'cdn' : 'app'
+      if (visibility === 'public' && publicMode === 'app') {
+        buildPublicUrlForKey({
+          providerKey: driver.key,
+          key: targetKey,
+          scope,
+          fileName: safeName,
+          contentType: req.contentType,
+          mode: 'app',
+          env,
+        })
+      }
+
       const partitionCode = resolvePartitionCodeForOp(namespace)
       const shouldEnforceQuota = req.enforceQuota !== false && Boolean(quota)
 
@@ -747,6 +795,7 @@ function createScopedStorageClient(input: {
       }
 
       let reservationId: string | null = null
+      let finalized = false
       const reservedBytes = typeof req.sizeHintBytes === 'number' && req.sizeHintBytes > 0 ? req.sizeHintBytes : 0
       if (shouldEnforceQuota && quota && reservedBytes > 0) {
         const reserved = await quota.reserve({
@@ -780,6 +829,7 @@ function createScopedStorageClient(input: {
         })
         if (reservationId && quota) {
           await quota.finalize({ reservationId, scope, actualBytes: countedBytes })
+          finalized = true
         }
         const finalKey = stored.storagePath
         const downloadUrl = buildDownloadUrl(driver.key, finalKey)
@@ -791,7 +841,7 @@ function createScopedStorageClient(input: {
                 scope,
                 fileName: safeName,
                 contentType: req.contentType,
-                mode: resolveProviderPublicBaseUrl(driver.key, env) ? 'cdn' : 'app',
+                mode: publicMode,
                 env,
               }).url
             : undefined
@@ -809,15 +859,20 @@ function createScopedStorageClient(input: {
           driverMeta: stored.driverMeta ?? null,
         }
       } catch (error) {
-        if (typeof driver.deletePendingUpload === 'function') {
-          await driver.deletePendingUpload(partitionCode, targetKey).catch(() => undefined)
-        } else {
-          await driver.deleteStrict(partitionCode, targetKey).catch(() => undefined)
-        }
-        if (reservationId && quota) {
-          await quota.release({ reservationId, scope }).catch(async () => {
-            await quota.scheduleRecovery?.({ reservationId: reservationId!, scope }).catch(() => undefined)
-          })
+        if (!finalized) {
+          const isCollision = isStorageDriverError(error) && error.code === 'object_already_exists'
+          if (!isCollision) {
+            if (typeof driver.deletePendingUpload === 'function') {
+              await driver.deletePendingUpload(partitionCode, targetKey).catch(() => undefined)
+            } else {
+              await driver.deleteStrict(partitionCode, targetKey).catch(() => undefined)
+            }
+          }
+          if (reservationId && quota) {
+            await quota.release({ reservationId, scope }).catch(async () => {
+              await quota.scheduleRecovery?.({ reservationId: reservationId!, scope }).catch(() => undefined)
+            })
+          }
         }
         throw error
       }

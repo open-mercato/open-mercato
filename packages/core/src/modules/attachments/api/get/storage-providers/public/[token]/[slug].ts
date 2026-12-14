@@ -88,9 +88,15 @@ export async function GET(_req: Request, ctx: RouteContext) {
     const fileName = slug || payload.n || path.posix.basename(payload.k)
     const safeMimeType = detectAttachmentMimeType(buffer, fileName, contentType ?? payload.c ?? null)
     const disposition: 'inline' | 'attachment' = canRenderInlineAttachment(safeMimeType) ? 'inline' : 'attachment'
-    const cacheControl =
+    const remainingSeconds =
       typeof payload.exp === 'number'
-        ? 'public, max-age=86400'
+        ? Math.max(0, Math.min(86400, payload.exp - Math.floor(Date.now() / 1000)))
+        : null
+    const cacheControl =
+      remainingSeconds !== null
+        ? remainingSeconds > 0
+          ? `public, max-age=${remainingSeconds}`
+          : 'no-store'
         : 'public, max-age=31536000, immutable'
 
     return new NextResponse(new Uint8Array(buffer), {

@@ -60,7 +60,10 @@ export async function PUT(req: Request, ctx: RouteContext) {
   }
 
   const tokenHash = createHash('sha256').update(token).digest('hex')
-  const reservation = await quotaService.claimPendingByUploadTokenHash(tokenHash)
+  const reservation = await quotaService.claimPendingByUploadTokenHash(tokenHash, undefined, {
+    source: 'storage_service',
+    storageDriver: provider,
+  })
   if (!reservation || reservation.source !== 'storage_service' || reservation.storageDriver !== provider) {
     return NextResponse.json(
       { error: t('attachments.storageProviders.errors.uploadTokenInvalid', 'Upload token is invalid or expired.') },

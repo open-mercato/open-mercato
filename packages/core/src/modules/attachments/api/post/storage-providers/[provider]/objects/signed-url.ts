@@ -128,9 +128,13 @@ export async function POST(req: Request, ctx: RouteContext) {
       | null = null
     try {
       quotaService = resolved.ctx.container.resolve<AttachmentQuotaService>('attachmentQuotaService')
-      recoveryScheduler = resolved.ctx.container.resolve('attachmentQuotaRecoveryScheduler')
     } catch {
       quotaService = null
+    }
+    try {
+      recoveryScheduler = resolved.ctx.container.resolve('attachmentQuotaRecoveryScheduler')
+    } catch {
+      recoveryScheduler = null
     }
     if (!quotaService) {
       return NextResponse.json(

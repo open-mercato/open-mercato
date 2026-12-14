@@ -115,6 +115,9 @@ function matchesSimpleFilter(row: Record<string, unknown>, filter: Record<string
     const actual = row[k]
     if (expected && typeof expected === 'object' && '$ne' in expected) {
       if (actual === (expected as { $ne: unknown }).$ne) return false
+    } else if (expected && typeof expected === 'object' && '$nin' in expected) {
+      const excluded = (expected as { $nin: unknown[] }).$nin
+      if (Array.isArray(excluded) && excluded.includes(actual)) return false
     } else if (expected === null) {
       if (actual !== null && actual !== undefined) return false
     } else if (actual !== expected) {
@@ -547,5 +550,126 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
       ),
     )
     expect(freshDelete.status).toBe(200)
+  })
+
+  it('allows local->cloud upgrade when only historical legacyPublic attachments exist and re-checks optimistic lock inside transaction', async () => {
+    const partId = '33333333-3333-4333-8333-333333333333'
+    const row: PartitionRow = {
+      id: partId,
+      code: 'legacyDocs',
+      title: 'Legacy Docs',
+      description: null,
+      storageDriver: 'local',
+      configJson: null,
+      isPublic: true,
+      requiresOcr: false,
+      ocrModel: null,
+      extractDocumentStructure: false,
+      indexDocumentSections: false,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-14T11:00:00.000Z'),
+    }
+    store.partitions.push(row)
+    store.attachments.push({
+      partitionCode: 'legacyDocs',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      storageDriver: 'legacyPublic',
+    })
+
+    // Simulate a concurrent update occurring after the initial read but before lock acquisition inside tx
+    mockEm.transactional.mockImplementationOnce(async (run: (tx: unknown) => Promise<unknown>) => {
+      row.updatedAt = new Date('2026-12-14T11:05:00.000Z')
+      return run(mockEm)
+    })
+    const racePut = await PUT(
+      makeReq(
+        'PUT',
+        {
+          id: partId,
+          code: 'legacyDocs',
+          title: 'Legacy Docs Cloud',
+          storageDriver: 'cloudflare-r2',
+          configJson: { bucket: 'bucket-legacy' },
+        },
+        { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-14T11:00:00.000Z' },
+      ),
+    )
+    expect(racePut.status).toBe(409)
+    expect((await racePut.json()).code).toBe(OPTIMISTIC_LOCK_CONFLICT_CODE)
+
+    // With fresh timestamp, local -> cloud upgrade succeeds despite legacyPublic row
+    const upgradeOk = await PUT(
+      makeReq(
+        'PUT',
+        {
+          id: partId,
+          code: 'legacyDocs',
+          title: 'Legacy Docs Cloud',
+          storageDriver: 'cloudflare-r2',
+          configJson: { bucket: 'bucket-legacy' },
+        },
+        { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-14T11:05:00.000Z' },
+      ),
+    )
+    expect(upgradeOk.status).toBe(200)
+    expect((await upgradeOk.json()).item.storageDriver).toBe('cloudflare-r2')
+  })
+
+  it('batches hasAttachments lookup in GET when getConnection().execute is available', async () => {
+    store.partitions.push(
+      {
+        id: '44444444-4444-4444-8444-444444444441',
+        code: 'usedPart',
+        title: 'Used',
+        description: null,
+        storageDriver: 'local',
+        configJson: null,
+        isPublic: false,
+        requiresOcr: false,
+        ocrModel: null,
+        extractDocumentStructure: false,
+        indexDocumentSections: false,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        createdAt: new Date('2026-12-14T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+      },
+      {
+        id: '44444444-4444-4444-8444-444444444442',
+        code: 'emptyPart',
+        title: 'Empty',
+        description: null,
+        storageDriver: 'local',
+        configJson: null,
+        isPublic: false,
+        requiresOcr: false,
+        ocrModel: null,
+        extractDocumentStructure: false,
+        indexDocumentSections: false,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        createdAt: new Date('2026-12-14T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+      },
+    )
+    const executeSpy = jest.fn(async () => [
+      { partition_code: 'usedPart', tenant_id: 'tenant-1', organization_id: 'org-1' },
+    ])
+    ;(mockEm as unknown as Record<string, unknown>).getConnection = () => ({ execute: executeSpy })
+    mockEm.count.mockClear()
+    try {
+      const res = await GET(makeReq('GET'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(executeSpy).toHaveBeenCalledTimes(1)
+      expect(mockEm.count).not.toHaveBeenCalled()
+      expect(body.items.find((i: { code: string }) => i.code === 'usedPart').hasAttachments).toBe(true)
+      expect(body.items.find((i: { code: string }) => i.code === 'emptyPart').hasAttachments).toBe(false)
+    } finally {
+      delete (mockEm as unknown as Record<string, unknown>).getConnection
+    }
   })
 })

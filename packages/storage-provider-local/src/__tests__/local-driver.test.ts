@@ -421,6 +421,51 @@ describe('@open-mercato/storage-provider-local unit tests', () => {
         await fs.rm(outsideDir, { recursive: true, force: true })
       }
     })
+
+    it('rejects intermediate symlinked ancestor directories on store, storeStream, read, and deleteStrict', async () => {
+      const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'om-local-ancestor-outside-'))
+      try {
+        const outsideVictim = path.join(outsideDir, 'victim.txt')
+        await fs.writeFile(outsideVictim, 'must-not-touch')
+
+        const partitionDir = path.join(tmpDir, 'docs', 'org_1')
+        await fs.mkdir(partitionDir, { recursive: true })
+        await fs.symlink(outsideDir, path.join(partitionDir, 'tenant_1'))
+
+        const driver = new LocalStorageDriver({ storageRoot: tmpDir, partitionCode: 'docs' })
+        await expect(
+          driver.store({
+            partitionCode: 'docs',
+            orgId: '1',
+            tenantId: '1',
+            fileName: 'new.txt',
+            storagePath: 'org_1/tenant_1/nested/new.txt',
+            buffer: Buffer.from('pwn'),
+          }),
+        ).rejects.toMatchObject({ code: 'path_traversal' })
+
+        await expect(
+          driver.storeStream({
+            partitionCode: 'docs',
+            orgId: '1',
+            tenantId: '1',
+            fileName: 'stream.txt',
+            storagePath: 'org_1/tenant_1/nested/stream.txt',
+            stream: Readable.from([Buffer.from('pwn')]),
+          }),
+        ).rejects.toMatchObject({ code: 'path_traversal' })
+
+        await expect(
+          driver.deleteStrict('docs', 'org_1/tenant_1/victim.txt'),
+        ).rejects.toMatchObject({ code: 'path_traversal' })
+
+        // Outside directory and victim file remain completely untouched
+        expect(await fs.readFile(outsideVictim, 'utf8')).toBe('must-not-touch')
+        await expect(fs.stat(path.join(outsideDir, 'nested'))).rejects.toThrow()
+      } finally {
+        await fs.rm(outsideDir, { recursive: true, force: true })
+      }
+    })
   })
 
   describe('listObjects()', () => {

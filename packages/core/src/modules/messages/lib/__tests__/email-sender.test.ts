@@ -5,6 +5,7 @@ import {
 } from '../email-sender'
 
 const sendEmailMock = jest.fn(async () => {})
+const createRequestContainerMock = jest.fn()
 const loadDictionaryMock = jest.fn(async () => ({}))
 const createFallbackTranslatorMock = jest.fn(() => (
   (_key: string, fallback?: string) => fallback ?? 'fallback'
@@ -13,6 +14,10 @@ const messageEmailMock = jest.fn((props: Record<string, unknown>) => ({ props })
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -190,6 +195,39 @@ describe('messages email sender', () => {
             contentType: 'application/pdf',
           },
         ],
+      }),
+    )
+  })
+
+  it('disposes the temporary request container and fails closed without local fs fallback for remote attachments', async () => {
+    const dispose = jest.fn(async () => {})
+    createRequestContainerMock.mockResolvedValueOnce({
+      resolve: () => null,
+      dispose,
+    })
+
+    await sendMessageEmailToExternal({
+      message: baseMessage,
+      email: 'external@example.com',
+      sender: { name: 'Alice', email: 'alice@example.com' },
+      objects: [],
+      attachments: [
+        {
+          fileName: 'remote.pdf',
+          fileSize: 10,
+          mimeType: 'application/pdf',
+          partitionCode: 'private',
+          storagePath: 'org_shared/tenant_shared/remote.pdf',
+          storageDriver: 'cloudflare-r2',
+        },
+      ],
+    })
+
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'external@example.com',
+        attachments: [],
       }),
     )
   })

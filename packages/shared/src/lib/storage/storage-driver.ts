@@ -16,7 +16,7 @@ export const STORAGE_DRIVER_ID_PATTERN =
   /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,63}$/
 export const STORAGE_DRIVER_KEY_PATTERN =
   /^[a-z0-9][a-z0-9._:/-]{0,127}$/
-export const STORAGE_RESERVED_DRIVER_KEYS = ['legacyPublic'] as const
+export const STORAGE_RESERVED_DRIVER_KEYS = ['legacyPublic', 'public'] as const
 export const STORAGE_BUILTIN_DRIVER_KEYS = ['local', 'legacyPublic'] as const
 
 /** Case-insensitive secret-bearing config keys forbidden in unencrypted configJson / caller config. */
@@ -120,6 +120,8 @@ export interface StorageDriverHost {
   readonly namespace?: string
   /** Alias preserved for Attachment partition compatibility */
   readonly partitionCode?: string
+  /** True when caller is superadmin or resolving an already-validated persisted partition config. */
+  readonly isSuperAdmin?: boolean
 }
 
 /** Compatible superset of core's existing StorageDriver interface */

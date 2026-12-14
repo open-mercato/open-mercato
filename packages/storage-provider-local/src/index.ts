@@ -527,7 +527,9 @@ export class LocalStorageDriver implements StorageDriverInstance {
     const relativePath = payload.storagePath ?? this.prepareStoragePath(payload)
     const absolutePath = resolveContainedPath(root, relativePath)
     try {
+      await this.assertNotEscapingSymlink(root, absolutePath, { allowMissingTarget: true })
       await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+      await this.assertNotEscapingSymlink(root, path.dirname(absolutePath), { allowMissingTarget: false })
       await fs.writeFile(absolutePath, payload.buffer, { flag: 'wx' })
     } catch (error) {
       throw mapLocalWriteError(error, relativePath)
@@ -551,7 +553,9 @@ export class LocalStorageDriver implements StorageDriverInstance {
     const absolutePath = resolveContainedPath(root, relativePath)
     let handle: FileHandle
     try {
+      await this.assertNotEscapingSymlink(root, absolutePath, { allowMissingTarget: true })
       await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+      await this.assertNotEscapingSymlink(root, path.dirname(absolutePath), { allowMissingTarget: false })
       handle = await fs.open(absolutePath, 'wx')
     } catch (error) {
       throw mapLocalWriteError(error, relativePath)
@@ -610,11 +614,14 @@ export class LocalStorageDriver implements StorageDriverInstance {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
-    const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    const root = this.resolveRootForPartition(partitionCode)
+    const absolutePath = resolveContainedPath(root, storagePath)
     try {
+      await this.assertNotEscapingSymlink(root, absolutePath, { allowMissingTarget: true })
       if (typeof fs.rm === 'function') await fs.rm(absolutePath, { force: true })
       else await fs.unlink(absolutePath)
     } catch (error) {
+      if (isStorageDriverError(error) && error.code === 'path_traversal') throw error
       const code = getErrnoCode(error)
       const message = error instanceof Error ? error.message : ''
       if (code === 'ENOENT' || message.includes('ENOENT')) return
@@ -630,7 +637,9 @@ export class LocalStorageDriver implements StorageDriverInstance {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-    const filePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    const root = this.resolveRootForPartition(partitionCode)
+    const filePath = resolveContainedPath(root, storagePath)
+    await this.assertNotEscapingSymlink(root, filePath, { allowMissingTarget: true })
     return {
       filePath,
       cleanup: async () => {
@@ -789,16 +798,56 @@ export class LocalStorageDriver implements StorageDriverInstance {
     return resolveContainedPath(root, storagePath)
   }
 
-  private async assertNotEscapingSymlink(root: string, absolutePath: string): Promise<void> {
-    if (typeof fs.lstat !== 'function' || typeof fs.realpath !== 'function') return
-    const lstat = await fs.lstat(absolutePath)
-    if (!lstat.isSymbolicLink()) return
-    const [realRoot, realTarget] = await Promise.all([fs.realpath(root), fs.realpath(absolutePath)])
-    if (!isWithinRoot(realRoot, realTarget)) {
-      throw new StorageDriverError(
-        'path_traversal',
-        '[internal] storage path symlink escapes its containment root',
-      )
+  private async assertNotEscapingSymlink(
+    root: string,
+    absolutePath: string,
+    options: { allowMissingTarget?: boolean } = {},
+  ): Promise<void> {
+    if (typeof fs.realpath !== 'function') return
+    let realRoot: string
+    try {
+      realRoot = await fs.realpath(root)
+    } catch (error) {
+      if (getErrnoCode(error) === 'ENOENT' && options.allowMissingTarget) {
+        return
+      }
+      throw error
+    }
+
+    // Walk up to the nearest existing ancestor (catches both leaf symlinks AND intermediate directory symlinks)
+    let cursor = path.resolve(absolutePath)
+    while (true) {
+      try {
+        const realCursor = await fs.realpath(cursor)
+        if (!isWithinRoot(realRoot, realCursor)) {
+          throw new StorageDriverError(
+            'path_traversal',
+            '[internal] storage path symlink escapes its containment root',
+          )
+        }
+        return
+      } catch (error) {
+        if (isStorageDriverError(error)) throw error
+        const code = getErrnoCode(error)
+        if (code !== 'ENOENT') {
+          if (typeof fs.lstat === 'function') {
+            const stat = await fs.lstat(cursor).catch(() => null)
+            if (stat?.isSymbolicLink()) {
+              throw new StorageDriverError(
+                'path_traversal',
+                '[internal] storage path symlink escapes its containment root',
+              )
+            }
+          }
+          throw error
+        }
+        if (!options.allowMissingTarget && cursor === path.resolve(absolutePath)) {
+          throw error
+        }
+        const parent = path.dirname(cursor)
+        if (parent === cursor) return
+        cursor = parent
+      }
     }
   }
 }

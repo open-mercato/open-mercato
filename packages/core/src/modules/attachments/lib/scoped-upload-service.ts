@@ -325,10 +325,16 @@ export class ScopedAttachmentUploadService {
     reservation: { id: string; leaseToken: string },
   ): Promise<void> {
     try {
-      const deletePending = (driver as { deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void> }).deletePendingUpload
-      await (deletePending?.(partitionCode, storagePath)
-        ?? driver.deleteStrict?.(partitionCode, storagePath)
-        ?? driver.delete(partitionCode, storagePath))
+      const driverWithPending = driver as {
+        deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+      }
+      if (typeof driverWithPending.deletePendingUpload === 'function') {
+        await driverWithPending.deletePendingUpload(partitionCode, storagePath)
+      } else if (typeof driver.deleteStrict === 'function') {
+        await driver.deleteStrict(partitionCode, storagePath)
+      } else {
+        await driver.delete(partitionCode, storagePath)
+      }
       await this.deps.attachmentQuotaService.release(reservation.id, reservation.leaseToken)
     } catch (error) {
       logger.error('Scoped attachment compensation failed', { err: error })

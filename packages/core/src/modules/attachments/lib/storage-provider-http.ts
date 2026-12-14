@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -41,17 +42,31 @@ export async function resolveStorageProviderRequest(
     }
   }
   const container = await createRequestContainer()
-  let organizationId: string | null = auth.orgId ?? null
+  let organizationId: string | null = null
   try {
-    const resolvedOrg = await resolveAuthorizedOrganizationIdForRequest({
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
       container,
       auth,
       request: req,
       allowAllOrganizations: false,
     })
-    if (resolvedOrg) organizationId = resolvedOrg
-  } catch {
-    // Fall back to session orgId when directory organizationScope resolver is unavailable in tests
+  } catch (error) {
+    if (error instanceof CrudHttpError) {
+      return NextResponse.json(
+        typeof error.body === 'object' && error.body !== null
+          ? error.body
+          : { error: error.message || t('api.errors.forbidden', 'Forbidden') },
+        { status: error.status },
+      )
+    }
+    const status =
+      error && typeof error === 'object' && 'status' in error && typeof (error as { status: unknown }).status === 'number'
+        ? (error as { status: number }).status
+        : 403
+    return NextResponse.json(
+      { error: t('api.errors.forbidden', 'Forbidden') },
+      { status: status >= 400 && status < 500 ? status : 403 },
+    )
   }
   if (!organizationId) {
     return {

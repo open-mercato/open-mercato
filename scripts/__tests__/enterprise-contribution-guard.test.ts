@@ -3,7 +3,9 @@ import test from 'node:test'
 
 import {
   ALLOWED_LOGINS,
+  buildGithubDeps,
   evaluate,
+  extractGitHubFilePaths,
   formatSummaryMarkdown,
   isAllowedLogin,
   isEnterprisePath,
@@ -226,4 +228,55 @@ test('passes when allowlisted author touches packages/enterprise-storage-kit/', 
   assert.equal(result.touchesEnterprise, true)
   assert.equal(result.prAuthorViolation, null)
   assert.deepEqual(result.violations, [])
+})
+
+test('extractGitHubFilePaths includes previous_filename so renames out of packages/enterprise-*/ are caught', () => {
+  const paths = extractGitHubFilePaths([
+    {
+      filename: 'packages/core/src/moved.ts',
+      previous_filename: 'packages/enterprise-storage-kit/src/secret.ts',
+    },
+  ])
+  assert.deepEqual(paths, [
+    'packages/core/src/moved.ts',
+    'packages/enterprise-storage-kit/src/secret.ts',
+  ])
+  assert.equal(paths.some(isEnterprisePath), true)
+})
+
+test('buildGithubDeps fails closed on truncated PR file/commit lists and paginates commit files including previous_filename', async () => {
+  const deps = buildGithubDeps({
+    owner: 'open-mercato',
+    repo: 'open-mercato',
+    prNumber: 12513,
+    token: 'tok',
+    apiUrl: 'https://api.github.com',
+    expectedChangedFiles: 2,
+    expectedCommits: 2,
+    request: async (apiPath) => {
+      if (apiPath.includes('/pulls/12513/files')) {
+        return [{ filename: 'packages/core/a.ts' }]
+      }
+      if (apiPath.includes('/pulls/12513/commits')) {
+        return [{ sha: 'aaa', author: { login: 'pkarw', type: 'User' }, commit: { author: { email: 'a@b.c' } } }]
+      }
+      if (apiPath.includes('/commits/abc') && apiPath.includes('page=1')) {
+        return {
+          files: Array.from({ length: 300 }, (_, i) => ({ filename: `packages/core/f${i}.ts` })),
+        }
+      }
+      if (apiPath.includes('/commits/abc') && apiPath.includes('page=2')) {
+        return {
+          files: [{ filename: 'packages/core/renamed.ts', previous_filename: 'packages/enterprise-storage-gcs/src/index.ts' }],
+        }
+      }
+      return []
+    },
+  })
+
+  await assert.rejects(() => deps.listFiles(), /truncated/)
+  await assert.rejects(() => deps.listCommits(), /truncated/)
+  const commitFiles = await deps.getCommitFiles('abc')
+  assert.equal(commitFiles.length, 302)
+  assert.ok(commitFiles.includes('packages/enterprise-storage-gcs/src/index.ts'))
 })

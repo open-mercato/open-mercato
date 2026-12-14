@@ -3,6 +3,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   getDefaultStorageProviderKey,
@@ -34,7 +36,26 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const container = await createRequestContainer()
-  const allowed = await canViewStorageProviderCatalog(container, auth, auth.orgId ?? null)
+  let authorizedOrgId: string | null = null
+  try {
+    authorizedOrgId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (error instanceof CrudHttpError) {
+      return NextResponse.json(
+        typeof error.body === 'object' && error.body !== null
+          ? error.body
+          : { error: error.message || t('api.errors.forbidden', 'Forbidden') },
+        { status: error.status },
+      )
+    }
+    return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  const allowed = await canViewStorageProviderCatalog(container, auth, authorizedOrgId)
   if (!allowed) {
     return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
