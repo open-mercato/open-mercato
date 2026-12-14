@@ -284,6 +284,39 @@ describe('CrudForm unsaved navigation guard', () => {
     anchor.remove()
   })
 
+  it('keeps unsaved changes protected after Alt-clicking Cancel', async () => {
+    confirmDialogMock.mockResolvedValueOnce(false)
+    const { getByRole, getAllByRole } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Alice' }}
+        onSubmit={() => {}}
+        cancelHref="/backend/customers/companies"
+      />,
+      { dict: { 'ui.forms.actions.cancel': 'Cancel' } },
+    )
+    const input = getByRole('textbox', { name: 'Name' })
+    const [cancel] = getAllByRole('link', { name: 'Cancel' })
+    cancel.addEventListener('click', (event) => event.preventDefault())
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'Alice edited' } })
+    })
+    await act(async () => {
+      fireEvent.click(cancel, { altKey: true })
+    })
+
+    expect(confirmDialogMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      window.history.pushState({}, '', '/other')
+    })
+
+    expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+    expect(window.location.pathname).toBe('/current')
+  })
+
   it('does not mark an untouched empty text field as dirty on blur before navigation', async () => {
     const { container } = renderWithProviders(
       <CrudForm title="Form" fields={fields} initialValues={{}} onSubmit={() => {}} />,

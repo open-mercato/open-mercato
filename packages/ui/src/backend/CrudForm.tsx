@@ -1294,6 +1294,7 @@ function CrudFormImpl<
       const target = resolveInternalNavigationTarget(href)
       if (!target) return
       if (anchor.hasAttribute('data-crud-form-cancel')) {
+        if (event.altKey) return
         clearDirtyState()
         allowNextNavigation()
         return
