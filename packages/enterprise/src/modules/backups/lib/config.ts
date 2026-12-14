@@ -359,7 +359,7 @@ export function buildScopedDestinationEnv(
   targetEnvKey: string,
   allDeclaredEnvKeys: readonly string[] = [targetEnvKey],
 ): { env: NodeJS.ProcessEnv; warnings: string[] } {
-  const scoped: NodeJS.ProcessEnv = {}
+  const scoped: Record<string, string | undefined> = {}
   const warnings: string[] = []
 
   // Preserve non-OM_BACKUP_* keys and global runtime allowlist keys
@@ -401,7 +401,7 @@ export function buildScopedDestinationEnv(
     scoped[`OM_BACKUP_${suffix}`] = value
   }
 
-  return { env: scoped, warnings }
+  return { env: scoped as NodeJS.ProcessEnv, warnings }
 }
 
 export function collectMultiDestinationStaleWarnings(env: NodeJS.ProcessEnv): string[] {
