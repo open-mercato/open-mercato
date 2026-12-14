@@ -933,8 +933,13 @@ export async function replaySuiteRun(
 }
 
 /**
- * Finds the run this one should be compared against: the most recent COMPLETED
- * suite run for the same agent, excluding this one.
+ * Finds the run this one should be compared against: the most recent COMPLETED,
+ * error-free, measurable suite run for the same agent, excluding this one.
+ *
+ * A suite run whose cases errored (`errorCount > 0`) or produced no measurable
+ * score (`passScore === null`, e.g. every case errored or was skipped) has an
+ * incomplete or empty assertion summary; comparing against it would mask real
+ * regressions or distort pass-rate deltas.
  *
  * When the current run pins an `evalSetVersion`, the baseline must pin the same
  * one — comparing pass rates across different datasets would report dataset
@@ -949,6 +954,8 @@ export async function resolveBaselineSuiteRun(
     ...scope,
     agentDefinitionId: suiteRun.agentDefinitionId,
     status: 'completed',
+    errorCount: 0,
+    passScore: { $ne: null },
     id: { $ne: suiteRun.id },
     createdAt: { $lt: suiteRun.createdAt },
   }
