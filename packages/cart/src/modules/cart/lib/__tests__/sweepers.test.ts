@@ -31,6 +31,7 @@ jest.mock('../lineMutationLock', () => {
   }
 })
 
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Cart, CartMergeLog } from '../../data/entities'
 import { emitCartEvent } from '../../events'
 import {
@@ -451,6 +452,34 @@ describe('releaseStaleCartLocks (TC-CART-LOCK-09, TC-CART-LOCK-12, D-R5-CA11)', 
     expect(broken.status).toBe('locked')
     expect(healthy.status).toBe('active')
     expect(emitMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('still releases the next cart when error reporting throws', async () => {
+    const broken = makeCart({ id: 'a-broken', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-a' })
+    const healthy = makeCart({ id: 'b-healthy', status: 'locked', lockExpiresAt: new Date(NOW.getTime() - 1000), checkoutSessionId: 'session-b' })
+    const em = makeEm([broken, healthy])
+    const releaseError = new Error('[internal] Cart lock write failed')
+    em.nativeUpdate.mockRejectedValueOnce(releaseError)
+    const reportError = jest.fn(() => { throw new Error('[internal] Telemetry sink failed') })
+    const unregister = registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
+
+    try {
+      await expect(releaseStaleCartLocks(em as never, { tenantId: TENANT }, NOW)).resolves.toEqual({ transitioned: 1 })
+      expect(reportError).toHaveBeenCalledWith(releaseError, { module: 'cart', code: 'cart.release_stale_lock_failed' })
+      expect(broken.status).toBe('locked')
+      expect(healthy.status).toBe('active')
+      expect(emitMock).toHaveBeenCalledTimes(1)
+      expect(emitMock).toHaveBeenCalledWith('cart.lock.timed_out', expect.objectContaining({ cartId: 'b-healthy' }), expect.anything())
+    } finally {
+      unregister()
+    }
   })
 
   it('fails the tick when every stale cart failed', async () => {

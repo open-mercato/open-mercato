@@ -2,7 +2,7 @@ import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Cart, CartMergeLog } from '../data/entities'
 import { emitCartEvent } from '../events'
 import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from './lineMutationLock'
@@ -220,7 +220,7 @@ export async function releaseStaleCartLocks(
       } catch (error) {
         failed += 1
         logger.error('cart:release-stale-locks could not release a cart lock', { cartId: cart.id, err: error })
-        getTelemetryRuntime()?.reportError(error, { module: 'cart', code: 'cart.release_stale_lock_failed' })
+        reportTelemetryError(error, { module: 'cart', code: 'cart.release_stale_lock_failed' })
       }
     }
 
