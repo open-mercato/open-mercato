@@ -11,3 +11,9 @@
 
 ## 2026-12-14T17:20:12Z — decision
 - Product rollup proof on real Postgres: the suite creates catalog_product_variants with the minimal DDL that loadOperationalDashboard.integration.test.ts (same folder) uses, instead of registering catalog entities in a wms test, so computeAvailability runs end-to-end for product-level items.
+
+## 2026-12-14T17:23:04Z — PR opened and claimed
+- Draft PR #12585; atomic lock refs/om-locks/pr-12585 (aedcd1a838), claim comment 7707717900, assignee + in-progress verified.
+
+## 2026-12-14T17:33:08Z — checkpoint 1
+- Steps 1.1–1.4 verified: build:packages, generate (no tracked diff), core/shared tsc, ESLint on changed files, wms lib unit 239/239, shared availability 25/25, wms PG suites 22/22 (new suite 6/6, selected by test:pg-integration). Negative mutation check: 4/6 PG cases fail without the W2 predicates.
