@@ -448,11 +448,20 @@ Refused calls are audited too. A call for an unknown tool, or for a tool hidden 
 
 Every call gets a correlation id: the `x-correlation-id` request header when it is valid (max 128 characters, `[A-Za-z0-9._:-]`), otherwise a fresh UUID. MCP tool results echo it as `_meta.correlationId`, so a client can quote it when reporting a problem.
 
+<<<<<<< HEAD
 Retention: access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To keep MCP audit rows for the core window (`AUDIT_LOGS_CORE_RETENTION_DAYS`), add the kind to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA`:
 
 ```bash
 AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA=ai_assistant.mcp_tool_call
 ```
+=======
+Transport-level authentication failures are recorded without changing HTTP 401/429 responses or writing to the database before API-key authentication succeeds:
+
+- **Invalid or expired `x-om-session-token` header on a valid API key (`mcp:serve-http`):** writes one tenant-scoped `access_logs` row (best effort, bounded to 500 ms) with `resource_kind: 'ai_assistant.mcp_transport_auth'`, `resource_id: <apiKeyId>`, `access_type: 'auth'`, and `context: { channel: 'mcp', mcpServer: 'http', apiKeyId, principal: 'api_key', outcome: 'denied', reason: 'session_token_invalid', correlationId }`. The session token value is never recorded.
+- **Missing, invalid/expired, inactive-tenant, or throttled API key (`mcp:serve-http` and `mcp:dev`):** emits a rate-limited structured `warn` log (at most once per minute per server, reason, and remote address, with `suppressedCount`) plus the low-cardinality `om.mcp.transport_auth.rejected` telemetry counter. The log includes `keyPrefix` only when the supplied header matches the generated `omk_<8 hex>.<body>` shape (the first 12 characters); secret bytes and malformed values are never logged.
+
+Retention: `ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` are included in the core access-log resource kinds by default when `ai_assistant` is loaded, so MCP audit rows are retained for `AUDIT_LOGS_CORE_RETENTION_DAYS` (default **7 days**). Access logs outside the core resource kinds rotate after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 hours). To promote additional custom resource kinds to the core window, add them to `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma-separated). Ensure `AUDIT_LOGS_*` retention variables are set identically across all processes writing to `access_logs` (`app`, `mcp`, workers) because each process runs rotation. If any writer runs an older release or does not load `ai_assistant`, keep `ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` in `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` on every writer until all writers register the default.
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
 
 ### Mutation modes
 
@@ -500,7 +509,92 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |
+<<<<<<< HEAD
 | `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Add `ai_assistant.mcp_tool_call` to keep MCP audit rows for the core retention window. |
+=======
+| `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` | unset | Comma-separated extra resource kinds to keep for the core retention window (`ai_assistant.mcp_tool_call` and `ai_assistant.mcp_transport_auth` are already included by default when `ai_assistant` is loaded). |
+
+## External agent runtime channel {#external-runtime-channel}
+
+`executeTool` has a fourth channel, `external-runtime`, for tools that a third-party agent runtime (for example a hosted voice agent) calls during a live conversation. Nothing in Open Mercato exposes this channel over HTTP: only server code that has already authenticated the remote runtime and loaded the conversation's stored run calls it. `POST /api/ai_assistant/tools/execute` always runs on `tools-api`; a `channel` field in its body is ignored.
+
+The channel is **closed by default**. A tool is callable only when its definition opts in:
+
+```typescript
+defineAiTool({
+  name: 'customers.get_person_brief',
+  description: 'Read a short profile of a person',
+  inputSchema: z.object({ personId: z.string().uuid() }),
+  requiredFeatures: ['customers.people.view'],
+  external: {
+    expose: true,
+    subjectArg: 'personId',
+    description: 'Look up the caller you are speaking with',
+    timeoutMs: 3000,
+  },
+  async handler(input, ctx) {
+    return { name: '...' }
+  },
+})
+```
+
+| Field | Meaning |
+|-------|---------|
+| `expose` | Must be `true`. |
+| `subjectArg` | Top-level argument that names the record the conversation is about. The executor fills it from `externalScope.subject.id` when absent and refuses a different value. |
+| `subjectFree` | Declares that the tool addresses no specific record (for example "list free slots"). |
+| `allowMutation` | Required in addition to `isMutation` for a write tool. |
+| `description` | Caller-facing description used when the tool is provisioned in the remote runtime (falls back to `description`). |
+| `timeoutMs` | Latency budget hint for the caller. Default `3000`, max `30000`. `executeTool` does not enforce it. |
+
+A tool must declare exactly one of `subjectArg` or `subjectFree`; otherwise it stays hidden and the tool registry logs a warning. Agent tools (`agentRef`) are never exposed on this channel.
+
+### Gate order
+
+| Step | Rule | Error code |
+|------|------|------------|
+| 1 | Tool exists | `NOT_FOUND` |
+| 2 | `external.expose`, exactly one subject declaration, no `agentRef` | `NOT_EXPOSED` |
+| 3 | `requiredFeatures` against the bound principal | `UNAUTHORIZED` |
+| 4 | Subject pin: absent → filled, different or no subject in scope → refused | `SUBJECT_MISMATCH` |
+| 5 | `inputSchema` on the pinned arguments | `VALIDATION_ERROR` |
+| 6 | `isDestructive` refused; `isMutation` needs `external.allowMutation` | `MUTATION_NOT_ALLOWED` |
+| 7 | Writes run only with `mutationMode: 'direct'` **and** `explicitDirectMode: true`; an absent mode means `deny`; `deny` and `approval` refuse and never queue | `MUTATION_REQUIRES_APPROVAL` |
+| 8 | Expensive-tool rate limit (in practice only `search`) | `RATE_LIMITED` / `RATE_LIMIT_UNAVAILABLE` |
+
+Callers pass `mutationMode` and `explicitDirectMode` from `resolveMcpExposureConfig(process.env)`, so writes need an operator to set `OM_MCP_MUTATION_MODE=direct` on purpose; the non-production default is not enough. Per-run call budgets are the caller's job.
+
+### Calling the channel
+
+```typescript
+const result = await executeTool(toolName, args, context, {
+  channel: 'external-runtime',
+  mutationMode: exposure.mutationMode,
+  explicitDirectMode: exposure.explicitDirectMode === true,
+  externalScope: { runId, runtimeKey: 'elevenlabs', subject: { entityType: 'customers:person', id: personId } },
+})
+await recordMcpToolCall(container, {
+  channel: 'external-runtime',
+  principal: 'external_runtime',
+  mcpServer: null,
+  agentRunId: runId,
+  outcome: mapToolResultToAuditOutcome(result),
+  errorCode: result.errorCode ?? null,
+  // ...remaining audit fields
+})
+```
+
+`externalScope` MUST come from server state (the stored run), never from request data. The executor copies it into the handler context as `ctx.externalScope`. Audit rows land in the same access log as MCP calls; `NOT_EXPOSED` and `SUBJECT_MISMATCH` map to `denied`, `MUTATION_NOT_ALLOWED` to `mutation_denied`.
+
+`listExternalRuntimeTools({ userFeatures, isSuperAdmin })` (from `@open-mercato/ai-assistant`) loads the tool registry and returns the exposed tools with their caller description, timeout, mutation opt-in and an input JSON Schema with `subjectArg` removed, filtered by the principal's features (wildcard-aware).
+
+### Handler guidance
+
+- Declare `subjectArg` for the argument that names the conversation's record. A tool that takes any other record id (for example a related order) MUST check it against `ctx.externalScope.subject` itself.
+- Never read tenant, organization or subject from arguments.
+- Return small, speakable results: the remote model reads them aloud.
+- Set `external.allowMutation` only on idempotent writes or writes keyed by the caller's idempotency key.
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
 
 ## Extending the MCP server
 

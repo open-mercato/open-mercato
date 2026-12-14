@@ -36,9 +36,12 @@ import { runWithMcpToolExecutionObserver } from './mcp-tool-execution-observer'
 import {
   CORRELATION_ID_HEADER,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
+  recordMcpTransportAuthFailure,
   resolveAuditActorUserId,
   resolveCorrelationId,
   type McpAuditOutcome,
@@ -773,14 +776,47 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     // Server-level authentication via database lookup
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'http',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
     }
 
+<<<<<<< HEAD
+=======
+    // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
+    const apiKeyRecord = await authenticateHttpApiKey(
+      () => container.resolve<EntityManager>('em'),
+      providedApiKey,
+      res,
+      req.headers['accept-language'],
+      {
+        onReject: (reason) => {
+          logTransportAuthRejection({
+            reason,
+            keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+            remoteAddress,
+            correlationId,
+            mcpServer: 'http',
+          })
+        },
+      },
+    )
+    if (!apiKeyRecord) return
+
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
     try {
       // Validate API key against database (prefix lookup + bcrypt verify + expiry check)
       const em = container.resolve<EntityManager>('em')
@@ -806,9 +842,24 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
         await isConfiguredDelegationKey(providedApiKey),
+<<<<<<< HEAD
         resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+=======
+        correlationId,
+        headers['accept-language'],
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
       )
       if (!mcpServer) {
+        await recordMcpTransportAuthFailure(container, {
+          tenantId: apiKeyRecord.tenantId ?? null,
+          organizationId: apiKeyRecord.organizationId ?? null,
+          apiKeyId: apiKeyRecord.id,
+          apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
+          apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
+          reason: 'session_token_invalid',
+          correlationId,
+          mcpServer: 'http',
+        })
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Invalid or expired session token' }))
         return

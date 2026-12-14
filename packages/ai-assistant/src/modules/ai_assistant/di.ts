@@ -6,8 +6,20 @@ import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
+<<<<<<< HEAD
 
 export function register(container: AwilixContainer): void {
+=======
+import { MCP_AUDIT_RESOURCE_KIND, MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
+import { createAiAssistantPrivacyHandler, type AttachmentDeleter } from './lib/privacy'
+
+export function register(container: AwilixContainer): void {
+  registerDefaultCoreAccessLogResourceKinds([
+    MCP_AUDIT_RESOURCE_KIND,
+    MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+  ])
+
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
   container.register({
     mcpToolRegistry: asValue(toolRegistry),
     // Input pre-moderation service (OpenAI /v1/moderations). Singleton +

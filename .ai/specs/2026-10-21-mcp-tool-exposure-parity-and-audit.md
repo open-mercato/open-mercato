@@ -821,3 +821,19 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/mcp.md
 - Fixed two approval gaps in the agent runtime (`lib/agent-tools.ts`). In `approval` mode a `destructive-confirm-required` agent on `mcp` / `tools-api` ran its non-destructive writes directly; every write is now queued (§3.1 "Agent tools in `approval` mode"). The policy ranking is unchanged.
 - Tools called by an agent now receive the run's `channel`, `mutationMode`, `apiKeyId` and `correlationId` in `McpToolContext`. A nested agent tool follows the channel rule instead of falling back to `agent`, and its run shares the outer correlation id. Tools that derive a principal from `apiKeyId` (`search.*`, document sections) now run as the API key inside an agent run, matching a direct call.
 - The runtime mutation-policy prompt lists every write as requiring approval on non-agent channels and no longer mentions the inline approval card there.
+<<<<<<< HEAD
+=======
+
+### 2026-12-08
+
+- Fixed #11964 by passing the development command's exposure flags to the existing resolver. The default and environment-only paths retain their existing behavior.
+
+### 2026-12-10
+
+- Production default hardening (supersedes the production portion of Q1): when `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, `resolveMcpExposureConfig` now defaults `mutationMode` to `approval` instead of `direct` (non-production environments keep `direct`; explicit `direct` / `deny` / `approval` overrides are preserved). Production full-app Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and Railway deployment variable computation (`computeRailwayVariables`) also default `OM_MCP_MUTATION_MODE` to `approval`. `resolveToolsApiMutationMode` keys its cache on both `OM_MCP_MUTATION_MODE` and `NODE_ENV`.
+- Core-team compatibility decision (`#12135` comments `#7583776754`, `#7587288575`): immediate production default flip (`unset → approval`) removes the fail-open unset fallback with no bridge, while explicitly approving retention of operator-configured `OM_MCP_MUTATION_MODE=direct` opt-in under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception.
+
+### 2026-12-14
+
+- Extended §5 Audit to MCP HTTP transport authentication (#12601): invalid/expired `x-om-session-token` headers on an authenticated API key write a bounded, tenant-scoped `access_logs` row (`ai_assistant.mcp_transport_auth`, registered under core retention); missing, invalid, inactive-tenant, or throttled API-key rejections emit a rate-limited `warn` log and `om.mcp.transport_auth.rejected` telemetry counter without writing to the DB before auth succeeds.
+>>>>>>> f91c73756b (fix(ai-assistant): audit MCP transport-level authentication failures (#12601) (#12605))
