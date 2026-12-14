@@ -1,4 +1,8 @@
-## The API dispatcher answers command interceptor rejections with their own status
+---
+pr: 12557
+---
+
+## The API dispatcher answers command interceptor rejections with their own status (#12557)
 
 No database migration, no configuration change.
 
