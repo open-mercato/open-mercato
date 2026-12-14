@@ -1,4 +1,5 @@
 {
+  "sync_excel.import.errors.missingSubject": "로그인한 세션에서 이 CSV 가져오기를 시작하세요.",
   "sync_excel.integration.description": "CSV 파일을 업로드하고, 매핑을 미리 보고, Data Sync를 통해 파일 기반 가져오기를 실행하세요.",
   "sync_excel.integration.title": "Excel / CSV 가져오기",
   "sync_excel.mapping.targets.addressCompanyName": "주소 회사명",

@@ -14,10 +14,18 @@ jest.mock('../generators', () => ({
   generateModuleDi: jest.fn(),
   generateModulePackageSources: jest.fn(),
   generateWebResearchAdapters: jest.fn(),
+  generateCacheProviders: jest.fn(),
+  generateKmsDrivers: jest.fn(),
+  generateOcrProviders: jest.fn(),
+  generateQueueProviders: jest.fn(),
+  generateBackupStorageProviders: jest.fn(),
+  generateSearchTokenProviders: jest.fn(),
+  generateSchedulerProviders: jest.fn(),
+  generateRateLimitProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -36,6 +44,14 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateModuleDi).mockImplementation(async () => { calls.push('di'); return unchanged })
     jest.mocked(generators.generateModulePackageSources).mockImplementation(async () => { calls.push('package-sources'); return unchanged })
     jest.mocked(generators.generateWebResearchAdapters).mockImplementation(async () => { calls.push('web-research-adapters'); return unchanged })
+    jest.mocked(generators.generateCacheProviders).mockImplementation(async () => { calls.push('cache-providers'); return unchanged })
+    jest.mocked(generators.generateKmsDrivers).mockImplementation(async () => { calls.push('kms-drivers'); return unchanged })
+    jest.mocked(generators.generateOcrProviders).mockImplementation(async () => { calls.push('ocr-providers'); return unchanged })
+    jest.mocked(generators.generateQueueProviders).mockImplementation(async () => { calls.push('queue-providers'); return unchanged })
+    jest.mocked(generators.generateBackupStorageProviders).mockImplementation(async () => { calls.push('backup-storage-providers'); return unchanged })
+    jest.mocked(generators.generateSearchTokenProviders).mockImplementation(async () => { calls.push('search-token-providers'); return unchanged })
+    jest.mocked(generators.generateSchedulerProviders).mockImplementation(async () => { calls.push('scheduler-providers'); return unchanged })
+    jest.mocked(generators.generateRateLimitProviders).mockImplementation(async () => { calls.push('rate-limit-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
   })
 
@@ -45,6 +61,35 @@ describe('runGenerateWatchSuite', () => {
     expect(await runGenerateWatchSuite(true, plan, resolver)).toBe(false)
     expect(calls).toEqual(['entity-ids', 'registry', 'di', 'openapi'])
     expect(generators.generateModuleRegistries).toHaveBeenCalledWith({ resolver, quiet: true, outputGroups: ['api-routes'] })
+  })
+
+  it.each([
+    ['cache-providers', generators.generateCacheProviders],
+    ['queue-providers', generators.generateQueueProviders],
+    ['backup-storage-providers', generators.generateBackupStorageProviders],
+    ['search-token-providers', generators.generateSearchTokenProviders],
+    ['scheduler-providers', generators.generateSchedulerProviders],
+    ['rate-limit-providers', generators.generateRateLimitProviders],
+  ] as const)('regenerates only the %s registry when the manifest appears or disappears', async (group, generate) => {
+    jest.mocked(generate).mockResolvedValueOnce({
+      ...unchanged,
+      filesWritten: [`/virtual/${group}.generated.ts`],
+    })
+    expect(await runGenerateWatchSuite(true, selectedPlan([group]))).toBe(true)
+    expect(calls).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
+    expect(generators.generateModuleRegistries).not.toHaveBeenCalled()
+    expect(generators.generateOpenApi).not.toHaveBeenCalled()
+  })
+
+  it('regenerates only the KMS driver registry when its manifest appears or disappears', async () => {
+    jest.mocked(generators.generateKmsDrivers).mockResolvedValueOnce({
+      ...unchanged,
+      filesWritten: ['/virtual/kms-drivers.generated.ts'],
+    })
+    expect(await runGenerateWatchSuite(true, selectedPlan(['kms-drivers']))).toBe(true)
+    expect(generators.generateCacheProviders).not.toHaveBeenCalled()
+    expect(generators.generateOpenApi).not.toHaveBeenCalled()
   })
 
   it('does not enter unrelated generators for a single DI edit', async () => {

@@ -53,6 +53,10 @@ jest.mock('@open-mercato/shared/lib/i18n/translate', () => ({
     mockTranslate(_key, fallback, params),
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
 }))
@@ -146,5 +150,27 @@ describe('LoginPage — session probe opts out of the session-expired redirect',
       'x-om-unauthorized-redirect': '0',
       'x-om-forbidden-redirect': '0',
     })
+  })
+})
+
+describe('LoginPage — redirected MFA challenge keeps the pending token (#7530)', () => {
+  it('skips the session probe when an MFA challenge is carried in the URL', async () => {
+    currentSearchParams = new URLSearchParams({ mfa: 'sso', challengeId: 'challenge-1' })
+    await act(async () => {
+      render(<LoginPage />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(featureCheckCalls()).toBe(0)
+    expect(mockReplace).not.toHaveBeenCalled()
+  })
+
+  it('still probes when only one of the challenge params is present', async () => {
+    currentSearchParams = new URLSearchParams({ challengeId: 'challenge-1' })
+    await act(async () => {
+      render(<LoginPage />)
+    })
+    await waitFor(() => expect(featureCheckCalls()).toBe(1))
   })
 })

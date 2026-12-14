@@ -10,14 +10,16 @@
  * Read-only — no `prepareMutation` gate, no DB writes.
  */
 
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CatalogProduct, CatalogProductCategory, CatalogProductTag } from '../data/entities'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-
-function resolveEm(ctx: CatalogToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
+import type { CatalogAiToolDefinition } from './types'
+import { resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { E } from '#generated/entities.ids.generated'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 const showStatsInput = z
   .object({
@@ -31,17 +33,49 @@ const showStatsInput = z
   })
   .passthrough()
 
+const STATS_REQUIRED_FEATURES = ['catalog.products.view']
+
+const READABLE_PRODUCT_BATCH_SIZE = 1000
+
+async function countReadableProducts(
+  em: EntityManager,
+  recordAccess: RecordReadGuard,
+  where: Record<string, unknown>,
+): Promise<number> {
+  const accessScope = await recordAccess.ormScope(E.catalog.catalog_product, em, CatalogProduct)
+  if (accessScope.kind === 'deny') return 0
+  if (accessScope.kind === 'filter') return em.count(CatalogProduct, { $and: [where, accessScope.filter] })
+  if (accessScope.kind === 'unrestricted') return em.count(CatalogProduct, where)
+  let readableCount = 0
+  let lastId: string | null = null
+  for (;;) {
+    const batchWhere: Record<string, unknown> = lastId ? { $and: [where, { id: { $gt: lastId } }] } : where
+    const rows: CatalogProduct[] = await findWithDecryption(
+      em,
+      CatalogProduct,
+      batchWhere,
+      { fields: ['id'], orderBy: { id: 'asc' }, limit: READABLE_PRODUCT_BATCH_SIZE },
+    )
+    if (rows.length === 0) break
+    const readable = await recordAccess.filterIds(E.catalog.catalog_product, rows.map((row) => row.id))
+    readableCount += readable.length
+    if (rows.length < READABLE_PRODUCT_BATCH_SIZE) break
+    lastId = rows[rows.length - 1].id
+  }
+  return readableCount
+}
+
 const showStatsTool: CatalogAiToolDefinition = {
   name: 'catalog.show_stats',
   displayName: 'Show catalog stats',
   description:
     'Displays a compact "Catalog overview" card in the chat with live counts: total products, active products, categories, and tags for the current tenant. Use this when the operator asks for a high-level snapshot of the catalog (e.g. "give me catalog stats", "how many products do we have", "show overview"). Returns a `uiPart` envelope so the registered `catalog.stats-card` component renders inline — no fenced code block needed.',
   inputSchema: showStatsInput,
-  requiredFeatures: ['catalog.products.view'],
+  requiredFeatures: STATS_REQUIRED_FEATURES,
   tags: ['read', 'catalog', 'stats', 'ui'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = showStatsInput.parse(rawInput)
     const em = resolveEm(ctx)
 
@@ -49,15 +83,14 @@ const showStatsTool: CatalogAiToolDefinition = {
     // filter (used for products + categories which DO have it) would throw
     // `Trying to query by not existing property CatalogProductTag.deletedAt`.
     // Build per-entity scopes that only include the fields that actually exist.
-    const tenantScope: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) tenantScope.organizationId = ctx.organizationId
-    const softDeleteScope: Record<string, unknown> = { ...tenantScope, deletedAt: null }
+    const softDeleteScope = { ...scope.where, deletedAt: null }
+    const recordAccess = resolveAiToolRecordReadGuard(ctx, STATS_REQUIRED_FEATURES)
 
     const [products, activeProducts, categories, tags] = await Promise.all([
-      em.count(CatalogProduct, softDeleteScope as never),
-      em.count(CatalogProduct, { ...softDeleteScope, isActive: true } as never),
-      em.count(CatalogProductCategory, softDeleteScope as never),
-      em.count(CatalogProductTag, tenantScope as never),
+      countReadableProducts(em, recordAccess, softDeleteScope),
+      countReadableProducts(em, recordAccess, { ...softDeleteScope, isActive: true }),
+      em.count(CatalogProductCategory, softDeleteScope),
+      em.count(CatalogProductTag, scope.where),
     ])
 
     return {

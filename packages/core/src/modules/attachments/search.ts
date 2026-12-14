@@ -13,6 +13,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildCitation, DOCUMENT_HEADING_PATH_SEPARATOR } from './lib/documentStructure/locator'
+import { buildDocumentSectionHref } from './lib/documentStructure/sectionLink'
 
 const logger = createLogger('attachments')
 
@@ -206,8 +207,11 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
   if (auth.isSuperAdmin !== true && auth.tenantId !== ctx.tenantId) return []
   const sectionIds = Array.from(new Set(ctx.results.map((result) => result.recordId).filter((id) => UUID_PATTERN.test(id))))
   if (!sectionIds.length) return []
-  const [{ Attachment, AttachmentDocumentSection, AttachmentPartition }, { createAttachmentAccessContext, evaluateAttachmentAccess }] =
-    await Promise.all([import('./data/entities'), import('./lib/access-runner')])
+  const [
+    { Attachment, AttachmentDocumentSection, AttachmentPartition },
+    { createAttachmentAccessContext, evaluateAttachmentAccess },
+    { attachmentPartitionVisibility, indexAttachmentPartitions },
+  ] = await Promise.all([import('./data/entities'), import('./lib/access-runner'), import('./lib/partitionScope')])
   const em = container.resolve<EntityManager>('em')
   const decryptionScope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null }
   const sections = await findWithDecryption(
@@ -229,17 +233,13 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
   )
   const partitionCodes = Array.from(new Set(attachments.map((attachment) => attachment.partitionCode)))
   const partitions = partitionCodes.length
-    ? await findWithDecryption(em, AttachmentPartition, { code: { $in: partitionCodes } }, undefined, decryptionScope)
+    ? await findWithDecryption(em, AttachmentPartition, { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(decryptionScope, true) }, undefined, decryptionScope)
     : []
-  const partitionByCode = new Map(
-    partitions
-      .filter((partition) => (partition.tenantId ?? null) === null || partition.tenantId === ctx.tenantId)
-      .map((partition) => [partition.code, partition]),
-  )
+  const partitionByCode = indexAttachmentPartitions(partitions)
   const accessContext = createAttachmentAccessContext(container)
   const visibleAttachments = new Set<string>()
   for (const attachment of attachments) {
-    const partition = partitionByCode.get(attachment.partitionCode)
+    const partition = partitionByCode(attachment.partitionCode, attachment)
     if (!partition || attachment.tenantId !== ctx.tenantId) continue
     const organizationId = attachment.organizationId ?? null
     if (!isOrganizationVisible(ctx, organizationId)) continue
@@ -257,6 +257,18 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
     const attachmentId = attachmentIdBySection.get(result.recordId)
     return attachmentId !== undefined && visibleAttachments.has(attachmentId)
   })
+}
+
+/**
+ * Link a section hit to its section page; the page re-reads the section through
+ * the scoped sections API. Records without an attachment or anchor key fall back
+ * to the attachments library.
+ */
+function resolveDocumentSectionUrl(record: Record<string, unknown>): string {
+  const attachmentId = readString(record, 'attachment_id', 'attachmentId')
+  const anchorKey = readString(record, 'anchor_key', 'anchorKey')
+  if (!attachmentId || !anchorKey) return DOCUMENT_SECTION_SEARCH_URL
+  return buildDocumentSectionHref(attachmentId, anchorKey)
 }
 
 async function buildPresenter(section: SectionRecord, fileName: string | null): Promise<SearchResultPresenter> {
@@ -313,7 +325,7 @@ export const searchConfig: SearchModuleConfig = {
         return buildPresenter(section, fileName)
       },
 
-      resolveUrl: (): string => DOCUMENT_SECTION_SEARCH_URL,
+      resolveUrl: (ctx: SearchBuildContext): string => resolveDocumentSectionUrl(ctx.record),
 
       fieldPolicy: {
         searchable: ['number_label', 'heading', 'text'],

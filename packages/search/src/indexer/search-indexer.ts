@@ -7,16 +7,19 @@ import type {
   IndexableRecord,
   SearchResultPresenter,
   SearchResultLink,
+  SearchStrategyId,
 } from '../types'
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { searchIndexAccessSubject } from '../lib/search-access'
 import type { Queue } from '@open-mercato/queue'
 import type { FulltextIndexJobPayload } from '../queue/fulltext-indexing'
 import type { VectorIndexJobPayload, VectorBatchRecord } from '../queue/vector-indexing'
 import { reportSearchError, searchDebug, searchDebugWarn, searchError, searchWarn } from '../lib/debug'
 import type { EncryptedCustomFieldKeysResolver } from '../lib/encrypted-custom-field-resolver'
+import { withoutAccessExcludedFields } from '../lib/access-excluded-index-fields'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 
 /**
@@ -148,6 +151,7 @@ export type IndexRecordsByIdParams = {
   items: Array<{ entityId: EntityId; recordId: string }>
   tenantId: string
   organizationId?: string | null
+  strategyId?: SearchStrategyId
 }
 
 /**
@@ -157,6 +161,7 @@ export type DeleteRecordParams = {
   entityId: EntityId
   recordId: string
   tenantId: string
+  requireAcknowledgement?: boolean
 }
 
 /**
@@ -237,6 +242,13 @@ export type SearchIndexerOptions = {
    * `IndexableRecord.fields` keeps them for hash-only tokens.
    */
   encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver
+  /**
+   * Fields the record access hook keeps out of every index for an entity and tenant
+   * (`AccessScopeQueryHook.excludedIndexFields`). They are removed from the record and custom
+   * fields before any build callback runs, so they reach neither `fields` nor searchable text.
+   * Changing the list requires a reindex of the entity type through the existing reindex job.
+   */
+  resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 }
 
 /**
@@ -245,10 +257,12 @@ export type SearchIndexerOptions = {
  */
 export class SearchIndexer {
   private readonly entityConfigMap: Map<EntityId, SearchEntityConfig>
+  private readonly disabledEntityIds: Set<EntityId>
   private readonly queryEngine?: QueryEngine
   private readonly fulltextQueue?: Queue<FulltextIndexJobPayload>
   private readonly vectorQueue?: Queue<VectorIndexJobPayload>
   private readonly encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver
+  private readonly resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 
   constructor(
     private readonly searchService: SearchService,
@@ -256,10 +270,12 @@ export class SearchIndexer {
     options?: SearchIndexerOptions,
   ) {
     this.entityConfigMap = new Map()
+    this.disabledEntityIds = new Set()
     this.queryEngine = options?.queryEngine
     this.fulltextQueue = options?.fulltextQueue
     this.vectorQueue = options?.vectorQueue
     this.encryptedCustomFieldKeysResolver = options?.encryptedCustomFieldKeysResolver
+    this.resolveExcludedIndexFields = options?.resolveExcludedIndexFields
     if (!this.encryptedCustomFieldKeysResolver) {
       searchWarn('SearchIndexer', 'No encrypted custom-field resolver; excluding every custom field from build contexts')
       reportSearchError(
@@ -272,6 +288,8 @@ export class SearchIndexer {
       for (const entityConfig of moduleConfig.entities) {
         if (entityConfig.enabled !== false) {
           this.entityConfigMap.set(entityConfig.entityId as EntityId, entityConfig)
+        } else {
+          this.disabledEntityIds.add(entityConfig.entityId as EntityId)
         }
       }
     }
@@ -320,7 +338,11 @@ export class SearchIndexer {
     const queryEngine = this.queryEngine
     const wrapped: QueryEngine = {
       query: async (entity, opts) => {
-        const result = await queryEngine.query(entity, { ...opts, skipAutoReindex: true })
+        const result = await queryEngine.query(entity, {
+          ...opts,
+          skipAutoReindex: true,
+          accessSubject: opts?.accessSubject ?? searchIndexAccessSubject(opts?.tenantId),
+        })
         const sourceEntityIds = [entity, ...(opts?.customFieldSources ?? []).map((source) => source.entityId)]
         const tenantId = opts?.tenantId ?? null
         const exclusion = mergeCustomFieldExclusions(
@@ -348,6 +370,13 @@ export class SearchIndexer {
    */
   getAllEntityConfigs(): SearchEntityConfig[] {
     return Array.from(this.entityConfigMap.values())
+  }
+
+  /**
+   * Check if an entity is explicitly disabled (`enabled: false`) in registered search configs.
+   */
+  isEntityDisabled(entityId: EntityId): boolean {
+    return this.disabledEntityIds.has(entityId) && !this.entityConfigMap.has(entityId)
   }
 
   /**
@@ -400,13 +429,14 @@ export class SearchIndexer {
   }
 
   private async buildIndexableRecord(
-    params: IndexRecordParams,
+    requested: IndexRecordParams,
     exclusions: CustomFieldExclusionLookup = this.createCustomFieldExclusionLookup(),
   ): Promise<IndexableRecord | 'unconfigured' | 'excluded'> {
-    const config = this.entityConfigMap.get(params.entityId)
+    const config = this.entityConfigMap.get(requested.entityId)
     if (!config || config.enabled === false) {
       return 'unconfigured'
     }
+    const params = await this.withoutAccessExcludedIndexFields(requested)
 
     const exclusion = await exclusions(params.entityId, params.tenantId)
     const buildContext: SearchBuildContext = {
@@ -509,6 +539,19 @@ export class SearchIndexer {
     }
   }
 
+  private async withoutAccessExcludedIndexFields(params: IndexRecordParams): Promise<IndexRecordParams> {
+    if (!this.resolveExcludedIndexFields) return params
+    const excluded = new Set(await this.resolveExcludedIndexFields(params.entityId, params.tenantId))
+    if (excluded.size === 0) return params
+    return {
+      ...params,
+      record: withoutAccessExcludedFields(params.record, excluded, false),
+      ...(params.customFields
+        ? { customFields: withoutAccessExcludedFields(params.customFields, excluded, true) }
+        : {}),
+    }
+  }
+
   /**
    * Index a record by ID (loads the record from database first).
    * Used by workers that only have record identifiers.
@@ -544,6 +587,7 @@ export class SearchIndexer {
         includeCustomFields: true,
         page: { page: 1, pageSize: 1 },
         skipAutoReindex: true,
+        accessSubject: searchIndexAccessSubject(params.tenantId),
       })
 
       const record = result.items[0] as Record<string, unknown> | undefined
@@ -591,7 +635,7 @@ export class SearchIndexer {
    * record, at the bounded concurrency SearchService applies.
    */
   async indexRecordsById(params: IndexRecordsByIdParams): Promise<{ indexed: number; skipped: number }> {
-    const { items, tenantId, organizationId } = params
+    const { items, tenantId, organizationId, strategyId } = params
     if (!this.queryEngine || items.length === 0) {
       return { indexed: 0, skipped: items.length }
     }
@@ -623,6 +667,7 @@ export class SearchIndexer {
             includeCustomFields: true,
             page: { page: 1, pageSize: 1 },
             skipAutoReindex: true,
+            accessSubject: searchIndexAccessSubject(tenantId),
           })
 
           const record = result.items[0] as Record<string, unknown> | undefined
@@ -653,7 +698,11 @@ export class SearchIndexer {
     }
 
     if (allRecords.length > 0) {
-      await this.searchService.bulkIndex(allRecords)
+      if (strategyId === undefined) {
+        await this.searchService.bulkIndex(allRecords)
+      } else {
+        await this.searchService.bulkIndex(allRecords, strategyId)
+      }
     }
 
     return { indexed: allRecords.length, skipped }
@@ -663,6 +712,10 @@ export class SearchIndexer {
    * Delete a record from the search index.
    */
   async deleteRecord(params: DeleteRecordParams): Promise<void> {
+    if (params.requireAcknowledgement) {
+      await this.searchService.delete(params.entityId, params.recordId, params.tenantId, { requireAcknowledgement: true })
+      return
+    }
     await this.searchService.delete(params.entityId, params.recordId, params.tenantId)
   }
 
@@ -733,8 +786,10 @@ export class SearchIndexer {
           tenantId: params.tenantId,
           organizationId: params.organizationId ?? undefined,
           includeCustomFields: true,
+          sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
+          accessSubject: searchIndexAccessSubject(params.tenantId),
         })
 
         const items = queryResult.items as Record<string, unknown>[]
@@ -950,8 +1005,10 @@ export class SearchIndexer {
           const queryResult = await this.queryEngine.query(params.entityId, {
             tenantId: params.tenantId,
             organizationId: params.organizationId ?? undefined,
+            sort: [{ field: 'id', dir: SortDir.Asc }],
             page: { page, pageSize },
             skipAutoReindex: true,
+            accessSubject: searchIndexAccessSubject(params.tenantId),
           })
 
           if (!queryResult.items.length) {
@@ -1188,8 +1245,10 @@ export class SearchIndexer {
         const queryResult = await this.queryEngine.query(params.entityId, {
           tenantId: params.tenantId,
           organizationId: params.organizationId ?? undefined,
+          sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
+          accessSubject: searchIndexAccessSubject(params.tenantId),
         })
 
         if (!queryResult.items.length) break
@@ -1356,6 +1415,9 @@ export class SearchIndexer {
     const exclusion = await exclusions(entityId, tenantId)
     const plaintextExcludedCustomFields = toPlaintextExcludedCustomFields(exclusion)
     const buildQueryEngine = this.createBuildQueryEngine(exclusions)
+    const accessExcluded = new Set(
+      this.resolveExcludedIndexFields ? await this.resolveExcludedIndexFields(entityId, tenantId) : [],
+    )
 
     if (items.length > 0) {
       searchDebug('SearchIndexer', 'Sample item structure', {
@@ -1365,7 +1427,8 @@ export class SearchIndexer {
       })
     }
 
-    for (const item of items) {
+    for (const sourceItem of items) {
+      const item = accessExcluded.size > 0 ? withoutAccessExcludedFields(sourceItem, accessExcluded, false) : sourceItem
       const recordId = String(item.id ?? '')
       if (!recordId) {
         searchDebugWarn('SearchIndexer', 'Skipping item without id', { entityId, itemKeys: Object.keys(item) })

@@ -91,6 +91,7 @@
         "om-dev-container-maintenance",
         "om-integration-builder",
         "om-backup-database",
+        "om-rotate-encryption-keys",
         "om-repair-resource-type-references"
       ]
     }

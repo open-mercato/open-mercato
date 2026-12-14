@@ -27,6 +27,10 @@ export const integrationInfoSchema = z.object({
   company: z.string().nullable().optional(),
   version: z.string().nullable().optional(),
   hasCredentials: z.boolean(),
+  credentialsStatus: z
+    .enum(['unreadable', 'unavailable'])
+    .optional()
+    .describe('Present when credentials are stored but cannot be read: unreadable (no key opens them) or unavailable (the key is temporarily unavailable)'),
   isEnabled: z.boolean(),
   apiVersion: z.string().nullable(),
   healthStatus: integrationMarketplaceHealthStatusSchema,
@@ -97,6 +101,10 @@ export const integrationDetailResponseSchema = z.object({
   ),
   state: integrationDetailStateSchema,
   hasCredentials: z.boolean(),
+  credentialsStatus: z
+    .enum(['unreadable', 'unavailable'])
+    .optional()
+    .describe('Present when credentials are stored but cannot be read: unreadable (no key opens them) or unavailable (the key is temporarily unavailable)'),
   credentialsUpdatedAt: z.string().nullable(),
   healthStatus: integrationMarketplaceHealthStatusSchema,
   analytics: integrationAnalyticsSchema,

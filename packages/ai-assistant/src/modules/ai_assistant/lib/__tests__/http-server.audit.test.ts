@@ -13,7 +13,7 @@ import type { AiToolDefinition, McpServerConfig, McpToolDefinition, ToolExecutio
 
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
-const mockFindSessionApiKeyWithSecret = jest.fn()
+const mockLookupSessionApiKey = jest.fn()
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, unknown, unknown?]>()
 
 jest.mock('../tool-registry', () => ({
@@ -34,10 +34,20 @@ jest.mock('../tool-loader', () => ({
   loadAllModuleTools: jest.fn(),
   indexToolsForSearch: jest.fn(),
 }))
+jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => ({
+  resolveVerifiedSessionKeyUserId: async (_em: unknown, key: { sessionUserId?: string | null }) =>
+    key.sessionUserId ?? null,
+}))
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => mockFindApiKeyBySecret(...args),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => mockFindSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => mockLookupSessionApiKey(...args),
 }))
+
+jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
+  isStaffTenantActive: jest.fn(async () => true),
+}))
+
+const originalDelegationKey = process.env.MCP_SERVER_API_KEY
 
 type AclFixture = { features: string[]; isSuperAdmin: boolean }
 
@@ -127,11 +137,12 @@ async function callTool(
 
 describe('MCP HTTP server — tools/call audit', () => {
   beforeEach(() => {
+    process.env.MCP_SERVER_API_KEY = SERVER_SECRET
     mockRegisteredTools.clear()
     aclBySubject.clear()
     accessLogEntries.length = 0
     mockFindApiKeyBySecret.mockReset()
-    mockFindSessionApiKeyWithSecret.mockReset()
+    mockLookupSessionApiKey.mockReset()
     mockExecuteTool.mockReset()
     toolExecutionObserver = null
     sessionEntityManager = {}
@@ -151,19 +162,22 @@ describe('MCP HTTP server — tools/call audit', () => {
           }
         : null,
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+    mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
       token === SESSION_TOKEN
         ? {
+            status: 'ok',
             key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', sessionUserId: 'user-2' },
             secret: 'omk_session_secret',
           }
-        : null,
+        : { status: 'rejected' },
     )
     aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['catalog.products.view'], isSuperAdmin: false })
   })
 
   afterEach(async () => {
+    if (originalDelegationKey === undefined) delete process.env.MCP_SERVER_API_KEY
+    else process.env.MCP_SERVER_API_KEY = originalDelegationKey
     if (activeServer) {
       await new Promise<void>((resolve) => activeServer?.close(() => resolve()))
       activeServer = null
@@ -419,7 +433,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     const actual = jest.requireActual<typeof import('@open-mercato/core/modules/api_keys/services/apiKeyService')>(
       '@open-mercato/core/modules/api_keys/services/apiKeyService',
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(actual.findSessionApiKeyWithSecret)
+    mockLookupSessionApiKey.mockImplementation(actual.lookupSessionApiKeyWithSecret)
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     mockExecuteTool.mockResolvedValue({ success: true, result: { items: [] } })
     try {
@@ -450,6 +464,22 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(accessLogEntries[0].context).toMatchObject({
       outcome: 'denied',
       errorCode: 'SESSION_EXPIRED',
+      principal: 'api_key',
+    })
+  })
+
+  it('records an error, not a denial, when encryption is unavailable for the session', async () => {
+    mockLookupSessionApiKey.mockResolvedValue({ status: 'unavailable', reason: 'key-unavailable' })
+    const baseUrl = await startHandler()
+
+    const body = await callTool(baseUrl, 'customers.list_people', { _sessionToken: SESSION_TOKEN })
+
+    expect(JSON.parse(body.result?.content?.[0]?.text ?? '{}').code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(mockExecuteTool).not.toHaveBeenCalled()
+    expect(accessLogEntries).toHaveLength(1)
+    expect(accessLogEntries[0].context).toMatchObject({
+      outcome: 'error',
+      errorCode: 'ENCRYPTION_UNAVAILABLE',
       principal: 'api_key',
     })
   })
@@ -647,7 +677,7 @@ describe('MCP HTTP server — tools/call audit', () => {
 
       await callTool(baseUrl, 'does.not_exist', { _sessionToken: SESSION_TOKEN })
 
-      expect(mockFindSessionApiKeyWithSecret).not.toHaveBeenCalled()
+      expect(mockLookupSessionApiKey).not.toHaveBeenCalled()
       expect(accessLogEntries).toHaveLength(1)
       expect(accessLogEntries[0]).toMatchObject({
         actorUserId: 'user-1',
@@ -657,13 +687,14 @@ describe('MCP HTTP server — tools/call audit', () => {
     })
 
     it('attributes a refused call to the verified session header principal and its scope', async () => {
-      mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+      mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
         token === SESSION_TOKEN
           ? {
+              status: 'ok',
               key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-2', sessionUserId: 'user-2' },
               secret: 'omk_session_secret',
             }
-          : null,
+          : { status: 'rejected' },
       )
       const baseUrl = await startHandler()
 

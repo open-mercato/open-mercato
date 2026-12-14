@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
+import { databaseDeclarationsPlugin } from './generators/database-declarations'
 import {
   MODULE_CODE_EXTENSIONS,
   SCAN_CONFIGS,
@@ -25,6 +26,14 @@ export type GenerateWatchStructureOptions = {
   additionalInputs?: string[]
   /** Inputs consumed specifically by OpenAPI generation. */
   openapiInputs?: string[]
+  cacheProviderInputs?: string[]
+  kmsDriverInputs?: string[]
+  ocrProviderInputs?: string[]
+  queueProviderInputs?: string[]
+  backupStorageProviderInputs?: string[]
+  searchTokenProviderInputs?: string[]
+  schedulerProviderInputs?: string[]
+  rateLimitProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
   /** Adapter discovery failures that make this capture non-authoritative. */
@@ -63,7 +72,7 @@ export function createGenerateWatchStructureCache(): GenerateWatchStructureCache
 }
 
 const REGISTRY_CONVENTIONS = [
-  'index', 'acl', 'setup', 'runtime', 'encryption', 'ce', 'integration', 'vector',
+  'index', 'acl', 'setup', 'runtime', 'encryption', 'data-exit', 'privacy', 'ce', 'integration', 'vector',
   'data/extensions', 'data/fields',
 ]
 const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
@@ -77,6 +86,8 @@ const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
   analytics: 'registry.analytics',
   translations: 'registry.translatable-fields',
   workflows: 'registry.workflows',
+  'tour-anchors': 'registry.tour-anchors',
+  'guided-tours': 'registry.guided-tours',
   'inbox-actions': 'registry.inbox-actions',
   'data/enrichers': 'registry.enrichers',
   'data/guards': 'registry.guards',
@@ -534,6 +545,8 @@ function addModule(collector: SnapshotCollector, roots: WatchRoots, index: numbe
   ]))
   const convention = (relativePath: string, kind: InputKind) => collector.pair(identity, roots, `${relativePath}.ts`, kind)
   for (const relativePath of REGISTRY_CONVENTIONS) convention(relativePath, { category: 'registry-convention' })
+  // Section definitions can change shared field sets, route manifests, and OpenAPI together.
+  convention('form-sections', { category: 'configuration' })
   for (const [relativePath, extensionId] of Object.entries(EXTENSION_CONVENTIONS)) {
     convention(relativePath, { category: 'extension', extensionId })
   }
@@ -629,7 +642,7 @@ export function collectGenerateWatchStructureSnapshot(
   const collector = new SnapshotCollector(cacheState)
   for (const reason of options.webResearchAdapterFullReasons ?? []) collector.fullReasons.add(reason)
   collector.file(`configuration:${options.modulesFile}`, options.modulesFile, { category: 'configuration' })
-  const plugins = new Set<string>()
+  const plugins = new Set([databaseDeclarationsPlugin.conventionFile])
   options.moduleRoots.forEach((roots, index) => addModule(collector, roots, index, plugins))
   options.moduleRoots.forEach((roots, index) => {
     const identity = `module:${index}:${roots.moduleId ?? path.basename(roots.appBase)}:${roots.appBase}:${roots.pkgBase}`
@@ -651,7 +664,7 @@ export function collectGenerateWatchStructureSnapshot(
     inputs: readonly string[] | undefined,
     kind: InputKind,
     keyPrefix: string,
-    mode: 'content' | 'stat' = 'content',
+    mode: 'content' | 'stat' | 'membership' = 'content',
   ) => {
     for (const input of ordered(inputs)) {
       const stat = collector.stat(input)
@@ -666,6 +679,14 @@ export function collectGenerateWatchStructureSnapshot(
     'web-research-adapter-input',
     'stat',
   )
+  addSpecializedInputs(options.cacheProviderInputs, { category: 'cache-providers' }, 'cache-provider-input', 'membership')
+  addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
+  addSpecializedInputs(options.ocrProviderInputs, { category: 'ocr-providers' }, 'ocr-provider-input', 'membership')
+  addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
+  addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
+  addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
+  addSpecializedInputs(options.schedulerProviderInputs, { category: 'scheduler-providers' }, 'scheduler-provider-input', 'membership')
+  addSpecializedInputs(options.rateLimitProviderInputs, { category: 'rate-limit-providers' }, 'rate-limit-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))
   // A dynamic descriptor is valid source, not a transient failed capture. Until

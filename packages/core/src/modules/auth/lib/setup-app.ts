@@ -1,5 +1,6 @@
-import { hash } from 'bcryptjs'
-import { randomBytes } from 'node:crypto'
+import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -12,6 +13,8 @@ import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from '@open-m
 import { upsertCanonicalEncryptionMap } from '@open-mercato/core/modules/entities/lib/encryption-maps'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { provisionNewScopeWriteDek } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { provisionSystemEncryptionScopes } from './provision-system-encryption-scopes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   lockRoleAclWriterAuthorizationState,
@@ -20,6 +23,7 @@ import {
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildPasswordSchema, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import type { TenantSetupScope } from '@open-mercato/shared/modules/setup'
@@ -127,6 +131,8 @@ export type SetupInitialTenantOptions = {
   container?: AppContainer
   /** Optional override for the list of enabled modules used by setup hooks. */
   modules?: Module[]
+  /** Enables verified system-scope initialization in the operator CLI. */
+  operatorSystemScopeProvisioning?: { entityId?: string }
   /**
    * Optional global slug to persist on the new Organization. When set, a
    * pre-flight uniqueness check across all tenants throws OrgSlugExistsError
@@ -264,53 +270,8 @@ export async function setupInitialTenant(
     }
   }
 
-  let tenantId: string | undefined
-  let organizationId: string | undefined
-  let reusedExistingUser = false
-  let materializedEncryptionEntityIds: string[] = []
-  const userSnapshots: Array<{ user: User; roles: string[]; created: boolean; generatedPassword?: string | null }> = []
-
-  await em.transactional(async (tem) => {
-    if (!existingUser) return
-    reusedExistingUser = true
-    tenantId = existingUser.tenantId ? String(existingUser.tenantId) : undefined
-    organizationId = existingUser.organizationId ? String(existingUser.organizationId) : undefined
-    const roleTenantId = normalizeTenantId(existingUser.tenantId ?? null) ?? null
-    if (!roleTenantId) {
-      throw new Error('Cannot reuse a user without a tenantId — global roles are not supported')
-    }
-
-    await ensureRolesInContext(tem, roleNames, roleTenantId)
-    await tem.flush()
-
-    const requiredRoleSet = new Set([...roleNames, ...primaryRoles])
-    const requiredRoles = await Promise.all(
-      Array.from(requiredRoleSet).map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
-    )
-    await lockUserRoleWriterAuthorizationState(tem, {
-      userIds: [String(existingUser.id)],
-      roleIds: requiredRoles.map((role) => String(role.id)),
-    })
-    const links = await findWithDecryption(
-      tem,
-      UserRole,
-      { user: existingUser },
-      { populate: ['role'] },
-      { tenantId: roleTenantId, organizationId: null },
-    )
-    const currentRoles = new Set(links.map((link) => link.role.name))
-    for (const role of requiredRoles) {
-      const roleName = role.name
-      if (!currentRoles.has(roleName)) {
-        tem.persist(tem.create(UserRole, { user: existingUser, role, createdAt: new Date() }))
-      }
-    }
-    await tem.flush()
-    const roles = Array.from(new Set([...currentRoles, ...roleNames]))
-    userSnapshots.push({ user: existingUser, roles, created: false })
-  })
-
-  if (!existingUser) {
+  const prepareNewTenantUsers = async () => {
+    const passwordHash = await resolvePasswordHash(primaryUser)
     const baseUsers: Array<{
       email: string
       roles: string[]
@@ -327,7 +288,7 @@ export async function setupInitialTenant(
       const employeeEmail = employeeOverride ?? `employee@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
       const envAdminPwd = readEnvValue('OM_INIT_ADMIN_PASSWORD')
       const envEmployeePwd = readEnvValue('OM_INIT_EMPLOYEE_PASSWORD')
-      const isProduction = process.env.NODE_ENV === 'production'
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
       const allowDemo = options.allowDemoDerivedPasswords === true
       if (isProduction && !allowDemo) {
         const missing: string[] = []
@@ -348,8 +309,11 @@ export async function setupInitialTenant(
       const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
       const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
       const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
-      const adminPasswordHash = await hash(adminPasswordPlain, 10)
-      const employeePasswordHash = await hash(employeePasswordPlain, 10)
+      const passwordSchema = buildPasswordSchema()
+      if (envAdminPwd || isProduction) passwordSchema.parse(adminPasswordPlain)
+      if (envEmployeePwd || isProduction) passwordSchema.parse(employeePasswordPlain)
+      const adminPasswordHash = await hashProvisionedPassword(adminPasswordPlain)
+      const employeePasswordHash = await hashProvisionedPassword(employeePasswordPlain)
       addUniqueBaseUser(baseUsers, {
         email: adminEmail,
         roles: ['admin'],
@@ -363,168 +327,215 @@ export async function setupInitialTenant(
         generatedPassword: envEmployeePwd ? null : employeePasswordPlain,
       })
     }
-    const passwordHash = await resolvePasswordHash(primaryUser)
+    return { passwordHash, baseUsers }
+  }
+  const preparedNewTenantUsers = existingUser ? null : await prepareNewTenantUsers()
+
+  const newTenantId = existingUser ? null : randomUUID()
+  const pinnedTenantId = existingUser ? normalizeTenantId(existingUser.tenantId ?? null) ?? null : newTenantId
+  const kms = isTenantDataEncryptionEnabled() ? createKmsService() : null
+  const setupEncryption = kms ? new TenantDataEncryptionService(em, { kms }) : null
+  if (setupEncryption && kms && options.operatorSystemScopeProvisioning) {
+    await provisionSystemEncryptionScopes(em, kms, setupEncryption, defaultEncryptionMaps, options.operatorSystemScopeProvisioning.entityId)
+  }
+  if (setupEncryption && newTenantId) {
+    if (isEncryptionDebugEnabled()) logger.info('Provisioning tenant DEK', { tenantId: newTenantId })
+    await provisionNewScopeWriteDek(setupEncryption, newTenantId)
+  }
+
+  const runSetup = async (): Promise<SetupInitialTenantResult> => {
+    let tenantId: string | undefined
+    let organizationId: string | undefined
+    let reusedExistingUser = false
+    let materializedEncryptionEntityIds: string[] = []
+    const userSnapshots: Array<{ user: User; roles: string[]; created: boolean; generatedPassword?: string | null }> = []
 
     await em.transactional(async (tem) => {
-      const tenant = tem.create(Tenant, {
-        name: options.orgName,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      tem.persist(tenant)
-      await tem.flush()
-
-      const organization = tem.create(Organization, {
-        name: options.orgName,
-        slug: options.orgSlug ?? null,
-        tenant,
-        isActive: true,
-        depth: 0,
-        ancestorIds: [],
-        childIds: [],
-        descendantIds: [],
-        logoPreserveAspectRatio: false,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      tem.persist(organization)
-      await tem.flush()
-
-      tenantId = String(tenant.id)
-      organizationId = String(organization.id)
-      const roleTenantId = tenantId
-
-      if (isTenantDataEncryptionEnabled()) {
-        try {
-          const kms = createKmsService()
-          if (kms.isHealthy()) {
-            if (isEncryptionDebugEnabled()) {
-              logger.info('Provisioning tenant DEK', { tenantId: String(tenant.id) })
-            }
-            await kms.createTenantDek(String(tenant.id))
-            if (isEncryptionDebugEnabled()) {
-              logger.info('Created tenant DEK during setup', { tenantId: String(tenant.id) })
-            }
-          } else {
-            if (isEncryptionDebugEnabled()) {
-              logger.warn('KMS not healthy, skipping tenant DEK creation', { tenantId: String(tenant.id) })
-            }
-          }
-        } catch (err) {
-          if (isEncryptionDebugEnabled()) {
-            logger.warn('Failed to create tenant DEK', { err })
-          }
-        }
+      if (!existingUser) return
+      reusedExistingUser = true
+      tenantId = existingUser.tenantId ? String(existingUser.tenantId) : undefined
+      organizationId = existingUser.organizationId ? String(existingUser.organizationId) : undefined
+      const roleTenantId = normalizeTenantId(existingUser.tenantId ?? null) ?? null
+      if (!roleTenantId) {
+        throw new Error('Cannot reuse a user without a tenantId — global roles are not supported')
       }
 
       await ensureRolesInContext(tem, roleNames, roleTenantId)
       await tem.flush()
 
-      if (isTenantDataEncryptionEnabled()) {
-        // System-scoped maps are resolved from module code, never from a tenant row.
-        // Persisting one here would make the tenant-scoped encryption CLIs believe they
-        // own that entity and re-wrap its `system:<entityId>` ciphertext under the tenant
-        // DEK, which runtime decryption can no longer read.
-        materializedEncryptionEntityIds = await upsertSetupEncryptionMaps(
-          tem,
-          String(tenant.id),
-          String(organization.id),
-          defaultEncryptionMaps,
-        )
+      const requiredRoleSet = new Set([...roleNames, ...primaryRoles])
+      const requiredRoles = await Promise.all(
+        Array.from(requiredRoleSet).map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
+      )
+      await lockUserRoleWriterAuthorizationState(tem, {
+        userIds: [String(existingUser.id)],
+        roleIds: requiredRoles.map((role) => String(role.id)),
+      })
+      const links = await findWithDecryption(
+        tem,
+        UserRole,
+        { user: existingUser },
+        { populate: ['role'] },
+        { tenantId: roleTenantId, organizationId: null },
+      )
+      const currentRoles = new Set(links.map((link) => link.role.name))
+      for (const role of requiredRoles) {
+        const roleName = role.name
+        if (!currentRoles.has(roleName)) {
+          tem.persist(tem.create(UserRole, { user: existingUser, role, createdAt: new Date() }))
+        }
       }
+      await tem.flush()
+      const roles = Array.from(new Set([...currentRoles, ...roleNames]))
+      userSnapshots.push({ user: existingUser, roles, created: false })
     })
 
-    await em.transactional(async (tem) => {
-      if (!tenantId || !organizationId) return
-      const roleTenantId = tenantId
-      const encryptionService = isTenantDataEncryptionEnabled()
-        ? new TenantDataEncryptionService(tem as any, { kms: createKmsService() })
-        : null
-      if (encryptionService) {
-        await invalidateSetupEncryptionMaps(
-          encryptionService,
-          materializedEncryptionEntityIds,
-          String(tenantId),
-          String(organizationId),
-        )
-      }
-
-      for (const base of baseUsers) {
-        const resolvedPasswordHash = base.passwordHash ?? passwordHash
-        let user = await findOneWithDecryption(tem, User, { email: base.email }, {}, { tenantId: tenantId ?? null, organizationId: organizationId ?? null })
-        const confirm = primaryUser.confirm ?? true
-        const encryptedPayload = encryptionService
-          ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
-          : { email: base.email, emailHash: computeEmailHash(base.email) }
-        if (user) {
-          user.passwordHash = resolvedPasswordHash
-          user.organizationId = organizationId
-          user.tenantId = tenantId
-          if (isTenantDataEncryptionEnabled()) {
-            user.email = encryptedPayload.email as any
-            user.emailHash = (encryptedPayload as any).emailHash ?? computeEmailHash(base.email)
-          }
-          if (base.name) user.name = base.name
-          if (confirm) user.isConfirmed = true
-          tem.persist(user)
-          userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: base.generatedPassword ?? null })
-        } else {
-          user = tem.create(User, {
-            email: (encryptedPayload as any).email ?? base.email,
-            emailHash: isTenantDataEncryptionEnabled() ? (encryptedPayload as any).emailHash ?? computeEmailHash(base.email) : undefined,
-            passwordHash: resolvedPasswordHash,
-            organizationId,
-            tenantId,
-            name: base.name ?? undefined,
-            isConfirmed: confirm,
-            createdAt: new Date(),
-          })
-          tem.persist(user)
-          userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: base.generatedPassword ?? null })
-        }
-        await tem.flush()
-        const assignedRoles = await Promise.all(
-          base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
-        )
-        await lockUserRoleWriterAuthorizationState(tem, {
-          userIds: [String(user.id)],
-          roleIds: assignedRoles.map((role) => String(role.id)),
+    if (!existingUser) {
+      if (!preparedNewTenantUsers) throw new Error('[internal] New tenant users were not prepared')
+      const { passwordHash, baseUsers } = preparedNewTenantUsers
+      await em.transactional(async (tem) => {
+        const tenant = tem.create(Tenant, {
+          ...(newTenantId ? { id: newTenantId } : {}),
+          name: options.orgName,
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
         })
-        for (const role of assignedRoles) {
-          const existingLink = await findOneWithDecryption(tem, UserRole, { user, role, deletedAt: null }, {}, { tenantId: tenantId ?? null, organizationId: null })
-          if (!existingLink) tem.persist(tem.create(UserRole, { user, role, createdAt: new Date() }))
-        }
+        tem.persist(tenant)
         await tem.flush()
-      }
-    })
+
+        const organization = tem.create(Organization, {
+          name: options.orgName,
+          slug: options.orgSlug ?? null,
+          tenant,
+          isActive: true,
+          depth: 0,
+          ancestorIds: [],
+          childIds: [],
+          descendantIds: [],
+          logoPreserveAspectRatio: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        tem.persist(organization)
+        await tem.flush()
+
+        tenantId = String(tenant.id)
+        organizationId = String(organization.id)
+        const roleTenantId = tenantId
+
+        await ensureRolesInContext(tem, roleNames, roleTenantId)
+        await tem.flush()
+
+        if (isTenantDataEncryptionEnabled()) {
+          // System-scoped maps are resolved from module code, never from a tenant row.
+          // Persisting one here would make the tenant-scoped encryption CLIs believe they
+          // own that entity and re-wrap its `system:<entityId>` ciphertext under the tenant
+          // DEK, which runtime decryption can no longer read.
+          materializedEncryptionEntityIds = await upsertSetupEncryptionMaps(
+            tem,
+            String(tenant.id),
+            String(organization.id),
+            defaultEncryptionMaps,
+          )
+        }
+      })
+
+      await em.transactional(async (tem) => {
+        if (!tenantId || !organizationId) return
+        const roleTenantId = tenantId
+        const encryptionService = isTenantDataEncryptionEnabled()
+          ? new TenantDataEncryptionService(tem as any, { kms: createKmsService() })
+          : null
+        if (encryptionService) {
+          await invalidateSetupEncryptionMaps(
+            encryptionService,
+            materializedEncryptionEntityIds,
+            String(tenantId),
+            String(organizationId),
+          )
+        }
+
+        for (const base of baseUsers) {
+          const resolvedPasswordHash = base.passwordHash ?? passwordHash
+          let user = await findOneWithDecryption(tem, User, { email: base.email }, {}, { tenantId: tenantId ?? null, organizationId: organizationId ?? null })
+          const confirm = primaryUser.confirm ?? true
+          const encryptedPayload = encryptionService
+            ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
+            : { email: base.email, emailHash: computeEmailHash(base.email) }
+          if (user) {
+            user.passwordHash = resolvedPasswordHash
+            user.organizationId = organizationId
+            user.tenantId = tenantId
+            if (isTenantDataEncryptionEnabled()) {
+              user.email = encryptedPayload.email as any
+              user.emailHash = (encryptedPayload as any).emailHash ?? computeEmailHash(base.email)
+            }
+            if (base.name) user.name = base.name
+            if (confirm) user.isConfirmed = true
+            tem.persist(user)
+            userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: base.generatedPassword ?? null })
+          } else {
+            user = tem.create(User, {
+              email: (encryptedPayload as any).email ?? base.email,
+              emailHash: isTenantDataEncryptionEnabled() ? (encryptedPayload as any).emailHash ?? computeEmailHash(base.email) : undefined,
+              passwordHash: resolvedPasswordHash,
+              organizationId,
+              tenantId,
+              name: base.name ?? undefined,
+              isConfirmed: confirm,
+              createdAt: new Date(),
+            })
+            tem.persist(user)
+            userSnapshots.push({ user, roles: base.roles, created: true, generatedPassword: base.generatedPassword ?? null })
+          }
+          await tem.flush()
+          const assignedRoles = await Promise.all(
+            base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
+          )
+          await lockUserRoleWriterAuthorizationState(tem, {
+            userIds: [String(user.id)],
+            roleIds: assignedRoles.map((role) => String(role.id)),
+          })
+          for (const role of assignedRoles) {
+            const existingLink = await findOneWithDecryption(tem, UserRole, { user, role, deletedAt: null }, {}, { tenantId: tenantId ?? null, organizationId: null })
+            if (!existingLink) tem.persist(tem.create(UserRole, { user, role, createdAt: new Date() }))
+          }
+          await tem.flush()
+        }
+      })
+    }
+
+    if (!tenantId || !organizationId) {
+      throw new Error('SETUP_FAILED')
+    }
+
+    if (!reusedExistingUser) {
+      await rebuildHierarchyForTenant(em, tenantId)
+    }
+
+    await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
+    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
+
+    await runTenantCreatedHooks(em, { tenantId, organizationId }, resolvedModules, options.container)
+
+    // Custom roles are often created inside onTenantCreated hooks, so they did not
+    // exist yet when ensureDefaultRoleAcls ran above and were skipped there. Sync
+    // again now that the hooks have had a chance to create them — idempotent, same
+    // pattern as the `mercato auth sync-role-acls` CLI command.
+    await ensureCustomRoleAcls(em, tenantId, resolvedModules)
+
+    return {
+      tenantId,
+      organizationId,
+      users: userSnapshots,
+      reusedExistingUser,
+    }
   }
 
-  if (!tenantId || !organizationId) {
-    throw new Error('SETUP_FAILED')
-  }
-
-  if (!reusedExistingUser) {
-    await rebuildHierarchyForTenant(em, tenantId)
-  }
-
-  await ensureDefaultRoleAcls(em, tenantId, resolvedModules, { includeSuperadminRole })
-  await deactivateDemoUsersIfSelfOnboardingEnabled(em)
-
-  await runTenantCreatedHooks(em, { tenantId, organizationId }, resolvedModules, options.container)
-
-  // Custom roles are often created inside onTenantCreated hooks, so they did not
-  // exist yet when ensureDefaultRoleAcls ran above and were skipped there. Sync
-  // again now that the hooks have had a chance to create them — idempotent, same
-  // pattern as the `mercato auth sync-role-acls` CLI command.
-  await ensureCustomRoleAcls(em, tenantId, resolvedModules)
-
-  return {
-    tenantId,
-    organizationId,
-    users: userSnapshots,
-    reusedExistingUser,
-  }
+  return setupEncryption && pinnedTenantId
+    ? setupEncryption.runWithPinnedWriteDek(pinnedTenantId, runSetup)
+    : runSetup()
 }
 
 async function runTenantCreatedHooks(
@@ -536,7 +547,10 @@ async function runTenantCreatedHooks(
   const enabledModuleIds = new Set(modules.map((mod) => mod.id))
   const runHooks = async (setupContainer?: AppContainer) => {
     for (const mod of modules) {
-      await mod.setup?.onTenantCreated?.({ em, ...scope, container: setupContainer, enabledModuleIds })
+      const onTenantCreated = mod.setup?.onTenantCreated
+      if (onTenantCreated) {
+        await runDatabaseTenantSetup({ em, ...scope, container: setupContainer, enabledModuleIds }, onTenantCreated)
+      }
     }
   }
 
@@ -585,14 +599,15 @@ function addUniqueBaseUser(
 const DEMO_DERIVED_PASSWORD = 'secret'
 
 /**
- * Generate a 16-character base64url password (96 bits of entropy) for a derived
+ * Generate a policy-compliant password with at least 96 bits of entropy for a derived
  * demo user in production when no env override is provided AND the caller
  * explicitly opted in via `allowDemoDerivedPasswords`. Surfaced via the
  * `users[].generatedPassword` snapshot so CLI callers can print it to the
  * operator — there is no other recovery path for these credentials.
  */
 function generateDerivedPassword(): string {
-  return randomBytes(12).toString('base64url')
+  const policy = getPasswordPolicy()
+  return `Aa1!${randomBytes(Math.max(12, policy.minLength)).toString('base64url')}`
 }
 
 function isDemoModeEnabled(): boolean {
@@ -608,8 +623,75 @@ function shouldKeepDemoSuperadminDuringInit(): boolean {
 
 async function resolvePasswordHash(input: PrimaryUserInput): Promise<string | null> {
   if (typeof input.hashedPassword === 'string') return input.hashedPassword
-  if (input.password) return hash(input.password, 10)
+  if (input.password) return hashProvisionedPassword(buildPasswordSchema().parse(input.password))
   return null
+}
+
+function hashProvisionedPassword(password: string): Promise<string> {
+  if (!isWithinPasswordByteLimit(password)) {
+    throw new Error('[internal] Provisioned password exceeds the bcrypt UTF-8 input limit')
+  }
+  return getPasswordHasher().hash(password)
+}
+
+export type MergedDefaultRoleFeatures = {
+  superadmin: string[]
+  admin: string[]
+  employee: string[]
+  custom: Map<string, string[]>
+}
+
+const BUILT_IN_ROLE_NAMES = new Set(['superadmin', 'admin', 'employee'])
+
+export function mergeDefaultRoleFeatures(modules: readonly Module[]): MergedDefaultRoleFeatures {
+  const superadmin = new Set<string>()
+  const admin = new Set<string>()
+  const employee = new Set<string>()
+  const customSets = new Map<string, Set<string>>()
+
+  for (const mod of modules) {
+    const roleFeatures = mod.setup?.defaultRoleFeatures
+    if (!roleFeatures) continue
+    if (Array.isArray(roleFeatures.superadmin)) {
+      for (const feature of roleFeatures.superadmin) superadmin.add(feature)
+    }
+    if (Array.isArray(roleFeatures.admin)) {
+      for (const feature of roleFeatures.admin) admin.add(feature)
+    }
+    if (Array.isArray(roleFeatures.employee)) {
+      for (const feature of roleFeatures.employee) employee.add(feature)
+    }
+
+    // Collect features for custom roles (any key not in builtInRoles)
+    for (const [roleName, features] of Object.entries(roleFeatures)) {
+      if (BUILT_IN_ROLE_NAMES.has(roleName)) continue
+      if (!Array.isArray(features)) continue
+      let bucket = customSets.get(roleName)
+      if (!bucket) {
+        bucket = new Set<string>()
+        customSets.set(roleName, bucket)
+      }
+      for (const feature of features) bucket.add(feature)
+    }
+  }
+
+  const custom = new Map<string, string[]>()
+  for (const [roleName, bucket] of customSets) {
+    custom.set(roleName, Array.from(bucket))
+  }
+
+  return {
+    superadmin: Array.from(superadmin),
+    admin: Array.from(admin),
+    employee: Array.from(employee),
+    custom,
+  }
+}
+
+export type SyncDefaultRoleAclsOptions = {
+  includeSuperadminRole?: boolean
+  precomputedFeatures?: MergedDefaultRoleFeatures
+  includeCustomRoles?: boolean
 }
 
 export async function ensureDefaultRoleAcls(
@@ -617,38 +699,31 @@ export async function ensureDefaultRoleAcls(
   tenantId: string,
   modules: Module[],
   options: { includeSuperadminRole?: boolean } = {},
-) {
+): Promise<void> {
+  await syncDefaultRoleAcls(em, tenantId, modules, options)
+}
+
+/**
+ * Same as `ensureDefaultRoleAcls`, but resolves to `true` when any role ACL row was created or changed.
+ */
+export async function syncDefaultRoleAcls(
+  em: EntityManager,
+  tenantId: string,
+  modules: Module[],
+  options: SyncDefaultRoleAclsOptions = {},
+): Promise<boolean> {
   const includeSuperadminRole = options.includeSuperadminRole ?? true
+  const includeCustomRoles = options.includeCustomRoles ?? true
   const roleTenantId = normalizeTenantId(tenantId) ?? null
   const superadminRole = includeSuperadminRole ? await findRoleByName(em, 'superadmin', roleTenantId) : null
   const adminRole = await findRoleByName(em, 'admin', roleTenantId)
   const employeeRole = await findRoleByName(em, 'employee', roleTenantId)
 
-  // Merge features from all enabled modules' setup configs
-  const builtInRoles = ['superadmin', 'admin', 'employee'] as const
-  const superadminFeatures: string[] = []
-  const adminFeatures: string[] = []
-  const employeeFeatures: string[] = []
-  const customRoleFeatures = new Map<string, string[]>()
+  const mergedFeatures = options.precomputedFeatures ?? mergeDefaultRoleFeatures(modules)
+  const { superadmin: superadminFeatures, admin: adminFeatures, employee: employeeFeatures, custom: customRoleFeatures } = mergedFeatures
 
-  for (const mod of modules) {
-    const roleFeatures = mod.setup?.defaultRoleFeatures
-    if (!roleFeatures) continue
-    if (roleFeatures.superadmin) superadminFeatures.push(...roleFeatures.superadmin)
-    if (roleFeatures.admin) adminFeatures.push(...roleFeatures.admin)
-    if (roleFeatures.employee) employeeFeatures.push(...roleFeatures.employee)
-
-    // Collect features for custom roles (any key not in builtInRoles)
-    for (const [roleName, features] of Object.entries(roleFeatures)) {
-      if ((builtInRoles as readonly string[]).includes(roleName)) continue
-      if (!Array.isArray(features)) continue
-      const existing = customRoleFeatures.get(roleName) ?? []
-      existing.push(...features)
-      customRoleFeatures.set(roleName, existing)
-    }
-  }
-
-  logger.info('Seeded default role features', {
+  logger.debug('Seeded default role features', {
+    tenantId,
     superadmin: superadminFeatures,
     admin: adminFeatures,
     employee: employeeFeatures,
@@ -657,26 +732,39 @@ export async function ensureDefaultRoleAcls(
       : {}),
   })
 
+  let modified = false
   if (includeSuperadminRole && superadminRole) {
-    await ensureRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })
+    if (await syncRoleAclFor(em, superadminRole, tenantId, superadminFeatures, { isSuperAdmin: true })) {
+      modified = true
+    }
   }
   if (adminRole) {
-    await ensureRoleAclFor(em, adminRole, tenantId, adminFeatures)
+    if (await syncRoleAclFor(em, adminRole, tenantId, adminFeatures)) {
+      modified = true
+    }
   }
   if (employeeRole) {
-    await ensureRoleAclFor(em, employeeRole, tenantId, employeeFeatures)
+    if (await syncRoleAclFor(em, employeeRole, tenantId, employeeFeatures)) {
+      modified = true
+    }
   }
 
   // Seed ACLs for custom roles defined by app modules.
   // NOTE: Custom roles may not exist yet if they are created in seedDefaults
   // (which runs after this function). In that case, use ensureCustomRoleAcls()
   // after seedDefaults to pick them up.
-  for (const [roleName, features] of customRoleFeatures) {
-    const role = await findRoleByName(em, roleName, roleTenantId)
-    if (role) {
-      await ensureRoleAclFor(em, role, tenantId, features)
+  if (includeCustomRoles) {
+    for (const [roleName, features] of customRoleFeatures) {
+      const role = await findRoleByName(em, roleName, roleTenantId)
+      if (role) {
+        if (await syncRoleAclFor(em, role, tenantId, features)) {
+          modified = true
+        }
+      }
     }
   }
+
+  return modified
 }
 
 /**
@@ -689,51 +777,67 @@ export async function ensureCustomRoleAcls(
   tenantId: string,
   modules?: Module[],
 ): Promise<void> {
-  const resolvedModules = modules ?? tryGetModules()
+  await syncCustomRoleAcls(em, tenantId, modules)
+}
+
+/**
+ * Same as `ensureCustomRoleAcls`, but resolves to `true` when any custom role ACL row was created or changed.
+ */
+export async function syncCustomRoleAcls(
+  em: EntityManager,
+  tenantId: string,
+  modules?: Module[],
+  options: { precomputedFeatures?: MergedDefaultRoleFeatures } = {},
+): Promise<boolean> {
   const roleTenantId = normalizeTenantId(tenantId) ?? null
-  const builtInRoles = ['superadmin', 'admin', 'employee']
-  const customRoleFeatures = new Map<string, string[]>()
+  const customRoleFeatures = options.precomputedFeatures?.custom ?? mergeDefaultRoleFeatures(modules ?? tryGetModules()).custom
 
-  for (const mod of resolvedModules) {
-    const roleFeatures = mod.setup?.defaultRoleFeatures
-    if (!roleFeatures) continue
-    for (const [roleName, features] of Object.entries(roleFeatures)) {
-      if (builtInRoles.includes(roleName)) continue
-      if (!Array.isArray(features)) continue
-      const existing = customRoleFeatures.get(roleName) ?? []
-      existing.push(...features)
-      customRoleFeatures.set(roleName, existing)
-    }
-  }
-
-  if (customRoleFeatures.size === 0) return
+  if (customRoleFeatures.size === 0) return false
 
   let seeded = 0
+  let modified = false
   for (const [roleName, features] of customRoleFeatures) {
     const role = await findRoleByName(em, roleName, roleTenantId)
     if (role) {
-      await ensureRoleAclFor(em, role, tenantId, features)
+      if (await syncRoleAclFor(em, role, tenantId, features)) {
+        modified = true
+      }
       seeded++
     }
   }
   if (seeded > 0) {
-    logger.info('Seeded custom role ACLs', { seeded })
+    logger.debug('Seeded custom role ACLs', { tenantId, seeded, modified })
   }
+  return modified
 }
 
-async function ensureRoleAclFor(
+export async function ensureRoleAclFor(
   em: EntityManager,
   role: Role,
   tenantId: string,
   features: string[],
   options: { isSuperAdmin?: boolean } = {},
-) {
+): Promise<void> {
+  await syncRoleAclFor(em, role, tenantId, features, options)
+}
+
+/**
+ * Same as `ensureRoleAclFor`, but resolves to `true` when the role ACL row was created or changed.
+ */
+export async function syncRoleAclFor(
+  em: EntityManager,
+  role: Role,
+  tenantId: string,
+  features: string[],
+  options: { isSuperAdmin?: boolean } = {},
+): Promise<boolean> {
   // Deduplicated on the create path too, not only on merge. `ensureDefaultRoleAcls` concatenates
   // every enabled module's declared features, and two modules legitimately declare the same
   // grant (the example module asks for `payment_gateways.view`, and so does that module itself),
   // so a first init used to store the string twice while the second run silently collapsed it.
   // Same list, two shapes, depending only on how many times setup had run.
   const uniqueFeatures = Array.from(new Set(features))
+  let modified = false
   await withAtomicFlush(em, [async () => {
     await lockRoleAclWriterAuthorizationState(em, [String(role.id)])
     const existing = await findOneWithDecryption(em, RoleAcl, { role, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
@@ -746,21 +850,25 @@ async function ensureRoleAclFor(
         createdAt: new Date(),
       })
       await em.persist(acl).flush()
+      modified = true
       return
     }
     const currentFeatures = Array.isArray(existing.featuresJson) ? existing.featuresJson : []
     const merged = Array.from(new Set([...currentFeatures, ...uniqueFeatures]))
-    const changed =
+    const featuresChanged =
       merged.length !== currentFeatures.length ||
       merged.some((value, index) => value !== currentFeatures[index])
-    if (changed) existing.featuresJson = merged
-    if (options.isSuperAdmin && !existing.isSuperAdmin) {
+    if (featuresChanged) existing.featuresJson = merged
+    const superAdminChanged = Boolean(options.isSuperAdmin && !existing.isSuperAdmin)
+    if (superAdminChanged) {
       existing.isSuperAdmin = true
     }
-    if (changed || options.isSuperAdmin) {
+    if (featuresChanged || superAdminChanged) {
       await em.persist(existing).flush()
+      modified = true
     }
   }], { transaction: true, label: 'auth.ensure-role-acl' })
+  return modified
 }
 
 /**
