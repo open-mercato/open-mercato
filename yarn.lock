@@ -9757,6 +9757,43 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@nats-io/nats-core@npm:3.5.0":
+  version: 3.5.0
+  resolution: "@nats-io/nats-core@npm:3.5.0"
+  dependencies:
+    "@nats-io/nkeys": "npm:2.1.0"
+    "@nats-io/nuid": "npm:3.1.0"
+  checksum: 10/46d887eee20b66f7742c2ede879042e016d51e9c0bf8ccdc54cf00c97476f1b801cea60890888233edae81cd914e10697db840a8f0c18df5f855c2f5e880eac7
+  languageName: node
+  linkType: hard
+
+"@nats-io/nkeys@npm:2.1.0":
+  version: 2.1.0
+  resolution: "@nats-io/nkeys@npm:2.1.0"
+  dependencies:
+    tweetnacl: "npm:^1.0.3"
+  checksum: 10/c9c73ddab0e0f0f620f841032579298c94cfb0c7bb0ab3b2fb61d8def4073d5fcbd54f1cd4a5f2777c5bc264161d7cf81b9b8c92452cfa1239da06a2da7196c7
+  languageName: node
+  linkType: hard
+
+"@nats-io/nuid@npm:3.1.0":
+  version: 3.1.0
+  resolution: "@nats-io/nuid@npm:3.1.0"
+  checksum: 10/80a3b98d021e9bd343e7f6b1f117f9cf26ffb0021b3d1ed2f06c1cf3ed24df640dc0ffbb5b805608aafc939aa7a6d007c6d2ee15ff45d7fbfb4db971c6d046e1
+  languageName: node
+  linkType: hard
+
+"@nats-io/transport-node@npm:^3.5.0":
+  version: 3.5.0
+  resolution: "@nats-io/transport-node@npm:3.5.0"
+  dependencies:
+    "@nats-io/nats-core": "npm:3.5.0"
+    "@nats-io/nkeys": "npm:2.1.0"
+    "@nats-io/nuid": "npm:3.1.0"
+  checksum: 10/44f1cba2946ea850d8d88fcdc6690d38a00ab012b8b1c15447950c0d8ccc851f87de4b2b8c1c02c2643093bc7caa586e9db78cc0043b75cc53ff6898360b5715
+  languageName: node
+  linkType: hard
+
 "@newrelic/fn-inspect@npm:^5.1.0":
   version: 5.1.0
   resolution: "@newrelic/fn-inspect@npm:5.1.0"
@@ -12247,6 +12284,24 @@ __metadata:
     eslint: "npm:^9.39.4"
   peerDependencies:
     eslint: ">=9"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/event-transport-provider-nats@workspace:packages/event-transport-provider-nats":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/event-transport-provider-nats@workspace:packages/event-transport-provider-nats"
+  dependencies:
+    "@nats-io/transport-node": "npm:^3.5.0"
+    "@open-mercato/events": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/events": ^0.11.0
   languageName: unknown
   linkType: soft
 
@@ -41395,6 +41450,13 @@ __metadata:
   version: 0.14.5
   resolution: "tweetnacl@npm:0.14.5"
   checksum: 10/04ee27901cde46c1c0a64b9584e04c96c5fe45b38c0d74930710751ea991408b405747d01dfae72f80fc158137018aea94f9c38c651cb9c318f0861a310c3679
+  languageName: node
+  linkType: hard
+
+"tweetnacl@npm:^1.0.3":
+  version: 1.0.3
+  resolution: "tweetnacl@npm:1.0.3"
+  checksum: 10/ca122c2f86631f3c0f6d28efb44af2a301d4a557a62a3e2460286b08e97567b258c2212e4ad1cfa22bd6a57edcdc54ba76ebe946847450ab0999e6d48ccae332
   languageName: node
   linkType: hard
 

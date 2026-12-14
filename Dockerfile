@@ -110,6 +110,7 @@ COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provide
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
+COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
@@ -316,6 +317,7 @@ COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provide
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
 COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
+COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
