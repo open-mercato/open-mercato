@@ -2447,9 +2447,23 @@
         return false
       }
 
+      function normalizeGitRepoName(value) {
+        return String(value ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@[^/]+\//, '')
+          .replace(/[^a-z0-9._-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .replace(/-{2,}/g, '-')
+      }
+
+      function getEffectiveGitRepoName() {
+        return normalizeGitRepoName(gitRepoName.value) || normalizeGitRepoName(lastState?.gitRepoFlow?.defaultRepoName)
+      }
+
       function renderGitRepoPreview() {
         const owner = gitRepoOwnerField.hidden ? '' : gitRepoOwner.value.trim()
-        const repoName = gitRepoName.value.trim()
+        const repoName = getEffectiveGitRepoName()
         const isPublic = gitRepoVisibility.value === 'public'
         gitRepoPreview.textContent = owner && repoName ? `${owner}/${repoName}` : repoName
         gitRepoPreview.title = gitRepoPreview.textContent
@@ -2482,6 +2496,10 @@
         gitRepoName.dataset.userEdited = 'true'
         renderGitRepoPreview()
       })
+      gitRepoName.addEventListener('change', () => {
+        gitRepoName.value = getEffectiveGitRepoName()
+        renderGitRepoPreview()
+      })
 
       async function startGitRepoFlow() {
         const gitRepoBootstrap = splashBootstrap.gitRepoFlow
@@ -2502,7 +2520,7 @@
             },
             body: JSON.stringify({
               owner: gitRepoOwnerField.hidden ? '' : gitRepoOwner.value,
-              repoName: gitRepoName.value,
+              repoName: getEffectiveGitRepoName(),
               visibility: gitRepoVisibility.value,
             }),
           })
