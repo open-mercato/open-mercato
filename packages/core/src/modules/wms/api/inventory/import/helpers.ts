@@ -23,6 +23,22 @@ import {
 
 const logger = createLogger('wms')
 
+const inventoryImportApplyRequestSchema = inventoryImportApplySchema.extend({
+  rows: inventoryImportApplySchema.shape.rows.superRefine((rows, context) => {
+    const seenRowNumbers = new Set<number>()
+    for (const [index, row] of rows.entries()) {
+      if (seenRowNumbers.has(row.rowNumber)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'rowNumber'],
+          message: 'duplicate_row_number',
+        })
+      }
+      seenRowNumbers.add(row.rowNumber)
+    }
+  }),
+})
+
 type ImportRouteOptions = {
   request: Request
   routePath: string
@@ -139,7 +155,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       return NextResponse.json(result)
     }
 
-    const parsed = inventoryImportApplySchema.parse(
+    const parsed = inventoryImportApplyRequestSchema.parse(
       (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {},
     )
     assertImportScope(ctx, parsed, translate)
@@ -170,9 +186,22 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         resourceKind: 'wms.inventory',
         resourceId: parsed.importBatchId,
         operation: 'custom',
+<<<<<<< HEAD
         requestMethod: options.request.method,
         requestHeaders: options.request.headers,
         metadata: guardResult.metadata ?? null,
+=======
+        mutationPayload: parsed,
+      },
+    })
+    if (!guard.ok) return guard.response
+    const input = guard.modifiedPayload
+      ? inventoryImportApplyRequestSchema.parse({
+        ...guard.modifiedPayload,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        importBatchId: parsed.importBatchId,
+>>>>>>> 9a97e548ec (fix(wms): make inventory CSV imports safe to retry and accept semicolons (#12491))
       })
     }
 
