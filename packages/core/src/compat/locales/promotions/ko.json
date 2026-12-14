@@ -278,6 +278,8 @@
   "promotions.operators.lt": "미만",
   "promotions.operators.lte": "이하",
   "promotions.operators.neq": "같지 않음",
+  "promotions.optionalRequires.notifications": "프로모션 사용 복원 거부 알림",
+  "promotions.optionalRequires.sales": "프로모션 사용 복원 거부에 대한 판매 주문 링크",
   "promotions.rules.delete": "규칙 삭제",
   "promotions.rules.typeLabel": "규칙 유형",
   "promotions.rules.typePlaceholder": "규칙 유형 선택...",
