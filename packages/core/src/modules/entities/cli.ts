@@ -17,6 +17,14 @@ import readline from 'node:readline/promises'
 import { stdin as input, stdout as output } from 'node:process'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+<<<<<<< HEAD
+=======
+import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
+import type { EncryptedFieldRule } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import {
@@ -35,9 +43,19 @@ import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
 import { rehashLookupColumns } from './lib/rehash-lookup-columns'
 import { Organization } from '../directory/data/entities'
+import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import crypto from 'node:crypto'
 import { z } from 'zod'
+<<<<<<< HEAD
+=======
+import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
+import { rotationNotice, protectKeyRotation, UNPROTECTED_ROTATION_ACKNOWLEDGMENT } from './lib/rotation-protection'
+import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, quoteMaintenanceIdentifier, type MaintenanceConnection, type MaintenanceScope } from './lib/rotation-maintenance'
+import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from './lib/rotation-stock-maps'
+import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
+import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -656,11 +674,22 @@ const rotateEncryptionKey: ModuleCli = {
 
     const metaByEntityId = buildEntityMetaRegistry(em)
 
+<<<<<<< HEAD
     const where: any = { deletedAt: null }
     if (tenantIdArg) where.tenantId = tenantIdArg
     if (organizationIdArg) where.organizationId = organizationIdArg
     const allMaps = await em.find(EncryptionMap, where)
     const systemScopedEntityIds = await getSystemScopedEntityIds()
+=======
+    const where: FilterQuery<EncryptionMap> = { deletedAt: null }
+    const includeGlobalAccessLogPolicy = tenantIdArg && rotate && !organizationIdArg
+    if (includeGlobalAccessLogPolicy) {
+      where.$or = [{ tenantId: tenantIdArg }, { tenantId: null, organizationId: null, entityId: accessLogRotationEntityId }]
+    } else if (tenantIdArg) where.tenantId = tenantIdArg
+    if (organizationIdArg) where.$or = [{ organizationId: organizationIdArg }, { organizationId: null }]
+    const allMaps: EncryptionMap[] = await em.find(EncryptionMap, where, { limit: 5001, ...(providers ? { refresh: true } : {}), ...(providers?.signal ? { signal: providers.signal, inflightQueryAbortStrategy: 'cancel query' } : {}) })
+    if (allMaps.length > 5000) failCli('[internal] Encryption map scope exceeds supported maintenance bound')
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
     const maps = allMaps.filter((map: EncryptionMap) => {
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       console.warn(
@@ -668,7 +697,52 @@ const rotateEncryptionKey: ModuleCli = {
       )
       return false
     })
+<<<<<<< HEAD
     const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId)
+=======
+    const rotationMaps = includeGlobalAccessLogPolicy
+      ? maps.filter(map => map.tenantId !== null || map.entityId !== accessLogRotationEntityId)
+      : maps
+    const resolvedMaps = resolveRotationMaps(rotationMaps, metaByEntityId, translate)
+    const accessLogMeta = metaByEntityId.get(accessLogRotationEntityId)
+    const aggregateAccessLogColumns = rotate && !organizationIdArg && accessLogMeta
+      ? resolveAccessLogOrganizationAggregate(maps.flatMap(map => {
+          if (map.entityId !== accessLogRotationEntityId || !map.isActive || map.deletedAt || !Array.isArray(map.fieldsJson)) return []
+          return map.fieldsJson.flatMap(({ field, hashField }) => {
+            const { columnName } = resolveProperty(accessLogMeta, field)
+            const hashColumn = hashField ? resolveProperty(accessLogMeta, hashField).columnName ?? hashField : null
+            return columnName ? [{ tenantId: map.tenantId ?? null, organizationId: map.organizationId ?? null, column: columnName, hashColumn }] : []
+          })
+        }))
+      : new Map<string, string[]>()
+    await maintenance.assertLive()
+    if (rotate) {
+      const unmapped = await findRotationMapGaps(conn, tenantMaps, metaByEntityId, tenantIdArg, organizationIdArg, aggregateAccessLogColumns)
+      if (unmapped.length) {
+        for (const entityField of unmapped) rotationNotice(entityField)
+        failCli(translate(
+          'entities.rotation.mapCoverageMissing',
+          'Some stored encrypted values lack a tenant encryption map. Review the listed fields and restore their maps before rotating. No rows were changed.',
+        ))
+      }
+    }
+    const systems = []
+    for (const map of rotate ? systemRotationMaps : []) {
+      const { entityId, fields } = map
+      const meta = metaByEntityId.get(entityId)
+      const keyId = resolveEncryptionKeyId(entityId, 'system', null)
+      if (!meta?.tableName || !keyId || fields.some(rule =>
+        !resolveProperty(meta, rule.field).columnName || (rule.hashField && !resolveProperty(meta, rule.hashField).columnName),
+      )) failCli('[internal] A declared system encryption map is not supported by rotation')
+      const table = `${quoteMaintenanceIdentifier(meta.schema ?? 'public')}.${quoteMaintenanceIdentifier(meta.tableName)}`
+      const scopes = await conn.execute(
+        `SELECT DISTINCT tenant_id::text AS "tenantId", organization_id::text AS "organizationId" FROM ${table} ORDER BY 1, 2 LIMIT 1001`,
+        [],
+      ) as MaintenanceScope[]
+      if (scopes.length > 1000) failCli('[internal] System encryption scope exceeds supported bound')
+      systems.push({ entityId, fields, meta, keyId, scopes })
+    }
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
     const customDocuments = await rotateCustomEntityDocuments(em, {
       encryptionService,
       oldKms,
@@ -846,21 +920,67 @@ const rotateEncryptionKey: ModuleCli = {
       return updated
     }
 
+    const deferredAccessLogFields = new Map<string, Map<string, EncryptedFieldRule>>()
+    const printScopeProgress = (updated: number, entityId: string, organizationId: string | null) => {
+      if (updated <= 0) return
+      console.log(translate(
+        'entities.rotation.encryptedRecords',
+        '{prefix}Encrypted {count} record(s) for {entityId} org={organizationId}',
+        { prefix: dryRun ? '[dry-run] ' : '', count: updated, entityId, organizationId: organizationId ?? 'null' },
+      ))
+    }
     let total = 0
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
       const scopes = await resolveScopes(tenantId, map.organizationId ? String(map.organizationId) : null)
       for (const scope of scopes) {
+<<<<<<< HEAD
         const updated = await processScope(entityId, meta, fields, scope)
         if (updated > 0) {
           console.log(
             `${dryRun ? '[dry-run] ' : ''}Encrypted ${updated} record(s) for ${entityId} org=${scope.organizationId ?? 'null'}`
           )
         }
+=======
+        await maintenance.assertLive()
+        const aggregateFields = entityId === accessLogRotationEntityId && scope.organizationId === null
+          ? aggregateAccessLogColumns.get(scope.tenantId)
+          : undefined
+        if (aggregateFields) {
+          const deferred = deferredAccessLogFields.get(scope.tenantId) ?? new Map<string, EncryptedFieldRule>()
+          for (const rule of fields) {
+            deferred.set(resolveProperty(meta, rule.field).columnName ?? rule.field, rule)
+          }
+          deferredAccessLogFields.set(scope.tenantId, deferred)
+          continue
+        }
+        const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
+        const updated = await processScope(operationId, entityId, meta, fields, scope, scope.tenantId)
+        printScopeProgress(updated, entityId, scope.organizationId)
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
         total += updated
       }
     }
 
+<<<<<<< HEAD
+=======
+    for (const [tenantId, columns] of aggregateAccessLogColumns) {
+      await maintenance.assertLive()
+      const operationId = JSON.stringify(['access-log-organization-aggregate-v1', accessLogMeta.schema ?? 'public', accessLogMeta.tableName, tenantId])
+      const fields = new Map<string, EncryptedFieldRule>(columns.map(field => [field, { field }]))
+      for (const [column, rule] of deferredAccessLogFields.get(tenantId) ?? []) fields.set(column, rule)
+      const updated = await processScope(operationId, accessLogRotationEntityId, accessLogMeta, Array.from(fields.values()), { tenantId, organizationId: null }, tenantId)
+      printScopeProgress(updated, accessLogRotationEntityId, null)
+      total += updated
+    }
+
+    for (const { entityId, fields, meta, keyId, scopes } of systems) {
+      for (const scope of scopes) {
+        const operationId = JSON.stringify(['system-v1', entityId, scope.tenantId, scope.organizationId])
+        total += await processScope(operationId, entityId, meta, fields, scope, keyId)
+      }
+    }
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
     if (total > 0) {
       console.log(`Encrypted ${total} record(s) across mapped entities.`)
     } else {
@@ -886,6 +1006,88 @@ const rotateEncryptionKey: ModuleCli = {
   },
 }
 
+<<<<<<< HEAD
+=======
+async function findRotationMapGaps(
+  connection: MaintenanceConnection,
+  maps: readonly ModuleEncryptionMap[],
+  metadata: ReturnType<typeof buildEntityMetaRegistry>,
+  tenantId: string | null,
+  organizationId: string | null,
+  aggregateAccessLogColumns: ReadonlyMap<string, readonly string[]>,
+): Promise<string[]> {
+  const missing: string[] = []
+  const envelope = '^[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1$'
+  for (const map of maps) {
+    const meta = metadata.get(map.entityId)
+    if (!meta?.tableName || !resolveProperty(meta, 'tenant_id').columnName || !resolveProperty(meta, 'organization_id').columnName) continue
+    const table = `${quoteMaintenanceIdentifier(meta.schema ?? 'public')}.${quoteMaintenanceIdentifier(meta.tableName)}`
+    for (const rule of map.fields) {
+      const { columnName, prop } = resolveProperty(meta, rule.field)
+      if (!columnName) continue
+      const names = [...new Set([rule.field, columnName, prop?.name].filter((name): name is string => typeof name === 'string'))]
+      const aggregateTenants = map.entityId === accessLogRotationEntityId
+        ? Array.from(aggregateAccessLogColumns).filter(([, columns]) => columns.includes(columnName)).map(([tenant]) => tenant)
+        : []
+      const aggregateScope = aggregateTenants.length
+        ? 'OR (candidate.organization_id IS NULL AND candidate.tenant_id::text IN (SELECT jsonb_array_elements_text(?::jsonb)))'
+        : ''
+      const column = quoteMaintenanceIdentifier(columnName)
+      const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
+      const ciphertextParameters = [envelope]
+      if (map.entityId === 'integrations:integration_credentials' && columnName === 'credentials') {
+        ciphertextPredicates.push(`candidate.${column}::jsonb ->> ? ~ ?`)
+        ciphertextParameters.push(ENCRYPTED_CREDENTIALS_BLOB_KEY, envelope)
+      }
+      const candidates = await connection.execute(
+        `SELECT 1 FROM ${table} AS candidate
+          WHERE candidate.tenant_id IS NOT NULL
+            AND (?::uuid IS NULL OR candidate.tenant_id = ?::uuid)
+            AND (?::uuid IS NULL OR candidate.organization_id = ?::uuid)
+            AND (${ciphertextPredicates.join(' OR ')})
+            AND NOT EXISTS (
+              SELECT 1 FROM encryption_maps AS map
+              WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
+                AND (map.organization_id IS NULL OR map.organization_id = candidate.organization_id ${aggregateScope})
+                AND map.deleted_at IS NULL AND map.is_active
+                AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
+                  WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb))
+                    AND (map.organization_id IS NULL OR candidate.organization_id IS NOT NULL OR coalesce(rule->>'hashField', '') = '')
+                )
+            )
+          LIMIT 1`,
+        [tenantId, tenantId, organizationId, organizationId, ...ciphertextParameters, map.entityId,
+          ...(aggregateTenants.length ? [JSON.stringify(aggregateTenants)] : []), JSON.stringify(names)],
+      )
+      if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
+      if (candidates.length) missing.push(`${map.entityId}.${rule.field}`)
+    }
+  }
+  return missing
+}
+
+function noticeRotationReindex(
+  tenantId: string | null,
+  organizationId: string | null,
+  dryRun: boolean,
+  translate: TranslateWithFallbackFn,
+): void {
+  const scope = (tenantId ? ` --tenant ${tenantId}` : '') + (organizationId ? ` --org ${organizationId}` : '')
+  const tenantScope = tenantId ? ` --tenant ${tenantId}` : ''
+  const notice = translate(
+    'entities.rotation.reindex',
+    'After rotation, rebuild entity index documents with "{queryIndexCommand}" and verify compact search token key versions with "{searchTokensStatusCommand}". If vector search is enabled, run "{vectorCommand}" and wait for its vector jobs before retiring the previous key.',
+    {
+      queryIndexCommand: `mercato query_index reindex${scope} --force`,
+      searchTokensStatusCommand: `mercato query_index search-tokens:status${tenantScope}`,
+      vectorCommand: `mercato search reindex${scope} --force`,
+    },
+  )
+  rotationNotice(`${dryRun ? '[dry-run] ' : ''}${notice}`)
+}
+
+>>>>>>> 7750ff20d4 (fix(entities): rotate organization-less audit rows (#12417) (#12423))
 const decryptDatabase: ModuleCli = {
   command: 'decrypt-database',
   async run(rest) {
