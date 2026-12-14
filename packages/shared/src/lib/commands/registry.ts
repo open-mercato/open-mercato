@@ -4,6 +4,8 @@ import { createLogger } from '../logger'
 
 const logger = createLogger('shared').child({ component: 'commands' })
 
+const DUPLICATE_LOADER_WARNING = 'Command loader registered more than once; keeping the first registration'
+
 export type CommandLoader = {
   id?: string | null
   moduleId: string
@@ -40,7 +42,11 @@ class CommandRegistry {
         this.handlers.set(handler.id, handler)
         return
       }
-      this.warnDuplicateOnce(`command:${handler.id}`, { commandId: handler.id })
+      this.warnDuplicateOnce(
+        `command:${handler.id}`,
+        'Command registered more than once; keeping the first registration. Move code shared with di.ts, cli.ts or setup.ts out of commands/ into lib/ (#8634)',
+        { commandId: handler.id },
+      )
       return
     }
     this.handlers.set(handler.id, handler)
@@ -53,7 +59,7 @@ class CommandRegistry {
 
       if (loader.id) {
         if (this.loadersById.has(loader.id) && process.env.NODE_ENV !== 'development') {
-          this.warnDuplicateOnce(`loader:${loader.id}`, { commandId: loader.id })
+          this.warnDuplicateOnce(`loader:${loader.id}`, DUPLICATE_LOADER_WARNING, { commandId: loader.id })
           continue
         }
         if (this.loadersById.has(loader.id) && process.env.NODE_ENV === 'development' && !this.didWarnAboutDevelopmentLoaderReregistration) {
@@ -67,7 +73,7 @@ class CommandRegistry {
       const key = loader.key ?? `${loader.moduleId}:fallback:${this.fallbackLoadersByModule.get(loader.moduleId)?.size ?? 0}`
       const existing = this.fallbackLoadersByModule.get(loader.moduleId) ?? new Map<string, CommandLoader>()
       if (existing.has(key) && process.env.NODE_ENV !== 'development') {
-        this.warnDuplicateOnce(`fallback:${key}`, { loaderKey: key })
+        this.warnDuplicateOnce(`fallback:${key}`, DUPLICATE_LOADER_WARNING, { loaderKey: key })
         continue
       }
       if (existing.has(key) && process.env.NODE_ENV === 'development' && !this.didWarnAboutDevelopmentLoaderReregistration) {
@@ -147,13 +153,10 @@ class CommandRegistry {
     this.warnedDuplicateIds.clear()
   }
 
-  private warnDuplicateOnce(warningKey: string, fields: Record<string, string>) {
+  private warnDuplicateOnce(warningKey: string, message: string, fields: Record<string, string>) {
     if (this.warnedDuplicateIds.has(warningKey)) return
     this.warnedDuplicateIds.add(warningKey)
-    logger.warn(
-      'Command registered more than once; keeping the first registration. Move code shared with di.ts, cli.ts or setup.ts out of commands/ into lib/ (#8634)',
-      fields,
-    )
+    logger.warn(message, fields)
   }
 
   private async loadOnce(key: string, loader: CommandLoader): Promise<void> {

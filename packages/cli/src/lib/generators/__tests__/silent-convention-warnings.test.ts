@@ -99,6 +99,7 @@ describe('convention files importing commands/', () => {
     ['side-effect import', `import './commands/books'\nexport function register() {}\n`],
     ['re-export', `export { createBookCommand } from './commands/books'\n`],
     ['folder import', `import * as commands from './commands'\nexport function register() { void commands }\n`],
+    ['aliased import', `import { createBookCommand } from '@/modules/library/commands/books'\nexport function register() { void createBookCommand }\n`],
   ])('warns for a %s and names the duplicated state', (_label, source) => {
     const file = write('di.ts', source)
     warnIfConventionFileImportsCommands(file, 'library')
@@ -112,6 +113,7 @@ describe('convention files importing commands/', () => {
     ['import from lib/', `import { bookScope } from './lib/books'\nexport function register() { void bookScope }\n`],
     ['nested folder of the same name', `import { helper } from './lib/commands/helper'\nexport function register() { void helper }\n`],
     ['mention in a string', `export const hint = 'see ./commands/books'\n`],
+    ['aliased import of another module', `import { helper } from '@/modules/catalog/commands/products'\nexport function register() { void helper }\n`],
   ])('does not warn for a %s', (_label, source) => {
     const file = write('cli.ts', source)
     warnIfConventionFileImportsCommands(file, 'library')

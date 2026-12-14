@@ -1841,7 +1841,13 @@ export function warnIfRegisterCommandNotAtImportTime(sourcePath: string, quiet =
 
 const COMMAND_IMPORTING_CONVENTION_FILES = ['di.ts', 'cli.ts', 'setup.ts'] as const
 
-function isRuntimeCommandsImport(statement: ts.Statement): boolean {
+function isModuleCommandsSpecifier(specifier: string, moduleId: string): boolean {
+  if (specifier === './commands' || specifier.startsWith('./commands/')) return true
+  const aliasedCommandsPath = `/modules/${moduleId}/commands`
+  return specifier.endsWith(aliasedCommandsPath) || specifier.includes(`${aliasedCommandsPath}/`)
+}
+
+function isRuntimeCommandsImport(statement: ts.Statement, moduleId: string): boolean {
   let specifier: ts.Expression | undefined
   if (ts.isImportDeclaration(statement)) {
     if (statement.importClause?.isTypeOnly) return false
@@ -1851,7 +1857,7 @@ function isRuntimeCommandsImport(statement: ts.Statement): boolean {
     specifier = statement.moduleSpecifier
   }
   if (!specifier || !ts.isStringLiteral(specifier)) return false
-  return specifier.text === './commands' || specifier.text.startsWith('./commands/')
+  return isModuleCommandsSpecifier(specifier.text, moduleId)
 }
 
 /**
@@ -1871,9 +1877,9 @@ export function warnIfConventionFileImportsCommands(sourcePath: string, moduleId
   } catch {
     return
   }
-  if (!sourceText.includes('./commands')) return
+  if (!sourceText.includes('commands')) return
   const sourceFile = ts.createSourceFile(sourcePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-  if (!sourceFile.statements.some(isRuntimeCommandsImport)) return
+  if (!sourceFile.statements.some((statement) => isRuntimeCommandsImport(statement, moduleId))) return
   if (alreadyWarned(`commands-import:${sourcePath}`)) return
   console.warn(
     `[generate] ⚠ Module "${moduleId}" imports from commands/ in ${path.basename(sourcePath)} — CLI and worker `
