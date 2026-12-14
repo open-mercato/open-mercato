@@ -30,7 +30,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   hasEnabledModulesRegistry: () => hasEnabledModulesRegistryMock(),
-  isModuleEnabled: (...args: unknown[]) => isModuleEnabledMock(...args),
+  isModuleEnabled: () => isModuleEnabledMock(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({

@@ -133,7 +133,7 @@ describe('OrganizationBrandingClient', () => {
       updatedAt: '2026-12-14T10:00:00.000Z',
     })
 
-    renderWithQuery(<OrganizationBrandingClient attachmentsEnabled={true} />)
+    renderWithQuery(<OrganizationBrandingClient uploadUrl="/api/attachments" />)
 
     expect(await screen.findByLabelText('Upload logo')).toBeTruthy()
     expect(screen.getByLabelText('Logo URL')).toBeTruthy()
@@ -146,7 +146,7 @@ describe('OrganizationBrandingClient', () => {
   })
 
   it('shows only the default-logo notice with no customization controls or requests when attachments is disabled', () => {
-    renderWithQuery(<OrganizationBrandingClient attachmentsEnabled={false} />)
+    renderWithQuery(<OrganizationBrandingClient uploadUrl={null} />)
 
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toContain('default Open Mercato logo is used while the Attachments module is disabled')
@@ -160,10 +160,13 @@ describe('OrganizationBrandingClient', () => {
     expect(mockApiCallOrThrow).not.toHaveBeenCalled()
   })
 
-  it('server page wrapper passes isModuleEnabled("attachments") to client', () => {
-    mockIsModuleEnabled.mockReturnValue(false)
+  it.each([
+    { enabled: false, uploadUrl: null },
+    { enabled: true, uploadUrl: '/api/attachments' },
+  ])('supplies the upload route only when Attachments is enabled ($enabled)', ({ enabled, uploadUrl }) => {
+    mockIsModuleEnabled.mockReturnValue(enabled)
     const element = OrganizationBrandingPage()
     expect(mockIsModuleEnabled).toHaveBeenCalledWith('attachments')
-    expect(element.props).toEqual({ attachmentsEnabled: false })
+    expect(element.props).toEqual({ uploadUrl })
   })
 })

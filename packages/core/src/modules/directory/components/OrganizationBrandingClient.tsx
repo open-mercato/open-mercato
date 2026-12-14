@@ -37,13 +37,14 @@ type UploadPayload = {
 }
 
 export type OrganizationBrandingClientProps = {
-  attachmentsEnabled: boolean
+  uploadUrl: string | null
 }
 
 const BRANDING_API = '/api/directory/organization-branding'
 const BRANDING_ENTITY_ID = 'directory.organization'
 
-export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationBrandingClientProps) {
+export function OrganizationBrandingClient({ uploadUrl }: OrganizationBrandingClientProps) {
+  const attachmentsEnabled = uploadUrl !== null
   const t = useT()
   const queryClient = useQueryClient()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
@@ -89,7 +90,7 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
   const currentPreviewUrl = filePreviewUrl ?? logoUrl
 
   const uploadLogo = React.useCallback(async (organizationId: string): Promise<string | null> => {
-    if (!attachmentsEnabled || !selectedFile) return null
+    if (!uploadUrl || !selectedFile) return null
     const form = new FormData()
     form.set('entityId', BRANDING_ENTITY_ID)
     form.set('recordId', organizationId)
@@ -97,7 +98,7 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
     form.set('tags', JSON.stringify(['organization-logo']))
 
     const upload = await readApiResultOrThrow<UploadPayload>(
-      '/api/attachments',
+      uploadUrl,
       {
         method: 'POST',
         body: form,
@@ -105,7 +106,7 @@ export function OrganizationBrandingClient({ attachmentsEnabled }: OrganizationB
       { errorMessage: t('directory.branding.errors.upload', 'Failed to upload logo') },
     )
     return upload?.item.url ?? upload?.item.thumbnailUrl ?? null
-  }, [attachmentsEnabled, selectedFile, t])
+  }, [uploadUrl, selectedFile, t])
 
   const saveBranding = React.useCallback(async (
     nextLogoUrl?: string,

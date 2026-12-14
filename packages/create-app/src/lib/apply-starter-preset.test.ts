@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolvePreset, generateModulesTs, applyStarterPreset } from './apply-starter-preset.js'
 import { STARTER_PRESETS, VALID_PRESET_IDS, type ModuleEntry } from './starter-presets.js'
-import { findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
+import { analyzeModuleCoupling, findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
 import { buildModuleIndex, missingModuleRequirements, resolveIndexedModule } from '../../../cli/src/lib/module-index.js'
+import { resolveModuleDependenciesForSpec } from '../../../cli/src/lib/testing/integration-discovery.js'
 import { createResolver } from '../../../cli/src/lib/resolver.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -430,12 +431,6 @@ test('every non-classic preset enables the modules the template topbar gates on'
   }
 })
 
-// Drift guard: a preset that enables a module whose UI uploads through
-// `POST /api/attachments` without also enabling `attachments` ships an app where the
-// route is simply not registered, so the upload answers 404 while the rest of the page
-// keeps working. That silent failure is how issue #5897 escaped review — the baseline
-// `directory` branding page has always uploaded the organization logo that way.
-
 const PACKAGES_DIR = join(__dirname, '..', '..', '..')
 
 // Every module a preset can enable lives at `packages/<pkg>/src/modules/<id>`, so the
@@ -446,66 +441,23 @@ function moduleSourceDir(entry: ModuleEntry): string {
   return join(PACKAGES_DIR, entry.from.replace('@open-mercato/', ''), 'src', 'modules', entry.id)
 }
 
-function collectSourceFiles(dir: string): string[] {
-  const skipped = new Set(['__tests__', '__integration__', 'migrations', 'node_modules'])
-  const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (skipped.has(entry.name)) continue
-      files.push(...collectSourceFiles(join(dir, entry.name)))
-      continue
-    }
-    if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) files.push(join(dir, entry.name))
-  }
-  return files
-}
+test('the Empty absence probe runs without Attachments', () => {
+  const auth = moduleSourceDir({ id: 'auth', from: '@open-mercato/core' })
+  const spec = '__integration__/TC-AUTH-8784-preset-boot-empty.spec.ts'
+  assert.ok(resolveModuleDependenciesForSpec(auth, spec, { includeOptional: true }).includes('attachments'))
+  assert.ok(!resolveModuleDependenciesForSpec(auth, spec).includes('attachments'))
+})
 
-const attachmentUploaderCache = new Map<string, boolean>()
-
-function moduleUploadsToAttachments(entry: ModuleEntry): boolean {
-  const cached = attachmentUploaderCache.get(entry.id)
-  if (cached !== undefined) return cached
-  const moduleDir = moduleSourceDir(entry)
-  const uploads =
-    existsSync(moduleDir) &&
-    collectSourceFiles(moduleDir).some((file) =>
-      readFileSync(file, 'utf-8').includes("'/api/attachments'"),
-    )
-  attachmentUploaderCache.set(entry.id, uploads)
-  return uploads
-}
-
-test('every non-classic preset enabling an unguarded attachment uploader also enables attachments', () => {
-  // Directory is an optional consumer of attachments: its server wrapper gates the upload UI
-  // on `isModuleEnabled('attachments')` and keeps URL-based branding working without it.
-  // Assert that server gate stays in place so removing it turns this test red.
-  assert.ok(
-    moduleUploadsToAttachments({ id: 'directory', from: '@open-mercato/core' }),
-    'expected the directory branding client to upload the organization logo to /api/attachments when enabled',
-  )
-  const brandingPage = readFileSync(
-    join(moduleSourceDir({ id: 'directory', from: '@open-mercato/core' }), 'backend', 'directory', 'branding', 'page.tsx'),
-    'utf-8',
-  )
-  assert.ok(
-    brandingPage.includes("isModuleEnabled('attachments')"),
-    'expected directory branding page.tsx to gate upload availability via isModuleEnabled(\'attachments\')',
-  )
-
-  const optionalAttachmentConsumers = new Set(['directory'])
-
-  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
-    const modules = resolvePreset(presetId).modules
-    const enabledIds = new Set(modules.map((m) => m.id))
-    const uploaders = modules
-      .filter((m) => m.id !== 'attachments' && !optionalAttachmentConsumers.has(m.id))
-      .filter(moduleUploadsToAttachments)
-      .map((m) => m.id)
-    if (uploaders.length === 0) continue
-    assert.ok(
-      enabledIds.has('attachments'),
-      `preset "${presetId}" enables ${uploaders.join(', ')} — module(s) uploading through POST /api/attachments — but not the attachments module that registers the route`,
-    )
+test('presets without Attachments have no unguarded attachment consumers', () => {
+  const installed = buildModuleIndex(createResolver(join(PACKAGES_DIR, '..')))
+  for (const presetId of VALID_PRESET_IDS) {
+    const preset = resolvePreset(presetId)
+    const enabled = new Set(preset.modules.map((entry) => entry.id))
+    if (preset.isClassic || enabled.has('attachments')) continue
+    const peers = installed.filter((entry) => enabled.has(entry.id) || entry.id === 'attachments')
+    assert.ok(peers.some((entry) => entry.id === 'attachments'))
+    const report = analyzeModuleCoupling(peers, enabled)
+    assert.deepEqual(report.findings.filter((finding) => finding.target === 'attachments'), [])
   }
 })
 

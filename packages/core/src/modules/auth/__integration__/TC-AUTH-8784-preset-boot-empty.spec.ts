@@ -7,6 +7,7 @@ import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFix
 
 export const integrationMeta = {
   dependsOnModules: ['auth', 'search'],
+  optionalModules: ['attachments'],
   requiredEnvVars: ['OM_PRESET_BOOT'],
 }
 
