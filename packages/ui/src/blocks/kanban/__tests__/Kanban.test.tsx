@@ -192,6 +192,9 @@ describe('Kanban', () => {
     expect(cardIdsIn(container, 'lost')).toEqual([])
     expect(screen.queryByText(/Conflict 409/)).toBeNull()
     expect(screen.getByText('The move was undone.')).toBeTruthy()
+    await waitFor(() =>
+      expect(document.activeElement?.closest('[data-kanban-card-id]')?.getAttribute('data-kanban-card-id')).toBe('d-1'),
+    )
   })
 
   it('disables a column rejected by canMove and shows the reason', async () => {

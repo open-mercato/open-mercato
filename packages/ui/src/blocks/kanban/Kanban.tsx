@@ -584,6 +584,7 @@ export function Kanban(props: KanbanProps) {
         if (mountedRef.current) {
           setMessage(t('ui.blocks.kanban.reverted', 'The move was undone.'))
           setMoves((current) => current.filter((move) => move.cardId !== cardId))
+          if (source === 'menu') setFocusCardId(cardId)
         }
       }
     },
