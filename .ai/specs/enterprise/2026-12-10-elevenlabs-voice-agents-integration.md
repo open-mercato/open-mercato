@@ -759,6 +759,49 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   over the earlier "AO no DDL" line. Runner key and deadline moved from the pending `output` to columns, and the
   claim timestamp lets the sweeper recover a settlement interrupted after the `waiting_external -> running` claim.
 
+**Implementation notes (Phase 2, Part C), done 2026-12-14.**
+
+- **Package** `packages/enterprise-elevenlabs` (`@open-mercato/enterprise-elevenlabs`, module id `elevenlabs`),
+  enabled only with `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS=true`
+  (`apps/mercato/src/modules.ts` and the create-app template). `di.ts` registers nothing when the gate is off.
+- **Integration** `elevenlabs`: credentials `apiKey`, `region` (default/us/eu/in/sg base URLs),
+  `postCallWebhookSecret` (webhook help), `toolSecret`; health check `GET /v1/convai/agents?page_size=1`
+  (degraded while the tool or webhook secret is missing). OM-managed state (webhook id, rotation grace values)
+  lives in a separate credentials record `elevenlabs_runtime`, because the credentials PUT replaces the whole blob.
+- **Env preset** `OM_ELEVENLABS_*` applied from `setup.ts` (`seedDefaults`) and `mercato elevenlabs configure-from-env
+  --tenant --org [--force]`; keeps stored credentials unless `--force`.
+- **Typed client** `lib/client.ts` (agents list/get/patch, tools create/update/delete/list, workspace webhooks,
+  conversation token, conversation get) with tolerant zod parsing and typed `ElevenLabsApiError` codes. DI:
+  `elevenLabsClientFactory(scope)` and `elevenLabsHealthCheck`.
+- **Data**: `elevenlabs_agent_bindings` (optimistic locking via `updated_at`, random `route_key`),
+  `elevenlabs_conversations` (no `tool_token_hash`, per Phase 0), `elevenlabs_webhook_receipts`; encryption map for
+  `config_snapshot`, conversation `context` and `last_error`. Migration `Migration20261214120000_elevenlabs` and the
+  module snapshot were written by hand from the entity metadata (the agent could not run `yarn db:generate` against
+  a database); review with `yarn db:generate` before merge.
+- **Commands**: `elevenlabs.binding.create|update|delete` (undoable, stale-checked undo),
+  `elevenlabs.binding.refresh_snapshot`, `elevenlabs.binding.provision_tools`, `elevenlabs.binding.deprovision_tools`
+  (not undoable; they change a remote system).
+- **API**: `/api/elevenlabs/bindings` (`makeCrudRoute`), `bindings/{id}/refresh|drift|provision-tools|deprovision-tools`,
+  `remote/agents`, `remote/agents/{remoteAgentId}`, `tool-candidates`, `status`, `credentials/tool-secret`,
+  `credentials/post-call-webhook`.
+- **Provisioning**: one webhook tool per allowed `external-runtime` tool at
+  `/api/elevenlabs/b/{routeKey}/tools/{toolName}`, `X-OM-Tool-Secret` header, `conversation_id` bound to
+  `system__conversation_id`, `response_timeout_secs` = tool timeout + 1 s (5-300), `tool_error_handling_mode:
+  'passthrough'`; agent patched with `enable_auth: true`, every override flag `false`, and the workspace post-call
+  webhook attached (created on first run, secret stored encrypted). Deprovisioning detaches before deleting tools and
+  keeps the workspace webhook (other tenants may share the key).
+- **UI**: "Agents" tab on the integration detail page (connection status, tool secret, webhook, bindings table),
+  connect wizard (agent, review, settings, variables, provisioning preview; test call is a marked placeholder),
+  binding detail page (settings form with optimistic locking, drift banner and refresh, provisioned tools, mirror).
+- **Tests**: unit (client, regions, credentials and preset, health, route keys, validators, provisioning payload,
+  drift, binding and provisioning commands); integration `TC-ELEVENLABS-001` and `TC-ELEVENLABS-002` against an
+  in-process fake ElevenLabs server reached through a loopback-only `testApiBaseUrl` credential honoured only under
+  the integration runner.
+- **Open points**: post-call webhook route-key resolution index (Phase 4); the tool secret is visible to members of
+  the ElevenLabs workspace in the tool config; tool candidates are checked against the full `external-runtime` list,
+  per-caller ACL is enforced at call time (Phase 3); ElevenLabs PATCH merge semantics for `prompt` not verified
+  live; conversations table is privacy-exempt until the Phase 3/4 erasure handler.
+
 ## Changelog
 
 - 2026-12-10 - Skeleton, gap map and open questions.
@@ -794,3 +837,5 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   and index `agent_runs_external_sweep_idx`; the sweeper filters in SQL and also fails runs whose settlement was
   interrupted (`external_settlement_interrupted`); the tool gateway refuses past `external_expires_at` and reports the
   runner key.
+- 2026-12-14 - Phase 2 implemented: `@open-mercato/enterprise-elevenlabs` package, credentials and health check, env preset,
+  typed client, bindings with mirror, drift and tool provisioning, Agents tab, connect wizard and binding page.
