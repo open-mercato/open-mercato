@@ -46,6 +46,8 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
   const downSql = readMigrationsSql('down')
   const snapshot = loadSnapshot()
 
+  const moneyColumnNames = ['amount', 'currency_code', 'currency_decimal_places']
+
   it('keeps every entity table and column aligned with the MikroORM snapshot', () => {
     const metadataList = Object.values(MetadataStorage.getMetadata())
     const snapshotByTable = new Map(snapshot.tables.map((table) => [table.name, table]))
@@ -86,25 +88,28 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
           .replace(/(?:^_+|_+$)/g, '')
           .toLowerCase()
       const entityColumns = new Set(
-        Object.entries(meta?.properties ?? {}).map(([key, prop]) => prop.fieldName ?? toSnake(prop.name ?? key)),
+        Object.entries(meta?.properties ?? {}).flatMap(([key, prop]) => {
+          const column = prop.fieldName ?? toSnake(prop.name ?? key)
+          if (prop.kind !== 'embedded') return [column]
+          const prefix = typeof prop.prefix === 'string' ? prop.prefix : `${column}_`
+          return moneyColumnNames.map((name) => `${prefix}${name}`)
+        }),
       )
       const snapshotColumns = new Set(Object.keys(snapTable?.columns ?? {}))
       expect(Array.from(entityColumns).sort()).toEqual(Array.from(snapshotColumns).sort())
     }
   })
 
-  it('splits process_instances.currency into subject_currency and cost_currency', () => {
+  it('leaves the process currency columns to the cost accounting and subject currency migrations', () => {
     const pi = tableOf(snapshot, 'process_instances')
-    expect(pi.columns.currency).toBeUndefined()
+    expect(pi.columns.currency).toMatchObject({ type: 'varchar(3)', nullable: true })
     expect(pi.columns.subject_currency).toMatchObject({ type: 'varchar(3)', nullable: true })
-    expect(pi.columns.cost_currency).toMatchObject({ type: 'varchar(3)', nullable: true })
-    expect(upSql).toContain('add column "subject_currency" varchar(3) null, add column "cost_currency" varchar(3) null')
-    expect(upSql).toContain('alter table "process_instances" drop column "currency"')
-    expect(downSql).toContain('drop column "subject_currency", drop column "cost_currency"')
-    expect(upSql).toMatch(/"cost_currency" = case when "cost_minor" is not null then "currency"/)
-    expect(upSql).toMatch(/"subject_currency" = case when "subject_value_minor" is not null and "cost_minor" is null then "currency"/)
-    expect(upSql.indexOf('"cost_currency" = case')).toBeLessThan(upSql.indexOf('drop column "currency"'))
-    expect(downSql).toContain('set "currency" = coalesce("cost_currency", "subject_currency")')
+    expect(pi.columns.cost_currency).toBeUndefined()
+    const ownMigration = fs.readFileSync(
+      path.join(MODULE_ROOT, 'migrations', 'Migration20261214120000_agent_orchestrator_currencies_rollups_indexes.ts'),
+      'utf8',
+    )
+    expect(ownMigration).not.toMatch(/"(subject_currency|cost_currency|currency)" = |(add|drop) column "(subject_currency|cost_currency)"/)
   })
 
   it('backfills existing tenant encryption maps with every newly encrypted field', () => {

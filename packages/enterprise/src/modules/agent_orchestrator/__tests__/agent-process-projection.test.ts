@@ -251,7 +251,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
       runCount: 1,
       pendingProposalCount: 1,
       costMinor: 40,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       agentIds: ['claims.intake'],
     })
     expect((rows[0].openedAt as Date).toISOString()).toBe('2026-07-10T09:00:00.000Z')
@@ -276,7 +276,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(rows[0]).toMatchObject({
       runCount: 2,
       costMinor: 65,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       subjectCurrency: 'EUR',
       subjectLabel: 'CASE-2026-04417',
       agentIds: ['claims.coverage', 'claims.intake'],
@@ -284,7 +284,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     })
   })
 
-  it('keeps subjectCurrency (EUR) and costCurrency (USD) strictly separate without clobbering', async () => {
+  it('keeps subjectCurrency (EUR) and currency (USD) strictly separate without clobbering', async () => {
     const { em, storeFor } = createFakeEm()
     seedRun(storeFor, { costMinor: 120, currency: 'USD' })
     seedProposal(storeFor)
@@ -302,44 +302,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(row.subjectValueMinor).toBe(500000)
     expect(row.subjectCurrency).toBe('EUR')
     expect(row.costMinor).toBe(120)
-    expect(row.costCurrency).toBe('USD')
-  })
-
-  it('nulls costMinor and costCurrency when runs mix currencies instead of summing across currencies', async () => {
-    const { em, storeFor } = createFakeEm()
-    seedRun(storeFor, { id: RUN_A, costMinor: 100, currency: 'USD' })
-    seedRun(storeFor, { id: RUN_B, costMinor: 200, currency: 'EUR' })
-
-    await recomputeProcessInstance(em, SCOPE, PROCESS, {
-      subject: { subjectType: 'Claim', valueMinor: 900000, currency: 'GBP' },
-    })
-
-    const [row] = storeFor(ProcessInstance)
-    expect(row.subjectCurrency).toBe('GBP')
-    expect(row.costMinor).toBeNull()
-    expect(row.costCurrency).toBeNull()
-  })
-
-  it('normalizes currency case and refuses to mix currency-tagged and untagged runs', async () => {
-    const { em, storeFor } = createFakeEm()
-    seedRun(storeFor, { id: RUN_A, costMinor: 100, currency: 'usd' })
-    seedRun(storeFor, { id: RUN_B, costMinor: 50, currency: 'USD' })
-
-    await recomputeProcessInstance(em, SCOPE, PROCESS)
-    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: 150, costCurrency: 'USD' })
-
-    seedRun(storeFor, { id: 'run-untagged', costMinor: 25, currency: null })
-    await recomputeProcessInstance(em, SCOPE, PROCESS)
-    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: null, costCurrency: null })
-  })
-
-  it('clears the previous cost currency when the remaining spend is untagged', async () => {
-    const { em, storeFor } = createFakeEm()
-    seedRun(storeFor, { costMinor: 120, currency: 'USD' })
-    await recomputeProcessInstance(em, SCOPE, PROCESS)
-    storeFor(AgentRun)[0].currency = null
-    await recomputeProcessInstance(em, SCOPE, PROCESS)
-    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: 120, costCurrency: null })
+    expect(row.currency).toBe('USD')
   })
 
   it('replaying the same event is a no-op on row count and aggregates', async () => {

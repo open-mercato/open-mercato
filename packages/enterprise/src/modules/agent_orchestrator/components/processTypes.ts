@@ -13,6 +13,7 @@
  * sample. No new entities — pure read projections.
  */
 
+import { parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { shortCaseId } from './subjectRef'
 
 /** Mirrors `ProcessInstanceStatus` (spec §Data Models → status derivation). */
@@ -39,6 +40,7 @@ export type ProcessSubjectFacets = {
 /** Mirrors the `ProcessInstance` projection row (GET /api/agent_orchestrator/executions/:id). */
 export type ProcessProjection = {
   workflowInstanceId: string
+  processDefinitionId?: string | null
   workflowId: string | null
   workflowVersion: string | null
   subjectType: string | null
@@ -46,14 +48,19 @@ export type ProcessProjection = {
   subjectLabel: string | null
   subjectTitle: string | null
   subjectValueMinor: number | null
-  subjectCurrency: string | null
+  /** Currency of the subject value; `currency` below is the AI cost currency. */
+  subjectCurrency?: string | null
   subjectFraud: boolean | null
   subjectFacets: ProcessSubjectFacets | null
   status: ProcessInstanceStatus
   currentStage: string | null
   agentIds: string[]
   costMinor: number | null
-  costCurrency: string | null
+  /** Exact AI cost as a decimal string in `currency` (`cost_amount`); null on legacy rows. */
+  costAmount?: string | null
+  /** Sub-cent precise cost (micros), derived from `costAmount`; null on legacy rows — fall back to `costMinor`. */
+  costMicros?: number | null
+  currency: string | null
   runCount: number
   pendingProposalCount: number
   assigneeUserId: string | null
@@ -102,10 +109,11 @@ export type ProcessListRow = {
   agentIds: string[]
   /** Nullable by honesty (data-honesty spec §3.7): unknown renders `—`, never a fake 0/epoch. */
   costMinor: number | null
-  costCurrency: string | null
+  costMicros?: number | null
+  currency: string | null
   openedAt: string | null
   subjectValueMinor: number | null
-  subjectCurrency: string | null
+  subjectCurrency?: string | null
   subjectFraud: boolean
 }
 
@@ -191,14 +199,13 @@ export function buildSampleProcess(reference: string): ProcessView {
       subjectLabel: reference,
       subjectTitle: 'High-value case — settlement adjudication',
       subjectValueMinor: 1840000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
       subjectFacets: { subjectParty: 'Sample Party', ownerLabel: 'Adjudication Agent' },
       status: 'waiting_on_you',
       currentStage: 'Adjudication',
       agentIds: ['intake', 'coverage', 'damage', 'fraud'],
       costMinor: 157,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       runCount: 5,
       pendingProposalCount: 1,
       assigneeUserId: null,
@@ -447,10 +454,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'waiting_on_you',
       agentIds: ['Intake', 'Coverage', 'Damage', 'Fraud'],
       costMinor: 157,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(2 * DAY_MS + 4 * HOUR_MS),
       subjectValueMinor: 1840000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -462,10 +468,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'fraud_hold',
       agentIds: ['Intake', 'Coverage', 'Fraud'],
       costMinor: 121,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(1 * DAY_MS + 9 * HOUR_MS),
       subjectValueMinor: 4200000,
-      subjectCurrency: 'PLN',
       subjectFraud: true,
     },
     {
@@ -477,10 +482,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'auto_completing',
       agentIds: ['Intake', 'Coverage', 'Damage', 'Payout'],
       costMinor: 98,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(5 * HOUR_MS),
       subjectValueMinor: 890000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -492,10 +496,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'question_open',
       agentIds: ['Intake', 'Coverage'],
       costMinor: 64,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(3 * HOUR_MS),
       subjectValueMinor: 123000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -507,10 +510,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'running',
       agentIds: ['Intake', 'Coverage', 'Damage'],
       costMinor: 143,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(1 * DAY_MS + 6 * HOUR_MS),
       subjectValueMinor: 6750000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -522,10 +524,9 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'docs_requested',
       agentIds: ['Intake'],
       costMinor: 31,
-      costCurrency: 'PLN',
+      currency: 'PLN',
       openedAt: isoAgo(2 * HOUR_MS),
       subjectValueMinor: 520000,
-      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
   ]
@@ -561,6 +562,27 @@ function processStatus(value: unknown): ProcessInstanceStatus {
     : 'running'
 }
 
+/** Exact decimal cost amount → integer micros, the unit the cost formatters work in. */
+export function amountToMicros(raw: unknown): number | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null
+  try {
+    const amount = parseDecimal(raw)
+    return amount ? Number(amount.times(1_000_000).round(0).toFixed(0)) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The embedded `cost: { amount, currencyCode, … }` of a serialized entity
+ * (detail routes); list routes return the flat `cost_amount` columns instead.
+ */
+function embeddedCostColumns(raw: unknown): { amount: string | null; currencyCode: string | null } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { amount: null, currencyCode: null }
+  const columns = raw as { amount?: unknown; currencyCode?: unknown }
+  return { amount: str(columns.amount), currencyCode: str(columns.currencyCode) }
+}
+
 /**
  * Maps one `GET /api/agent_orchestrator/executions` (or `/processes/:id`) row to
  * the `ProcessProjection` view. Snake_case/camelCase tolerant, null-safe: a
@@ -571,8 +593,11 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
   const workflowInstanceId = str(item.workflow_instance_id) ?? str(item.workflowInstanceId)
   if (!workflowInstanceId) return null
   const agentIdsRaw = (item.agent_ids ?? item.agentIds) as unknown
+  const embeddedCost = embeddedCostColumns(item.cost)
+  const costAmount = str(item.cost_amount) ?? str(item.costAmount) ?? embeddedCost.amount
   return {
     workflowInstanceId,
+    processDefinitionId: str(item.process_definition_id) ?? str(item.processDefinitionId),
     workflowId: str(item.workflow_id) ?? str(item.workflowId),
     workflowVersion: str(item.workflow_version) ?? str(item.workflowVersion),
     subjectType: str(item.subject_type) ?? str(item.subjectType),
@@ -589,7 +614,9 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
       ? agentIdsRaw.filter((id): id is string => typeof id === 'string')
       : [],
     costMinor: num(item.cost_minor ?? item.costMinor),
-    costCurrency: str(item.cost_currency) ?? str(item.costCurrency),
+    costAmount,
+    costMicros: amountToMicros(costAmount),
+    currency: str(item.cost_currency_code) ?? str(item.costCurrencyCode) ?? embeddedCost.currencyCode ?? str(item.currency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
     assigneeUserId: str(item.assignee_user_id) ?? str(item.assigneeUserId),
@@ -615,10 +642,11 @@ export function mapProcessListRow(item: Record<string, unknown>): ProcessListRow
     // Nulls stay nulls (data-honesty spec §3.7) — a 0-cost or epoch-1970 age
     // ("20000d") is a polite lie; cells render `—` instead.
     costMinor: projection.costMinor,
-    costCurrency: projection.costCurrency,
+    costMicros: projection.costMicros ?? null,
+    currency: projection.currency,
     openedAt: projection.openedAt,
     subjectValueMinor: projection.subjectValueMinor,
-    subjectCurrency: projection.subjectCurrency,
+    subjectCurrency: projection.subjectCurrency ?? null,
     subjectFraud: projection.subjectFraud ?? false,
   }
 }

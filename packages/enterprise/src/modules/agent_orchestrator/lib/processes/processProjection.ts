@@ -8,6 +8,11 @@ import {
 import { processSubjectSchema, type ProcessMilestoneReached, type ProcessSubject } from '../../data/validators'
 import { emitAgentOrchestratorEvent } from '../../events'
 import { declaredOutcomeOf, type ProcessOutcome } from '../tasks/outcome'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { moneyFromColumns, moneyToColumns, type MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { addMoney, currenciesEqual, type Money } from '@open-mercato/shared/lib/money'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'process-projection' })
 
 /**
  * Idempotent recompute-from-source maintenance of the `process_instances`
@@ -142,6 +147,62 @@ async function readDeclaredOutcome(
   }
 }
 
+type RunCostSource = {
+  id: string
+  cost?: MoneyColumns | null
+  costMinor?: number | null
+  currency?: string | null
+}
+
+export type RunCostTotal = {
+  /** Exact sum of the runs' Money costs; null when no run carries one. */
+  total: Money | null
+  /** Micros of every contributing run, legacy `cost_minor`-only runs included. */
+  micros: number | null
+  currency: string | null
+}
+
+function moneyToMicros(money: Money): number {
+  return Number(money.amount.times(1_000_000).round(0).toFixed(0))
+}
+
+/**
+ * Sums an execution's run costs. Runs with a Money cost are added exactly; all
+ * of them are priced in one currency, so a run in another currency is skipped
+ * (and logged once) rather than failing the projection. A legacy run carrying
+ * only `cost_minor` has no Currency to build a Money from, so it contributes to
+ * the derived micros / minor totals only, as it did before Money columns.
+ */
+export function sumRunCosts(runs: readonly RunCostSource[]): RunCostTotal {
+  let total: Money | null = null
+  let micros: number | null = null
+  let currency: string | null = null
+  let skippedRunId: string | null = null
+  for (const run of runs) {
+    if (run.cost && run.cost.amount != null && run.cost.currencyCode) {
+      const runCost = moneyFromColumns(run.cost)
+      if (total && !currenciesEqual(total.currency, runCost.currency)) {
+        skippedRunId ??= run.id
+        continue
+      }
+      total = total ? addMoney(total, runCost) : runCost
+      micros = (micros ?? 0) + moneyToMicros(runCost)
+      currency ??= runCost.currency.code
+      continue
+    }
+    if (run.costMinor == null) continue
+    micros = (micros ?? 0) + Number(run.costMinor) * 10_000
+    if (!currency && run.currency) currency = run.currency
+  }
+  if (skippedRunId) {
+    logger.warn('run cost in a different currency skipped from the execution total', {
+      runId: skippedRunId,
+      currency: total?.currency.code ?? null,
+    })
+  }
+  return { total, micros, currency }
+}
+
 export type RecomputeResult = { executionId: string; status: ProcessInstanceStatus } | null
 
 /**
@@ -172,7 +233,7 @@ export async function recomputeProcessInstance(
       { ...where, workflowInstanceId, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'agentId', 'costMinor', 'currency', 'stepId', 'createdAt', 'updatedAt'],
+        fields: ['id', 'agentId', 'costMinor', 'cost', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
     ),
     // Exclude `milestonesReached` so recompute's UPDATE never touches
@@ -197,23 +258,9 @@ export async function recomputeProcessInstance(
     new Set([...runs.map((r) => r.agentId), ...proposals.map((p) => p.agentId)]),
   ).sort((a, b) => a.localeCompare(b))
 
-  let costMinor: number | null = null
-  const costCurrencies = new Set<string>()
-  let hasUntaggedCost = false
-  for (const run of runs) {
-    if (run.costMinor == null) continue
-    costMinor = (costMinor ?? 0) + Number(run.costMinor)
-    const normalizedCurrency = typeof run.currency === 'string' && run.currency.trim().length > 0
-      ? run.currency.trim().toUpperCase()
-      : null
-    if (normalizedCurrency) costCurrencies.add(normalizedCurrency)
-    else hasUntaggedCost = true
-  }
-  const hasMixedCostCurrencies = costCurrencies.size > 1 || (costCurrencies.size > 0 && hasUntaggedCost)
-  if (hasMixedCostCurrencies) {
-    costMinor = null
-  }
-  const costCurrency = !hasMixedCostCurrencies && costCurrencies.size === 1 ? Array.from(costCurrencies)[0] : null
+  const cost = sumRunCosts(runs)
+  const costMinor = cost.micros == null ? null : Math.round(cost.micros / 10_000)
+  const currency = cost.currency
 
   const timestamps = [...runs, ...proposals]
   // A row started by its process definition already knows when the EXECUTION was
@@ -283,12 +330,14 @@ export async function recomputeProcessInstance(
     row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
     row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
+    if (subject.currency && !row.currency) row.currency = subject.currency
   }
   row.status = status
   row.currentStage = currentStage
   row.agentIds = agentIds
   row.costMinor = costMinor
-  row.costCurrency = costCurrency
+  row.cost = cost.total ? moneyToColumns(cost.total) : null
+  if (currency) row.currency = currency
   row.runCount = runs.length
   row.pendingProposalCount = pendingProposals.length
   row.waitingSince = waitingSince

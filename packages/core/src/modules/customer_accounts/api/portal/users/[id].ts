@@ -3,7 +3,12 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import {
+  findActiveTargetUserRoles,
+  resolvePortalUserMutationDenialMessage,
+} from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
@@ -46,6 +51,31 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   })
   if (!targetUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
+  }
+
+  const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
+  if (!callerAcl.isPortalAdmin) {
+    const targetUserRoles = await findActiveTargetUserRoles(em, targetUser.id, rbacScope)
+    const holdsProtectedRole = targetUserRoles.some((link) => {
+      const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
+      return Boolean(role && (role.slug === 'portal_admin' || !role.customerAssignable))
+    })
+    if (holdsProtectedRole) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_protected_user', translate) },
+        { status: 403 },
+      )
+    }
+    const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
+    if (targetAcl.isPortalAdmin) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_portal_admin', translate) },
+        { status: 403 },
+      )
+    }
   }
 
   await customerUserService.softDelete(targetUser.id)

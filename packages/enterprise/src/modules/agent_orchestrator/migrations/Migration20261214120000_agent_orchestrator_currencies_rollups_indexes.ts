@@ -5,16 +5,7 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
   override name = 'Migration20261214120000_agent_orchestrator_currencies_rollups_indexes'
 
   override up(): void {
-    // ── process_instances: separate subject_currency and cost_currency, partial idempotency & filter indexes ──
-    this.addSql(`alter table "process_instances" add column "subject_currency" varchar(3) null, add column "cost_currency" varchar(3) null;`)
-    this.addSql(`
-      update "process_instances"
-      set
-        "cost_currency" = case when "cost_minor" is not null then "currency" else null end,
-        "subject_currency" = case when "subject_value_minor" is not null and "cost_minor" is null then "currency" else null end
-      where "currency" is not null;
-    `)
-    this.addSql(`alter table "process_instances" drop column "currency";`)
+    // ── process_instances: partial idempotency & filter indexes ──
     this.addSql(`drop index if exists "process_instances_idempotency_uq";`)
     this.addSql(
       `create unique index "process_instances_idempotency_uq" on "process_instances" ("organization_id", "process_definition_id", "idempotency_key") where "idempotency_key" is not null and "deleted_at" is null;`,
@@ -157,8 +148,5 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
     this.addSql(
       `create unique index "process_instances_idempotency_uq" on "process_instances" ("organization_id", "process_definition_id", "idempotency_key") where "idempotency_key" is not null;`,
     )
-    this.addSql(`alter table "process_instances" add column "currency" varchar(3) null;`)
-    this.addSql(`update "process_instances" set "currency" = coalesce("cost_currency", "subject_currency");`)
-    this.addSql(`alter table "process_instances" drop column "subject_currency", drop column "cost_currency";`)
   }
 }

@@ -116,25 +116,22 @@ describe('mapProcessListRow null-honesty', () => {
     const row = mapProcessListRow(BASE as unknown as Record<string, unknown>)
     expect(row).not.toBeNull()
     expect(row!.costMinor).toBeNull()
-    expect(row!.costCurrency).toBeNull()
+    expect(row!.currency).toBeNull()
     expect(row!.openedAt).toBeNull()
     expect(row!.subjectValueMinor).toBeNull()
-    expect(row!.subjectCurrency).toBeNull()
   })
 
-  it('passes real values through untouched and keeps subjectCurrency distinct from costCurrency', () => {
+  it('passes real values through untouched', () => {
     const row = mapProcessListRow({
       ...BASE,
       cost_minor: 157,
-      cost_currency: 'USD',
+      currency: 'USD',
       opened_at: '2026-07-10T10:00:00.000Z',
       subject_value_minor: 4_200_000,
-      subject_currency: 'EUR',
     } as unknown as Record<string, unknown>)
     expect(row!.costMinor).toBe(157)
-    expect(row!.costCurrency).toBe('USD')
+    expect(row!.currency).toBe('USD')
     expect(row!.openedAt).toBe('2026-07-10T10:00:00.000Z')
     expect(row!.subjectValueMinor).toBe(4_200_000)
-    expect(row!.subjectCurrency).toBe('EUR')
   })
 })

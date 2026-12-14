@@ -17,6 +17,8 @@ import type {
   ValidateCredentialsInput,
   ValidateCredentialsResult,
   VerifyWebhookInput,
+  InboundSourceOption,
+  ListInboundSourcesInput,
 } from './adapter'
 import { baseEmailCapabilities } from './email-capabilities'
 import { resolveOutboundAttachmentBytes } from './outbound-attachments'
@@ -345,7 +347,20 @@ const testSeedCapabilities: ChannelCapabilities = {
   fileSharing: true,
   conversationHistory: false,
   realtimePush: false,
+  inboundSources: true,
 }
+
+/**
+ * Fixed mailbox listing for the inbound-sources integration tests: two
+ * selectable folders, a non-inbound one and an unselectable container.
+ */
+export const TEST_SEED_INBOUND_SOURCES: InboundSourceOption[] = [
+  { id: 'INBOX', name: 'INBOX', selectable: true },
+  { id: 'Offers', name: 'Offers', selectable: true },
+  { id: 'Invoices', name: 'Invoices', selectable: true },
+  { id: 'Sent', name: 'Sent', selectable: false, unselectableReason: 'not_inbound' },
+  { id: 'Archive', name: 'Archive', selectable: false, unselectableReason: 'not_selectable' },
+]
 
 /**
  * The attachments as the capture always recorded them. Only the files the hub
@@ -403,6 +418,10 @@ class TestSeedChannelAdapter implements ChannelAdapter {
   readonly providerKey: string = TEST_SEED_PROVIDER_KEY
   readonly channelType: string = 'email'
   readonly capabilities = testSeedCapabilities
+
+  async listInboundSources(_input: ListInboundSourcesInput): Promise<InboundSourceOption[]> {
+    return TEST_SEED_INBOUND_SOURCES.map((option) => ({ ...option }))
+  }
 
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
     const injectedFailure = await resolveInjectedSendFailure(input.metadata?.subject)
@@ -515,6 +534,7 @@ const testSeedChatCapabilities: ChannelCapabilities = {
   ...testSeedCapabilities,
   fileSharing: false,
   recipientFormat: 'provider-native',
+  inboundSources: false,
 }
 
 /**

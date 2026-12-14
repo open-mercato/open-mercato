@@ -15,6 +15,7 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
    - Encrypt `agent_correction` (`proposed_value`, `corrected_value`, `reason`), `agent_run_session` (`outcome`), `agent_run` (`error_message`), and `agent_tool_call` (`error_message`).
    - Audit readers/writers and ensure `DbAgentRunSessionStore.readOutcome` decrypts and parses decrypted JSONB values cleanly.
 2. **Currency separation & money column typing:**
+   - Superseded for `process_instances`: the split into `subject_currency` / `cost_currency` and the mixed-currency null total were dropped in favour of the model #12280 landed on `main` (`currency` + `cost_*` money columns). Only the eval case run changes remain from this item.
    - Replace `ProcessInstance.currency` with explicit `subject_currency` (`subjectCurrency`) and `cost_currency` (`costCurrency`) across entities, `processProjection.ts`, `api/executions/route.ts`, `components/processTypes.ts`, process UI pages, and tests.
    - Change `AgentEvalCaseRun.cost_minor` from `integer` to `bigint` (`BigIntType('number')`), add nullable `currency` (`varchar(3)`), populate it from `AgentRun.currency` in `evalReplayService.ts`, and expose it in eval-run API/UI.
 3. **Demo cleanup over encrypted `agent_runs.input` (`cli.ts`):**
