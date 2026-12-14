@@ -69,8 +69,8 @@ Implement app-owned npm vector-store providers (`@open-mercato/search/vector/pro
 
 ### Phase 3: Core search consumer migration & diagnostics APIs
 
-- [ ] 3.1 Wire `vectorStoreResolver` into search DI, `VectorSearchStrategy`, `VectorIndexService`, and `vector-index.worker.ts`
-- [ ] 3.2 Migrate search settings/embeddings/index/reindex API routes, OpenAPI schemas, and `mercato search status` CLI
+- [x] 3.1 Wire `vectorStoreResolver` into search DI, `VectorSearchStrategy`, `VectorIndexService`, and `vector-index.worker.ts` — 060024f9d3
+- [x] 3.2 Migrate search settings/embeddings/index/reindex API routes, OpenAPI schemas, and `mercato search status` CLI — 805b35d118
 
 ### Phase 4: Settings UI, i18n, docs & template sync
 
