@@ -70,6 +70,7 @@ type AttemptRow = {
   outputData: Record<string, unknown> | null
   errorData?: unknown
   exitedAt?: Date
+  createdAt?: Date
 }
 
 type InstanceRow = {
@@ -573,6 +574,27 @@ describe('workflowDeferredAgentCompletion', () => {
 
     await expect(service.complete(completionInput({ kind: 'research', data: {} }))).resolves.toEqual({ status: 'ignored' })
     expect(sendSignalMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late completion for an attempt superseded by a newer attempt of the same step', async () => {
+    const store = makeStore()
+    await parkPending(store)
+    store.attempt.createdAt = new Date('2026-12-11T10:00:00.000Z')
+    const newerAttempt = { id: 'step-instance-newer', workflowInstanceId: instanceId, stepId, status: 'ACTIVE' }
+    const findOne = store.em.findOne as unknown as jest.Mock
+    const originalFindOne = findOne.getMockImplementation()!
+    findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === StepInstance && typeof where.id === 'object' && where.stepId === stepId) {
+        expect(where.createdAt).toEqual({ $gt: store.attempt.createdAt })
+        return newerAttempt
+      }
+      return originalFindOne(entity, where)
+    })
+    const service = createWorkflowDeferredAgentCompletion(makeContainer(store.em))
+
+    await expect(service.complete(completionInput({ kind: 'research', data: {} }))).resolves.toEqual({ status: 'ignored' })
+    expect(sendSignalMock).not.toHaveBeenCalled()
+    expect(hasEnvelope(store.attempt)).toBe(true)
   })
 
   it('ignores a completion from another tenant or organization', async () => {

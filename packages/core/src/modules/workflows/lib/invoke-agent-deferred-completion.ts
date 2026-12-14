@@ -69,6 +69,7 @@ type ClaimRejection =
   | 'attempt_not_found'
   | 'attempt_resolved'
   | 'not_current_step'
+  | 'attempt_superseded'
   | 'envelope_missing'
   | 'run_id_mismatch'
   | 'scope_mismatch'
@@ -109,6 +110,17 @@ async function claimDeferredAttempt(
     if (!attempt) return { claimed: false, reason: 'attempt_not_found' }
     if (RESOLVED_STEP_ATTEMPT_STATUSES.has(attempt.status)) return { claimed: false, reason: 'attempt_resolved' }
     if (instance.currentStepId !== attempt.stepId) return { claimed: false, reason: 'not_current_step' }
+    if (attempt.createdAt) {
+      const newerAttempt = await trx.findOne(StepInstance, {
+        workflowInstanceId: input.workflowInstanceId,
+        stepId: attempt.stepId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        id: { $ne: attempt.id },
+        createdAt: { $gt: attempt.createdAt },
+      })
+      if (newerAttempt) return { claimed: false, reason: 'attempt_superseded' }
+    }
 
     const envelope = readDeferredEnvelope(attempt.outputData)
     if (!envelope) return { claimed: false, reason: 'envelope_missing' }
@@ -132,6 +144,12 @@ async function claimDeferredAttempt(
     if (!removed) return { claimed: false, reason: 'claimed_concurrently' }
     return { claimed: true, envelope }
   })
+}
+
+const RESERVED_ERROR_KEYS = new Set(['message', 'stack', 'name', 'code', 'cause'])
+
+function omitReservedErrorKeys(evidenceRef: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(evidenceRef).filter(([key]) => !RESERVED_ERROR_KEYS.has(key)))
 }
 
 function buildCodedError(code: string, message: string | undefined, extra: Record<string, unknown> = {}): Error {
@@ -161,7 +179,7 @@ export function toInvokeAgentOutcomeOrError(result: DeferredInvokeAgentResult): 
       return {
         ok: false,
         error: buildCodedError('agent_guardrail_blocked', undefined, {
-          ...result.evidenceRef,
+          ...omitReservedErrorKeys(result.evidenceRef),
           guardrailBlocked: true,
         }),
       }

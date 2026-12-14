@@ -19,6 +19,7 @@ import {
   type RecordTranscriptInput,
   type TranscriptSegmentInput,
 } from '../data/validators'
+import { reportError } from '@open-mercato/telemetry'
 import { emitPhoneCallsEvent } from '../events'
 
 export const PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID = 'phone_calls.transcript.record'
@@ -168,7 +169,9 @@ const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTrans
         segmentCount: segments.length,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      }).catch(() => undefined)
+      }).catch((error: unknown) => {
+        reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_recorded_emit_failed' })
+      })
     }
     return outcome
   },
@@ -315,7 +318,9 @@ const eraseTranscriptsCommand: CommandHandler<EraseTranscriptsInput, EraseTransc
       versionCount,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }).catch((error: unknown) => {
+      reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_erased_emit_failed' })
+    })
     return { phoneCallId: input.phoneCallId, versionCount }
   },
   buildLog: async ({ input, result }) => {
