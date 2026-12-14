@@ -61,4 +61,4 @@ Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then th
 
 ### Phase 3: Docs
 
-- [ ] 3.1 Upgrade note and SPEC-060 compatibility entry
+- [x] 3.1 Upgrade note and SPEC-060 compatibility entry — a36d010050c
