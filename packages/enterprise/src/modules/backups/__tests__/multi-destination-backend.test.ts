@@ -926,4 +926,170 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     const manifest = (await res.json()) as { backupId: string }
     expect(manifest.backupId).toBe(backupId)
   })
+
+  it('7. FIFO completion-kick wakes deferred runs cleanly without burning queue retries and wakes FIFO head on out-of-order delivery', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const localFp = findDestinationById(config, 'local-nvme')!.fingerprint!
+    const archiveFp = findDestinationById(config, 'archive-disk')!.fingerprint!
+
+    const baseTs = Date.now()
+    const runA = Object.assign(new BackupRun(), {
+      id: '30000000-0000-4000-8000-000000000001',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      storageProviderId: 'open-mercato/directory',
+      enqueueSequence: '10',
+      createdAt: new Date(baseTs),
+      updatedAt: new Date(baseTs),
+    })
+    const runB = Object.assign(new BackupRun(), {
+      id: '30000000-0000-4000-8000-000000000002',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'archive-disk',
+      storageTargetFingerprint: archiveFp,
+      storageProviderId: 'open-mercato/directory',
+      enqueueSequence: '11',
+      createdAt: new Date(baseTs + 1000),
+      updatedAt: new Date(baseTs + 1000),
+    })
+    const runC = Object.assign(new BackupRun(), {
+      id: '30000000-0000-4000-8000-000000000003',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      storageProviderId: 'open-mercato/directory',
+      enqueueSequence: '12',
+      createdAt: new Date(baseTs + 2000),
+      updatedAt: new Date(baseTs + 2000),
+    })
+
+    const em = createRichInMemoryEm([runA, runB, runC])
+    const container = {
+      resolve: (key: string) => (key === 'em' ? em : undefined),
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+
+    const kickedQueue: Array<{ runId?: string; destinationId?: string | null }> = []
+    const executionOrder: string[] = []
+    let releaseRunA!: () => void
+    const runAStarted = new Promise<void>((resolve) => {
+      releaseRunA = resolve
+    })
+    let finishRunA!: () => void
+    const runAGate = new Promise<void>((resolve) => {
+      finishRunA = resolve
+    })
+
+    const makeSourceFactory = (id: string, gate?: Promise<void>) => (): BackupSource => {
+      const inner = createMinimalSource()
+      return {
+        async open(): Promise<Snapshot> {
+          executionOrder.push(id)
+          if (gate) {
+            releaseRunA()
+            await gate
+          }
+          return inner.open()
+        },
+        async close() {
+          await inner.close()
+        },
+      }
+    }
+
+    // Out-of-order delivery of Run C while idle returns 'deferred' (does NOT throw!) and kicks Run A (FIFO head)
+    const oooResult = await executeBackupRun(
+      container,
+      { runId: runC.id, trigger: 'manual', destinationId: 'local-nvme' },
+      {
+        env: multiEnv,
+        sourceFactory: makeSourceFactory('runC'),
+        enqueueRun: async (p) => { kickedQueue.push(p) },
+      },
+    )
+    expect(oooResult).toMatchObject({ status: 'deferred', reason: 'fifo', activeRunId: runA.id })
+    expect(kickedQueue.map((p) => p.runId)).toEqual([runA.id])
+    kickedQueue.length = 0
+
+    // Start Run A (holds single-flight lock until released)
+    const runAPromise = executeBackupRun(
+      container,
+      { runId: runA.id, trigger: 'manual', destinationId: 'local-nvme' },
+      {
+        env: multiEnv,
+        sourceFactory: makeSourceFactory('runA', runAGate),
+        enqueueRun: async (p) => { kickedQueue.push(p) },
+      },
+    )
+    await runAStarted
+
+    // While Run A is executing, Run B arrives on another worker: defers cleanly (no throw/retry burn)
+    const deferredB = await executeBackupRun(
+      container,
+      { runId: runB.id, trigger: 'manual', destinationId: 'archive-disk' },
+      {
+        env: multiEnv,
+        sourceFactory: makeSourceFactory('runB'),
+        enqueueRun: async (p) => { kickedQueue.push(p) },
+      },
+    )
+    expect(deferredB).toMatchObject({ status: 'deferred', reason: 'busy', activeRunId: runA.id })
+    expect(kickedQueue).toEqual([])
+
+    // Release Run A -> completion hook kicks Run B (exact FIFO head)
+    finishRunA()
+    const resA = await runAPromise
+    expect(resA.status).toBe('completed')
+    expect(kickedQueue.map((p) => p.runId)).toEqual([runB.id])
+    kickedQueue.length = 0
+
+    // Execute kicked Run B -> completion hook kicks Run C
+    const resB = await executeBackupRun(
+      container,
+      { runId: runB.id, trigger: 'manual', destinationId: 'archive-disk' },
+      {
+        env: multiEnv,
+        sourceFactory: makeSourceFactory('runB'),
+        enqueueRun: async (p) => { kickedQueue.push(p) },
+      },
+    )
+    expect(resB.status).toBe('completed')
+    expect(kickedQueue.map((p) => p.runId)).toEqual([runC.id])
+    kickedQueue.length = 0
+
+    // Execute kicked Run C -> queue drains completely
+    const resC = await executeBackupRun(
+      container,
+      { runId: runC.id, trigger: 'manual', destinationId: 'local-nvme' },
+      {
+        env: multiEnv,
+        sourceFactory: makeSourceFactory('runC'),
+        enqueueRun: async (p) => { kickedQueue.push(p) },
+      },
+    )
+    expect(resC.status).toBe('completed')
+    expect(kickedQueue).toEqual([])
+    expect(executionOrder).toEqual(['runA', 'runB', 'runC'])
+  })
+
+  it('8. never leaks absolute host directory paths in status locationSummary and enforces duplicate_target_fingerprint under options.destinationId', async () => {
+    const dupEnv: NodeJS.ProcessEnv = {
+      ...multiEnv,
+      OM_BACKUP_DESTINATIONS: 'local-nvme,dup-local',
+      OM_BACKUP_DEST_DUP_LOCAL_PROVIDER: 'open-mercato/directory',
+      OM_BACKUP_DEST_DUP_LOCAL_OUTPUT_DIR: localDirA,
+    }
+    const configWithDestFilter = await resolveBackupConfig(dupEnv, { destinationId: 'dup-local' })
+    const dupDest = configWithDestFilter.destinations.find((d) => d.id === 'dup-local')
+    expect(dupDest?.configured).toBe(false)
+    expect(dupDest?.errorCode).toBe('duplicate_target_fingerprint')
+
+    const localDest = configWithDestFilter.destinations.find((d) => d.id === 'local-nvme')
+    expect(localDest?.locationSummary).toBe('dest-local')
+    expect(localDest?.locationSummary).not.toContain(tempDir)
+  })
 })

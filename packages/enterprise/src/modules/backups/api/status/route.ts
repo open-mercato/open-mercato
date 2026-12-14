@@ -38,7 +38,7 @@ export async function GET(req: Request) {
   // Read enabled backup schedule bindings BEFORE resolving config so removed/broken targets remain monitored
   const { schedulerAvailable, bindings: scheduleBindings } = await readBackupScheduleBindings(ctx.container)
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     const queueState = await reconcileAndInspectQueueState(ctx.em, config.heartbeatStaleMs)
     const activeRun = queueState.liveRunning ?? queueState.pendingQueue[0] ?? null

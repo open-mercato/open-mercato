@@ -136,27 +136,34 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
       setStatus(statusRes.result)
 
       let resolvedActive: BackupRunDto | null = null
+      const runItems = runsRes.ok && runsRes.result ? runsRes.result.items : []
       if (runsRes.ok && runsRes.result) {
         setRuns(runsRes.result.items)
         setNextCursor(runsRes.result.nextCursor)
         setHasMore(runsRes.result.hasMore)
-        resolvedActive =
-          runsRes.result.items.find((r) => r.status === 'running') ??
-          runsRes.result.items.find((r) => r.status === 'pending') ??
-          null
       }
 
       const statusActiveRunId = statusRes.result.activeRunId
-      if (!resolvedActive && statusActiveRunId) {
-        const activeRes = await apiCall<{ run: BackupRunDto }>(
-          `/api/backups/runs/${statusActiveRunId}`,
-        )
-        if (activeRes.ok && activeRes.result?.run) {
-          const fetched = activeRes.result.run
-          if (fetched.status === 'running' || fetched.status === 'pending') {
-            resolvedActive = fetched
+      if (statusActiveRunId) {
+        const fromList = runItems.find((r) => r.id === statusActiveRunId) ?? null
+        if (fromList && (fromList.status === 'running' || fromList.status === 'pending')) {
+          resolvedActive = fromList
+        } else {
+          const activeRes = await apiCall<{ run: BackupRunDto }>(
+            `/api/backups/runs/${statusActiveRunId}`,
+          )
+          if (activeRes.ok && activeRes.result?.run) {
+            const fetched = activeRes.result.run
+            if (fetched.status === 'running' || fetched.status === 'pending') {
+              resolvedActive = fetched
+            }
           }
         }
+      } else {
+        resolvedActive =
+          runItems.find((r) => r.status === 'running') ??
+          runItems.find((r) => r.status === 'pending') ??
+          null
       }
       setActiveRun(resolvedActive)
 
@@ -654,6 +661,7 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
             onSaved={(updated) => {
               setSchedulerAvailable(updated.schedulerAvailable)
               setSchedules(updated.schedules)
+              void loadAll()
             }}
             onConflictReload={() => loadAll()}
           />
@@ -667,6 +675,7 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
             onSaved={(updated) => {
               setSchedulerAvailable(updated.schedulerAvailable)
               setSchedules(updated.schedules)
+              void loadAll()
             }}
           />
         )}

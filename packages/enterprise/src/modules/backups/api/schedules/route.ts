@@ -22,7 +22,7 @@ export async function GET(req: Request) {
   if (!authorized.ok) return authorized.response
   const { ctx } = authorized
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     const result = await listBackupSchedules(ctx.container, config)
     return backupsJsonResponse(result)
@@ -62,7 +62,7 @@ export async function PUT(req: Request) {
     })
   }
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     const saved = await saveBackupSchedules(
       ctx.container,

@@ -163,6 +163,7 @@ export interface ExecuteBackupRunOverrides {
   sourceFactory?: BackupSourceFactory
   storage?: BackupArtifactStorage
   signal?: AbortSignal
+  enqueueRun?: (payload: BackupRunJobPayload) => Promise<void>
   enqueueVerify?: (payload: BackupVerifyJobPayload) => Promise<void>
   throwOnDeferred?: boolean
   now?: Date
@@ -190,6 +191,75 @@ export function getBackupsRetentionQueue(): Queue<BackupRetentionJobPayload> {
 
 export async function enqueueBackupRun(payload: BackupRunJobPayload): Promise<void> {
   await getBackupsRunQueue().enqueue(payload, { jobType: payload.deletionId ? 'backups.run.delete' : 'backups.run' })
+}
+
+export async function kickNextPendingFifoBackupRun(
+  container: AppContainer,
+  em: EntityManager,
+  config: Pick<ResolvedBackupConfig, 'heartbeatStaleMs'>,
+  options: {
+    enqueueRun?: (payload: BackupRunJobPayload) => Promise<void>
+    now?: Date
+  } = {},
+): Promise<string | null> {
+  try {
+    const nextRun = await withBackupSingleFlightLock(em, async (tx) => {
+      const state = await reconcileAndInspectQueueState(tx, config.heartbeatStaleMs, options.now ?? new Date(), {
+        useExistingManager: true,
+      })
+      if (state.liveRunning) return null
+      return state.pendingQueue[0] ?? null
+    })
+    if (!nextRun) return null
+
+    let verifyAfter = false
+    if (nextRun.scheduleId && typeof container.hasRegistration === 'function' && container.hasRegistration('schedulerService')) {
+      try {
+        const scheduler = container.resolve<{
+          findByModule?: (mod: string, limit?: number) => Promise<Array<{ id: string; targetPayload?: Record<string, unknown> | null }>>
+        }>('schedulerService')
+        if (scheduler && typeof scheduler.findByModule === 'function') {
+          const jobs = await scheduler.findByModule('backups', 100)
+          const matched = jobs.find((job) => job.id === nextRun.scheduleId)
+          verifyAfter = matched?.targetPayload?.verifyAfter === true
+        }
+      } catch {
+        verifyAfter = false
+      }
+    }
+
+    const isPendingResume = Boolean(nextRun.engineBackupId && nextRun.resumable)
+    const kickPayload: BackupRunJobPayload = {
+      runId: nextRun.id,
+      trigger: nextRun.trigger === 'schedule' ? 'schedule' : 'manual',
+      scheduleId: nextRun.scheduleId ?? null,
+      destinationId: nextRun.storageDestinationId ?? null,
+      label: nextRun.label ?? null,
+      userId: nextRun.triggeredByUserId ?? null,
+      verifyAfter,
+      ...(isPendingResume
+        ? {
+            resume: true,
+            resumeRequestedAt: nextRun.lastHeartbeatAt?.toISOString(),
+          }
+        : {}),
+    }
+
+    await (options.enqueueRun ?? enqueueBackupRun)(kickPayload)
+    logger.info('Kicked next pending FIFO backup run', {
+      runId: nextRun.id,
+      destinationId: nextRun.storageDestinationId ?? null,
+      enqueueSequence:
+        nextRun.enqueueSequence !== null && nextRun.enqueueSequence !== undefined
+          ? String(nextRun.enqueueSequence)
+          : null,
+    })
+    return nextRun.id
+  } catch (error) {
+    logger.warn('Failed to kick next pending FIFO backup run', { err: error })
+    reportTelemetryError(error, { module: 'backups', code: 'backups.fifo_kick_failed' })
+    return null
+  }
 }
 
 export async function enqueueBackupVerify(payload: BackupVerifyJobPayload): Promise<void> {
@@ -823,6 +893,7 @@ export async function executeBackupRun(
 }> {
   const em = container.resolve<EntityManager>('em')
   const config = await resolveBackupConfig(overrides.env ?? process.env)
+  let shouldKickNextFifo = false
 
   try {
     const eventAudience = buildEventAudience({
@@ -1014,6 +1085,13 @@ export async function executeBackupRun(
       if (overrides.throwOnDeferred) {
         throw new BackupQueueDeferredError(claimResult.reason, claimResult.runId, claimResult.activeRunId)
       }
+      if (claimResult.reason === 'fifo') {
+        // Out-of-order delivery while no run is active: ensure the earlier FIFO head is awake.
+        await kickNextPendingFifoBackupRun(container, em, config, {
+          enqueueRun: overrides.enqueueRun,
+          now: overrides.now,
+        })
+      }
       return {
         status: 'deferred',
         runId: claimResult.runId,
@@ -1044,6 +1122,7 @@ export async function executeBackupRun(
       return { status: 'skipped', runId: null }
     }
 
+    shouldKickNextFifo = true
     const fork = em.fork()
     const run = await fork.findOne(BackupRun, { id: claimResult.runId })
     if (!run) {
@@ -1483,6 +1562,12 @@ export async function executeBackupRun(
       await releaseSealed?.().catch(reportBackupSideEffect('workspace_lock_release_failed', runId))
     }
   } finally {
+    if (shouldKickNextFifo) {
+      await kickNextPendingFifoBackupRun(container, em, config, {
+        enqueueRun: overrides.enqueueRun,
+        now: overrides.now,
+      })
+    }
     await closeBackupConfigDrivers(config)
   }
 }

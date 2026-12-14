@@ -175,8 +175,7 @@ export function BackupDestinationsGrid({
           const destEnabledSchedules = schedules.filter(
             (s) => s.destinationId === destination.id && s.enabled,
           )
-          const scheduleCount =
-            destination.scheduleCount > 0 ? destination.scheduleCount : destEnabledSchedules.length
+          const scheduleCount = destEnabledSchedules.length
 
           return (
             <article

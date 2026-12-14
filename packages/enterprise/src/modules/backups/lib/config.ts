@@ -196,6 +196,7 @@ export interface ResolvedBackupConfig {
 export interface ResolveBackupConfigOptions {
   registrations?: readonly BackupStorageProviderRegistration[]
   staticOnly?: boolean
+  describeOnly?: boolean
   destinationId?: string
 }
 
@@ -393,8 +394,9 @@ export function buildScopedDestinationEnv(
     const suffix = remainder.slice(targetEnvKey.length + 1)
     if (!suffix || DESTINATION_METADATA_SUFFIXES.has(suffix)) continue
     if (RESERVED_DESTINATION_ENV_SUFFIXES.has(suffix)) {
+      const globalVarName = suffix === 'RECOVERY_ROOT' ? 'OM_RECOVERY_ROOT' : `OM_BACKUP_${suffix}`
       warnings.push(
-        `Ignored reserved destination env variable ${key}; set global OM_BACKUP_${suffix} instead.`,
+        `Ignored reserved destination env variable ${key}; set global ${globalVarName} instead.`,
       )
       continue
     }
@@ -466,7 +468,7 @@ export function extractTargetLocationDetails(target: BackupTargetConfig | null):
           .filter(Boolean)
           .join(' — ') || target.label
     } else if (target.kind === 'directory') {
-      locationSummary = ('outputDir' in target ? target.outputDir : null) ?? directoryName ?? target.label
+      locationSummary = directoryName ?? target.label
     } else {
       locationSummary =
         [bucket ? `${bucket}${prefix ? `/${prefix}` : ''}` : target.label, region, endpointHost]
@@ -867,17 +869,13 @@ export async function resolveBackupConfig(
       const { env: scopedEnv, warnings: scopeWarnings } = buildScopedDestinationEnv(env, envKey!, allValidKeys)
       providerWarnings.push(...scopeWarnings)
 
-      // When options.destinationId is provided, skip driver instantiation for non-selected destinations
-      const resolveOpts: ResolveBackupConfigOptions =
-        options.destinationId && options.destinationId !== entry.id
-          ? { ...options, staticOnly: true }
-          : options
-
+      // Always resolve target descriptors across all destinations so duplicate_target_fingerprint
+      // cannot be bypassed under options.destinationId; immediately close drivers that won't be used.
       const resolved = await resolveSingleProviderTarget({
         providerId,
         env: scopedEnv,
         envKey: envKey!,
-        options: resolveOpts,
+        options,
       })
 
       let destTarget = resolved.target
@@ -911,7 +909,13 @@ export async function resolveBackupConfig(
       }
 
       const location = extractTargetLocationDetails(destTarget)
-      const destConfigured = resolveOpts.staticOnly
+      const shouldCloseDriverImmediately =
+        Boolean(options.describeOnly) ||
+        Boolean(options.destinationId && options.destinationId !== entry.id)
+      if (shouldCloseDriverImmediately && destTarget && 'driver' in destTarget && destTarget.driver) {
+        await Promise.resolve(destTarget.driver.close?.()).catch(() => undefined)
+      }
+      const destConfigured = options.staticOnly
         ? destErrorCode === null && destMissing.length === 0
         : destTarget !== null && destMissing.length === 0 && destErrorCode === null
 
@@ -1112,6 +1116,10 @@ export async function resolveBackupConfig(
     : null
 
   const location = extractTargetLocationDetails(target)
+  const targetFingerprint = target ? backupTargetFingerprint(target) : null
+  if (options.describeOnly && target && 'driver' in target && target.driver) {
+    await Promise.resolve(target.driver.close?.()).catch(() => undefined)
+  }
   const defaultDest: ResolvedBackupDestination = {
     id: DEFAULT_BACKUP_DESTINATION_ID,
     envKey: null,
@@ -1128,7 +1136,7 @@ export async function resolveBackupConfig(
     mode: getBackupTargetMode(target),
     ...(target?.capabilities ? { capabilities: target.capabilities } : {}),
     target,
-    fingerprint: target ? backupTargetFingerprint(target) : null,
+    fingerprint: targetFingerprint,
     ...location,
     retentionDays,
     freshnessHours,

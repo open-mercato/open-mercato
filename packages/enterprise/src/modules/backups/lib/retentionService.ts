@@ -66,10 +66,18 @@ export async function executeBackupRetention(
       const storage = overrideStorage ?? createBackupArtifactStorage(dest.target!)
 
       try {
-        // Protect the newest completed backup independently per destination (by storageTargetFingerprint)
+        // Protect the newest completed backup independently per destination (by storageTargetFingerprint).
+        // In legacy single-destination mode, also allow pre-fingerprint rows (storageTargetFingerprint: null)
+        // while excluding completed rows belonging to a different target fingerprint.
         const newestWhere: Record<string, unknown> = config.multiDestination
           ? { status: 'completed', storageTargetFingerprint: fingerprint }
-          : { status: 'completed' }
+          : {
+              status: 'completed',
+              $or: [
+                { storageTargetFingerprint: fingerprint },
+                { storageTargetFingerprint: null },
+              ],
+            }
         const newestCompleted = await em.fork().findOne(
           BackupRun,
           newestWhere,

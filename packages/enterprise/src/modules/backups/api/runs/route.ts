@@ -124,7 +124,7 @@ export async function GET(req: Request) {
     })
   }
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
 
@@ -243,7 +243,7 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     const rawDestIds: string[] = parsed.data.destinationIds
       ? Array.from(new Set(parsed.data.destinationIds))
