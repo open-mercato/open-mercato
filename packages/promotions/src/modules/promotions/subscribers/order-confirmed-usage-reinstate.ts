@@ -6,6 +6,7 @@ import { buildScopedContainerFromResolve, type ScopedResolveContainer } from '@o
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CodeUsage, PromotionUsage } from '../data/entities'
 import type { PromotionCodeService, PromotionsCodeScope } from '../lib/code-service'
 import { createPostCommitEffects } from '../lib/post-commit-effects'
@@ -89,8 +90,8 @@ async function readOrderStatus(em: EntityManager, orderId: string, scope: Promot
 
 async function hasRevertedUsage(em: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<boolean> {
   const where = { orderId, tenantId: scope.tenantId, organizationId: scope.organizationId, revertedAt: { $ne: null } }
-  if (await em.findOne(PromotionUsage, where)) return true
-  return Boolean(await em.findOne(CodeUsage, where))
+  if (await findOneWithDecryption(em, PromotionUsage, where, undefined, scope)) return true
+  return Boolean(await findOneWithDecryption(em, CodeUsage, where, undefined, scope))
 }
 
 /**
@@ -100,8 +101,8 @@ async function hasRevertedUsage(em: EntityManager, orderId: string, scope: Promo
  */
 async function hasAnyUsage(em: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<boolean> {
   const where = { orderId, tenantId: scope.tenantId, organizationId: scope.organizationId }
-  if (await em.findOne(PromotionUsage, where)) return true
-  return Boolean(await em.findOne(CodeUsage, where))
+  if (await findOneWithDecryption(em, PromotionUsage, where, undefined, scope)) return true
+  return Boolean(await findOneWithDecryption(em, CodeUsage, where, undefined, scope))
 }
 
 function reportFailure(error: unknown, code: string, attributes: Record<string, string>): void {

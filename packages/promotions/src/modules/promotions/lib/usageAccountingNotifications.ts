@@ -1,3 +1,4 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { buildFeatureNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import { notificationTypes } from '../notifications'
@@ -29,6 +30,7 @@ export async function createUsageReinstateBlockedNotification(
   container: ResolverContainer,
   input: UsageReinstateBlockedNotificationInput,
 ): Promise<void> {
+  if (!isModuleEnabled('notifications')) return
   const typeDef = notificationTypes.find((definition) => definition.type === USAGE_REINSTATE_BLOCKED_NOTIFICATION_TYPE)
   if (!typeDef) throw new Error(`[internal] notification type ${USAGE_REINSTATE_BLOCKED_NOTIFICATION_TYPE} is not declared`)
   const notification = buildFeatureNotificationFromType(typeDef, {
@@ -36,7 +38,7 @@ export async function createUsageReinstateBlockedNotification(
     bodyVariables: { orderId: input.orderId },
     sourceEntityType: 'sales:sales_order',
     sourceEntityId: input.orderId,
-    linkHref: `/backend/sales/orders/${input.orderId}`,
+    ...(isModuleEnabled('sales') ? { linkHref: `/backend/sales/orders/${input.orderId}` } : {}),
     groupKey: `${USAGE_REINSTATE_BLOCKED_NOTIFICATION_TYPE}:${input.orderId}:${input.outcome}`,
   })
   const body = input.outcome === 'not_cancelled' ? { bodyKey: BODY_NOT_CANCELLED_KEY, body: BODY_NOT_CANCELLED_KEY } : {}

@@ -15,6 +15,11 @@ import type { AppliedPromotion, RegisterUsageInput, ResolvedEffect, RevertUsageI
 import { PromotionUsageService, type PromotionsUsageScope } from '../promotion-usage-service'
 import { createPostCommitEffects } from '../post-commit-effects'
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
 const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
 
@@ -180,6 +185,7 @@ function appliedPromotion(promotionId: string, effects: ResolvedEffect[]): Appli
 
 beforeEach(() => {
   emitPromotionsEvent.mockClear()
+  mockReportError.mockClear()
 })
 
 describe('PromotionUsageService.registerUsage', () => {
@@ -713,6 +719,27 @@ describe('PromotionUsageService.reinstateUsage', () => {
   function emitted(eventId: string): unknown[] {
     return emitPromotionsEvent.mock.calls.filter(([id]) => id === eventId).map(([, payload]) => payload)
   }
+
+  it.each([
+    { maxBudget: '5.00', code: 'promotions.budget_exhausted_emit_failed', blockedCount: 1 },
+    { maxBudget: null, code: 'promotions.usage_registered_emit_failed', blockedCount: 0 },
+  ])('reports a failed post-commit event without changing the ledger outcome ($code)', async ({ maxBudget, code, blockedCount }) => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables, { maxBudget, budgetCurrency: 'USD' })
+    const row = seedUsage(tables, { promotionId: promotion.id })
+    const failure = new Error('[internal] event transport unavailable')
+    emitPromotionsEvent.mockRejectedValueOnce(failure)
+
+    const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result.blockedCount).toBe(blockedCount)
+    expect(row.revertedAt !== null).toBe(blockedCount === 1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'promotions',
+      code,
+      attributes: { promotionId: promotion.id, orderId: 'order-1', tenantId: TENANT, organizationId: ORG },
+    })
+  })
 
   it('clears revertedAt on the reverted rows of the order and emits usage.registered per promotion', async () => {
     const { em, tables } = createFakeEm()

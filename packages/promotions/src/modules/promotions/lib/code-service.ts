@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AwilixContainer } from 'awilix'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -753,11 +754,11 @@ export class PromotionCodeService {
     scope: PromotionsCodeScope,
     options: { postCommit?: PostCommitEffects } = {},
   ): Promise<ReinstateCodeUseResult> {
-    const matchedRows = await em.find(CodeUsage, {
+    const matchedRows = await findWithDecryption(em, CodeUsage, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       orderId: input.orderId,
-    })
+    }, undefined, scope)
     if (matchedRows.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
 
     const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
@@ -773,13 +774,16 @@ export class PromotionCodeService {
         em,
         [
           async () => {
-            const codes = await em.find(
+            const codes = await findWithDecryption(
+              em,
               Code,
               { id: { $in: Array.from(new Set(pendingRows.map((row) => row.codeId))) }, tenantId: scope.tenantId, organizationId: scope.organizationId },
               { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+              scope,
             )
             for (const code of codes) lockedCodes.set(code.id, code)
-            const lockedUsages = await em.find(
+            const lockedUsages = await findWithDecryption(
+              em,
               CodeUsage,
               {
                 id: { $in: pendingRows.map((row) => row.id) },
@@ -788,6 +792,7 @@ export class PromotionCodeService {
                 revertedAt: { $ne: null },
               },
               { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+              scope,
             )
             const generatedCodeIds = Array.from(
               new Set(lockedUsages.flatMap((usage) => (usage.generatedCodeId ? [usage.generatedCodeId] : []))),
@@ -795,18 +800,20 @@ export class PromotionCodeService {
             const lockedGeneratedCodes = new Map<string, GeneratedCode>()
             const heldGeneratedCodeIds = new Set<string>()
             if (generatedCodeIds.length > 0) {
-              const generatedCodes = await em.find(
+              const generatedCodes = await findWithDecryption(
+                em,
                 GeneratedCode,
                 { id: { $in: generatedCodeIds }, tenantId: scope.tenantId, organizationId: scope.organizationId },
                 { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+                scope,
               )
               for (const generatedCode of generatedCodes) lockedGeneratedCodes.set(generatedCode.id, generatedCode)
-              const liveUses = await em.find(CodeUsage, {
+              const liveUses = await findWithDecryption(em, CodeUsage, {
                 generatedCodeId: { $in: generatedCodeIds },
                 tenantId: scope.tenantId,
                 organizationId: scope.organizationId,
                 revertedAt: null,
-              })
+              }, undefined, scope)
               for (const use of liveUses) if (use.generatedCodeId) heldGeneratedCodeIds.add(use.generatedCodeId)
             }
             for (const lockedUsage of [...lockedUsages].sort((left, right) => byId(left.id, right.id))) {

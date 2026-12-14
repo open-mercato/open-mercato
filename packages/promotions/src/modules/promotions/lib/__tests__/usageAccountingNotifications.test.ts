@@ -1,6 +1,9 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getRecipientUserIdsForFeature } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
 import { notificationTypes } from '../../notifications'
 import { createUsageReinstateBlockedNotification } from '../usageAccountingNotifications'
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({ isModuleEnabled: jest.fn(() => true) }))
 
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationRecipients', () => ({
   getRecipientUserIdsForFeature: jest.fn(),
@@ -57,6 +60,7 @@ function buildHarness() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(isModuleEnabled).mockReturnValue(true)
   getRecipientsMock.mockResolvedValue(['user-same-org', 'user-other-org'])
 })
 
@@ -155,5 +159,22 @@ describe('createUsageReinstateBlockedNotification', () => {
     })
 
     expect(created()).toEqual([])
+  })
+})
+
+describe('optional notification peers', () => {
+  it('does not resolve or create notifications when the module is disabled', async () => {
+    jest.mocked(isModuleEnabled).mockImplementation((moduleId) => moduleId !== 'notifications')
+    const resolve = jest.fn(() => { throw new Error('[internal] disabled notification peer resolved') })
+    await createUsageReinstateBlockedNotification({ resolve }, { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID, outcome: 'cancelled' })
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('omits the order link when sales is disabled while retaining the refusal notice', async () => {
+    jest.mocked(isModuleEnabled).mockImplementation((moduleId) => moduleId !== 'sales')
+    const { container, created } = buildHarness()
+    await createUsageReinstateBlockedNotification(container, { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID, outcome: 'cancelled' })
+    expect(created()).toHaveLength(1)
+    expect(created()[0].linkHref).toBeUndefined()
   })
 })

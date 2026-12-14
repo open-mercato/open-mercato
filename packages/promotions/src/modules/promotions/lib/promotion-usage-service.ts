@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -11,6 +12,7 @@ import {
   type DecimalInput,
 } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Promotion, PromotionUsage } from '../data/entities'
 import { emitPromotionsEvent } from '../events'
 import { runOrDefer, type PostCommitEffects } from './post-commit-effects'
@@ -68,6 +70,11 @@ async function emitRegisteredEvent(promotionId: string, orderId: string, scope: 
     )
   } catch (err) {
     usageLogger.warn('[internal] promotions.usage.registered emit failed', { promotionId, orderId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'promotions',
+      code: 'promotions.usage_registered_emit_failed',
+      attributes: { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    })
   }
 }
 
@@ -92,6 +99,11 @@ async function emitBudgetExhaustedEvent(
     )
   } catch (err) {
     usageLogger.warn('[internal] promotions.promotion.budget_exhausted emit failed', { promotionId, orderId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'promotions',
+      code: 'promotions.budget_exhausted_emit_failed',
+      attributes: { promotionId, orderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    })
   }
 }
 
@@ -311,12 +323,12 @@ export class PromotionUsageService {
     scope: PromotionsUsageScope,
     options: { postCommit?: PostCommitEffects } = {},
   ): Promise<{ ok: true; reinstatedCount: number; blockedCount: number }> {
-    const candidates = await em.find(PromotionUsage, {
+    const candidates = await findWithDecryption(em, PromotionUsage, {
       orderId: input.orderId,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       revertedAt: { $ne: null },
-    })
+    }, undefined, scope)
     if (candidates.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
 
     const promotionIds = Array.from(new Set(candidates.map((row) => row.promotionId)))
@@ -327,13 +339,16 @@ export class PromotionUsageService {
       em,
       [
         async () => {
-          const promotions = await em.find(
+          const promotions = await findWithDecryption(
+            em,
             Promotion,
             { id: { $in: promotionIds }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
             { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+            scope,
           )
           const promotionsById = new Map(promotions.map((promotion) => [promotion.id, promotion]))
-          const rows = await em.find(
+          const rows = await findWithDecryption(
+            em,
             PromotionUsage,
             {
               id: { $in: candidates.map((row) => row.id) },
@@ -342,6 +357,7 @@ export class PromotionUsageService {
               revertedAt: { $ne: null },
             },
             { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+            scope,
           )
           for (const row of rows) {
             const promotion = promotionsById.get(row.promotionId)
