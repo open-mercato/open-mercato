@@ -1,4 +1,5 @@
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -80,6 +81,14 @@ export async function GET(
   }
 
   try {
+    // External routed queues (e.g. Kafka) have no random-access per-job log store; degrade cleanly without BullMQ.
+    if (isExternalQueueSelected(queueName)) {
+      return NextResponse.json({
+        error: translate('scheduler.error.bullmq_required', 'BullMQ job logs are only available with QUEUE_STRATEGY=async'),
+        available: false,
+      }, { status: 400 })
+    }
+
     // Check if using async strategy
     const queueStrategy = resolveQueueStrategySetting()
     if (queueStrategy !== 'async') {
