@@ -278,6 +278,8 @@
   "promotions.operators.lt": "Mniejsze niż",
   "promotions.operators.lte": "Mniejsze lub równe",
   "promotions.operators.neq": "Różne od",
+  "promotions.optionalRequires.notifications": "Powiadomienia o odmowie przywrócenia użycia promocji",
+  "promotions.optionalRequires.sales": "Linki do zamówień po odmowie przywrócenia użycia promocji",
   "promotions.rules.delete": "Usuń regułę",
   "promotions.rules.typeLabel": "Typ reguły",
   "promotions.rules.typePlaceholder": "Wybierz typ reguły...",
