@@ -90,7 +90,7 @@ PR: #12513
 
 ### Phase 4: Private Enterprise Kit, Guard, Cloudflare R2 & Google Cloud Storage
 
-- [ ] 4.1 Create @open-mercato/enterprise-storage-kit and extend enterprise-contribution-guard to packages/enterprise-*/
+- [x] 4.1 Create @open-mercato/enterprise-storage-kit and extend enterprise-contribution-guard to packages/enterprise-*/ — e15bec48e4
 - [ ] 4.2 Create @open-mercato/enterprise-storage-cloudflare-r2 with conformance suite and TC-ATT-036
 - [ ] 4.3 Create @open-mercato/enterprise-storage-gcs with conformance suite, TC-ATT-037, and retired-key verification
 
