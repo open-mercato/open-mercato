@@ -347,6 +347,46 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     }])
   })
 
+  it('lets an admitted delivery claim when persistence of the final acknowledgement fails', async () => {
+    await insertDueSchedule()
+    await reserveDueOccurrencesInEm(forkEm(), reservationOptions)
+    const options = { ...publicationOptions, maxAttempts: 1 }
+    const connection = orm.em.getConnection()
+    const execute = connection.execute.bind(connection)
+    const lostAcknowledgement = jest.spyOn(connection, 'execute').mockImplementation(async (sql, ...args) => {
+      if (typeof sql === 'string' && sql.includes("set delivery_state = 'accepted'")) {
+        throw new Error('[internal] Simulated acceptance write failure')
+      }
+      return execute(sql, ...args)
+    })
+    let delivery: PostgresExecutionEnvelope | undefined
+    try {
+      await expect(publishPendingOccurrencesInEm(forkEm(), async (envelope, { jobId }) => {
+        delivery = envelope
+        return jobId
+      }, options)).rejects.toThrow('Simulated acceptance write failure')
+    } finally {
+      lostAcknowledgement.mockRestore()
+    }
+
+    const em = forkEm()
+    const inspect = () => em.execute('select execution_state, delivery_state, attention_reason from scheduled_job_occurrences')
+    await expect(inspect()).resolves.toEqual([{ execution_state: 'pending', delivery_state: 'pending', attention_reason: null }])
+    await em.execute("update scheduled_job_occurrences set lease_expires_at = now() - interval '1 second'")
+    const publisher = jest.fn()
+    await expect(publishPendingOccurrencesInEm(forkEm(), publisher, { ...options, leaseOwner: 'ctrl-b' }))
+      .resolves.toMatchObject({ attentionRequiredCount: 1, publishedCount: 0 })
+    expect(publisher).not.toHaveBeenCalled()
+    await expect(inspect()).resolves.toEqual([
+      { execution_state: 'attention_required', delivery_state: 'failed', attention_reason: 'publish_confirmation_unknown' },
+    ])
+    if (!delivery) throw new Error('[internal] No admitted delivery')
+    const claim = await claimScheduledJobOccurrence(forkEm(), delivery)
+    expect(claim).not.toBeNull()
+    await expect(claimScheduledJobOccurrence(forkEm(), delivery)).resolves.toBeNull()
+    await expect(inspect()).resolves.toEqual([{ execution_state: 'claimed', delivery_state: 'accepted', attention_reason: null }])
+  })
+
   it('charges only publication entries across two interrupted 50-row reservations', async () => {
     const { scheduleId } = await insertDueSchedule()
     const em = forkEm()
@@ -467,9 +507,16 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
       .toEqual([{ execution_state: 'attention_required', attention_reason: 'worker_claim_stale' }])
 
+    const actorId = randomUUID()
+    await expect(resolveOccurrenceIncident(forkEm(), { tenantId: occurrence.tenant_id, organizationId: null }, {
+      id: occurrence.id, actorId, outcome: 'unconfirmed',
+    })).resolves.toBe(true)
     await settleScheduledJobOccurrence(forkEm(), authority, 'completed', { claimToken: aged.claim_token })
-    expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
-      .toEqual([{ execution_state: 'completed', attention_reason: null }])
+    expect(await forkEm().execute(
+      'select execution_state, attention_reason, resolved_by_user_id, resolution_outcome from scheduled_job_occurrences',
+    )).toEqual([{
+      execution_state: 'completed', attention_reason: null, resolved_by_user_id: actorId, resolution_outcome: 'unconfirmed',
+    }])
   })
 
   it('reclaims expired publisher lease after crash, surfaces stale worker claims as attention_required, and prunes settled rows', async () => {

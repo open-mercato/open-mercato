@@ -49,15 +49,28 @@ export async function beginScheduleExecution(
      where ? and history.scope_type = excluded.scope_type
        and history.tenant_id is not distinct from excluded.tenant_id
        and history.organization_id is not distinct from excluded.organization_id
-       and ((history.outcome is null and history.attempts_made <= excluded.attempts_made)
-         or (history.retryable and history.attempts_made < excluded.attempts_made))
+       and history.outcome = 'failed'
+       and history.retryable
+       and history.attempts_made < excluded.attempts_made
      returning run_id`,
     [
       ...scopeParams(schedule), runId, input.queueJobId, isManual ? 'manual' : 'scheduled',
       isManual ? input.triggeredByUserId ?? null : null, input.attemptNumber, token, !input.occurrenceId,
     ],
   )
-  return rows.length ? { runId, token } : null
+  if (rows.length) return { runId, token }
+  if (!input.occurrenceId && input.attemptNumber > 1) {
+    await conn.execute(
+      `update scheduled_job_executions
+       set reason = 'execution_result_unknown'
+       where scheduled_job_id = ? and scope_type = ?
+         and tenant_id is not distinct from ?::uuid and organization_id is not distinct from ?::uuid
+         and run_id = ? and attempts_made < ? and outcome is null`,
+      [...scopeParams(schedule), runId, input.attemptNumber],
+      'run',
+    )
+  }
+  return null
 }
 
 export async function finishScheduleExecution(
@@ -128,11 +141,15 @@ export async function listScheduleExecutionHistory(
        select case when history.run_id like 'occurrence:%' then split_part(history.run_id, ':', 2)
                    else history.queue_job_id end as id,
               history.started_at, coalesce(history.finished_at, occ.settled_at) as finished_at,
-              coalesce(history.outcome, case when occ.execution_state = 'attention_required' then 'attention_required' end) as outcome,
+              coalesce(history.outcome,
+                case when occ.execution_state in ('attention_required', 'failed', 'skipped') then occ.execution_state end,
+                case when history.reason = 'execution_result_unknown' then 'attention_required' end) as outcome,
               coalesce(history.reason, case when history.outcome is null then occ.attention_reason end) as reason,
               history.queue_job_id, history.trigger_source, history.triggered_by_user_id,
               case when history.outcome is null then greatest(history.attempts_made - 1, 0) else history.attempts_made end as attempts_made,
-              true as has_started, false as legacy_completed, history.run_id as sort_id
+              true as has_started,
+              coalesce(occ.execution_state = 'completed', false) as legacy_completed,
+              history.run_id as sort_id
        from scheduled_job_executions as history
        left join occurrences as occ on history.run_id = 'occurrence:' || occ.id::text
        where history.scheduled_job_id = ? and history.scope_type = ?

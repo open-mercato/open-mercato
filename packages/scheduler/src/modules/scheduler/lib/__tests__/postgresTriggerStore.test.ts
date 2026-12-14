@@ -158,7 +158,7 @@ describe('postgresTriggerStore', () => {
     expect(supersededUpdate).toBeDefined()
     const acceptedUpdate = execute.mock.calls.find(([sql]) => String(sql).includes("delivery_state = 'accepted'"))
     expect(acceptedUpdate).toBeDefined()
-    expect(String(acceptedUpdate![0])).toContain("and delivery_state = 'pending'")
+    expect(String(acceptedUpdate![0])).toContain("and delivery_state in ('pending', 'accepted')")
   })
 
   it('derives deployment health exclusively from global scheduler_trigger_heartbeats', async () => {

@@ -21,6 +21,7 @@ const logger = createLogger('scheduler').child({ component: 'postgres-trigger-st
 const STALE_CLAIM_BATCH_SIZE = 100
 const attentionErrorCodes = {
   publish_attempts_exhausted: 'scheduler.occurrence_publish_attempts_exhausted',
+  publish_confirmation_unknown: 'scheduler.occurrence_publish_confirmation_unknown',
   worker_claim_stale: 'scheduler.occurrence_worker_claim_stale',
 } as const
 
@@ -490,12 +491,13 @@ async function markPublicationExhausted(
   conn: ReturnType<typeof getSqlExecutor>,
   occurrence: ClaimedOccurrenceRow,
   leaseOwner: string,
+  reason: 'publish_attempts_exhausted' | 'publish_confirmation_unknown',
 ): Promise<void> {
   const marked = await conn.execute<Array<{ id: string }>>(
     `update scheduled_job_occurrences
      set delivery_state = 'failed',
          execution_state = 'attention_required',
-         attention_reason = 'publish_attempts_exhausted',
+         attention_reason = ?,
          queue_job_id = coalesce(queue_job_id, ?),
          lease_owner = null,
          lease_expires_at = null,
@@ -505,7 +507,7 @@ async function markPublicationExhausted(
        and delivery_state = 'pending'
        and execution_state = 'pending'
      returning id`,
-    [buildOccurrenceQueueJobId(occurrence.id), occurrence.id, leaseOwner],
+    [reason, buildOccurrenceQueueJobId(occurrence.id), occurrence.id, leaseOwner],
   )
   if (marked.length > 0) {
     await emitAttentionRequiredNotification({
@@ -513,7 +515,7 @@ async function markPublicationExhausted(
       occurrenceId: occurrence.id,
       tenantId: occurrence.tenant_id ?? null,
       organizationId: occurrence.organization_id ?? null,
-      reason: 'publish_attempts_exhausted',
+      reason,
     })
   }
 }
@@ -664,7 +666,7 @@ export async function publishPendingOccurrencesInEm(
     }
 
     if (toInt(occ.attempt_count) >= options.maxAttempts) {
-      await markPublicationExhausted(conn, occ, leaseOwner)
+      await markPublicationExhausted(conn, occ, leaseOwner, 'publish_confirmation_unknown')
       continue
     }
 
@@ -683,28 +685,15 @@ export async function publishPendingOccurrencesInEm(
     )
     if (!attempt) continue
 
+    let queueJobId: string
     try {
-      const queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
-      const accepted = await conn.execute<Array<{ id: string }>>(
-        `update scheduled_job_occurrences
-         set delivery_state = 'accepted',
-             queue_job_id = ?,
-             lease_owner = null,
-             lease_expires_at = null,
-             updated_at = case when execution_state = 'pending' then now() else updated_at end
-         where id = ?
-           and lease_owner = ?
-           and delivery_state = 'pending'
-         returning id`,
-        [queueJobId, occ.id, leaseOwner],
-      )
-      publishedCount += accepted.length
+      queueJobId = await publisher(envelope, { jobId: buildOccurrenceQueueJobId(occ.id) })
     } catch {
       failedCount += 1
       lastErrorCode = 'publish_failed'
       const attempts = toInt(attempt.attempt_count)
       if (attempts >= options.maxAttempts) {
-        await markPublicationExhausted(conn, occ, leaseOwner)
+        await markPublicationExhausted(conn, occ, leaseOwner, 'publish_attempts_exhausted')
       } else {
         const backoffMs = Math.min(60_000, 1_000 * (2 ** Math.max(0, attempts - 1)))
         await conn.execute(
@@ -720,7 +709,23 @@ export async function publishPendingOccurrencesInEm(
           [backoffMs, occ.id, leaseOwner],
         )
       }
+      continue
     }
+
+    const accepted = await conn.execute<Array<{ id: string }>>(
+      `update scheduled_job_occurrences
+       set delivery_state = 'accepted',
+           queue_job_id = ?,
+           lease_owner = null,
+           lease_expires_at = null,
+           updated_at = case when execution_state = 'pending' then now() else updated_at end
+       where id = ?
+         and lease_owner = ?
+         and delivery_state in ('pending', 'accepted')
+       returning id`,
+      [queueJobId, occ.id, leaseOwner],
+    )
+    publishedCount += accepted.length
   }
 
   // Step 3: Aggregate sanitized pending/attention metrics for the heartbeat projection.

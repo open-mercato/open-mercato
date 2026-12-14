@@ -130,9 +130,11 @@ export function SchedulerIncidents() {
           {result.items.map((row) => {
             const reason = row.reason === 'publish_attempts_exhausted'
               ? t('scheduler.incidents.exhausted', 'Publish attempts exhausted')
-              : row.reason === 'worker_claim_stale'
-                ? t('scheduler.incidents.stale', 'Worker claim expired')
-                : row.reason ?? t('scheduler.incidents.unknown', 'Unknown outcome')
+              : row.reason === 'publish_confirmation_unknown'
+                ? t('scheduler.incidents.publication_unknown', 'Queue acceptance could not be confirmed')
+                : row.reason === 'worker_claim_stale'
+                  ? t('scheduler.incidents.stale', 'Worker claim expired')
+                  : t('scheduler.incidents.unknown', 'Unknown outcome')
             return (
               <li key={row.id} className="flex items-start justify-between gap-3 p-3">
                 <div className="min-w-0 space-y-1">

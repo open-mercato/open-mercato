@@ -307,18 +307,29 @@ async function runWithHistory(
   })
   if (!write) return { state: 'skipped', attentionReason: 'already_recorded' }
 
+  const recordOutcome = async (
+    state: ScheduleOutcome['state'],
+    options: { reason?: string; retryable?: boolean },
+  ): Promise<void> => {
+    try {
+      await finishScheduleExecution(em, schedule, write, state, options)
+    } catch {
+      await finishScheduleExecution(em, schedule, write, state, options)
+    }
+  }
+
   const recordEffect = (state: 'completed' | 'dispatched') => { execution.confirmedEffect = state }
   let outcome: ScheduleOutcome
   try {
     outcome = await runSchedule(schedule, payload, ctx, em, rbacService, execution, recordEffect)
   } catch (error) {
     const effect = execution.confirmedEffect
-    await finishScheduleExecution(em, schedule, write, effect ?? 'failed', effect ? {} : {
+    await recordOutcome(effect ?? 'failed', effect ? {} : {
       reason: 'execution_error', retryable: !payload.occurrenceId,
     })
     throw error
   }
-  await finishScheduleExecution(em, schedule, write, outcome.state, { reason: outcome.attentionReason })
+  await recordOutcome(outcome.state, { reason: outcome.attentionReason })
   try {
     await pruneScheduleExecutionHistory(em, schedule)
   } catch (error) {

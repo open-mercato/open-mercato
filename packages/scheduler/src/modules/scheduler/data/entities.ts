@@ -237,11 +237,15 @@ export class SchedulerTriggerHeartbeat {
 
 @Entity({ tableName: 'scheduled_job_executions' })
 @Index({ name: 'scheduled_job_executions_history_idx', properties: ['scheduledJobId', 'startedAt', 'runId'] })
+@Unique({ name: 'scheduled_job_executions_run_uniq', properties: ['scheduledJobId', 'runId'] })
 export class ScheduledJobExecution {
-  @PrimaryKey({ name: 'scheduled_job_id', type: 'uuid' })
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'scheduled_job_id', type: 'uuid' })
   scheduledJobId!: string
 
-  @PrimaryKey({ name: 'run_id', type: 'text' })
+  @Property({ name: 'run_id', type: 'text' })
   runId!: string
 
   @Property({ name: 'tenant_id', type: 'uuid', nullable: true })

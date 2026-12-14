@@ -122,6 +122,35 @@ describeWithPostgres('scheduler execution history on PostgreSQL', () => {
     })])
   })
 
+  it('does not re-execute an unfinished queue run and projects a settled occurrence despite an unfinished history row', async () => {
+    const em = orm.em.fork()
+    const schedule = { id: randomUUID(), ...scope }
+    const queueJobId = randomUUID()
+    const firstWrite = await beginScheduleExecution(em, schedule, { queueJobId, attemptNumber: 1 })
+    expect(firstWrite).not.toBeNull()
+    await expect(beginScheduleExecution(em, schedule, { queueJobId, attemptNumber: 2 })).resolves.toBeNull()
+    await expect(listScheduleExecutionHistory(em, schedule, 1, 10)).resolves.toMatchObject({
+      items: [{ id: queueJobId, outcome: 'attention_required', reasonCode: 'execution_result_unknown' }],
+    })
+    await finishScheduleExecution(em, schedule, firstWrite!, 'dispatched')
+
+    const [occurrence] = await em.execute<Array<{ id: string }>>(
+      `insert into scheduled_job_occurrences (
+         scheduled_job_id, tenant_id, organization_id, scope_type, trigger_revision,
+         scheduled_at, execution_state, delivery_state, claimed_at, settled_at
+       )
+       values (?, ?, ?, 'organization', 1, now(), 'completed', 'accepted', now(), now())
+       returning id`,
+      [schedule.id, scope.tenantId, scope.organizationId],
+    )
+    await beginScheduleExecution(em, schedule, { occurrenceId: occurrence.id, queueJobId: `occ-${occurrence.id}`, attemptNumber: 1 })
+    const result = await listScheduleExecutionHistory(em, schedule, 1, 10)
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: occurrence.id, status: 'completed', outcome: null, finishedAt: expect.any(String) }),
+      expect.objectContaining({ id: queueJobId, outcome: 'dispatched', reasonCode: null }),
+    ]))
+  })
+
   it('projects legacy occurrence evidence and shows attention for a stale claimed run without duplicating it', async () => {
     const em = orm.em.fork()
     const schedule = { id: randomUUID(), ...scope }
