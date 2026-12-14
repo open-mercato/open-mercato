@@ -24,3 +24,11 @@
 - Independent review: 1 blocker (waiver pending, RL-17, owner action), 1 major declined (second session read is mandated by spec §8.4 and the brief), 1 minor fixed in 4.1-review-fix (identity re-checks on the cart.get yield path, merge target and undo survivor under the locks), 1 nit declined (next/server.js is on the card's Must keep list). Disposition table in PLAN.md.
 - Managed ephemeral run (`yarn mercato test:integration`, filter BIND + STORE-01, R1-12, R13-01, ERR-01, CONC-01-05): every named regression suite passed; TC-CART-BIND-01 and 02 passed; BIND-03 failed because trigger 2 fires only on a buyer-digest change and a group-less buyer's digest equals an anonymous one (pre-existing; recorded in spec rev 10.11). The suite now uses a grouped buyer. BIND-05/06 did not run (serial mode after the failure).
 - Environment: Playwright config loading takes ~10 min under the shared machine's load; the kept app stopped when the runner exited, so the fixed BIND spec is re-run in a fresh ephemeral run on the final head.
+
+## 2026-12-14T17:29:16Z — final gate
+- Head `cc1713f6b8`: Playwright 19/19 (TC-CART-BIND-01/02/03/05/06 plus STORE-01, R1-12, R13-01, ERR-01, CONC-01-05) on a fresh managed ephemeral app; cart unit 646, cart real-PG 8 suites / 41 tests, core 38,598 tests (3 `pl_PL`-locale failures in untouched staff/warranty_claims suites, which pass under `en_US`), root typecheck 114/114, module coupling, i18n, fragment check.
+- Not run locally: whole-monorepo `yarn test` (shared machine; cart and core, the only packages with source changes, ran in full). CI skips most jobs on a draft.
+- Review verdict posted as review 6335872740: changes requested only by the pending waiver.
+
+## 2026-12-14T17:29:16Z — run end (blocked on owner decision)
+- PR https://github.com/open-mercato/open-mercato/pull/12567 stays a draft with `Status: in-progress`: Step 3.1 waits for RL-17 (named core-team `waiver_by`). Labels: review, bug, security, needs-qa, priority-high, risk-high. Lock released after this commit; worktree removed. Resume with `om-auto-continue-pr-loop 12567`.
