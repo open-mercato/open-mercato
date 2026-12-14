@@ -353,7 +353,8 @@ export async function writeRollupsForOrg(em: EntityManager, scope: MetricScope):
            window_end = excluded.window_end,
            computed_at = excluded.computed_at,
            metrics = excluded.metrics,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at
+         where agent_metric_rollups.tenant_id = excluded.tenant_id`,
         [
           scope.tenantId,
           scope.organizationId,

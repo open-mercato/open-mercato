@@ -199,16 +199,21 @@ export async function recomputeProcessInstance(
 
   let costMinor: number | null = null
   const costCurrencies = new Set<string>()
+  let hasUntaggedCost = false
   for (const run of runs) {
     if (run.costMinor == null) continue
     costMinor = (costMinor ?? 0) + Number(run.costMinor)
-    if (run.currency) costCurrencies.add(run.currency)
+    const normalizedCurrency = typeof run.currency === 'string' && run.currency.trim().length > 0
+      ? run.currency.trim().toUpperCase()
+      : null
+    if (normalizedCurrency) costCurrencies.add(normalizedCurrency)
+    else hasUntaggedCost = true
   }
-  const hasMixedCostCurrencies = costCurrencies.size > 1
+  const hasMixedCostCurrencies = costCurrencies.size > 1 || (costCurrencies.size > 0 && hasUntaggedCost)
   if (hasMixedCostCurrencies) {
     costMinor = null
   }
-  const costCurrency = costCurrencies.size === 1 ? Array.from(costCurrencies)[0] : null
+  const costCurrency = !hasMixedCostCurrencies && costCurrencies.size === 1 ? Array.from(costCurrencies)[0] : null
 
   const timestamps = [...runs, ...proposals]
   // A row started by its process definition already knows when the EXECUTION was

@@ -320,6 +320,19 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(row.costCurrency).toBeNull()
   })
 
+  it('normalizes currency case and refuses to mix currency-tagged and untagged runs', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor, { id: RUN_A, costMinor: 100, currency: 'usd' })
+    seedRun(storeFor, { id: RUN_B, costMinor: 50, currency: 'USD' })
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: 150, costCurrency: 'USD' })
+
+    seedRun(storeFor, { id: 'run-untagged', costMinor: 25, currency: null })
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: null, costCurrency: null })
+  })
+
   it('replaying the same event is a no-op on row count and aggregates', async () => {
     const { em, storeFor } = createFakeEm()
     seedRun(storeFor)

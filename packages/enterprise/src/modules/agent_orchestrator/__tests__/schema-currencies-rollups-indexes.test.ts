@@ -145,11 +145,6 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
   })
 
   it('adds high-impact indexes and removes redundant/cross-org indexes', () => {
-    expect(indexNamesOf(tableOf(snapshot, 'agent_proposals'))).toEqual(
-      expect.objectContaining({
-        has: expect.any(Function),
-      }),
-    )
     expect(indexNamesOf(tableOf(snapshot, 'agent_proposals')).has('agent_proposals_workflow_instance_idx')).toBe(true)
     expect(indexNamesOf(tableOf(snapshot, 'agent_proposals')).has('agent_proposals_org_source_disposition_created_idx')).toBe(true)
 
