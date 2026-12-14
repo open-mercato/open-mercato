@@ -32,6 +32,8 @@
 | `ai-tools.ts` | `aiTools` | MCP AI tool definitions |
 | `ai-agents.ts` | `aiAgents` | AI agent definitions (chat/object runtimes, tool allowlists, mutation policy) |
 | `api/interceptors.ts` | `interceptors` | API route interception hooks (before/after) |
+| `encryption.ts` | `defaultEncryptionMaps` | Field-level encryption maps per entity |
+| `privacy.ts` | `privacy` / default | GDPR privacy data classes (`dataClasses`) and reasoned `exemptTables` |
 | `data/entities.ts` | — | MikroORM entities |
 | `data/validators.ts` | — | Zod validation schemas |
 | `data/extensions.ts` | `extensions` | Entity extensions (module links) |
@@ -95,6 +97,15 @@ The codebase has two categories of generated files. Both are auto-written by too
 | **Versioned** | Next to source as `<name>.generated.ts` / `<name>.generated.tsx` / `<name>-generated.d.ts` — e.g. `apps/mercato/src/official-modules.generated.ts`, `packages/core/src/generated-shims/entities.ids.generated.ts`, `packages/ui/src/backend/fields/registry.generated.ts`, `packages/ui/src/backend/icons/lucideRegistry.generated.tsx`, `packages/ai-assistant/src/modules/ai_assistant/lib/ai-{tools,agents}-generated.d.ts` | Yes | Yes — they are NOT inside any `generated/` folder and NOT inside `.mercato`, so the find-and-delete pattern doesn't match them | Source-of-truth state that must travel with the repo: module-activation config (`official-modules.json` → `official-modules.generated.ts`), frozen entity-id maps that protect against typos at type-check time, and registry shapes that other typed code imports. |
 
 **Before moving a versioned generated file into a `generated/` folder:** read `.ai/specs/2026-05-19-official-modules-generated-location-decision.md` — `scripts/clean-generated.mjs` wipes every `generated/` folder, so a move requires coordinated changes to `.gitignore` and the clean script. Don't do it piecemeal.
+
+## Privacy authoring (`privacy.ts` & DI drivers)
+
+Every module that owns database tables or derived stores MUST ship a module-root `privacy.ts` exporting `privacy: PrivacyModuleDeclaration` (default + named export) and register any declared DI handlers in `di.ts`:
+
+1. **Declare every table or derived store.** Put tables holding personal data into `dataClasses` (`id: '<module>.<snake>'`, `subjectKinds`, `identifierKinds`, `tables`, `handler`, `eraseMode`, `erasePhase: 'dependant' | 'root' | 'post_erase'`, `eraseOrder`, `supportedEraseModes`, `capabilities`). Put configuration, catalog, statutory-ledger, or age-bounded operational tables into `exemptTables` with an explicit non-empty `reason`.
+2. **Keep writes owner-scoped and idempotent.** Implement `countSubject`, `exportSubject`, and `eraseSubject` (or `postErase` for `post_erase` cleanup drivers) on the module's DI `PrivacyHandler`. Always read with `findWithDecryption`, filter by `scope.tenantId` (and `scope.organizationId` when set), never write on `opts.dryRun === true`, return `organizationId: row.organizationId ?? null` on every ref, and never import peer modules' ORM entities (use optional DI via `allowUnregistered: true`).
+3. **Verify coverage and facts.** Run `yarn generate` and run `privacy-table-coverage.test.ts` (monorepo) or `src/__tests__/privacy-coverage.test.ts` (standalone app, zero baseline). The CLI generator publishes source-linked `privacy` metadata into module facts.
+4. **Enterprise caller boundary.** OSS and app modules keep their `privacy.ts` declarations and DI handlers inert when Enterprise `data_exit` is absent or disabled. See `apps/mercato/src/modules/example/privacy.ts` and `apps/mercato/src/modules/example/lib/privacy.ts` for a worked reference.
 
 ## Audit payload redaction
 

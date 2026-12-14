@@ -4,7 +4,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { acceptanceEndpoint, accountSnapshot, expectRecordPreserved, invitationEndpoint, invitationSnapshot } from './fixtures/invitationCompany'
-import { expectGenericRefusal, fillInvitation, openInvitation, signInStaff, submitInvitation, test } from './fixtures/invitationCompanyBrowser'
+import { expectGenericRefusal, fillInvitation, openInvitation, signInStaff, submitInvitation, test, waitForPortalDashboard } from './fixtures/invitationCompanyBrowser'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'portal', 'customer_accounts'] }
 
@@ -33,6 +33,7 @@ test('an authenticated second editor causes repeated stale refusal, followed by 
   await openInvitation(page, fixture)
   await fillInvitation(page, fixture)
   expect((await submitInvitation(page)).status()).toBe(201)
+  await waitForPortalDashboard(page)
   await drainIntegrationQueue('events')
   const accepted = await accountSnapshot(fixture)
   expect(accepted.users).toHaveLength(1)
