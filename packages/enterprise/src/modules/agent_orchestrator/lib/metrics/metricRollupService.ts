@@ -138,7 +138,7 @@ function summarizeCostRows(rows: ReadonlyArray<CostByCurrencyRow>): {
     }
   }
 
-  const currencies = Object.keys(costMinorByCurrency).sort()
+  const currencies = Object.keys(costMinorByCurrency).sort((left, right) => left.localeCompare(right))
   if (currencies.length === 0 && !hasUntagged) {
     return { costMinorTotal: 0, costMinorByCurrency: {}, currency: null }
   }
