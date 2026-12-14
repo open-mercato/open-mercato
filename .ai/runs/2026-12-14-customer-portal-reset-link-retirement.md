@@ -17,7 +17,9 @@ Model: Core staff auth (#12212, #12266) retires `PasswordReset` rows with `usedA
 
 ### Lock order
 
-Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then the user row (`SELECT ... FOR UPDATE`). `updatePassword` therefore deletes token rows first and writes the user row second, so both paths take locks in the same order. `createPasswordReset` touches token rows only.
+Every customer credential flow locks the `customer_users` row before any reset row (the Core staff auth approach). Reset confirmation locks the user row before consuming its link; `updatePassword` writes the user row, then deletes links; issuance inserts the new link (foreign key key-share lock on the user row) before deleting older ones and takes no explicit user lock.
+
+Decision change (review finding, 2026-12-14): the brief asked to delete links before the user write because reset confirmation locked its link first. Reviewer reproduction and PostgreSQL tests showed that order deadlocks with a second live link, with two concurrent redemptions, and with email verification (which locks the user row first) against a password change or link issuance. Reordering reset confirmation to lock the user row first removes all of them; issuance still takes no explicit user lock.
 
 ## Non-goals
 
@@ -41,9 +43,13 @@ Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then th
 
 1. Upgrade note and SPEC-060 Migration & Backward Compatibility entry plus changelog.
 
+### Phase 4: Review fixes
+
+1. Lock the user row first in every credential flow; PostgreSQL tests for each reviewer-reproduced deadlock.
+
 ## Risks
 
-- A customer with two or more live reset links whose link is redeemed at the same moment as a password change can make PostgreSQL abort one of the two transactions with a deadlock error. The aborted transaction rolls back completely (fail-closed). After this change a customer normally has at most one live link, so the window is narrow.
+- A reset link issued at the same moment as a portal or staff password change can stay live: issuance takes no explicit user lock (brief constraint), and its key-share lock does not conflict with the password write.
 - Email verification with a supplied password (`api/email/verify.ts`) also calls `updatePassword` and therefore also retires reset links. Intended: any password set retires older links.
 
 ## Progress
@@ -62,3 +68,7 @@ Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then th
 ### Phase 3: Docs
 
 - [x] 3.1 Upgrade note and SPEC-060 compatibility entry — a36d010050c
+
+### Phase 4: Review fixes
+
+- [x] 4.1 Lock the user row first in every credential flow; concurrency tests — f048a733e90
