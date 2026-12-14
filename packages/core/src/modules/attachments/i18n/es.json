@@ -106,6 +106,7 @@
   "attachments.library.upload.partition": "Partición",
   "attachments.library.upload.partitionDefault": "Predeterminada (privada)",
   "attachments.library.upload.progressLabel": "Subiendo archivos",
+  "attachments.library.upload.removeFile": "Eliminar {name}",
   "attachments.library.upload.saveFirst": "Guarde el registro antes de subir archivos.",
   "attachments.library.upload.submit": "Subir",
   "attachments.library.upload.submitting": "Subiendo…",

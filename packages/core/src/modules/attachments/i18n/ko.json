@@ -106,6 +106,7 @@
   "attachments.library.upload.partition": "파티션",
   "attachments.library.upload.partitionDefault": "기본값 (비공개)",
   "attachments.library.upload.progressLabel": "파일 업로드 중",
+  "attachments.library.upload.removeFile": "{name} 제거",
   "attachments.library.upload.saveFirst": "파일을 업로드하기 전에 레코드를 저장하세요.",
   "attachments.library.upload.submit": "업로드",
   "attachments.library.upload.submitting": "업로드 중…",

@@ -306,6 +306,7 @@ type AttachmentFilesFieldProps = CrudCustomFieldRenderProps & {
     choose: string
     uploading: string
     empty: string
+    removeFile: (fileName: string) => string
   }
   uploading: boolean
   uploadedFiles: ReadonlySet<File>
@@ -394,6 +395,8 @@ function AttachmentFilesField({
               size="icon"
               onClick={() => removeFile(candidate.name, candidate.size)}
               disabled={disabled || uploading}
+              aria-label={labels.removeFile(candidate.name)}
+              title={labels.removeFile(candidate.name)}
             >
               <Trash2 className="h-4 w-4" />
             </Button>
@@ -515,6 +518,8 @@ function AttachmentUploadForm({ partitions, availableTags, onUploaded, onCancel 
               choose: t('attachments.library.upload.choose', 'Choose files'),
               uploading: t('attachments.library.upload.submitting', 'Uploading…'),
               empty: t('attachments.library.upload.noFiles', 'No files selected yet.'),
+              removeFile: (fileName: string) =>
+                t('attachments.library.upload.removeFile', 'Remove {name}', { name: fileName }),
             }}
           />
         ),

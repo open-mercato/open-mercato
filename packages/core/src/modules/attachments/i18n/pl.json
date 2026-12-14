@@ -106,6 +106,7 @@
   "attachments.library.upload.partition": "Partycja",
   "attachments.library.upload.partitionDefault": "Domyślna (prywatna)",
   "attachments.library.upload.progressLabel": "Przesyłanie plików",
+  "attachments.library.upload.removeFile": "Usuń {name}",
   "attachments.library.upload.saveFirst": "Zapisz rekord przed przesyłaniem plików.",
   "attachments.library.upload.submit": "Prześlij",
   "attachments.library.upload.submitting": "Przesyłanie…",

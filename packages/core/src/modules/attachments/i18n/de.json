@@ -106,6 +106,7 @@
   "attachments.library.upload.partition": "Partition",
   "attachments.library.upload.partitionDefault": "Standard (privat)",
   "attachments.library.upload.progressLabel": "Dateien werden hochgeladen",
+  "attachments.library.upload.removeFile": "{name} entfernen",
   "attachments.library.upload.saveFirst": "Speichern Sie den Datensatz, bevor Sie Dateien hochladen.",
   "attachments.library.upload.submit": "Hochladen",
   "attachments.library.upload.submitting": "Wird hochgeladen…",
