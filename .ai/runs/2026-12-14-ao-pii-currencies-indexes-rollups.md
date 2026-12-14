@@ -3,7 +3,7 @@
 - **Slug:** `ao-pii-currencies-indexes-rollups`
 - **Branch:** `fix/ao-pii-currencies-indexes-rollups`
 - **Base branch:** `main`
-- **Status:** in-progress
+- **Status:** complete
 
 ## Goal
 
@@ -66,6 +66,8 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ## Progress
 
+PR: #12517
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Schema, Entities, and Stacked Migration
@@ -94,4 +96,5 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 6: Verification, Validation Gate & Review
 
-- [ ] 6.1 Run targeted tests, full validation gate, and om-auto-review-pr --autofix
+- [x] 6.1 Run targeted tests, full validation gate, and om-auto-review-pr --autofix — 0dc42a6184e
+- [x] Post-review fix: normalize processProjection currency case/untagged mixing and add tenant_id guard to rollup upsert — 0dc42a6184e
