@@ -93,3 +93,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.5 Merge main and sync the five Promotions compatibility locales for the optional dependency keys from #12564. All 381 compatibility tests pass in Pacific/Auckland — 4a74734f45
 
 - [x] 6.6 Return the shared interceptor refusal status and body for pricing override POST and DELETE, with regression tests for both handlers — e7c2fa476b
+
+- [x] 6.7 Refresh the RLS inventory and verify pricing coverage, wait for the requested message search, scroll mobile navigation into view and isolate dictionary translation scenarios — 47da98ef09
