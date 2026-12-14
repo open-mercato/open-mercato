@@ -82,6 +82,10 @@ describe('data exit secrets guard', () => {
     }
   })
 
+  it('excludes global account notice throttling data from tenant exports', () => {
+    expect(isTableDenied('onboarding_existing_account_notices')).toBe(true)
+  })
+
   it('excludes deployment-wide scheduler heartbeats from tenant exports', () => {
     expect(isTableDenied('scheduler_trigger_heartbeats')).toBe(true)
     expect(isTableDenied('scheduled_job_occurrences')).toBe(false)
