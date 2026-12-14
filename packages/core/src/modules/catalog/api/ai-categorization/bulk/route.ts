@@ -145,17 +145,22 @@ export async function POST(req: Request) {
       'catalog.aiCategorization.bulk.errors.enqueueFailed',
       'Bulk AI categorization could not be queued',
     )
-    const queued = await enqueueBulkJob({
+    const enqueueUncertainFailureMessage = translate(
+      'catalog.aiCategorization.bulk.errors.enqueueOutcomeUncertain',
+      'Could not confirm bulk AI categorization was queued in time. It will not run — please try again.',
+    )
+    const enqueueResult = await enqueueBulkJob({
       queueName: CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE,
       getQueue: getCatalogQueue,
       payload,
       progressService,
       progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
       failureMessage: enqueueFailureMessage,
+      uncertainFailureMessage: enqueueUncertainFailureMessage,
     })
-    if (!queued) {
+    if (!enqueueResult.ok) {
       return NextResponse.json(
-        responseSchema.parse({ ok: false, progressJobId: progressJob.id, message: enqueueFailureMessage }),
+        responseSchema.parse({ ok: false, progressJobId: progressJob.id, message: enqueueResult.message }),
         { status: 500 },
       )
     }

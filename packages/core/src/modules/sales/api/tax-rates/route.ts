@@ -5,7 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesTaxRate } from '../../data/entities'
 import { taxRateCreateSchema, taxRateUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_tax_rate'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -76,7 +76,7 @@ const taxRateDeleteSchema = z.object({
 
 function buildFilters(query: z.infer<typeof listSchema>): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.country_code, F.region_code])
   if (searchFilter) Object.assign(filters, searchFilter)
   if (query.country && query.country.trim().length > 0) {
     filters.country_code = query.country.trim().toUpperCase()

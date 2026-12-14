@@ -219,6 +219,19 @@ type LocationListRow = {
   id?: string | null
   code?: string | null
   type?: string | null
+  is_active?: boolean | null
+  isActive?: boolean | null
+}
+
+function isLocationRowActive(item: LocationListRow): boolean {
+  if (typeof item.is_active === 'boolean') return item.is_active
+  if (typeof item.isActive === 'boolean') return item.isActive
+  return true
+}
+
+export type LoadLocationOptionsConfig = {
+  activeOnly?: boolean
+  inactiveLabel?: string
 }
 
 type ZoneListRow = {
@@ -305,12 +318,19 @@ export function formatCycleCountZoneLabel(
   return `${trimmed} · ${stats.expectedSkus} SKUs · ${stats.binCount} bins`
 }
 
-export function mapLocationOptions(items: LocationListRow[]): CrudFieldOption[] {
+export function mapLocationOptions(
+  items: LocationListRow[],
+  options?: { inactiveLabel?: string },
+): CrudFieldOption[] {
+  const inactiveSuffix = options?.inactiveLabel?.trim()
   return items
     .map((item) => {
       const value = typeof item.id === 'string' ? item.id : null
       if (!value) return null
-      const label = item.code || value
+      const baseLabel = item.code || value
+      const label = !isLocationRowActive(item) && inactiveSuffix
+        ? `${baseLabel} (${inactiveSuffix})`
+        : baseLabel
       return { value, label }
     })
     .filter((option): option is CrudFieldOption => option !== null)
@@ -363,30 +383,38 @@ export function filterLocationsByCodeRange(
 
 async function loadLocationPage(
   warehouseId: string,
-  filters: { type?: string; search?: string; page?: number; pageSize?: number },
+  filters: { type?: string; search?: string; isActive?: boolean; page?: number; pageSize?: number },
 ): Promise<PagedResponse<LocationListRow>> {
   const params = buildQuery({
     page: filters.page ?? 1,
     pageSize: filters.pageSize ?? 50,
     warehouseId,
     type: filters.type,
+    isActive: filters.isActive !== undefined ? String(filters.isActive) : undefined,
     search: filters.search?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<LocationListRow>>(`/api/wms/locations?${params}`)
-  if (!call.ok) {
-    throw new BalanceLookupError('Failed to load warehouse locations.')
+  if (!call.ok || !call.result || !Array.isArray(call.result.items)) {
+    throw new BalanceLookupError('[internal] Failed to load warehouse locations.')
   }
-  return call.result ?? { items: [], total: 0, totalPages: 0 }
+  return call.result
 }
 
 export async function loadLocationOptions(
   warehouseId: string,
   query?: string,
+  options?: LoadLocationOptionsConfig,
 ): Promise<CrudFieldOption[]> {
   if (!warehouseId) return []
   try {
-    const page = await loadLocationPage(warehouseId, { search: query })
-    return mapLocationOptions(page.items ?? [])
+    const page = await loadLocationPage(warehouseId, {
+      search: query,
+      ...(options?.activeOnly ? { isActive: true } : {}),
+    })
+    const items = options?.activeOnly
+      ? (page.items ?? []).filter(isLocationRowActive)
+      : (page.items ?? [])
+    return mapLocationOptions(items, { inactiveLabel: options?.inactiveLabel })
   } catch {
     return []
   }
@@ -405,6 +433,24 @@ export async function loadBinLocationOptions(
   }
 }
 
+// Mirrors FORBIDDEN_PUTAWAY_TARGET_TYPES in ../../lib/putaway.ts (server-only module, not importable
+// from this client-side loader) — keep both in sync if the server rule changes.
+const PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES = new Set(['staging', 'dock'])
+
+export async function loadPutawayTargetLocationOptions(
+  warehouseId: string,
+  query?: string,
+): Promise<CrudFieldOption[]> {
+  if (!warehouseId) return []
+  const page = await loadLocationPage(warehouseId, { search: query, isActive: true })
+  const items = (page.items ?? []).filter(
+    (item) =>
+      isLocationRowActive(item) &&
+      !PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES.has((item.type ?? '').trim()),
+  )
+  return mapLocationOptions(items)
+}
+
 export async function loadStagingLocationOptions(
   warehouseId: string,
   query?: string,
@@ -412,11 +458,12 @@ export async function loadStagingLocationOptions(
   if (!warehouseId) return []
   try {
     const [staging, dock] = await Promise.all([
-      loadLocationPage(warehouseId, { type: 'staging', search: query }),
-      loadLocationPage(warehouseId, { type: 'dock', search: query }),
+      loadLocationPage(warehouseId, { type: 'staging', search: query, isActive: true }),
+      loadLocationPage(warehouseId, { type: 'dock', search: query, isActive: true }),
     ])
     const byId = new Map<string, CrudFieldOption>()
-    for (const option of mapLocationOptions([...(staging.items ?? []), ...(dock.items ?? [])])) {
+    const activeItems = [...(staging.items ?? []), ...(dock.items ?? [])].filter(isLocationRowActive)
+    for (const option of mapLocationOptions(activeItems)) {
       byId.set(option.value, option)
     }
     return Array.from(byId.values())

@@ -83,7 +83,9 @@ const keyUnavailableService = {
 
 maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
   jest.setTimeout(120_000)
-  let db: Kysely<any>
+  let db!: Kysely<any>
+  let adminPool: { query: (sqlText: string) => Promise<unknown>; end: () => Promise<void> } | undefined
+  let schemaName: string | undefined
   let reindexCommand: { run: (rest: string[]) => Promise<void> }
   let recordIds: string[] = []
   let postgres: StartedTestContainer | undefined
@@ -99,10 +101,18 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
         .start()
       connectionString = `postgres://reindex_outage_test:reindex_outage_test@${postgres.getHost()}:${postgres.getMappedPort(5432)}/reindex_outage_test`
     }
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString }) }) })
-    await sql`drop table if exists todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
+    schemaName = `om_test_reindex_${randomUUID().replace(/-/g, '')}`
+    adminPool = new Pool({ connectionString })
+    await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(connectionString)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
+    db = new Kysely<any>({
+      dialect: new PostgresDialect({
+        pool: new Pool({ connectionString: scopedUrl.toString() }),
+      }),
+    })
     await sql`create table todos (
       id uuid primary key,
       tenant_id uuid,
@@ -171,8 +181,11 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
   })
 
   afterAll(async () => {
-    await sql`drop table if exists todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
-    await db.destroy()
+    await db?.destroy()
+    if (adminPool && schemaName) {
+      await adminPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await adminPool.end()
+    }
     await postgres?.stop()
   })
 
@@ -180,12 +193,12 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
     jest.clearAllMocks()
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await sql`truncate table todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
+    await sql`truncate table todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db!)
     recordIds = Array.from({ length: RECORDS }, () => randomUUID())
     for (const [index, id] of recordIds.entries()) {
-      await sql`insert into todos (id, tenant_id, organization_id, title) values (${id}, ${TENANT_B}, ${ORG}, ${`todo ${index}`})`.execute(db)
+      await sql`insert into todos (id, tenant_id, organization_id, title) values (${id}, ${TENANT_B}, ${ORG}, ${`todo ${index}`})`.execute(db!)
       await sql`insert into entity_indexes (entity_type, entity_id, organization_id, tenant_id, doc, updated_at)
-        values (${ENTITY}, ${id}, ${ORG}, ${TENANT_B}, ${JSON.stringify(STALE_MARKER)}::jsonb, now() - interval '1 day')`.execute(db)
+        values (${ENTITY}, ${id}, ${ORG}, ${TENANT_B}, ${JSON.stringify(STALE_MARKER)}::jsonb, now() - interval '1 day')`.execute(db!)
     }
   })
 

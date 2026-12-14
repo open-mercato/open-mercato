@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/core'
 import vaultPackageMetadata from '@open-mercato/kms-driver-vault/package.json'
 import { kmsDriver as vaultKmsDriver } from '@open-mercato/kms-driver-vault'
 import { VaultKmsClient } from '@open-mercato/kms-driver-vault/client'
@@ -9,6 +10,7 @@ import {
   type KmsDriverDefinition,
 } from '../kms-driver'
 import { createKmsService, HashicorpVaultKmsService } from '../kms'
+import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 const KEY = Buffer.alloc(32, 9).toString('base64')
 const savedEnv = { ...process.env }
@@ -36,6 +38,7 @@ function vaultRegistration() {
       mountPath: process.env.VAULT_KV_PATH,
       requestTimeoutMs: process.env.VAULT_REQUEST_TIMEOUT_MS,
       recoveryCooldownMs: process.env.VAULT_RECOVERY_COOLDOWN_MS,
+      dekCacheTtlMs: process.env.VAULT_DEK_CACHE_TTL_MS,
     }),
   })
 }
@@ -49,6 +52,8 @@ beforeEach(async () => {
   process.env.VAULT_ADDR = 'http://vault.test'
   process.env.VAULT_TOKEN = 'token'
   delete process.env.VAULT_KV_PATH
+  delete process.env.VAULT_DEK_CACHE_TTL_MS
+  delete process.env.VAULT_TOKEN_FILE
   await resetKmsDriverStateForTests()
 })
 
@@ -82,6 +87,79 @@ describe('packaged Vault driver on the host contract', () => {
     expect(new Set(slotReads.map((call) => call.url))).toEqual(new Set(['http://vault.test/v1/secret/data/tenant_key_tenant-1']))
   })
 
+  it.each(['implicit', 'implicit with fallback', 'explicit'])(
+    'expires the original Vault key across cache layers in %s mode',
+    async (mode) => {
+      process.env.VAULT_DEK_CACHE_TTL_MS = '1000'
+      if (mode === 'implicit with fallback') {
+        process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'synthetic-fallback-for-vault-expiry'
+      }
+      const fetchedAt = Date.now()
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(fetchedAt)
+      let vaultAvailable = true
+      const calls = installFetch((url) => {
+        if (url.endsWith('/v1/auth/token/lookup-self')) return json(200)
+        return vaultAvailable ? json(200, { data: { data: { key: KEY } } }) : json(503)
+      })
+      try {
+        if (mode === 'explicit') {
+          setKmsDriverRegistrations([vaultRegistration()])
+          process.env.OM_KMS_DRIVER = 'open-mercato/vault'
+          await prepareKmsDriver()
+        }
+        const tenantId = 'tenant-cache-expiry'
+        const kms = createKmsService()
+        await expect(kms.getTenantDek(tenantId)).resolves.toMatchObject({ key: KEY, fetchedAt })
+        const service = new TenantDataEncryptionService({} as EntityManager, { kms, isolatedKeyCache: true })
+
+        clock.mockReturnValue(fetchedAt + 999)
+        vaultAvailable = false
+        expect(await service.getReadDeks(tenantId)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ key: KEY, fetchedAt }),
+        ]))
+        expect(calls.filter(({ url }) => url.includes('tenant_key_'))).toHaveLength(1)
+
+        clock.mockReturnValue(fetchedAt + 1000)
+        expect(kms.getCachedTenantDek?.(tenantId)).toBeNull()
+        if (mode === 'explicit') {
+          await expect(service.getReadDeks(tenantId)).rejects.toMatchObject({ status: 503 })
+        } else {
+          const keys = await service.getReadDeks(tenantId)
+          expect(keys.some(({ key }) => key === KEY)).toBe(false)
+          expect(service.isReadKeyUnavailable(tenantId)).toBe(true)
+        }
+        expect(calls.filter(({ url }) => url.includes('tenant_key_')).length).toBeGreaterThan(1)
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
+
+  it('expires the held key and read-key listing from a cold implicit Vault lookup', async () => {
+    process.env.VAULT_DEK_CACHE_TTL_MS = '1000'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'synthetic-fallback-for-read-list'
+    const fetchedAt = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(fetchedAt)
+    let vaultAvailable = true
+    installFetch(() => vaultAvailable ? json(200, { data: { data: { key: KEY } } }) : json(503))
+    try {
+      const tenantId = 'tenant-cold-read-list'
+      const service = new TenantDataEncryptionService({} as EntityManager, { isolatedKeyCache: true })
+      const initialKeys = await service.getReadDeks(tenantId)
+      expect(initialKeys).toHaveLength(2)
+      expect(initialKeys[0]).toMatchObject({ key: KEY, fetchedAt })
+
+      vaultAvailable = false
+      clock.mockReturnValue(fetchedAt + 1000)
+      expect(service.getHeldCurrentDek(tenantId)).toBeNull()
+      expect(await service.getReadDeks(tenantId)).toEqual([
+        expect.objectContaining({ key: initialKeys[1].key }),
+      ])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('fails closed on a Vault outage under explicit selection while the legacy path stays null-on-failure', async () => {
     installFetch((url) => (url.endsWith('/v1/auth/token/lookup-self') ? json(200) : json(503)))
     setKmsDriverRegistrations([vaultRegistration()])
@@ -93,6 +171,26 @@ describe('packaged Vault driver on the host contract', () => {
     await resetKmsDriverStateForTests()
     delete process.env.OM_KMS_DRIVER
     await expect(new HashicorpVaultKmsService().getTenantDek('tenant-2')).resolves.toBeNull()
+  })
+
+  it.each([
+    ['deleted', json(404, { data: { metadata: { deletion_time: '2026-12-05T10:00:00Z', destroyed: false, version: 1 } }, warnings: null })],
+    ['absent', json(404, { errors: [] })],
+  ] as const)('sends one Vault read per tenant within a cooldown for a %s key, with a new KmsService per request (QA F8)', async (_kind, answer) => {
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '60000'
+    const calls = installFetch((url) => (url.endsWith('/v1/auth/token/lookup-self') ? json(200) : answer.clone()))
+    setKmsDriverRegistrations([vaultRegistration()])
+    process.env.OM_KMS_DRIVER = 'open-mercato/vault'
+    await prepareKmsDriver()
+    for (let request = 0; request < 3; request += 1) {
+      const kms = createKmsService()
+      for (let lookup = 0; lookup < 5; lookup += 1) {
+        await kms.getTenantDek('tenant-f8').catch(() => null)
+        await kms.getTenantReadDeks?.('tenant-f8').catch(() => [])
+        await kms.resolveTenantWriteDek?.('tenant-f8').catch(() => null)
+      }
+    }
+    expect(calls.filter((call) => call.url.includes('tenant_key_tenant-f8'))).toHaveLength(1)
   })
 
   it('refuses explicit startup when Vault rejects the token', async () => {

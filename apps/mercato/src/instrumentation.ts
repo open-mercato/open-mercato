@@ -51,6 +51,13 @@ export async function register(): Promise<void> {
       await initializeQueueProviders(queueManifest.queueProviders, {
         qualifications: queueManifest.queueRouteQualifications,
       })
+      const { initializeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
+      const schedulerManifest = await import('@/.mercato/generated/scheduler-providers.generated')
+      await initializeSchedulerTriggerProviders(schedulerManifest.schedulerProviders)
+      const { setRateLimitProviderRegistrations, prepareRateLimitProviderSelection } = await import('@open-mercato/shared/lib/ratelimit/provider')
+      const rateLimitManifest = await import('@/.mercato/generated/rate-limit-providers.generated')
+      setRateLimitProviderRegistrations(rateLimitManifest.rateLimitProviders)
+      await prepareRateLimitProviderSelection()
     } catch (error) {
       const nodeProcess = process
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
@@ -67,6 +74,12 @@ export async function register(): Promise<void> {
       const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')
       await initializeProcessContainer()
     }
+
+    // Log-only Vault capability check for the vault+env-fallback mode (D58/D68): web server only,
+    // once per process, on its own Vault client, never awaited so it cannot delay readiness. It
+    // starts after a delay so the server bundle load does not push its requests past their deadline.
+    const { startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS } = await import('@open-mercato/shared/lib/encryption/kms')
+    void startVaultCapabilityCheck({ startDelayMs: VAULT_CAPABILITY_CHECK_START_DELAY_MS })
   }
 
 }
