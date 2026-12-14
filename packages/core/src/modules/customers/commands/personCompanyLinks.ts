@@ -419,7 +419,10 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
     let undeleted = false
     await withAtomicFlush(em, [
       async () => {
-        if (!await lockPersonForCompanyLinkUpdate(em, parsed.personEntityId, scope)) throw notFound('Person not found')
+        if (!await lockPersonForCompanyLinkUpdate(em, parsed.personEntityId, scope)) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+        }
         const person = await requirePersonEntity(em, parsed.personEntityId, parsed.tenantId, parsed.organizationId)
         const company = await requireCompanyEntity(em, parsed.companyEntityId, parsed.tenantId, parsed.organizationId)
         const profile = await requirePersonProfile(em, person)
@@ -591,7 +594,10 @@ const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInpu
 
     await withAtomicFlush(em, [
       async () => {
-        if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) throw notFound('Person not found')
+        if (!await lockPersonForCompanyLinkUpdate(em, after.personEntityId, scope)) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+        }
         const person = await requirePersonEntity(em, after.personEntityId, scope.tenantId, scope.organizationId)
         const company = await requireCompanyEntity(em, after.companyEntityId, scope.tenantId, scope.organizationId)
         const profile = await requirePersonProfile(em, person)
