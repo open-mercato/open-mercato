@@ -58,6 +58,7 @@ import {
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -218,7 +219,7 @@ type PersonEmailConversationShareSnapshot = {
   deletedAt: Date | null
 }
 
-type PersonSnapshot = {
+type PersonUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -252,12 +253,6 @@ type PersonSnapshot = {
     twitterUrl: string | null
     companyEntityId: string | null
   }
-  companies: Array<{
-    linkId: string | null
-    companyId: string
-    displayName: string
-    isPrimary: boolean
-  }>
   companyEmploymentLinks?: Array<{
     id: string
     companyId: string
@@ -267,9 +262,18 @@ type PersonSnapshot = {
     updatedAt: string
   }>
   tagIds: string[]
+  custom?: Record<string, unknown>
+}
+
+type PersonSnapshot = PersonUpdateSnapshot & {
+  companies: Array<{
+    linkId: string | null
+    companyId: string
+    displayName: string
+    isPrimary: boolean
+  }>
   addresses: PersonAddressSnapshot[]
   comments: PersonCommentSnapshot[]
-  custom?: Record<string, unknown>
   deals: Array<{
     id: string
     dealId: string
@@ -281,6 +285,12 @@ type PersonSnapshot = {
   todos: PersonTodoSnapshot[]
   interactions: PersonInteractionSnapshot[]
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
+}
+
+type PersonUpdateUndoPayload = {
+  contactPoints?: LegacyUpdateLog
+  before?: PersonUpdateSnapshot | null
+  after?: PersonUpdateSnapshot | null
 }
 
 type PersonUndoPayload<ContactLog extends ParentContactLog = ParentContactLog> = {
@@ -350,20 +360,13 @@ async function assertPersonHasNoBlockingDependents(
   }
 }
 
-function serializePersonSnapshot(
+function serializePersonUpdateSnapshot(
   entity: CustomerEntity,
   profile: CustomerPersonProfile,
   tagIds: string[],
-  addresses: CustomerAddress[],
-  comments: CustomerComment[],
-  deals: CustomerDealPersonLink[],
-  activities: CustomerActivity[],
-  todoLinks: CustomerTodoLink[],
-  interactions: Array<PersonInteractionSnapshot>,
   custom: Record<string, unknown>,
-  includeRestoreDetails = false,
-): PersonSnapshot {
-  const companies = summarizePersonCompanies(profile, [])
+  companyEmploymentLinks: PersonUpdateSnapshot['companyEmploymentLinks'],
+): PersonUpdateSnapshot {
   return {
     entity: {
       id: entity.id,
@@ -402,8 +405,26 @@ function serializePersonSnapshot(
           : profile.company.id
         : null,
     },
-    companies,
     tagIds,
+    custom,
+    companyEmploymentLinks,
+  }
+}
+
+function serializePersonSnapshot(
+  snapshot: PersonUpdateSnapshot,
+  companies: PersonSnapshot['companies'],
+  addresses: CustomerAddress[],
+  comments: CustomerComment[],
+  deals: CustomerDealPersonLink[],
+  activities: CustomerActivity[],
+  todoLinks: CustomerTodoLink[],
+  interactions: PersonInteractionSnapshot[],
+  includeRestoreDetails = false,
+): PersonSnapshot {
+  return {
+    ...snapshot,
+    companies,
     addresses: addresses.map((address) => ({
       id: address.id,
       name: address.name ?? null,
@@ -473,7 +494,6 @@ function serializePersonSnapshot(
       createdByUserId: todo.createdByUserId ?? null,
     })),
     interactions,
-    custom,
   }
 }
 
@@ -481,8 +501,20 @@ async function loadPersonSnapshot(
   em: EntityManager,
   entityId: string,
   ctx: CommandRuntimeContext,
-  options: { includeRestoreDetails?: boolean } = {},
-): Promise<PersonSnapshot | null> {
+  options: { updateOnly: true },
+): Promise<PersonUpdateSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<PersonSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<PersonUpdateSnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(
     em,
     CustomerEntity,
@@ -504,6 +536,29 @@ async function loadPersonSnapshot(
   if (!profile) return null
   const companyLinks = await loadPersonCompanyLinks(em, entity, { includeEnded: true })
   const tagIds = await loadEntityTagIds(em, entity)
+  const entityCustom = await loadCustomFieldSnapshot(em, {
+    entityId: CUSTOMER_ENTITY_ID,
+    recordId: entity.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const profileCustom = await loadCustomFieldSnapshot(em, {
+    entityId: PERSON_ENTITY_ID,
+    recordId: profile.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const routing = await resolvePersonCustomFieldRouting(em, entity.tenantId, entity.organizationId)
+  const custom: Record<string, unknown> = { ...entityCustom }
+  for (const [key, value] of Object.entries(profileCustom)) {
+    const target = routing.get(key)
+    if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
+    custom[key] = value
+  }
+  const companyEmploymentLinks = capturePersonEmploymentLinks(companyLinks)
+  const snapshot = serializePersonUpdateSnapshot(entity, profile, tagIds, custom, companyEmploymentLinks)
+  if (options.updateOnly) return snapshot
+
   const addresses = await findWithDecryption(
     em,
     CustomerAddress,
@@ -543,25 +598,6 @@ async function loadPersonSnapshot(
     { orderBy: { createdAt: 'asc' } },
     scope,
   )
-  const entityCustom = await loadCustomFieldSnapshot(em, {
-    entityId: CUSTOMER_ENTITY_ID,
-    recordId: entity.id,
-    tenantId: entity.tenantId,
-    organizationId: entity.organizationId,
-  })
-  const profileCustom = await loadCustomFieldSnapshot(em, {
-    entityId: PERSON_ENTITY_ID,
-    recordId: profile.id,
-    tenantId: entity.tenantId,
-    organizationId: entity.organizationId,
-  })
-  const routing = await resolvePersonCustomFieldRouting(em, entity.tenantId, entity.organizationId)
-  const custom: Record<string, unknown> = { ...entityCustom }
-  for (const [key, value] of Object.entries(profileCustom)) {
-    const target = routing.get(key)
-    if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
-    custom[key] = value
-  }
   const interactionSnapshots = await Promise.all(
     interactions.map(async (interaction) => ({
       id: interaction.id,
@@ -591,15 +627,21 @@ async function loadPersonSnapshot(
       }),
     })),
   )
-  const snapshot = serializePersonSnapshot(entity, profile, tagIds, addresses, comments, deals, activities, todoLinks, interactionSnapshots, custom, options.includeRestoreDetails)
-  return { ...snapshot, ...capturePersonCompanyAssignments(profile, companyLinks) }
+  const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
+  return serializePersonSnapshot(snapshot, companies, addresses, comments, deals, activities, todoLinks, interactionSnapshots, options.includeRestoreDetails)
 }
 
 function capturePersonCompanyAssignments(
   profile: CustomerPersonProfile,
   companyLinks: CustomerPersonCompanyLink[],
 ): Pick<PersonSnapshot, 'companies' | 'companyEmploymentLinks'> {
-  const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
+  return {
+    companies: summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks)),
+    companyEmploymentLinks: capturePersonEmploymentLinks(companyLinks),
+  }
+}
+
+function capturePersonEmploymentLinks(companyLinks: CustomerPersonCompanyLink[]): PersonUpdateSnapshot['companyEmploymentLinks'] {
   const employmentLinks = companyLinks.flatMap((link) => {
     if (!link.employmentEndedOn) return []
     return [{
@@ -611,7 +653,7 @@ function capturePersonCompanyAssignments(
       updatedAt: link.updatedAt.toISOString(),
     }]
   })
-  return { companies, companyEmploymentLinks: employmentLinks.length ? employmentLinks : undefined }
+  return employmentLinks.length ? employmentLinks : undefined
 }
 
 async function restoreEndedPersonCompanyLinks(
@@ -646,7 +688,7 @@ async function restoreEndedPersonCompanyLinks(
   }
 }
 
-function resolvePersonCompanyUpdate(before: PersonSnapshot, after: PersonSnapshot | null | undefined, input: unknown) {
+function resolvePersonCompanyUpdate(before: PersonUpdateSnapshot, after: PersonUpdateSnapshot | null | undefined, input: unknown) {
   const commandInput = input && typeof input === 'object' && '__redoInput' in input ? input.__redoInput : input
   const originalInput = commandInput && typeof commandInput === 'object' && 'id' in commandInput ? commandInput : undefined
   const requestedCompanyId = originalInput && 'companyEntityId' in originalInput ? originalInput.companyEntityId : undefined
@@ -880,6 +922,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     if (!displayName) {
       throw new CrudHttpError(400, { error: 'Display name is required' })
     }
+
+    await ensureOrganizationBelongsToTenant(em, parsed)
 
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
@@ -1151,7 +1195,7 @@ const updatePersonCommand = {
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadPersonSnapshot(em, parsed.id, ctx)
+    const snapshot = await loadPersonSnapshot(em, parsed.id, ctx, { updateOnly: true })
     return snapshot ? { before: snapshot } : {}
   },
   async execute(
@@ -1335,15 +1379,16 @@ const updatePersonCommand = {
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx)
+    return await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true })
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as PersonSnapshot | undefined
+    const before = snapshots.before as PersonUpdateSnapshot | undefined
     if (!before) return null
-    const afterSnapshot = snapshots.after as PersonSnapshot | undefined
-    const contactPoints = parentContactLog(result)
-    const hasContactChanges = contactPoints && 'kinds' in contactPoints && Object.keys(contactPoints.kinds).length > 0
+    const afterSnapshot = snapshots.after as PersonUpdateSnapshot | undefined
+    const contactLog = parentContactLog(result)
+    const contactPoints = contactLog && 'kinds' in contactLog ? contactLog : undefined
+    const hasContactChanges = contactPoints && Object.keys(contactPoints.kinds).length > 0
     if (!hasContactChanges && afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
@@ -1360,12 +1405,12 @@ const updatePersonCommand = {
           before,
           after: afterSnapshot ?? null,
           contactPoints,
-        } satisfies PersonUndoPayload,
+        } satisfies PersonUpdateUndoPayload,
       },
     }
   },
   undo: async ({ input, logEntry, ctx }) => {
-    const payload = extractUndoPayload<PersonUndoPayload<LegacyUpdateLog>>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const originalInput = input ?? logEntry.commandPayload
@@ -1484,7 +1529,7 @@ const updatePersonCommand = {
     }
   },
   redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
-    const payload = extractUndoPayload<PersonUndoPayload<LegacyUpdateLog>>(logEntry)
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry)
     const before = payload?.before
     const contactPoints = before
       ? resolveLegacyUpdateReplay(payload.contactPoints, before.entity, payload.after?.entity, input, normalizePersonProjection)

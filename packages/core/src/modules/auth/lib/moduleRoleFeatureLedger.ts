@@ -205,7 +205,7 @@ export async function applyNewModuleDefaultRoleFeatures(
     })
   }
   if (plan.baselined.length > 0) {
-    logger.info('Recorded modules already in use without granting', { tenantId, modules: plan.baselined })
+    logger.debug('Recorded modules already in use without granting', { tenantId, modules: plan.baselined })
   }
 
   if (plan.changed) {
@@ -292,6 +292,13 @@ export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
         attributes: { tenantId },
       })
     }
+  }
+  if (result.tenants > 0) {
+    logger.info('Processed module default role feature ledger', {
+      tenants: result.tenants,
+      grants: result.grants,
+      failed: result.failedTenants.length,
+    })
   }
   return result
 }

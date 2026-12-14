@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry } from '../../data/entities'
 import { COMPANY_CONTACT_TYPE_DICTIONARY_KIND, PERSON_CONTACT_TYPE_DICTIONARY_KIND } from '../../lib/contactPoints/constants'
@@ -94,7 +95,9 @@ function setup(...initial: CustomerDictionaryEntry[]) {
   }
   const findOne = findOneWithDecryption as jest.Mock
   const find = findWithDecryption as jest.Mock
-  findOne.mockImplementation(async (_em, _entity, filter: Filter) => matches(filter)[0] ?? null)
+  findOne.mockImplementation(async (_em, entity, filter: Filter) => entity === Organization
+    ? { id: organizationId }
+    : matches(filter)[0] ?? null)
   find.mockImplementation(async (_em, _entity, filter: Filter) => matches(filter))
   const invalidate = jest.fn(async () => { trace.push('invalidate') })
   const container = createContainer().register({

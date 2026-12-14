@@ -29,6 +29,7 @@ import {
 } from '../data/validators'
 import { CustomerDictionaryEntry } from '../data/entities'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -299,6 +300,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryCreateSchema.parse(rawInput)
     return withDictionaryWrite<CreateResult>(ctx, parsed, async (em) => {
+      await ensureOrganizationBelongsToTenant(em, parsed)
       const value = normalizeValue(parsed.value)
       const label = parsed.label?.trim() || value.value
       const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)

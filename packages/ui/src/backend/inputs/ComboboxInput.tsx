@@ -487,6 +487,18 @@ export function ComboboxInput({
             onClick={() => {
               if (!disabled && !showSuggestions) openSuggestions()
             }}
+            // With `autoFocus` the mount-time focus is suppressed, so a later click fires
+            // no `focus` event and the list would only open on typing. Open it here for
+            // a pointer interaction with an already-focused input (issue #12043).
+            onClick={() => {
+              if (disabled || showSuggestions) return
+              setTouched(true)
+              resetBlurCloseState()
+              if (loadSuggestions && availableOptions.length === 0) {
+                setLoading(true)
+              }
+              setShowSuggestions(true)
+            }}
             onChange={(event) => {
               setTouched(true)
               userTypedRef.current = true
