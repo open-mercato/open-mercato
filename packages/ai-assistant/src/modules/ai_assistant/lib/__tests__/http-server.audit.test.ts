@@ -792,7 +792,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     })
 
     it('logs a warn line with a safe key prefix for a well-formed invalid API key and never logs the secret body', async () => {
-      const badSecret = 'omk_deadbeef.super-secret-body-value'
+      const badSecret = `omk_deadbeef.${'ab'.repeat(24)}`
       const baseUrl = await startHandler()
       const response = await fetch(`${baseUrl}/mcp`, {
         method: 'POST',
@@ -819,11 +819,11 @@ describe('MCP HTTP server — tools/call audit', () => {
           suppressedCount: 0,
         }),
       )
-      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('super-secret-body-value')
+      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(badSecret.slice(13))
     })
 
     it('omits keyPrefix when an invalid API key is malformed', async () => {
-      const malformedSecret = 'arbitrary-malformed-secret'
+      const malformedSecret = 'omk_deadbeef.malformed'
       const baseUrl = await startHandler()
       const response = await fetch(`${baseUrl}/mcp`, {
         method: 'POST',
@@ -857,7 +857,7 @@ describe('MCP HTTP server — tools/call audit', () => {
         headers: {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
-          'x-api-key': 'omk_0123abcd.throttled-secret',
+          'x-api-key': `omk_0123abcd.${'cd'.repeat(24)}`,
           'x-correlation-id': 'corr-throttled',
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
@@ -877,7 +877,7 @@ describe('MCP HTTP server — tools/call audit', () => {
           correlationId: 'corr-throttled',
         }),
       )
-      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('throttled-secret')
+      expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('cd'.repeat(24))
     })
 
     it('records one tenant-scoped access-log row without the token when x-om-session-token is invalid', async () => {

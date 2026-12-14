@@ -25,6 +25,7 @@ export const MAX_AUDIT_ARG_KEY_LENGTH = 128
 const SESSION_TOKEN_ARG_KEY = '_sessionToken'
 const CORRELATION_ID_MAX_LENGTH = 128
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
+const GENERATED_API_KEY_PATTERN = /^(omk_[0-9a-f]{8})\.[0-9a-f]{48}$/
 const WELL_FORMED_API_KEY_PREFIX_PATTERN = /^omk_[0-9a-f]{8}$/
 const MAX_REMOTE_ADDRESS_LENGTH = 128
 
@@ -299,14 +300,12 @@ export type TransportAuthRejectionLoggerOptions = {
 
 /**
  * Extract the stored, non-secret 12-character prefix (`omk_<8 hex>`) from a
- * generated API key secret (`omk_<8 hex>.<body>`). Returns `null` for any
+ * generated API key secret (`omk_<8 hex>.<48 hex>`). Returns `null` for any
  * malformed value so arbitrary header content or secret bytes are never logged.
  */
 export function extractSafeApiKeyPrefix(secret: string | null | undefined): string | null {
   if (typeof secret !== 'string') return null
-  if (secret.length <= 13 || secret[12] !== '.') return null
-  const candidate = secret.slice(0, 12)
-  return WELL_FORMED_API_KEY_PREFIX_PATTERN.test(candidate) ? candidate : null
+  return GENERATED_API_KEY_PATTERN.exec(secret)?.[1] ?? null
 }
 
 function sanitizeKeyPrefix(keyPrefix: string | null | undefined): string | null {

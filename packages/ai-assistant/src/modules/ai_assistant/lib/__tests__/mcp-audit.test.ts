@@ -11,7 +11,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 const reportErrorMock = jest.fn()
-const recordTelemetryMetricMock = jest.fn(() => true)
+const recordTelemetryMetricMock = jest.fn().mockReturnValue(true)
 const reportTelemetryErrorMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
@@ -77,11 +77,11 @@ function makeEntry(overrides: Partial<McpToolCallAuditEntry> = {}): McpToolCallA
 
 function makeContainer(service: unknown) {
   return {
-    resolve: jest.fn(<T,>(name: string): T => {
+    resolve<T>(name: string): T {
       if (name !== 'accessLogService') throw new Error(`[internal] unexpected ${name}`)
       if (service === undefined) throw new Error('[internal] not registered')
       return service as T
-    }),
+    },
   }
 }
 
@@ -151,7 +151,7 @@ describe('mapToolResultToAuditOutcome', () => {
   })
 
   it('maps a pending approval result', () => {
-    expect(mapToolResultToAuditOutcome({ success: false, pendingApproval: { id: 'pa-1' } })).toBe('pending_approval')
+    expect(mapToolResultToAuditOutcome({ success: false, pendingApproval: { pendingActionId: 'pa-1', expiresAt: '2030-01-01T00:00:00Z' } })).toBe('pending_approval')
   })
 })
 
@@ -297,10 +297,16 @@ function makeTransportAuthEntry(
 }
 
 describe('extractSafeApiKeyPrefix', () => {
-  it('returns the 12-character prefix only for generated omk_<8 hex>.<body> secrets', () => {
-    expect(extractSafeApiKeyPrefix('omk_a1b2c3d4.0123456789abcdef0123456789abcdef')).toBe('omk_a1b2c3d4')
-    expect(extractSafeApiKeyPrefix('omk_00ff99aa.secret')).toBe('omk_00ff99aa')
+  it('returns only the stored prefix for a generated-shape secret', () => {
+    expect(extractSafeApiKeyPrefix(`omk_a1b2c3d4.${'ab'.repeat(24)}`)).toBe('omk_a1b2c3d4')
   })
+
+  it.each(['a', 'a'.repeat(47), 'a'.repeat(49), 'g'.repeat(48), 'A'.repeat(48)])(
+    'omits the prefix for a malformed body (%s)',
+    (body) => {
+      expect(extractSafeApiKeyPrefix(`omk_a1b2c3d4.${body}`)).toBeNull()
+    },
+  )
 
   it('returns null for malformed, uppercase, short, or dot-less values', () => {
     expect(extractSafeApiKeyPrefix(undefined)).toBeNull()
@@ -308,7 +314,7 @@ describe('extractSafeApiKeyPrefix', () => {
     expect(extractSafeApiKeyPrefix('')).toBeNull()
     expect(extractSafeApiKeyPrefix('omk_a1b2c3d4')).toBeNull()
     expect(extractSafeApiKeyPrefix('omk_a1b2c3d4.')).toBeNull()
-    expect(extractSafeApiKeyPrefix('omk_A1B2C3D4.secret')).toBeNull()
+    expect(extractSafeApiKeyPrefix(`omk_A1B2C3D4.${'a'.repeat(48)}`)).toBeNull()
     expect(extractSafeApiKeyPrefix('omk_test.secret')).toBeNull()
     expect(extractSafeApiKeyPrefix('omk_a1b2c3d4_notadot')).toBeNull()
     expect(extractSafeApiKeyPrefix('arbitrary-secret-value')).toBeNull()
