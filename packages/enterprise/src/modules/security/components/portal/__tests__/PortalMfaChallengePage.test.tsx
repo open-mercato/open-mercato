@@ -83,7 +83,7 @@ describe('PortalMfaChallengePage', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'stub-verify' }))
 
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/acme/portal/orders'))
-    expect(mockApiCall).toHaveBeenCalledWith('/api/security/portal/mfa/challenge')
+    expect(mockApiCall).toHaveBeenCalledWith('/api/security/portal/mfa/challenge', { cache: 'no-store' })
     expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/security/portal/mfa/verify')
   })
 
