@@ -75,7 +75,7 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 2: Close PII Encryption Gaps
 
-- [ ] 2.1 Add encryption map fields, update readers for decryption, and add tests
+- [x] 2.1 Add encryption map fields, update readers for decryption, and add tests — 25c539e0687
 
 ### Phase 3: Fix Currency Corruption & Eval Case Run Cost
 
