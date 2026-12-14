@@ -1314,5 +1314,32 @@ describe('standalone mercato-backup CLI remote storage orchestration', () => {
         },
       }),
     ).rejects.toMatchObject({ code: 'BACKUP_STORAGE_CONFIG_INVALID', exitCode: 3 })
+
+    // 11. Explicit --storage-provider override while OM_BACKUP_DESTINATIONS is set strips multi-dest env
+    // so it resolves the requested top-level provider instead of the default multi-dest target
+    const overrideDir = join(workDir, 'cli-override-dir')
+    await mkdir(overrideDir, { mode: 0o700 })
+    const providerOverride = await resolveCliBackupStorage({
+      command: 'create',
+      providerFlag: 'open-mercato/directory',
+      env: {
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true',
+        OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED: 'true',
+        OM_BACKUP_DESTINATIONS: 'dir-a,dir-b',
+        OM_BACKUP_DEST_DIR_A_PROVIDER: 'open-mercato/directory',
+        OM_BACKUP_DEST_DIR_A_OUTPUT_DIR: localDestDir,
+        OM_BACKUP_DEST_DIR_B_PROVIDER: 'open-mercato/s3',
+        OM_BACKUP_DEST_DIR_B_S3_BUCKET: 'unused-bucket',
+        OM_BACKUP_OUTPUT_DIR: overrideDir,
+      },
+    })
+    try {
+      expect(providerOverride?.providerId).toBe('open-mercato/directory')
+      expect(providerOverride?.outputDir).toBe(overrideDir)
+      expect(providerOverride?.destinationId).toBeUndefined()
+    } finally {
+      await providerOverride?.storage.close?.()
+    }
   })
 })

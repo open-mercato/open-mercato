@@ -8,11 +8,13 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { MAX_BACKUP_SCHEDULES, type BackupSchedulePreset } from '../data/validators'
@@ -78,6 +80,7 @@ export function BackupSchedulesPanel({
   const t = useT()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { runMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [editingSchedule, setEditingSchedule] = React.useState<BackupScheduleDto | null>(null)
   const [busyScheduleId, setBusyScheduleId] = React.useState<string | null>(null)
@@ -101,21 +104,28 @@ export function BackupSchedulesPanel({
       setBusyScheduleId(targetSchedule.id)
       try {
         const expectedVersions = schedules.map(({ id, updatedAt }) => ({ id, updatedAt }))
-        const res = await withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(targetSchedule.updatedAt),
-          () =>
-            apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
-              '/api/backups/schedules',
-              {
-                method: 'PUT',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  expectedVersions,
-                  schedules: nextSchedules,
-                }),
-              },
+        const res = await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(targetSchedule.updatedAt),
+              () =>
+                apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
+                  '/api/backups/schedules',
+                  {
+                    method: 'PUT',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                      expectedVersions,
+                      schedules: nextSchedules,
+                    }),
+                  },
+                ),
             ),
-        )
+          context: {
+            resourceKind: 'backups.schedule',
+            resourceId: targetSchedule.id,
+          },
+        })
 
         if (!res.ok || !res.result) {
           const body = res.result
@@ -149,11 +159,18 @@ export function BackupSchedulesPanel({
 
         flash(successMessage, 'success')
         onSaved(res.result)
+      } catch (error) {
+        flash(
+          error instanceof Error && error.message
+            ? error.message
+            : t('backups.ui.schedule.saveFailed', 'Failed to save backup schedule.'),
+          'error',
+        )
       } finally {
         setBusyScheduleId(null)
       }
     },
-    [onConflictReload, onSaved, schedules, t],
+    [onConflictReload, onSaved, runMutation, schedules, t],
   )
 
   const handleToggleEnabled = React.useCallback(
@@ -349,28 +366,26 @@ export function BackupSchedulesPanel({
 
                   {canEdit ? (
                     <>
-                      <Button
+                      <IconButton
                         type="button"
                         variant="ghost"
-                        size="icon"
                         disabled={isBusy}
                         onClick={() => handleOpenEdit(schedule)}
                         aria-label={t('backups.ui.schedules.editAria', 'Edit schedule')}
                         data-testid={`backups-schedule-edit-${schedule.id}`}
                       >
                         <Pencil className="size-4" aria-hidden />
-                      </Button>
-                      <Button
+                      </IconButton>
+                      <IconButton
                         type="button"
                         variant="ghost"
-                        size="icon"
                         disabled={isBusy}
                         onClick={() => void handleDeleteSchedule(schedule)}
                         aria-label={t('backups.ui.schedules.deleteAria', 'Delete schedule')}
                         data-testid={`backups-schedule-delete-${schedule.id}`}
                       >
                         <Trash2 className="size-4 text-destructive" aria-hidden />
-                      </Button>
+                      </IconButton>
                     </>
                   ) : null}
                 </div>

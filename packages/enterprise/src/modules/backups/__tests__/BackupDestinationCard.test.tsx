@@ -21,9 +21,16 @@ import type {
 
 const apiCallMock = jest.fn()
 const scopedHeadersMock = jest.fn((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
+const runMutationMock = jest.fn(({ operation }: { operation: () => Promise<unknown> }) => operation())
 const flashMock = jest.fn()
 const confirmMock = jest.fn()
 const surfaceRecordConflictMock = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: (...args: unknown[]) => runMutationMock(...(args as [{ operation: () => Promise<unknown> }])),
+  }),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -281,6 +288,7 @@ function sampleRun(overrides: Partial<BackupRunDto> = {}): BackupRunDto {
 beforeEach(() => {
   jest.resetAllMocks()
   scopedHeadersMock.mockImplementation((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
+  runMutationMock.mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
   confirmMock.mockResolvedValue(true)
   surfaceRecordConflictMock.mockReturnValue(false)
 })
@@ -668,5 +676,121 @@ describe('Multi-destination UI components (Phase 4 Steps 4.1-4.3)', () => {
     fireEvent.click(screen.getByTestId('backups-add-schedule-button'))
     expect(screen.getByTestId('backups-schedule-dialog')).toBeInTheDocument()
     expect(screen.getByTestId('backups-schedule-fifo-note')).toBeInTheDocument()
+    expect(runMutationMock).toHaveBeenCalled()
+  })
+
+  it('preserves unsaved BackupScheduleDialog inputs and BackupRunNowDialog selections across background status polls', async () => {
+    const onSaved = jest.fn()
+    const onConflictReload = jest.fn(async () => undefined)
+    const initialDests = sampleDestinations()
+    const schedules: BackupScheduleDto[] = [
+      {
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+        destinationId: 'local-disk',
+        destinationLabel: 'Local Disk',
+        destinationProviderId: 'open-mercato/directory',
+        destinationConfigured: true,
+        destinationMissing: false,
+        label: 'Daily Local',
+        enabled: true,
+        preset: 'daily',
+        cron: '0 2 * * *',
+        timezone: 'UTC',
+        verifyAfter: false,
+        nextRunAt: '2026-12-09T02:00:00.000Z',
+        updatedAt: '2026-12-08T10:00:00.000Z',
+      },
+    ]
+
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { schedulerAvailable: true, schedules },
+    })
+
+    const { rerender } = render(
+      <BackupSchedulesPanel
+        configured={true}
+        schedulerAvailable={true}
+        schedules={schedules}
+        destinations={initialDests}
+        defaultDestinationId="local-disk"
+        canEdit={true}
+        onSaved={onSaved}
+        onConflictReload={onConflictReload}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('backups-add-schedule-button'))
+    const labelInput = screen.getByTestId('backups-schedule-label-input') as HTMLInputElement
+    fireEvent.change(labelInput, { target: { value: 'Unsaved Draft Schedule' } })
+    expect(labelInput.value).toBe('Unsaved Draft Schedule')
+
+    // Simulate a background 15s status poll replacing destinations with a fresh array reference
+    rerender(
+      <BackupSchedulesPanel
+        configured={true}
+        schedulerAvailable={true}
+        schedules={schedules}
+        destinations={initialDests.map((d) => ({ ...d }))}
+        defaultDestinationId="local-disk"
+        canEdit={true}
+        onSaved={onSaved}
+        onConflictReload={onConflictReload}
+      />,
+    )
+    expect((screen.getByTestId('backups-schedule-label-input') as HTMLInputElement).value).toBe(
+      'Unsaved Draft Schedule',
+    )
+
+    // Submit via Save button -> routes through useGuardedMutation and saves draft label
+    fireEvent.click(screen.getByTestId('backups-schedule-dialog-save'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(runMutationMock).toHaveBeenCalled()
+
+    // Delete schedule via confirm dialog + guarded mutation
+    confirmMock.mockResolvedValueOnce(true)
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { schedulerAvailable: true, schedules: [] },
+    })
+    fireEvent.click(screen.getByTestId('backups-schedule-delete-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalled())
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2))
+
+    // Run Now dialog preserves user multi-destination selection across poll refreshes, pruning only newly busy targets
+    const onConfirm = jest.fn(async () => undefined)
+    const runNowRender = render(
+      <BackupRunNowDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        expectedDurationMs={12000}
+        submitting={false}
+        destinations={initialDests}
+        multiDestination={true}
+        globalConfigured={true}
+        onConfirm={onConfirm}
+      />,
+    )
+    // offsite-ssh is isDefault: true so it starts checked; click local-disk to select both
+    fireEvent.click(screen.getByTestId('backups-run-now-dest-local-disk'))
+    expect(screen.getByTestId('backups-run-now-dest-local-disk')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('backups-run-now-dest-offsite-ssh')).toHaveAttribute('aria-checked', 'true')
+
+    runNowRender.rerender(
+      <BackupRunNowDialog
+        open={true}
+        onOpenChange={jest.fn()}
+        expectedDurationMs={12000}
+        submitting={false}
+        destinations={initialDests.map((d) => ({ ...d }))}
+        multiDestination={true}
+        globalConfigured={true}
+        onConfirm={onConfirm}
+      />,
+    )
+    expect(screen.getByTestId('backups-run-now-dest-local-disk')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('backups-run-now-dest-offsite-ssh')).toHaveAttribute('aria-checked', 'true')
   })
 })

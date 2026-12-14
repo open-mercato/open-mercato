@@ -26,7 +26,7 @@ import {
   getEffectiveDestinations,
 } from '../../lib/storageTarget'
 import {
-  allocateBackupEnqueueSequence,
+  allocateBackupEnqueueSequences,
   enqueueBackupRun,
   findActiveRunForDestination,
   getResumeWorkspaceHint,
@@ -62,6 +62,7 @@ function decodeCursor(raw: string): { createdAt: Date; id: string } | null {
 }
 
 async function resolveNewestCompletedRunIdsPerDestination(em: EntityManager): Promise<Set<string>> {
+  // Fork to isolate read-only newest-per-destination query from the caller's identity map.
   const fork = em.fork()
   if (typeof fork.execute === 'function') {
     const rows = (await fork.execute(
@@ -243,19 +244,27 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
 
+  const guardedParsed = backupCreateRunSchema.safeParse(guarded.payload)
+  if (!guardedParsed.success) {
+    return backupsApiError('validation_failed', 400, {
+      fieldErrors: guardedParsed.error.flatten().fieldErrors,
+    })
+  }
+  const effectiveInput = guardedParsed.data
+
   const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
-    const rawDestIds: string[] = parsed.data.destinationIds
-      ? Array.from(new Set(parsed.data.destinationIds))
-      : parsed.data.destinationId
-        ? [parsed.data.destinationId]
+    const rawDestIds: string[] = effectiveInput.destinationIds
+      ? Array.from(new Set(effectiveInput.destinationIds))
+      : effectiveInput.destinationId
+        ? [effectiveInput.destinationId]
         : [config.defaultDestinationId ?? DEFAULT_BACKUP_DESTINATION_ID]
 
     const resolvedDestinations: ResolvedBackupDestination[] = []
     for (const destId of rawDestIds) {
       const dest = findDestinationById(config, destId)
       if (!dest) {
-        if (!config.multiDestination && !parsed.data.destinationId && !parsed.data.destinationIds) {
+        if (!config.multiDestination && !effectiveInput.destinationId && !effectiveInput.destinationIds) {
           return backupsApiError('backup_not_configured', 412, { missing: config.missing })
         }
         return backupsApiError('unknown_destination', 400, { destinationId: destId })
@@ -270,7 +279,7 @@ export async function POST(req: Request) {
       resolvedDestinations.push(dest)
     }
 
-    const label = typeof guarded.payload.label === 'string' ? guarded.payload.label : parsed.data.label ?? null
+    const label = effectiveInput.label ?? null
 
     // Atomically validate all selected destinations and create pending BackupRun rows with FIFO enqueue sequences
     const claim = await withBackupSingleFlightLock(ctx.em, async (tx) => {
@@ -294,9 +303,10 @@ export async function POST(req: Request) {
         }
       }
 
+      const sequences = await allocateBackupEnqueueSequences(tx, resolvedDestinations.length)
       const createdRuns: Array<{ runId: string; destinationId: string; progressJobId: null }> = []
-      for (const dest of resolvedDestinations) {
-        const enqueueSequence = await allocateBackupEnqueueSequence(tx)
+      for (let i = 0; i < resolvedDestinations.length; i += 1) {
+        const dest = resolvedDestinations[i]
         const created = tx.create(BackupRun, {
           status: 'pending',
           trigger: 'manual',
@@ -307,7 +317,7 @@ export async function POST(req: Request) {
           storageDestinationId: dest.id,
           storageTargetFingerprint: dest.fingerprint,
           storageProviderId: dest.providerId,
-          enqueueSequence,
+          enqueueSequence: sequences[i],
           resumable: false,
           verifyStatus: 'none',
         })
@@ -364,12 +374,14 @@ export async function POST(req: Request) {
     }
 
     if (failedRuns.length > 0) {
+      const failedRunIds = failedRuns.map((entry) => entry.runId)
+      const finishedAt = new Date()
       await withBackupSingleFlightLock(ctx.em, async (tx) => {
-        for (const failed of failedRuns) {
-          const row = await tx.findOne(BackupRun, { id: failed.runId })
-          if (row?.status === 'pending') {
+        const rows = await tx.find(BackupRun, { id: { $in: failedRunIds } })
+        for (const row of rows) {
+          if (row.status === 'pending') {
             row.status = 'failed'
-            row.finishedAt = new Date()
+            row.finishedAt = finishedAt
             row.errorCode = 'enqueue_failed'
           }
         }
@@ -442,8 +454,11 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
         { status: 400, description: 'Validation failed or unknown destination', schema: backupsErrorSchema },
+        { status: 401, description: 'Unauthenticated', schema: backupsErrorSchema },
+        { status: 403, description: 'Forbidden', schema: backupsErrorSchema },
         { status: 409, description: 'Backup already running or queued for destination', schema: backupsErrorSchema },
         { status: 412, description: 'Backup destination not configured', schema: backupsErrorSchema },
+        { status: 503, description: 'Failed to enqueue one or more backup runs', schema: backupsErrorSchema },
       ],
     },
   },

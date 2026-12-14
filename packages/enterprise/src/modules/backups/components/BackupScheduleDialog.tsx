@@ -8,6 +8,7 @@ import {
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -24,6 +25,13 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@open-mercato/ui/primitives/select'
 import type { BackupSchedulePreset } from '../data/validators'
 import { buildCronFromPresetAndTime, extractTimeFromCron, formatUtcTimestamp } from './format'
 import type {
@@ -103,6 +111,7 @@ export function BackupScheduleDialog({
     return defaultDestinationId ?? firstConfigured ?? destinations[0]?.id ?? 'default'
   }, [defaultDestinationId, destinations])
 
+  const { runMutation } = useGuardedMutation({ contextId: 'backups:schedules' })
   const [destinationId, setDestinationId] = React.useState(fallbackDestId)
   const [label, setLabel] = React.useState('')
   const [enabled, setEnabled] = React.useState(true)
@@ -113,9 +122,21 @@ export function BackupScheduleDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [fieldError, setFieldError] = React.useState<{ timeUtc?: string; customCron?: string }>({})
+  const wasOpenRef = React.useRef(false)
+  const lastEditingIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
-    if (!open) return
+    if (!open) {
+      wasOpenRef.current = false
+      lastEditingIdRef.current = null
+      return
+    }
+    const nextEditingId = editingSchedule?.id ?? null
+    if (wasOpenRef.current && lastEditingIdRef.current === nextEditingId) {
+      return
+    }
+    wasOpenRef.current = true
+    lastEditingIdRef.current = nextEditingId
     setFormError(null)
     setFieldError({})
     if (editingSchedule) {
@@ -219,21 +240,28 @@ export function BackupScheduleDialog({
 
     setSubmitting(true)
     try {
-      const res = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(expectedHeaderVersion),
-        () =>
-          apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
-            '/api/backups/schedules',
-            {
-              method: 'PUT',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                expectedVersions,
-                schedules: updatedSchedules,
-              }),
-            },
+      const res = await runMutation({
+        operation: () =>
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(expectedHeaderVersion),
+            () =>
+              apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
+                '/api/backups/schedules',
+                {
+                  method: 'PUT',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    expectedVersions,
+                    schedules: updatedSchedules,
+                  }),
+                },
+              ),
           ),
-      )
+        context: {
+          resourceKind: 'backups.schedule',
+          resourceId: editingSchedule?.id ?? 'new',
+        },
+      })
 
       if (!res.ok || !res.result) {
         const body = res.result
@@ -272,6 +300,12 @@ export function BackupScheduleDialog({
       flash(t('backups.ui.schedule.saved', 'Backup schedule saved.'), 'success')
       onSaved(res.result)
       onOpenChange(false)
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('backups.ui.schedule.saveFailed', 'Failed to save backup schedule.')
+      setFormError(message)
     } finally {
       setSubmitting(false)
     }
@@ -288,6 +322,7 @@ export function BackupScheduleDialog({
     onOpenChange,
     onSaved,
     preset,
+    runMutation,
     submitting,
     t,
     timeUtc,
@@ -300,12 +335,8 @@ export function BackupScheduleDialog({
         event.preventDefault()
         void handleSubmit()
       }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onOpenChange(false)
-      }
     },
-    [handleSubmit, onOpenChange],
+    [handleSubmit],
   )
 
   return (
@@ -336,35 +367,47 @@ export function BackupScheduleDialog({
             <Label htmlFor="backup-schedule-destination">
               {t('backups.ui.scheduleDialog.destinationLabel', 'Storage destination')}
             </Label>
-            <select
-              id="backup-schedule-destination"
+            <Select
               value={destinationId}
-              onChange={(event) => setDestinationId(event.target.value)}
+              onValueChange={(value) => setDestinationId(value)}
               disabled={submitting}
-              data-testid="backups-schedule-destination-select"
-              className="h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {isSelectedOrphan ? (
-                <option value={destinationId}>
-                  {t(
-                    'backups.ui.scheduleDialog.orphanedOption',
-                    '{destinationId} (removed from environment)',
-                    { destinationId },
-                  )}
-                </option>
-              ) : null}
-              {destinations.map((dest) => {
-                const suffix = dest.providerId ? `${dest.id} — ${dest.providerId}` : dest.id
-                const stateSuffix = dest.configured
-                  ? ''
-                  : ` (${t('backups.ui.destination.incomplete', 'Setup incomplete')})`
-                return (
-                  <option key={dest.id} value={dest.id}>
-                    {`${dest.label} — ${suffix}${stateSuffix}`}
-                  </option>
-                )
-              })}
-            </select>
+              <SelectTrigger
+                id="backup-schedule-destination"
+                data-testid="backups-schedule-destination-select"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {isSelectedOrphan ? (
+                  <SelectItem
+                    value={destinationId}
+                    data-testid={`backups-schedule-destination-option-${destinationId}`}
+                  >
+                    {t(
+                      'backups.ui.scheduleDialog.orphanedOption',
+                      '{destinationId} (removed from environment)',
+                      { destinationId },
+                    )}
+                  </SelectItem>
+                ) : null}
+                {destinations.map((dest) => {
+                  const suffix = dest.providerId ? `${dest.id} — ${dest.providerId}` : dest.id
+                  const stateSuffix = dest.configured
+                    ? ''
+                    : ` (${t('backups.ui.destination.incomplete', 'Setup incomplete')})`
+                  return (
+                    <SelectItem
+                      key={dest.id}
+                      value={dest.id}
+                      data-testid={`backups-schedule-destination-option-${dest.id}`}
+                    >
+                      {`${dest.label} — ${suffix}${stateSuffix}`}
+                    </SelectItem>
+                  )
+                })}
+              </SelectContent>
+            </Select>
             {selectedDestination ? (
               <span className="text-xs text-muted-foreground">
                 {t(
@@ -429,25 +472,32 @@ export function BackupScheduleDialog({
               <Label htmlFor="backup-schedule-preset">
                 {t('backups.ui.schedule.frequency', 'Frequency')}
               </Label>
-              <select
-                id="backup-schedule-preset"
+              <Select
                 value={preset}
-                onChange={(event) => setPreset(event.target.value as BackupSchedulePreset)}
+                onValueChange={(value) => setPreset(value as BackupSchedulePreset)}
                 disabled={submitting}
-                data-testid="backups-schedule-preset-select"
-                className="h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <option value="daily">{t('backups.ui.schedule.preset.daily', 'Daily')}</option>
-                <option value="twice_daily">
-                  {t('backups.ui.schedule.preset.twiceDaily', 'Every 12 hours')}
-                </option>
-                <option value="weekly">
-                  {t('backups.ui.schedule.preset.weekly', 'Weekly (Sunday)')}
-                </option>
-                <option value="custom">
-                  {t('backups.ui.schedule.preset.custom', 'Custom cron')}
-                </option>
-              </select>
+                <SelectTrigger
+                  id="backup-schedule-preset"
+                  data-testid="backups-schedule-preset-select"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="daily" data-testid="backups-schedule-preset-option-daily">
+                    {t('backups.ui.schedule.preset.daily', 'Daily')}
+                  </SelectItem>
+                  <SelectItem value="twice_daily" data-testid="backups-schedule-preset-option-twice_daily">
+                    {t('backups.ui.schedule.preset.twiceDaily', 'Every 12 hours')}
+                  </SelectItem>
+                  <SelectItem value="weekly" data-testid="backups-schedule-preset-option-weekly">
+                    {t('backups.ui.schedule.preset.weekly', 'Weekly (Sunday)')}
+                  </SelectItem>
+                  <SelectItem value="custom" data-testid="backups-schedule-preset-option-custom">
+                    {t('backups.ui.schedule.preset.custom', 'Custom cron')}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             {preset !== 'custom' ? (

@@ -44,7 +44,7 @@ export async function POST(
   })
   if (!guarded.ok) return guarded.response
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     const hasAnyTarget = getEffectiveDestinations(config).some((d) => d.configured && d.target !== null)
     if (!hasAnyTarget) {
@@ -59,7 +59,7 @@ export async function POST(
         return { kind: 'cannot_verify' as const }
       }
       const matched = resolveRunDestination(config, run)
-      if (run.storageTargetFingerprint && (!matched || !matched.target)) {
+      if (!matched || !matched.target) {
         return { kind: 'target_unavailable' as const }
       }
       const now = new Date()
@@ -135,7 +135,7 @@ export const openApi: OpenApiRouteDoc = {
           schema: z.object({ runId: z.string().uuid() }),
         },
         { status: 404, description: 'Run not found', schema: backupsErrorSchema },
-        { status: 409, description: 'Run not verifiable or verification already running', schema: backupsErrorSchema },
+        { status: 409, description: 'Run not verifiable, destination target unavailable, or verification already running', schema: backupsErrorSchema },
         { status: 412, description: 'Backup target not configured', schema: backupsErrorSchema },
       ],
     },

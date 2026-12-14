@@ -223,7 +223,12 @@ export async function kickNextPendingFifoBackupRun(
           const matched = jobs.find((job) => job.id === nextRun.scheduleId)
           verifyAfter = matched?.targetPayload?.verifyAfter === true
         }
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, {
+          module: 'backups',
+          code: 'backups.fifo_schedule_lookup_failed',
+          attributes: { runId: nextRun.id, scheduleId: nextRun.scheduleId },
+        })
         verifyAfter = false
       }
     }
@@ -318,6 +323,36 @@ export async function allocateBackupEnqueueSequence(tx: EntityManager): Promise<
   }
   fallbackEnqueueSequence += 1n
   return fallbackEnqueueSequence.toString()
+}
+
+export async function allocateBackupEnqueueSequences(tx: EntityManager, count: number): Promise<string[]> {
+  if (count <= 0) return []
+  if (count === 1) return [await allocateBackupEnqueueSequence(tx)]
+  if (typeof tx.execute === 'function') {
+    const rows = (await tx.execute(
+      `select case
+         when to_regclass('backup_runs_enqueue_sequence_seq') is not null
+         then nextval(to_regclass('backup_runs_enqueue_sequence_seq'))::text
+         else (coalesce((select max(enqueue_sequence) from backup_runs), 0) + gs)::text
+       end as seq
+       from generate_series(1, ?) as gs
+       order by gs asc`,
+      [count],
+    )) as Array<{ seq?: string | number }> | undefined
+    if (
+      Array.isArray(rows) &&
+      rows.length === count &&
+      rows.every((row) => row.seq !== undefined && row.seq !== null && /^\d+$/.test(String(row.seq)))
+    ) {
+      return rows.map((row) => String(row.seq))
+    }
+  }
+  const sequences: string[] = []
+  for (let i = 0; i < count; i += 1) {
+    fallbackEnqueueSequence += 1n
+    sequences.push(fallbackEnqueueSequence.toString())
+  }
+  return sequences
 }
 
 export function comparePendingRunsFifo(left: BackupRun, right: BackupRun): number {
@@ -1566,7 +1601,7 @@ export async function executeBackupRun(
     } finally {
       clearInterval(heartbeatTimer)
       if (!overrides.storage) {
-        await storage.close?.().catch(() => undefined)
+        await storage.close?.().catch(reportBackupSideEffect('storage_close_failed', runId))
       }
       await releaseSealed?.().catch(reportBackupSideEffect('workspace_lock_release_failed', runId))
     }

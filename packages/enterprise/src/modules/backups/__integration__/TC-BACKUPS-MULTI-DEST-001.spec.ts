@@ -67,50 +67,53 @@ type ScheduleListBody = {
 test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destination scheduling', () => {
   test('persists per-destination schedules, fail-closed aggregate freshness, and independent retention protection in PostgreSQL', async () => {
     const workDir = await mkdtemp(join(tmpdir(), 'om-multi-dest-pg-'))
-    const localDir = join(workDir, 'local-disk')
-    const archiveDir = join(workDir, 'archive-disk')
-    const workspaceDir = join(workDir, 'workspace')
-    const recipientsPath = join(workDir, 'recipients.txt')
-    const identity = await generateX25519Identity()
-    await chmod(workDir, 0o700)
-    await mkdir(localDir, { recursive: true, mode: 0o700 })
-    await mkdir(archiveDir, { recursive: true, mode: 0o700 })
-    await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
-    await writeFile(recipientsPath, `${await identityToRecipient(identity)}\n`, { mode: 0o600 })
-    await chmod(recipientsPath, 0o600)
-
     const schema = `backup_multi_dest_${randomUUID().replaceAll('-', '')}`
-    const orm = await MikroORM.init({
-      clientUrl: resolveIntegrationDatabaseUrl(),
-      entities: [BackupRun, ScheduledJob],
-      metadataProvider: ReflectMetadataProvider,
-      schema,
-      driverOptions: { options: `-c search_path=${schema}` },
-    })
-
-    const env: NodeJS.ProcessEnv = {
-      DATABASE_URL: resolveIntegrationDatabaseUrl(),
-      OM_BACKUP_SOURCE_SERVICE: 'mercato',
-      OM_BACKUP_DESTINATIONS: 'local-disk,archive-disk,offsite-broken',
-      OM_BACKUP_DEFAULT_DESTINATION: 'local-disk',
-      OM_BACKUP_RECIPIENTS_FILE: recipientsPath,
-      OM_BACKUP_WORKSPACE: workspaceDir,
-      OM_BACKUP_DEST_LOCAL_DISK_PROVIDER: 'open-mercato/directory',
-      OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR: localDir,
-      OM_BACKUP_DEST_LOCAL_DISK_LABEL: 'Local Disk',
-      OM_BACKUP_DEST_LOCAL_DISK_RETENTION_DAYS: '7',
-      OM_BACKUP_DEST_ARCHIVE_DISK_PROVIDER: 'open-mercato/directory',
-      OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR: archiveDir,
-      OM_BACKUP_DEST_ARCHIVE_DISK_LABEL: 'Archive Disk',
-      OM_BACKUP_DEST_ARCHIVE_DISK_RETENTION_DAYS: '30',
-      OM_BACKUP_DEST_OFFSITE_BROKEN_PROVIDER: 'open-mercato/directory',
-      OM_BACKUP_DEST_OFFSITE_BROKEN_LABEL: 'Offsite Broken',
-      // Intentionally omit OM_BACKUP_DEST_OFFSITE_BROKEN_OUTPUT_DIR to simulate broken/incomplete destination
-    }
-
-    const config = await resolveBackupConfig(env)
+    let orm: MikroORM | null = null
+    let config: Awaited<ReturnType<typeof resolveBackupConfig>> | null = null
     try {
-      await orm.schema.create()
+      const localDir = join(workDir, 'local-disk')
+      const archiveDir = join(workDir, 'archive-disk')
+      const workspaceDir = join(workDir, 'workspace')
+      const recipientsPath = join(workDir, 'recipients.txt')
+      const identity = await generateX25519Identity()
+      await chmod(workDir, 0o700)
+      await mkdir(localDir, { recursive: true, mode: 0o700 })
+      await mkdir(archiveDir, { recursive: true, mode: 0o700 })
+      await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
+      await writeFile(recipientsPath, `${await identityToRecipient(identity)}\n`, { mode: 0o600 })
+      await chmod(recipientsPath, 0o600)
+
+      const initializedOrm = await MikroORM.init({
+        clientUrl: resolveIntegrationDatabaseUrl(),
+        entities: [BackupRun, ScheduledJob],
+        metadataProvider: ReflectMetadataProvider,
+        schema,
+        driverOptions: { options: `-c search_path=${schema}` },
+      })
+      orm = initializedOrm
+
+      const env: NodeJS.ProcessEnv = {
+        DATABASE_URL: resolveIntegrationDatabaseUrl(),
+        OM_BACKUP_SOURCE_SERVICE: 'mercato',
+        OM_BACKUP_DESTINATIONS: 'local-disk,archive-disk,offsite-broken',
+        OM_BACKUP_DEFAULT_DESTINATION: 'local-disk',
+        OM_BACKUP_RECIPIENTS_FILE: recipientsPath,
+        OM_BACKUP_WORKSPACE: workspaceDir,
+        OM_BACKUP_DEST_LOCAL_DISK_PROVIDER: 'open-mercato/directory',
+        OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR: localDir,
+        OM_BACKUP_DEST_LOCAL_DISK_LABEL: 'Local Disk',
+        OM_BACKUP_DEST_LOCAL_DISK_RETENTION_DAYS: '7',
+        OM_BACKUP_DEST_ARCHIVE_DISK_PROVIDER: 'open-mercato/directory',
+        OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR: archiveDir,
+        OM_BACKUP_DEST_ARCHIVE_DISK_LABEL: 'Archive Disk',
+        OM_BACKUP_DEST_ARCHIVE_DISK_RETENTION_DAYS: '30',
+        OM_BACKUP_DEST_OFFSITE_BROKEN_PROVIDER: 'open-mercato/directory',
+        OM_BACKUP_DEST_OFFSITE_BROKEN_LABEL: 'Offsite Broken',
+        // Intentionally omit OM_BACKUP_DEST_OFFSITE_BROKEN_OUTPUT_DIR to simulate broken/incomplete destination
+      }
+
+      config = await resolveBackupConfig(env)
+      await initializedOrm.schema.create()
 
       // 1. Multi-destination config isolation: valid destinations remain configured while broken one is isolated
       expect(config.multiDestination).toBe(true)
@@ -126,7 +129,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
       expect(localDest?.fingerprint).not.toBe(archiveDest?.fingerprint)
 
       // 2. Real PostgreSQL SchedulerService: save two independent per-destination schedules
-      const scheduler = new SchedulerService(() => orm.em.fork())
+      const scheduler = new SchedulerService(() => initializedOrm.em.fork())
       const container = createContainer().register({
         em: asValue(orm.em.fork()),
         schedulerService: asValue(scheduler),
@@ -295,10 +298,12 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
       expect(await pathExists(join(archiveDir, 'archive-newest', 'manifest.json'))).toBe(true)
     } finally {
       await closeBackupConfigDrivers(config)
-      try {
-        await orm.em.getConnection().execute(`drop schema if exists "${schema}" cascade`)
-      } finally {
-        await orm.close(true)
+      if (orm) {
+        try {
+          await orm.em.getConnection().execute(`drop schema if exists "${schema}" cascade`)
+        } finally {
+          await orm.close(true)
+        }
       }
       await rm(workDir, { recursive: true, force: true })
     }
@@ -357,7 +362,8 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
         ] as const) {
           await page.getByTestId('backups-add-schedule-button').click()
           await expect(page.getByTestId('backups-schedule-dialog')).toBeVisible()
-          await page.getByTestId('backups-schedule-destination-select').selectOption(dest.id)
+          await page.getByTestId('backups-schedule-destination-select').click()
+          await page.getByTestId(`backups-schedule-destination-option-${dest.id}`).click()
           await page.getByTestId('backups-schedule-label-input').fill(label)
           const savePromise = page.waitForResponse(
             (res) => new URL(res.url()).pathname === '/api/backups/schedules' && res.request().method() === 'PUT',
@@ -420,7 +426,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
             schedules: originalSchedules.map((s) => ({
               id: s.id,
               label: s.label,
-              destinationId: s.destinationId,
+              ...(s.destinationId ? { destinationId: s.destinationId } : {}),
               enabled: s.enabled,
               preset: s.preset,
               cron: s.cron,

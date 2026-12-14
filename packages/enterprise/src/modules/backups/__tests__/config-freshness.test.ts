@@ -470,6 +470,21 @@ describe('backups config and freshness', () => {
     expect(dupKeyCfg.destinations[1].configured).toBe(false)
     expect(dupKeyCfg.destinations[1].errorCode).toBe('duplicate_destination_key')
 
+    // Repeating an exact identical destination ID collapses to a single invalid entry (never duplicate IDs or two defaults)
+    const exactDupCfg = await resolveBackupConfig({
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+      OM_BACKUP_DESTINATIONS: 'local-disk,local-disk',
+      OM_BACKUP_DEST_LOCAL_DISK_PROVIDER: 'open-mercato/directory',
+      OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR: dirA,
+    })
+    expect(exactDupCfg.destinations).toHaveLength(1)
+    expect(exactDupCfg.destinations[0].id).toBe('local-disk')
+    expect(exactDupCfg.destinations[0].errorCode).toBe('duplicate_destination_key')
+    expect(exactDupCfg.destinations[0].configured).toBe(false)
+    expect(exactDupCfg.destinations.filter((d) => d.isDefault)).toHaveLength(1)
+
     const prefixCfg = await resolveBackupConfig({
       OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
       OM_BACKUP_WORKSPACE: workspaceDir,

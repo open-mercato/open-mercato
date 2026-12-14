@@ -120,7 +120,7 @@ function resolveDestinationStatusBadge(
 
 export function BackupDestinationsGrid({
   destinations,
-  schedules = [],
+  schedules,
   selectedDestinationId,
   canManage,
   globalConfigured,
@@ -172,10 +172,10 @@ export function BackupDestinationsGrid({
           const statusBadge = resolveDestinationStatusBadge(destination, t)
           const locationText = formatDestinationLocation(destination, t)
           const lastAge = formatHoursAgo(destination.lastCompletedAt, locale)
-          const destEnabledSchedules = schedules.filter(
-            (s) => s.destinationId === destination.id && s.enabled,
-          )
-          const scheduleCount = destEnabledSchedules.length
+          const scheduleCount =
+            schedules !== undefined
+              ? schedules.filter((s) => s.destinationId === destination.id && s.enabled).length
+              : destination.scheduleCount
 
           return (
             <article

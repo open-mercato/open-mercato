@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { QueryOrder, type EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -67,22 +67,27 @@ export async function executeBackupRetention(
 
       try {
         // Protect the newest completed backup independently per destination (by storageTargetFingerprint).
-        // In legacy single-destination mode, also allow pre-fingerprint rows (storageTargetFingerprint: null)
-        // while excluding completed rows belonging to a different target fingerprint.
-        const newestWhere: Record<string, unknown> = config.multiDestination
-          ? { status: 'completed', storageTargetFingerprint: fingerprint }
-          : {
-              status: 'completed',
-              $or: [
-                { storageTargetFingerprint: fingerprint },
-                { storageTargetFingerprint: null },
-              ],
-            }
-        const newestCompleted = await em.fork().findOne(
+        // In legacy single-destination mode, prefer the newest fingerprinted backup on this target so a
+        // pre-fingerprint (null) row cannot steal protection from active archives, falling back to null
+        // fingerprint only when no fingerprinted completed row exists.
+        const newestOrderBy = [
+          { finishedAt: QueryOrder.DESC_NULLS_LAST },
+          { createdAt: 'desc' as const },
+          { id: 'desc' as const },
+        ]
+        // Fork to read fresh completed rows outside any stale identity map.
+        let newestCompleted = await em.fork().findOne(
           BackupRun,
-          newestWhere,
-          { fields: ['id'], orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] },
+          { status: 'completed', storageTargetFingerprint: fingerprint },
+          { fields: ['id'], orderBy: newestOrderBy },
         )
+        if (!newestCompleted && !config.multiDestination) {
+          newestCompleted = await em.fork().findOne(
+            BackupRun,
+            { status: 'completed', storageTargetFingerprint: null },
+            { fields: ['id'], orderBy: newestOrderBy },
+          )
+        }
         protectedRunIds[dest.id] = newestCompleted?.id ?? null
 
         let afterId: string | undefined
@@ -159,7 +164,13 @@ export async function executeBackupRetention(
         }
       } finally {
         if (!overrideStorage) {
-          await storage.close?.().catch(() => undefined)
+          await storage.close?.().catch((error: unknown) => {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'backups',
+              code: 'backups.storage_close_failed',
+              attributes: { destinationId: dest.id },
+            })
+          })
         }
       }
     }

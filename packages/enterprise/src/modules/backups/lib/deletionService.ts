@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { QueryOrder, type EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun, type BackupDeletionClaim } from '../data/entities'
@@ -84,23 +84,15 @@ export async function claimBackupDeletion(
         : { kind: 'target_unavailable' }
     }
     if (run.status === 'completed') {
-      const newestWhere: Record<string, unknown> =
-        run.storageTargetFingerprint && config.multiDestination
-          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
-          : run.storageTargetFingerprint
-            ? {
-                status: 'completed',
-                $or: [
-                  { storageTargetFingerprint: run.storageTargetFingerprint },
-                  { storageTargetFingerprint: null },
-                ],
-              }
-            : { status: 'completed' }
-      const newest = await tx.findOne(
-        BackupRun,
-        newestWhere,
-        { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] },
-      )
+      const newestOrderBy = [
+        { finishedAt: QueryOrder.DESC_NULLS_LAST },
+        { createdAt: 'desc' as const },
+        { id: 'desc' as const },
+      ]
+      const newestWhere: Record<string, unknown> = run.storageTargetFingerprint
+        ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+        : { status: 'completed', storageTargetFingerprint: null }
+      const newest = await tx.findOne(BackupRun, newestWhere, { orderBy: newestOrderBy })
       if (newest?.id === run.id) return { kind: 'newest' }
     }
     const matched = hasArchiveResources(run) ? resolveRunDestination(config, run) : null
@@ -210,7 +202,10 @@ export async function removeBackupArtifacts(
   storageOverride?: Pick<BackupArtifactStorage, 'deleteArtifact'>,
 ): Promise<void> {
   const matchedDest = resolveRunDestination(config, run)
-  const effectiveTarget = matchedDest?.target ?? config.target
+  if (!storageOverride && run.storageTargetFingerprint && !matchedDest?.target) {
+    throw new BackupStorageError('delete_failed', 'Backup target for this archive is no longer configured')
+  }
+  const effectiveTarget = matchedDest?.target ?? (run.storageTargetFingerprint ? null : config.target)
   const effectiveConfig = matchedDest ? withDestinationConfig(config, matchedDest) : config
 
   const signal = await beginBoundedArchiveDeletion(tx, effectiveConfig, effectiveTarget)
@@ -226,7 +221,13 @@ export async function removeBackupArtifacts(
     signal.throwIfAborted()
     await cleanup?.remove()
   } finally {
-    await ownedStorage?.close?.().catch(() => undefined)
+    await ownedStorage?.close?.().catch((error: unknown) => {
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.storage_close_failed',
+        attributes: { runId: run.id },
+      })
+    })
     await cleanup?.release()
     await releaseDirectory?.()
   }

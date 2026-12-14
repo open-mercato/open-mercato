@@ -397,6 +397,45 @@ export async function saveBackupSchedules(
     const conflict = compareScheduleVersions(existingById, expectedVersions)
     if (conflict) return { ok: false, status: 409, ...conflict, conflict }
 
+    const candidateNewIds = Array.from(
+      new Set(
+        inputs
+          .map((item, i) => {
+            if (item.id) return !existingById.has(item.id) ? item.id : null
+            const isLegacyFirst =
+              !config.multiDestination &&
+              i === 0 &&
+              existingJobs.length === 0 &&
+              inputs.length === 1 &&
+              !existingById.has(BACKUPS_DEFAULT_SCHEDULE_ID)
+            return isLegacyFirst ? BACKUPS_DEFAULT_SCHEDULE_ID : null
+          })
+          .filter((value): value is string => value !== null),
+      ),
+    )
+    const occupiedNewIds = new Set<string>()
+    let softDeletedDefaultJob: ScheduledJob | null = null
+    if (candidateNewIds.length > 0) {
+      const occupied = await findWithDecryption(tx, ScheduledJob, { id: { $in: candidateNewIds } })
+      for (const row of occupied) {
+        const isOwnedSoftDeletedDefault =
+          row.id === BACKUPS_DEFAULT_SCHEDULE_ID &&
+          row.deletedAt != null &&
+          row.sourceModule === 'backups' &&
+          row.sourceType === 'module' &&
+          row.scopeType === 'system' &&
+          !row.tenantId &&
+          !row.organizationId &&
+          row.targetType === 'queue' &&
+          row.targetQueue === BACKUPS_RUN_QUEUE
+        if (isOwnedSoftDeletedDefault) {
+          softDeletedDefaultJob = row
+        } else {
+          occupiedNewIds.add(row.id)
+        }
+      }
+    }
+
     const keptIds = new Set<string>()
     const resolvedItems: Array<{ id: string; item: BackupScheduleItemInput; destinationId: string; label: string | null; index: number }> = []
     for (let i = 0; i < inputs.length; i++) {
@@ -409,7 +448,8 @@ export async function saveBackupSchedules(
         i === 0 &&
         existingJobs.length === 0 &&
         inputs.length === 1 &&
-        !existingById.has(BACKUPS_DEFAULT_SCHEDULE_ID)
+        !existingById.has(BACKUPS_DEFAULT_SCHEDULE_ID) &&
+        !occupiedNewIds.has(BACKUPS_DEFAULT_SCHEDULE_ID)
       const id = item.id ?? (isLegacyFirstSave ? BACKUPS_DEFAULT_SCHEDULE_ID : randomUUID())
       if (id === BACKUPS_RETENTION_SCHEDULE_ID) {
         return {
@@ -428,8 +468,8 @@ export async function saveBackupSchedules(
         }
       }
       if (!existingById.has(id)) {
-        const existingIdCount = await tx.count(ScheduledJob, { id })
-        if (existingIdCount > 0 || (item.id && id !== BACKUPS_DEFAULT_SCHEDULE_ID)) {
+        const idOccupied = occupiedNewIds.has(id)
+        if (idOccupied || (item.id && id !== BACKUPS_DEFAULT_SCHEDULE_ID)) {
           return {
             ok: false,
             status: 400,
@@ -474,6 +514,9 @@ export async function saveBackupSchedules(
           : i === 0
             ? 'Instance database backup'
             : `Instance database backup #${i + 1}`
+      if (id === BACKUPS_DEFAULT_SCHEDULE_ID && softDeletedDefaultJob) {
+        softDeletedDefaultJob.deletedAt = null
+      }
       await scheduler.register({
         id,
         name: jobName,
@@ -502,7 +545,15 @@ export async function saveBackupSchedules(
     }
 
     for (const existingJob of existingJobs) {
-      if (!keptIds.has(existingJob.id)) tx.remove(existingJob)
+      if (!keptIds.has(existingJob.id)) {
+        if (existingJob.id === BACKUPS_DEFAULT_SCHEDULE_ID) {
+          // Soft-delete the seeded default schedule so scheduler.exists() honors operator deletion on future startups.
+          existingJob.deletedAt = new Date()
+          existingJob.isEnabled = false
+        } else {
+          tx.remove(existingJob)
+        }
+      }
     }
     await tx.flush()
     const schedules = keptIds.size > 0
@@ -539,7 +590,12 @@ export async function seedDefaultBackupSchedules(
   let seededRetention = false
 
   const hasDefault = await scheduler.exists(BACKUPS_DEFAULT_SCHEDULE_ID)
-  if (!hasDefault) {
+  let hasAnyRunSchedule = hasDefault
+  if (!hasAnyRunSchedule && typeof scheduler.findByModule === 'function') {
+    const existingModuleJobs = await scheduler.findByModule('backups', 100)
+    hasAnyRunSchedule = existingModuleJobs.some(isBackupRunScheduleJob)
+  }
+  if (!hasAnyRunSchedule) {
     const cronValidation = validateBackupCron(config.defaultCron, 'UTC')
     const cron = cronValidation.ok ? config.defaultCron : '0 2 * * *'
     const defaultDestinationId = resolveDefaultDestinationId(config)

@@ -45,7 +45,7 @@ export async function POST(
   })
   if (!guarded.ok) return guarded.response
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     if (!config.configured) {
       return backupsApiError('backup_not_configured', 412, { missing: config.missing })

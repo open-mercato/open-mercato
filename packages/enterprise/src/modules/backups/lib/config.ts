@@ -1,6 +1,7 @@
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { lstat } from 'node:fs/promises'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   BACKUP_STORAGE_PROVIDER_ENV,
   type BackupStorageCapabilities,
@@ -310,6 +311,14 @@ export function parseDeclaredDestinations(raw: string): DeclaredDestinationEntry
     const envKey = normalizeDestinationEnvKey(id)
     const firstIndex = seenKeys.get(envKey)
     if (firstIndex !== undefined) {
+      if (entries[firstIndex].id === id) {
+        entries[firstIndex] = {
+          ...entries[firstIndex],
+          errorCode: 'duplicate_destination_key',
+          errorDetail: `Destination "${id}" is declared more than once in OM_BACKUP_DESTINATIONS.`,
+        }
+        continue
+      }
       entries.push({
         id,
         envKey,
@@ -675,6 +684,11 @@ async function resolveSingleProviderTarget(params: {
       mode: null,
     }
   } catch (error) {
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.provider_resolve_failed',
+      attributes: { providerId },
+    })
     const fallbackVar = envKey ? `OM_BACKUP_DEST_${envKey}_PROVIDER` : BACKUP_STORAGE_PROVIDER_ENV
     return {
       target: null,
@@ -682,7 +696,7 @@ async function resolveSingleProviderTarget(params: {
       missingHints: [
         {
           envVar: fallbackVar,
-          defaultHint: error instanceof Error ? error.message : `Failed to initialize backup storage provider "${providerId}".`,
+          defaultHint: `Failed to initialize backup storage provider "${providerId}".`,
         },
       ],
       errorCode: 'invalid_settings',
@@ -692,22 +706,40 @@ async function resolveSingleProviderTarget(params: {
   }
 }
 
+const closedDrivers = new WeakSet<BackupStorageDriverInstance>()
+
+async function safeCloseDriver(
+  driver: BackupStorageDriverInstance | null | undefined,
+  providerId?: string | null,
+): Promise<void> {
+  if (!driver || typeof driver.close !== 'function') return
+  if (closedDrivers.has(driver)) return
+  closedDrivers.add(driver)
+  try {
+    await driver.close()
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.driver_close_failed',
+      attributes: providerId ? { providerId } : undefined,
+    })
+  }
+}
+
 export async function closeBackupConfigDrivers(config: ResolvedBackupConfig | null | undefined): Promise<void> {
   if (!config) return
-  const seen = new Set<BackupStorageDriverInstance>()
-  const closeIfDriver = (target: BackupTargetConfig | null | undefined) => {
+  const seen = new Map<BackupStorageDriverInstance, string | null>()
+  const collectDriver = (target: BackupTargetConfig | null | undefined) => {
     if (target && 'driver' in target && target.driver && !seen.has(target.driver)) {
-      seen.add(target.driver)
+      seen.set(target.driver, getBackupTargetProviderId(target))
     }
   }
-  closeIfDriver(config.target)
+  collectDriver(config.target)
   for (const dest of config.destinations ?? []) {
-    closeIfDriver(dest.target)
+    collectDriver(dest.target)
   }
   await Promise.all(
-    Array.from(seen).map((driver) =>
-      Promise.resolve(driver.close?.()).catch(() => undefined),
-    ),
+    Array.from(seen.entries()).map(([driver, providerId]) => safeCloseDriver(driver, providerId)),
   )
 }
 
@@ -781,12 +813,20 @@ export async function resolveBackupConfig(
         declared.find((entry) => entry.errorCode === null)?.id ?? declared[0]?.id ?? null
     }
 
+    const defaultEntryIndex = (() => {
+      if (!defaultDestinationId) return -1
+      const validMatch = declared.findIndex((entry) => entry.id === defaultDestinationId && entry.errorCode === null)
+      if (validMatch !== -1) return validMatch
+      return declared.findIndex((entry) => entry.id === defaultDestinationId)
+    })()
+
     const destinations: ResolvedBackupDestination[] = []
     const seenFingerprints = new Map<string, string>()
     let hasAnyRemoteDeclared = false
 
-    for (const entry of declared) {
-      const isDefault = entry.id === defaultDestinationId
+    for (let entryIndex = 0; entryIndex < declared.length; entryIndex += 1) {
+      const entry = declared[entryIndex]
+      const isDefault = entryIndex === defaultEntryIndex
       const envKey = entry.envKey
       const explicitLabel = envKey ? readEnvString(env, `OM_BACKUP_DEST_${envKey}_LABEL`) : null
       const destRetentionDays = envKey
@@ -892,7 +932,7 @@ export async function resolveBackupConfig(
         const existingOwner = seenFingerprints.get(destFingerprint)
         if (existingOwner) {
           if ('driver' in destTarget && destTarget.driver) {
-            await Promise.resolve(destTarget.driver.close?.()).catch(() => undefined)
+            await safeCloseDriver(destTarget.driver, providerId)
           }
           destTarget = null
           destFingerprint = null
@@ -913,7 +953,7 @@ export async function resolveBackupConfig(
         Boolean(options.describeOnly) ||
         Boolean(options.destinationId && options.destinationId !== entry.id)
       if (shouldCloseDriverImmediately && destTarget && 'driver' in destTarget && destTarget.driver) {
-        await Promise.resolve(destTarget.driver.close?.()).catch(() => undefined)
+        await safeCloseDriver(destTarget.driver, providerId)
       }
       const destConfigured = options.staticOnly
         ? destErrorCode === null && destMissing.length === 0
@@ -963,6 +1003,10 @@ export async function resolveBackupConfig(
 
     const configuredDestinations = destinations.filter((d) => d.configured)
     const primaryDest =
+      (options.destinationId
+        ? destinations.find((d) => d.id === options.destinationId && d.configured) ??
+          destinations.find((d) => d.id === options.destinationId)
+        : null) ??
       destinations.find((d) => d.isDefault && d.configured) ??
       configuredDestinations[0] ??
       destinations.find((d) => d.isDefault) ??
@@ -1118,7 +1162,7 @@ export async function resolveBackupConfig(
   const location = extractTargetLocationDetails(target)
   const targetFingerprint = target ? backupTargetFingerprint(target) : null
   if (options.describeOnly && target && 'driver' in target && target.driver) {
-    await Promise.resolve(target.driver.close?.()).catch(() => undefined)
+    await safeCloseDriver(target.driver, resolvedProviderId)
   }
   const defaultDest: ResolvedBackupDestination = {
     id: DEFAULT_BACKUP_DESTINATION_ID,

@@ -232,7 +232,7 @@ export function BackupScheduleCard({
       onSaved(res.result)
       setDirty(false)
     },
-    [expectedVersions, extraSchedules, onSaved, schedule?.id, t],
+    [expectedVersions, extraSchedules, onSaved, schedule?.destinationId, schedule?.id, schedule?.label, t],
   )
 
   return (

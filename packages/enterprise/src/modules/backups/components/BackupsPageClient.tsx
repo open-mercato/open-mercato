@@ -110,71 +110,82 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
 
   const selectedDestinationIdRef = React.useRef<string | null>(selectedDestinationId)
   selectedDestinationIdRef.current = selectedDestinationId
+  const loadSeqRef = React.useRef(0)
 
   const loadAll = React.useCallback(
     async (overrideDestinationId?: string | null) => {
+      const seq = ++loadSeqRef.current
       const effectiveDestFilter =
         overrideDestinationId !== undefined
           ? overrideDestinationId
           : selectedDestinationIdRef.current
 
-      const [statusRes, runsRes, schedulesRes] = await Promise.all([
-        apiCall<BackupStatusDto>('/api/backups/status'),
-        apiCall<BackupRunsListDto>(
-          buildRunsListUrl({ pageSize: 25, destinationId: effectiveDestFilter }),
-        ),
-        apiCall<BackupSchedulesResponseDto>('/api/backups/schedules'),
-      ])
+      try {
+        const [statusRes, runsRes, schedulesRes] = await Promise.all([
+          apiCall<BackupStatusDto>('/api/backups/status'),
+          apiCall<BackupRunsListDto>(
+            buildRunsListUrl({ pageSize: 25, destinationId: effectiveDestFilter }),
+          ),
+          apiCall<BackupSchedulesResponseDto>('/api/backups/schedules'),
+        ])
+        if (seq !== loadSeqRef.current) return
 
-      if (!statusRes.ok || !statusRes.result) {
-        setError(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'))
-        setLoading(false)
-        return
-      }
+        if (!statusRes.ok || !statusRes.result) {
+          setError(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'))
+          return
+        }
 
-      setError(null)
-      setStatus(statusRes.result)
+        setError(null)
+        setStatus(statusRes.result)
 
-      let resolvedActive: BackupRunDto | null = null
-      const runItems = runsRes.ok && runsRes.result ? runsRes.result.items : []
-      if (runsRes.ok && runsRes.result) {
-        setRuns(runsRes.result.items)
-        setNextCursor(runsRes.result.nextCursor)
-        setHasMore(runsRes.result.hasMore)
-      }
+        let resolvedActive: BackupRunDto | null = null
+        const runItems = runsRes.ok && runsRes.result ? runsRes.result.items : []
+        if (runsRes.ok && runsRes.result) {
+          setRuns(runsRes.result.items)
+          setNextCursor(runsRes.result.nextCursor)
+          setHasMore(runsRes.result.hasMore)
+        }
 
-      const statusActiveRunId = statusRes.result.activeRunId
-      if (statusActiveRunId) {
-        const fromList = runItems.find((r) => r.id === statusActiveRunId) ?? null
-        if (fromList && (fromList.status === 'running' || fromList.status === 'pending')) {
-          resolvedActive = fromList
-        } else {
-          const activeRes = await apiCall<{ run: BackupRunDto }>(
-            `/api/backups/runs/${statusActiveRunId}`,
-          )
-          if (activeRes.ok && activeRes.result?.run) {
-            const fetched = activeRes.result.run
-            if (fetched.status === 'running' || fetched.status === 'pending') {
-              resolvedActive = fetched
+        const statusActiveRunId = statusRes.result.activeRunId
+        if (statusActiveRunId) {
+          const fromList = runItems.find((r) => r.id === statusActiveRunId) ?? null
+          if (fromList && (fromList.status === 'running' || fromList.status === 'pending')) {
+            resolvedActive = fromList
+          } else {
+            const activeRes = await apiCall<{ run: BackupRunDto }>(
+              `/api/backups/runs/${statusActiveRunId}`,
+            )
+            if (seq !== loadSeqRef.current) return
+            if (activeRes.ok && activeRes.result?.run) {
+              const fetched = activeRes.result.run
+              if (fetched.status === 'running' || fetched.status === 'pending') {
+                resolvedActive = fetched
+              }
             }
           }
+        } else {
+          resolvedActive =
+            runItems.find((r) => r.status === 'running') ??
+            runItems.find((r) => r.status === 'pending') ??
+            null
         }
-      } else {
-        resolvedActive =
-          runItems.find((r) => r.status === 'running') ??
-          runItems.find((r) => r.status === 'pending') ??
-          null
-      }
-      setActiveRun(resolvedActive)
+        setActiveRun(resolvedActive)
 
-      if (schedulesRes.ok && schedulesRes.result) {
-        setSchedulerAvailable(schedulesRes.result.schedulerAvailable)
-        setSchedules(schedulesRes.result.schedules)
-      } else {
-        setSchedulerAvailable(statusRes.result.schedulerAvailable)
+        if (schedulesRes.ok && schedulesRes.result) {
+          setSchedulerAvailable(schedulesRes.result.schedulerAvailable)
+          setSchedules(schedulesRes.result.schedules)
+        } else {
+          setSchedulerAvailable(statusRes.result.schedulerAvailable)
+        }
+      } catch (loadError) {
+        if (seq !== loadSeqRef.current) return
+        reportTelemetryError(loadError, { module: 'backups', code: 'backups.load_failed' })
+        setError(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'))
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false)
+        }
       }
-
-      setLoading(false)
     },
     [t],
   )
@@ -286,24 +297,30 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
 
   const handleLoadMore = React.useCallback(async () => {
     if (!nextCursor || loadingMore) return
+    const requestedDestId = selectedDestinationIdRef.current
     setLoadingMore(true)
     try {
       const res = await apiCall<BackupRunsListDto>(
         buildRunsListUrl({
           pageSize: 25,
           cursor: nextCursor,
-          destinationId: selectedDestinationId,
+          destinationId: requestedDestId,
         }),
       )
+      if (selectedDestinationIdRef.current !== requestedDestId) return
       if (res.ok && res.result) {
         setRuns((prev) => [...prev, ...res.result!.items])
         setNextCursor(res.result.nextCursor)
         setHasMore(res.result.hasMore)
       }
+    } catch (loadMoreError) {
+      if (selectedDestinationIdRef.current !== requestedDestId) return
+      reportTelemetryError(loadMoreError, { module: 'backups', code: 'backups.load_more_failed' })
+      flash(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'), 'error')
     } finally {
       setLoadingMore(false)
     }
-  }, [loadingMore, nextCursor, selectedDestinationId])
+  }, [loadingMore, nextCursor, t])
 
   const mutateBackup = React.useCallback(
     async ({

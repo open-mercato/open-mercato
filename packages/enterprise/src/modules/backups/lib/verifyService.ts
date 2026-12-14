@@ -42,16 +42,13 @@ export async function executeBackupVerify(
         return null
       }
       const matchedDest = resolveRunDestination(config, run)
-      if (!overrides.storage && run.storageTargetFingerprint && (!matchedDest || !matchedDest.target)) {
-        return null
-      }
-
+      const hasUsableTarget = Boolean(overrides.storage || matchedDest?.target)
       const now = new Date()
       let attemptId = run.verifyAttemptId
       if (payload.attemptId) {
         if (run.verifyStatus !== 'running' || attemptId !== payload.attemptId || run.verifyStartedAt) return null
       } else {
-        if (attemptId) return null
+        if (!hasUsableTarget || attemptId) return null
         attemptId = reserveBackupVerification(run, now)
       }
       run.verifyStartedAt = now
@@ -62,7 +59,7 @@ export async function executeBackupVerify(
         attemptId,
         manifestSha256: run.manifestSha256,
         storagePrefix: run.storagePrefix,
-        target: matchedDest?.target ?? config.target,
+        target: matchedDest?.target ?? null,
       }
     })
     if (!claim) return { status: 'skipped', runId: payload.runId }
@@ -192,7 +189,7 @@ export async function executeBackupVerify(
     } finally {
       clearInterval(heartbeat)
       if (!overrides.storage) {
-        await storage?.close?.().catch(() => undefined)
+        await storage?.close?.().catch(reportSideEffect('backups.storage_close_failed'))
       }
       if (tempStagingDir) {
         await rm(tempStagingDir, { recursive: true, force: true }).catch(reportSideEffect('backups.verify_artifact_cleanup_failed'))

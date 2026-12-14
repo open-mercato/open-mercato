@@ -80,13 +80,25 @@ export function BackupRunNowDialog({
     [destinations, globalConfigured],
   )
 
+  const wasOpenRef = React.useRef(false)
+
   React.useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false
       setLabel('')
       setSelectedIds([])
       return
     }
     const selectableIdSet = new Set(selectableDestinations.map((d) => d.id))
+    if (wasOpenRef.current) {
+      // Preserve in-progress user selections across background status polls; only drop newly unselectable destinations.
+      setSelectedIds((prev) => {
+        const filtered = prev.filter((id) => selectableIdSet.has(id))
+        return filtered.length === prev.length ? prev : filtered
+      })
+      return
+    }
+    wasOpenRef.current = true
     if (initialDestinationIds && initialDestinationIds.length > 0) {
       const valid = initialDestinationIds.filter((id) => selectableIdSet.has(id))
       if (valid.length > 0) {
@@ -208,9 +220,10 @@ export function BackupRunNowDialog({
                 ].filter(Boolean)
 
                 return (
-                  <button
+                  <Button
                     key={dest.id}
                     type="button"
+                    variant="outline"
                     role="checkbox"
                     aria-checked={isSelected}
                     aria-disabled={isDisabled}
@@ -221,12 +234,11 @@ export function BackupRunNowDialog({
                     title={disabledReason ?? undefined}
                     data-testid={`backups-run-now-dest-${dest.id}`}
                     className={cn(
-                      'flex w-full items-start justify-between gap-3 rounded-lg border p-3 text-left transition-colors duration-150',
-                      'focus-visible:outline-none focus-visible:shadow-focus',
+                      'h-auto w-full items-start justify-between gap-3 rounded-lg border p-3 text-left font-normal transition-colors duration-150',
                       isDisabled
                         ? 'cursor-not-allowed border-border bg-muted/30 opacity-50'
                         : isSelected
-                          ? 'border-accent-indigo bg-accent-indigo/5'
+                          ? 'border-accent-indigo bg-accent-indigo/5 hover:bg-accent-indigo/10'
                           : 'border-border bg-card hover:bg-muted/30',
                     )}
                   >
@@ -274,7 +286,7 @@ export function BackupRunNowDialog({
                           : t('backups.ui.kpi.target.modeLocal', 'Local')}
                       </StatusBadge>
                     ) : null}
-                  </button>
+                  </Button>
                 )
               })}
             </div>

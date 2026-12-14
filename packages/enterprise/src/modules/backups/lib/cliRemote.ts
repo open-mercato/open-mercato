@@ -22,6 +22,7 @@ import { BackupError } from './engine/errors'
 import {
   DEFAULT_BACKUP_DESTINATION_ID,
   buildScopedDestinationEnv,
+  closeBackupConfigDrivers,
   collectMultiDestinationStaleWarnings,
   parseDeclaredDestinations,
   remapDestinationEnvVar,
@@ -1034,12 +1035,21 @@ async function resolveSingleCliProvider(params: {
       throw new BackupStorageDriverError('invalid_settings', 'Backup storage provider ID is required.')
     }
 
-    if (providerId === BUILTIN_DIRECTORY_PROVIDER_ID || providerId === BUILTIN_S3_PROVIDER_ID) {
-      const cfg = await resolveBackupConfig({
+    const buildSingleProviderEnv = (): NodeJS.ProcessEnv => {
+      const nextEnv: NodeJS.ProcessEnv = {
         ...env,
         [BACKUP_STORAGE_PROVIDER_ENV]: providerId,
-      })
+      }
+      delete nextEnv[BACKUP_DESTINATIONS_ENV]
+      delete nextEnv[BACKUP_DEFAULT_DESTINATION_ENV]
+      delete nextEnv[BACKUP_DESTINATION_ENV]
+      return nextEnv
+    }
+
+    if (providerId === BUILTIN_DIRECTORY_PROVIDER_ID || providerId === BUILTIN_S3_PROVIDER_ID) {
+      const cfg = await resolveBackupConfig(buildSingleProviderEnv())
       if (!cfg.target) {
+        await closeBackupConfigDrivers(cfg)
         throw new BackupStorageDriverError(
           'invalid_settings',
           `Built-in provider "${providerId}" is missing required environment variables: ${cfg.missing.join(', ')}`,
@@ -1065,10 +1075,11 @@ async function resolveSingleCliProvider(params: {
     const reg = registrations.find((entry) => entry.id === providerId)
     if (reg) {
       const cfg = await resolveBackupConfig(
-        { ...env, [BACKUP_STORAGE_PROVIDER_ENV]: providerId },
+        buildSingleProviderEnv(),
         { registrations },
       )
       if (!cfg.target) {
+        await closeBackupConfigDrivers(cfg)
         throw new BackupStorageDriverError(
           (cfg.providerErrorCode as BackupStorageDriverError['code']) || 'invalid_settings',
           `Backup storage provider "${providerId}" could not be initialized.`,

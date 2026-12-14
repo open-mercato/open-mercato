@@ -312,7 +312,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         let statusResult: unknown = await getBackupStatus(resolvedArtifact,{identities,workspace:statusWorkspace,identityFile:typeof values['identity-file']==='string'?values['identity-file']:undefined,sourceService:native.sourceService,recipientsFile:typeof values['recipients-file']==='string'?values['recipients-file']:undefined,trustedManifestSha256:typeof values['trusted-manifest-sha256']==='string'?values['trusted-manifest-sha256']:undefined})
         if (typeof statusWorkspace === 'string' && basename(resolvedArtifact).endsWith('.partial')) statusResult = { ...statusResult as object, ...await trustedPartialStatus(resolvedArtifact, statusWorkspace, basename(resolvedArtifact).slice(1,-8)) }
         if (statusResult && typeof statusResult === 'object' && 'resumeCommand' in statusResult && typeof statusResult.resumeCommand === 'string') statusResult.resumeCommand = `PGSERVICEFILE=${shellQuote(configuration!.paths.serviceFile)} PGPASSFILE=${shellQuote(configuration!.paths.passwordFile)} ` + statusResult.resumeCommand + (configuration!.binaries.directory ? ` '--binaries-dir' ${shellQuote(configuration!.binaries.directory)}` : '')
-        return remoteStorage
+        return remoteStorage && remotePrefix
           ? {
               ...statusResult as object,
               providerId: remoteStorage.providerId,
@@ -330,7 +330,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
           backupId: verified.manifest.backupId,
           consistency: verified.index.consistency,
           encryption: verified.manifest.encryption.mode,
-          ...(remoteStorage
+          ...(remoteStorage && remotePrefix
             ? {
                 providerId: remoteStorage.providerId,
                 ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
@@ -356,7 +356,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
             return {
               confirmationChallenge: await target.challenge({ backupId: backup.manifest.backupId, manifestSha256: required('trusted-manifest-sha256'), sourceIdentity: backup.index.identity }),
               targetIdentity: await target.identity(),
-              ...(remoteStorage
+              ...(remoteStorage && remotePrefix
                 ? {
                     providerId: remoteStorage.providerId,
                     ...(remoteStorage.destinationId ? { destinationId: remoteStorage.destinationId } : {}),
@@ -507,7 +507,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
         const target = (io.targetFactory ?? createPostgresTarget)(native)
         const shared = { artifact: resolvedArtifact, binariesDir: native.binariesDir, resumeCommand: (id: string) => resumeCommand(command, id), trustedManifestSha256: required('trusted-manifest-sha256'), identities, target, jobs, workspace: required('workspace'), confirmation: required('confirm-target'), resume: typeof values.resume === 'string' ? values.resume : undefined, verifyMode: values['verify-mode'] === 'streaming' ? 'streaming' as const : 'full' as const, maxStagingBytes: number('max-staging-bytes', 1024 * 1024 * 1024), reportPath: typeof values.report === 'string' ? values.report : undefined, signal: signal, progress }
         const ran = command === 'exercise' ? await exerciseBackup({ ...shared, checksFile: required('checks-file'), canaryKeysFile: typeof values['canary-keys-file'] === 'string' ? values['canary-keys-file'] : undefined }) : await restoreBackup(shared)
-        return remoteStorage
+        return remoteStorage && remotePrefix
           ? {
               ...ran as object,
               providerId: remoteStorage.providerId,

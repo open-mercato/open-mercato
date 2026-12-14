@@ -76,8 +76,10 @@ import {
   reconcileAndInspectQueueState,
 } from '../lib/runService'
 import {
+  BACKUPS_DEFAULT_SCHEDULE_ID,
   listBackupSchedules,
   saveBackupSchedules,
+  seedDefaultBackupSchedules,
   type ScheduledJobLike,
   type SchedulerServiceLike,
 } from '../lib/scheduleService'
@@ -137,8 +139,17 @@ function createRichInMemoryEm(initialRows: BackupRun[] = []) {
   const em = {
     fork: () => em,
     transactional: async <T>(work: (tx: typeof em) => Promise<T>) => work(em),
-    execute: async (sql: string) => {
+    execute: async (sql: string, params?: unknown[]) => {
       if (sql.includes('nextval')) {
+        if (sql.includes('generate_series')) {
+          const count = Number(params?.[0] ?? 1)
+          const results: Array<{ seq: string }> = []
+          for (let i = 0; i < count; i += 1) {
+            enqueueSeq += 1
+            results.push({ seq: String(enqueueSeq) })
+          }
+          return results
+        }
         enqueueSeq += 1
         return [{ seq: String(enqueueSeq) }]
       }
@@ -156,6 +167,50 @@ function createRichInMemoryEm(initialRows: BackupRun[] = []) {
           fp,
           count: stats.count,
           total: stats.total.toString(),
+        }))
+      }
+      if (sql.includes('distinct on (storage_destination_id)')) {
+        const grouped = new Map<string, BackupRun>()
+        for (const r of rows.values()) {
+          if (!r.storageDestinationId) continue
+          const cur = grouped.get(r.storageDestinationId)
+          if (!cur || r.createdAt.getTime() > cur.createdAt.getTime()) {
+            grouped.set(r.storageDestinationId, r)
+          }
+        }
+        return Array.from(grouped.entries()).map(([destId, r]) => ({
+          id: r.id,
+          status: r.status,
+          verify_status: r.verifyStatus,
+          started_at: r.startedAt ?? null,
+          finished_at: r.finishedAt ?? null,
+          verified_at: r.verifiedAt ?? null,
+          created_at: r.createdAt,
+          dest_id: destId,
+        }))
+      }
+      if (sql.includes('distinct on (storage_target_fingerprint)')) {
+        const onlyCompleted = sql.includes("status = 'completed'")
+        const onlyVerified = sql.includes("verify_status = 'passed'")
+        const grouped = new Map<string, BackupRun>()
+        for (const r of rows.values()) {
+          if (!r.storageTargetFingerprint) continue
+          if (onlyCompleted && r.status !== 'completed') continue
+          if (onlyVerified && r.verifyStatus !== 'passed') continue
+          const cur = grouped.get(r.storageTargetFingerprint)
+          const rTs = onlyCompleted ? (r.finishedAt ?? r.createdAt).getTime() : r.createdAt.getTime()
+          const cTs = cur ? (onlyCompleted ? (cur.finishedAt ?? cur.createdAt).getTime() : cur.createdAt.getTime()) : -1
+          if (!cur || rTs > cTs) grouped.set(r.storageTargetFingerprint, r)
+        }
+        return Array.from(grouped.entries()).map(([fp, r]) => ({
+          id: r.id,
+          status: r.status,
+          verify_status: r.verifyStatus,
+          started_at: r.startedAt ?? null,
+          finished_at: r.finishedAt ?? null,
+          verified_at: r.verifiedAt ?? null,
+          created_at: r.createdAt,
+          fp,
         }))
       }
       if (sql.includes('distinct on')) {
@@ -273,16 +328,18 @@ function createMockScheduler(initialJobs: ScheduledJobLike[] = []) {
   let ts = Date.parse('2026-12-08T10:00:00.000Z')
   const tx = {
     execute: jest.fn(async () => undefined),
-    find: (where: { id?: { $in?: string[]; $ne?: string }; targetQueue?: string }) => {
+    find: (where: { id?: { $in?: string[]; $ne?: string }; targetQueue?: string; deletedAt?: null }) => {
       const includedIds = where.id?.$in
-      return [...(txJobs?.values() ?? [])].filter((job) =>
-        includedIds
+      return [...(txJobs?.values() ?? [])].filter((job) => {
+        const jobDeletedAt = (job as ScheduledJobLike & { deletedAt?: Date | null }).deletedAt ?? null
+        if (where.deletedAt === null && jobDeletedAt !== null) return false
+        return includedIds
           ? includedIds.includes(job.id)
           : job.sourceModule === 'backups' &&
             job.scopeType === 'system' &&
             job.targetQueue === where.targetQueue &&
-            job.id !== where.id?.$ne,
-      )
+            job.id !== where.id?.$ne
+      })
     },
     count: async (_entity: unknown, where: { id: string }) => Number(txJobs?.has(where.id)),
     remove: (job: ScheduledJobLike) => txJobs?.delete(job.id),
@@ -1177,5 +1234,97 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
 
     const matched = resolveRunDestination(cloned, { storageTargetFingerprint: expectedFp })
     expect(matched?.target).toBe(dirTarget)
+  })
+
+  it('10. fails reserved verification cleanly when destination is removed and does not resurrect deleted default schedule', async () => {
+    const attemptId = '88888888-8888-4888-8888-888888888881'
+    const orphanVerifyRun = Object.assign(new BackupRun(), {
+      id: '88888888-8888-4888-8888-888888888882',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'removed-dest',
+      storageTargetFingerprint: null,
+      storagePrefix: 'orphan-prefix',
+      manifestSha256: 'c'.repeat(64),
+      verifyStatus: 'running' as const,
+      verifyAttemptId: attemptId,
+      verifyStartedAt: null,
+      verifyHeartbeatAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    const em = createRichInMemoryEm([orphanVerifyRun])
+    const container = {
+      resolve: (key: string) => (key === 'em' ? em : undefined),
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+
+    const verifyResult = await executeBackupVerify(
+      container,
+      { runId: orphanVerifyRun.id, attemptId },
+      { env: multiEnv },
+    )
+    expect(verifyResult.status).toBe('failed')
+    expect(verifyResult.errorCode).toBe('backup_target_unconfigured')
+    expect(orphanVerifyRun.verifyStatus).toBe('failed')
+    expect(orphanVerifyRun.verifyHeartbeatAt).toBeNull()
+
+    // Deleting BACKUPS_DEFAULT_SCHEDULE_ID soft-deletes it so seedDefaultBackupSchedules never resurrects it
+    const config = await resolveBackupConfig(multiEnv)
+    const { scheduler, em: schedEm, jobs } = createMockScheduler([
+      {
+        id: BACKUPS_DEFAULT_SCHEDULE_ID,
+        name: 'Default backup',
+        sourceModule: 'backups',
+        sourceType: 'module',
+        scopeType: 'system',
+        targetType: 'queue',
+        targetQueue: BACKUPS_RUN_QUEUE,
+        scheduleValue: '0 2 * * *',
+        timezone: 'UTC',
+        isEnabled: true,
+        targetPayload: { trigger: 'schedule', scheduleId: BACKUPS_DEFAULT_SCHEDULE_ID, destinationId: 'local-nvme', preset: 'daily', verifyAfter: false },
+        updatedAt: new Date('2026-12-08T10:00:00.000Z'),
+      },
+    ])
+    const schedContainer = {
+      resolve: (key: string) => (key === 'em' ? schedEm : key === 'schedulerService' ? scheduler : undefined),
+      hasRegistration: (key: string) => key === 'em' || key === 'schedulerService',
+    } as unknown as AppContainer
+    const saveRes = await saveBackupSchedules(
+      schedContainer,
+      [],
+      config,
+      [{ id: BACKUPS_DEFAULT_SCHEDULE_ID, updatedAt: '2026-12-08T10:00:00.000Z' }],
+    )
+    expect(saveRes.ok).toBe(true)
+    const softDeleted = jobs.get(BACKUPS_DEFAULT_SCHEDULE_ID) as (typeof jobs extends Map<string, infer V> ? V : never) & { deletedAt?: Date | null }
+    expect(softDeleted?.deletedAt).toBeInstanceOf(Date)
+    expect(softDeleted?.isEnabled).toBe(false)
+
+    const seeded = await seedDefaultBackupSchedules(schedContainer, config)
+    expect(seeded.seededDefault).toBe(false)
+
+    // Saving BACKUPS_DEFAULT_SCHEDULE_ID again after soft-delete revives it cleanly (clears deletedAt)
+    const reviveRes = await saveBackupSchedules(
+      schedContainer,
+      [
+        {
+          id: BACKUPS_DEFAULT_SCHEDULE_ID,
+          destinationId: 'local-nvme',
+          enabled: true,
+          preset: 'daily',
+          cron: '0 3 * * *',
+          timezone: 'UTC',
+          verifyAfter: false,
+        },
+      ],
+      config,
+      [],
+    )
+    expect(reviveRes.ok).toBe(true)
+    const revived = jobs.get(BACKUPS_DEFAULT_SCHEDULE_ID) as (typeof jobs extends Map<string, infer V> ? V : never) & { deletedAt?: Date | null }
+    expect(revived?.deletedAt ?? null).toBeNull()
+    expect(revived?.isEnabled).toBe(true)
   })
 })

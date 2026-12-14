@@ -1,3 +1,4 @@
+import { QueryOrder } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { BackupRun } from '../../../data/entities'
@@ -37,25 +38,30 @@ export async function GET(
     return backupsApiError('not_found', 404)
   }
 
-  const config = await resolveBackupConfig()
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
   try {
     await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
 
+    // Fork once to read the run detail and newest-completed check outside any request-scoped identity map.
     const fork = ctx.em.fork()
     const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
     if (!run) {
       return backupsApiError('not_found', 404)
     }
 
-    const newestWhere: Record<string, unknown> = { status: 'completed' }
-    if (run.storageTargetFingerprint) {
-      newestWhere.storageTargetFingerprint = run.storageTargetFingerprint
+    let isNewestCompleted = false
+    if (run.status === 'completed') {
+      const newestWhere: Record<string, unknown> = {
+        status: 'completed',
+        storageTargetFingerprint: run.storageTargetFingerprint ?? null,
+      }
+      const newestCompleted = await fork.findOne(
+        BackupRun,
+        newestWhere,
+        { orderBy: [{ finishedAt: QueryOrder.DESC_NULLS_LAST }, { createdAt: 'desc' }, { id: 'desc' }] },
+      )
+      isNewestCompleted = newestCompleted?.id === run.id
     }
-    const newestCompleted = await ctx.em.fork().findOne(
-      BackupRun,
-      newestWhere,
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] },
-    )
 
     const workspace = run.resumable
       ? await getResumeWorkspaceHint(config, run)
@@ -64,7 +70,7 @@ export async function GET(
     return backupsJsonResponse({
       run: serializeBackupRun(run, {
         canResume: workspace.available,
-        isNewestCompleted: newestCompleted?.id === run.id,
+        isNewestCompleted,
         config,
       }),
     })

@@ -257,9 +257,11 @@ export function BackupHistoryTable({
     destinations.reduce((sum, d) => sum + d.archiveCount, 0) + foreignArchiveCount
 
   const restoreHintDestinationId =
-    selectedDestinationId && selectedDestinationId !== FOREIGN_DESTINATION_FILTER
-      ? selectedDestinationId
-      : defaultDestinationId ?? '<DESTINATION_ID>'
+    selectedDestinationId === FOREIGN_DESTINATION_FILTER
+      ? '<DESTINATION_ID>'
+      : selectedDestinationId
+        ? selectedDestinationId
+        : defaultDestinationId ?? '<DESTINATION_ID>'
 
   return (
     <section
@@ -273,14 +275,15 @@ export function BackupHistoryTable({
           aria-label={t('backups.ui.history.filterAriaLabel', 'Filter history by destination')}
           data-testid="backups-history-destination-filters"
         >
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             aria-pressed={selectedDestinationId === null}
             onClick={() => onSelectDestination(null)}
             data-testid="backups-history-filter-all"
             className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
-              'focus-visible:outline-none focus-visible:shadow-focus',
+              'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
               selectedDestinationId === null
                 ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
                 : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -290,20 +293,21 @@ export function BackupHistoryTable({
               <Check className="size-3 text-accent-indigo" aria-hidden />
             ) : null}
             {t('backups.ui.history.filterAll', 'All ({count})', { count: totalArchives })}
-          </button>
+          </Button>
 
           {destinations.map((dest) => {
             const active = selectedDestinationId === dest.id
             return (
-              <button
+              <Button
                 key={dest.id}
                 type="button"
+                variant="outline"
+                size="sm"
                 aria-pressed={active}
                 onClick={() => onSelectDestination(active ? null : dest.id)}
                 data-testid={`backups-history-filter-${dest.id}`}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
-                  'focus-visible:outline-none focus-visible:shadow-focus',
+                  'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
                   active
                     ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
                     : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -311,13 +315,15 @@ export function BackupHistoryTable({
               >
                 {active ? <Check className="size-3 text-accent-indigo" aria-hidden /> : null}
                 {`${dest.label} (${dest.archiveCount})`}
-              </button>
+              </Button>
             )
           })}
 
           {foreignArchiveCount > 0 || selectedDestinationId === FOREIGN_DESTINATION_FILTER ? (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               aria-pressed={selectedDestinationId === FOREIGN_DESTINATION_FILTER}
               onClick={() =>
                 onSelectDestination(
@@ -328,8 +334,7 @@ export function BackupHistoryTable({
               }
               data-testid="backups-history-filter-__foreign__"
               className={cn(
-                'inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
-                'focus-visible:outline-none focus-visible:shadow-focus',
+                'h-auto inline-flex items-center gap-1 rounded-md border px-3 py-1 text-xs font-medium transition-colors duration-150',
                 selectedDestinationId === FOREIGN_DESTINATION_FILTER
                   ? 'border-accent-indigo bg-accent-indigo/5 text-foreground hover:bg-accent-indigo/10 hover:text-accent-indigo'
                   : 'border-border bg-card text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -341,7 +346,7 @@ export function BackupHistoryTable({
               {t('backups.ui.history.filterPreviousTarget', 'Previous target ({count})', {
                 count: foreignArchiveCount,
               })}
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
