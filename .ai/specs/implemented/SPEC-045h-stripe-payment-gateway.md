@@ -280,7 +280,6 @@ export function mapStripeStatus(stripeStatus: string): UnifiedPaymentStatus {
 /** Map webhook event type → unified status */
 const WEBHOOK_EVENT_MAP: Record<string, UnifiedPaymentStatus> = {
   'payment_intent.succeeded': 'captured',
-  'payment_intent.payment_failed': 'failed',
   'payment_intent.canceled': 'cancelled',
   'payment_intent.requires_action': 'pending',
   'charge.refunded': 'refunded',
@@ -306,6 +305,8 @@ function mapRefundReason(reason?: string): 'duplicate' | 'fraudulent' | 'request
 ---
 
 ## 5. Webhook Processing
+
+A `payment_intent.payment_failed` webhook follows the PaymentIntent's own status. A decline typically returns it to `requires_payment_method`, which keeps the gateway transaction pending and lets checkout retain its reservation for a retry. A subsequent capture or refund webhook can reconcile a gateway row previously marked `failed` when the saved provider status maps to `pending`. If checkout already released the reservation, its status guard surfaces the capture for operator reconciliation. The gateway reports captures rejected from unpaid states under `payment_gateways.webhook_capture_not_applied`.
 
 ### 5.1 Webhook Signature Verification
 

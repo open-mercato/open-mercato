@@ -3,6 +3,7 @@ import { registerMutationGuards } from '../mutation-guard-store'
 import { bridgeLegacyGuard, type MutationGuard } from '../mutation-guard-registry'
 import { runRouteMutationGuards, toRegistryMutationOperation } from '../route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import * as telemetry from '../../telemetry/runtime'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -216,12 +217,13 @@ describe('runRouteMutationGuards', () => {
     expect(guard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'committed-label-id' }))
   })
 
-  it('swallows afterSuccess callback errors so a committed write still succeeds', async () => {
+  it('reports afterSuccess errors without failing the committed write during a telemetry outage', async () => {
     loggerError.mockClear()
+    const failure = new Error('after boom')
     const guard = makeGuard({
       id: 'throwing-after-guard',
       validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
-      afterSuccess: jest.fn().mockRejectedValue(new Error('after boom')),
+      afterSuccess: jest.fn().mockRejectedValue(failure),
     })
     registerStoreGuards([guard])
 
@@ -234,7 +236,14 @@ describe('runRouteMutationGuards', () => {
 
     expect(result.ok).toBe(true)
     if (!result.ok) throw new Error('expected passed result')
-    await expect(result.runAfterSuccess()).resolves.toBeUndefined()
+    const reportError = jest.fn(() => { throw new Error('telemetry unavailable') })
+    const runtime = jest.spyOn(telemetry, 'getTelemetryRuntime').mockReturnValue({ reportError } as unknown as telemetry.TelemetryRuntime)
+    try {
+      await expect(result.runAfterSuccess()).resolves.toBeUndefined()
+      expect(reportError).toHaveBeenCalledWith(failure, expect.objectContaining({ code: 'shared.route_mutation_guard_after_success_failed' }))
+    } finally {
+      runtime.mockRestore()
+    }
     expect(loggerError).toHaveBeenCalledWith('Mutation guard afterSuccess failed', expect.objectContaining({ guardId: 'throwing-after-guard' }))
   })
 

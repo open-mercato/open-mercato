@@ -5,6 +5,9 @@
  */
 
 import { NextRequest } from 'next/server'
+import { asFunction, asValue, createContainer } from 'awilix'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { bindRequestScopeContainer, runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { GET as listInstances, POST as startInstance } from '../instances/route'
 import { GET as getInstance } from '../instances/[id]/route'
 import { POST as cancelInstance } from '../instances/[id]/cancel/route'
@@ -36,8 +39,24 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('../../lib/workflow-executor', () => ({
-  startWorkflow: jest.fn(),
+jest.mock('@open-mercato/shared/lib/i18n/server', () => {
+  const { createFallbackTranslator } = jest.requireActual('@open-mercato/shared/lib/i18n/translate')
+  const loadModuleDictionary = (locale: string) => jest.requireActual(`../../i18n/${locale}.json`)
+  const resolveFor = (locale: string) => {
+    const dict = loadModuleDictionary(locale)
+    return { locale, dict, t: createFallbackTranslator(dict), translate: createFallbackTranslator(dict) }
+  }
+  return {
+    resolveTranslations: jest.fn(async () => resolveFor('en')),
+    __resolveFor: resolveFor,
+  }
+})
+
+jest.mock('../../lib/workflow-executor', () => {
+  const startWorkflow = jest.fn()
+  return {
+  startWorkflow,
+  startOrReuseWorkflow: jest.fn(async (...args: unknown[]) => ({ instance: await startWorkflow(...args), created: true })),
   executeWorkflow: jest.fn(),
   completeWorkflow: jest.fn(),
   WorkflowExecutionError: class WorkflowExecutionError extends Error {
@@ -46,7 +65,8 @@ jest.mock('../../lib/workflow-executor', () => ({
       this.name = 'WorkflowExecutionError'
     }
   },
-}))
+  }
+})
 
 describe('Workflow Instances API', () => {
   let mockContainer: any
@@ -83,9 +103,11 @@ describe('Workflow Instances API', () => {
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       refresh: jest.fn(),
+      transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(mockEm)),
     }
 
     mockContainer = {
+      dispose: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'authContext') return mockAuthContext
@@ -326,15 +348,41 @@ describe('Workflow Instances API', () => {
       const request = new NextRequest('http://localhost/api/workflows/instances?entityType=order&entityId=order-123')
       await listInstances(request)
 
-      // The implementation uses JSONB $contains queries for metadata filtering
+      // One JSONB containment predicate for the whole subject, so the
+      // metadata GIN (jsonb_path_ops) index answers it in a single probe.
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         WorkflowInstance,
         expect.objectContaining({
           $and: expect.arrayContaining([
-            { metadata: { $contains: { entityType: 'order' } } },
-            { metadata: { $contains: { entityId: 'order-123' } } },
+            { metadata: { $contains: { entityType: 'order', entityId: 'order-123' } } },
           ]),
         }),
+        expect.any(Object)
+      )
+    })
+
+    test('filters by entityId alone with a containment predicate', async () => {
+      mockEm.findAndCount.mockResolvedValue([[], 0])
+
+      await listInstances(new NextRequest('http://localhost/api/workflows/instances?entityId=order-123'))
+
+      expect(mockEm.findAndCount).toHaveBeenCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({
+          $and: expect.arrayContaining([{ metadata: { $contains: { entityId: 'order-123' } } }]),
+        }),
+        expect.any(Object)
+      )
+    })
+
+    test('filters instances by businessKey', async () => {
+      mockEm.findAndCount.mockResolvedValue([[], 0])
+
+      await listInstances(new NextRequest('http://localhost/api/workflows/instances?businessKey=order%3A42'))
+
+      expect(mockEm.findAndCount).toHaveBeenCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({ businessKey: 'order:42' }),
         expect.any(Object)
       )
     })
@@ -477,6 +525,62 @@ describe('Workflow Instances API', () => {
       executionTime: 100,
     }
 
+    test.each(['success', 'error'])('keeps background scope alive after HTTP completion until workflow %s', async (outcome) => {
+      const requestDisposed = jest.fn()
+      const backgroundDisposed = jest.fn()
+      const backgroundEm = { ...mockEm }
+      let releaseExecution!: () => void
+      const executionGate = new Promise<void>((resolve) => { releaseExecution = resolve })
+      let markStarted!: () => void
+      const started = new Promise<void>((resolve) => { markStarted = resolve })
+      const callers = [mockEm, backgroundEm].map((em, index) => {
+        const caller = createContainer()
+        caller.register({
+          em: asValue(em),
+          rbacService: asValue(mockRbacService),
+          resource: asFunction(() => ({})).scoped().disposer(index === 0 ? requestDisposed : backgroundDisposed),
+        })
+        caller.resolve('resource')
+        return caller
+      })
+      let nextCaller = 0
+      jest.mocked(createRequestContainer).mockImplementation(async () => {
+        const caller = callers[nextCaller++]
+        bindRequestScopeContainer(caller)
+        return caller
+      })
+      jest.mocked(workflowExecutor.startWorkflow).mockResolvedValue(mockInstance as never)
+      jest.mocked(workflowExecutor.executeWorkflow).mockImplementation(async (em, caller) => {
+        expect(em).toBe(backgroundEm)
+        expect(caller).toBe(callers[1])
+        markStarted()
+        await executionGate
+        expect(backgroundDisposed).not.toHaveBeenCalled()
+        if (outcome === 'error') throw new Error('[internal] Background workflow test failure')
+        return mockExecutionResult as never
+      })
+      try {
+        const response = await runInOwnedRequestScope(() => startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+          method: 'POST',
+          body: JSON.stringify({ workflowId: 'checkout' }),
+        })))
+        expect(response.status).toBe(201)
+        await response.text()
+        await started
+        await flushBackgroundWorkflowExecution()
+        expect(requestDisposed).toHaveBeenCalledTimes(1)
+        expect(backgroundDisposed).not.toHaveBeenCalled()
+        releaseExecution()
+        await flushBackgroundWorkflowExecution()
+        expect(backgroundDisposed).toHaveBeenCalledTimes(1)
+        expect(requestDisposed).toHaveBeenCalledTimes(1)
+      } finally {
+        releaseExecution()
+        await flushBackgroundWorkflowExecution()
+        await Promise.all(callers.map((caller) => caller.dispose()))
+      }
+    })
+
     test('should start workflow successfully', async () => {
       (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
       (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
@@ -509,6 +613,120 @@ describe('Workflow Instances API', () => {
           organizationId: testOrgId,
         }),
         mockContainer,
+      )
+    })
+
+    test('passes businessKey and reusePolicy through and reports created: true on a new instance', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
+      (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout', businessKey: ' order:42 ', reusePolicy: 'allow_duplicate' }),
+      }))
+      const data = await response.json()
+
+      expect(response.status).toBe(201)
+      expect(data.data.created).toBe(true)
+      expect(workflowExecutor.startOrReuseWorkflow).toHaveBeenCalledWith(
+        mockEm,
+        expect.objectContaining({ businessKey: 'order:42', reusePolicy: 'allow_duplicate' }),
+        mockContainer,
+      )
+      await flushBackgroundWorkflowExecution()
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
+    })
+
+    test('returns the instance already holding the business key with 200 and never executes it again', async () => {
+      (workflowExecutor.startOrReuseWorkflow as jest.Mock).mockResolvedValueOnce({ instance: mockInstance, created: false })
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout', businessKey: 'order:42' }),
+      }))
+      const data = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(data.data.created).toBe(false)
+      expect(data.data.instance).toEqual(mockInstance)
+      await flushBackgroundWorkflowExecution()
+      expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('rejects an invalid reusePolicy and an over-long businessKey with 400', async () => {
+      const badPolicy = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout', businessKey: 'order:42', reusePolicy: 'sometimes' }),
+      }))
+      const tooLong = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout', businessKey: 'x'.repeat(256) }),
+      }))
+
+      expect(badPolicy.status).toBe(400)
+      expect(tooLong.status).toBe(400)
+      expect(workflowExecutor.startOrReuseWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('maps an engine-rejected business key (dry run) to 400', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('A dry run cannot carry a business key', 'INVALID_BUSINESS_KEY', { reason: 'dryRun' })
+      )
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout', businessKey: 'order:42', dryRun: true }),
+      }))
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toBe('A dry run cannot carry a business key')
+    })
+
+    describe('business-key messages follow the request locale', () => {
+      const i18nServer = jest.requireMock('@open-mercato/shared/lib/i18n/server') as {
+        resolveTranslations: jest.Mock
+        __resolveFor: (locale: string) => unknown
+      }
+      const plDictionary = jest.requireActual('../../i18n/pl.json') as Record<string, string>
+
+      beforeEach(() => {
+        i18nServer.resolveTranslations.mockImplementation(async () => i18nServer.__resolveFor('pl'))
+      })
+
+      afterEach(() => {
+        i18nServer.resolveTranslations.mockImplementation(async () => i18nServer.__resolveFor('en'))
+      })
+
+      test('a reused instance reports its status in Polish', async () => {
+        (workflowExecutor.startOrReuseWorkflow as jest.Mock).mockResolvedValueOnce({ instance: mockInstance, created: false })
+
+        const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+          method: 'POST',
+          body: JSON.stringify({ workflowId: 'checkout', businessKey: 'order:42' }),
+        }))
+        const data = await response.json()
+
+        expect(response.status).toBe(200)
+        expect(data.message).toBe(plDictionary['workflows.instances.businessKey.reused.message'])
+        expect(data.data.execution.message).toBe(plDictionary['workflows.instances.businessKey.reused.execution'])
+        expect(data.message).not.toBe('Workflow instance already exists for this business key')
+      })
+
+      test.each(['dryRun', 'empty', 'tooLong'] as const)(
+        'an engine rejection (%s) is answered in Polish',
+        async (reason) => {
+          (workflowExecutor.startWorkflow as jest.Mock).mockRejectedValue(
+            new workflowExecutor.WorkflowExecutionError('english engine text', 'INVALID_BUSINESS_KEY', { reason })
+          )
+
+          const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+            method: 'POST',
+            body: JSON.stringify({ workflowId: 'checkout', businessKey: 'order:42', dryRun: true }),
+          }))
+
+          expect(response.status).toBe(400)
+          expect((await response.json()).error).toBe(plDictionary[`workflows.instances.businessKey.errors.${reason}`])
+        },
       )
     })
 
@@ -1150,6 +1368,34 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.errorMessage).toBe(originalError)
       expect(mockInstance.errorDetails).toBe(originalDetails)
       expect(mockEm.flush).toHaveBeenCalledTimes(2)
+    })
+
+    test('409s with the holder while a newer run holds the business key open', async () => {
+      const holderId = '660e8400-e29b-41d4-a716-446655440099'
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        businessKey: 'order:42',
+        workflowId: 'wf-1',
+        retryCount: 1,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+      mockEm.findOne.mockResolvedValueOnce(mockInstance).mockResolvedValueOnce({ id: holderId })
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+      const data = await response.json()
+
+      expect(response.status).toBe(409)
+      expect(data.code).toBe('WORKFLOW_BUSINESS_KEY_HELD')
+      expect(data.holderInstanceId).toBe(holderId)
+      expect(mockInstance.status).toBe('FAILED')
+      expect(mockInstance.retryCount).toBe(1)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
     })
   })
 

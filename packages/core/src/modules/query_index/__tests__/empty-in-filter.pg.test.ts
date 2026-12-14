@@ -12,6 +12,7 @@
  *   docker run --rm -d -p 54329:5432 -e POSTGRES_PASSWORD=t postgres:16
  *   OM_COUNT_CAP_PG_URL=postgres://postgres:t@localhost:54329/postgres yarn jest empty-in-filter.pg
  */
+import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { HybridQueryEngine } from '../lib/engine'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
@@ -28,21 +29,33 @@ const ID_B = '44444444-4444-4444-8444-000000000002'
 
 maybe('HybridQueryEngine empty $in/$nin filter against PostgreSQL', () => {
   jest.setTimeout(30_000)
-  let db: Kysely<any>
+  let db!: Kysely<any>
+  let adminPool: { query: (sqlText: string) => Promise<unknown>; end: () => Promise<void> } | undefined
+  let schemaName: string | undefined
 
   beforeAll(async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }) })
+    schemaName = `om_test_emptyin_${randomUUID().replace(/-/g, '')}`
+    adminPool = new Pool({ connectionString: PG_URL })
+    await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
+    db = new Kysely<any>({
+      dialect: new PostgresDialect({
+        pool: new Pool({ connectionString: scopedUrl.toString() }),
+      }),
+    })
     // HybridQueryEngine.isCustomEntity() unconditionally probes `custom_entities`
     // before falling through to the base-table path exercised below.
-    await sql`create table if not exists custom_entities (
+    await sql`create table custom_entities (
       id serial primary key,
       entity_id text not null,
       is_active boolean not null default true
     )`.execute(db)
     // HybridQueryEngine's base-table path left-joins `entity_indexes` unconditionally.
-    await sql`create table if not exists entity_indexes (
+    await sql`create table entity_indexes (
       id uuid primary key default gen_random_uuid(),
       entity_type text not null,
       entity_id text not null,
@@ -53,7 +66,6 @@ maybe('HybridQueryEngine empty $in/$nin filter against PostgreSQL', () => {
       updated_at timestamptz not null default now(),
       deleted_at timestamptz
     )`.execute(db)
-    await sql`drop table if exists om_emptyids_hybrid_orders`.execute(db)
     await sql`create table om_emptyids_hybrid_orders (
       id uuid primary key,
       tenant_id uuid not null,
@@ -67,10 +79,11 @@ maybe('HybridQueryEngine empty $in/$nin filter against PostgreSQL', () => {
   })
 
   afterAll(async () => {
-    await sql`drop table if exists om_emptyids_hybrid_orders`.execute(db)
-    await sql`drop table if exists entity_indexes`.execute(db)
-    await sql`drop table if exists custom_entities`.execute(db)
-    await db.destroy()
+    await db?.destroy()
+    if (adminPool && schemaName) {
+      await adminPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await adminPool.end()
+    }
   })
 
   const makeEngine = () => {

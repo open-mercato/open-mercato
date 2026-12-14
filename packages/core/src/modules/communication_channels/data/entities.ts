@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Check, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Check, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 /**
  * Hub entities for the Communication Channels module.
@@ -91,6 +91,8 @@ export class CommunicationChannel {
     | 'status'
     | 'lastError'
     | 'channelState'
+    | 'inboundSources'
+    | 'inboundSourcesUpdatedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -196,6 +198,22 @@ export class CommunicationChannel {
   @Property({ name: 'channel_state', type: 'json', nullable: true })
   channelState?: Record<string, unknown> | null
 
+  /**
+   * Provider sources the channel reads inbound mail from: IMAP mailbox paths or
+   * Gmail label ids. `null` keeps the provider default (INBOX). Written only by
+   * the inbound-sources route; see .ai/specs/2026-11-29-channel-inbound-sources.md.
+   */
+  @Property({ name: 'inbound_sources', type: 'json', nullable: true })
+  inboundSources?: string[] | null
+
+  /**
+   * Version of `inboundSources`. Unlike `updatedAt` it does not move on polls, so
+   * it backs the setting's stale-write check and lets a poll that started from
+   * the previous setting discard its commit.
+   */
+  @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
+  inboundSourcesUpdatedAt?: Date | null
+
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
 
@@ -210,6 +228,28 @@ export class CommunicationChannel {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'communication_channel_folder_cursors' })
+@Unique({ name: 'communication_channel_folder_cursors_channel_folder_uq', properties: ['channelId', 'folderId'] })
+export class CommunicationChannelFolderCursor {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => CommunicationChannel, { fieldName: 'channel_id', deleteRule: 'cascade', mapToPk: true })
+  channelId!: string
+
+  @Property({ name: 'folder_id', type: 'text', collation: 'C' })
+  folderId!: string
+
+  @Property({ type: 'text' })
+  cursor!: string
+
+  @Property({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  version!: string
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()' })
+  updatedAt!: Date
 }
 
 // ── ExternalConversation ──────────────────────────────────────

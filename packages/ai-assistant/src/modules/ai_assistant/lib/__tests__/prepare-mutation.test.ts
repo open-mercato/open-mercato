@@ -27,6 +27,10 @@ jest.mock('../tool-executor', () => ({
   }),
 }))
 
+jest.mock('../tool-loader', () => ({
+  ensureModuleToolsLoaded: async () => undefined,
+}))
+
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import {
@@ -43,7 +47,6 @@ import {
   seedAgentRegistryForTests,
 } from '../agent-registry'
 import { registerMcpTool, toolRegistry } from '../tool-registry'
-import { ensureModuleToolsLoaded } from '../tool-loader'
 import type {
   AiPendingActionStatus,
   AiPendingActionQueueMode,
@@ -842,7 +845,7 @@ describe('prepareMutation', () => {
     const first = await prepareMutation(input, ctx)
     const repo = new AiPendingActionRepository(em)
     await repo.setStatus(first.pendingAction.id, 'confirmed', ownerCtx, {
-      executionResult: { recordId: 'p-1' },
+      executionResult: status === 'confirmed' ? { recordId: 'p-1' } : null,
     })
     if (status === 'executing') {
       await repo.setStatus(first.pendingAction.id, 'executing', ownerCtx)
@@ -855,7 +858,7 @@ describe('prepareMutation', () => {
     expect(second.reused).toBe(true)
     expect(second.pendingAction.id).toBe(first.pendingAction.id)
     expect(second.pendingAction.status).toBe(status)
-    expect(second.pendingAction.executionResult).toEqual({ recordId: 'p-1' })
+    expect(second.pendingAction.executionResult).toEqual(status === 'confirmed' ? { recordId: 'p-1' } : null)
     expect(em.__store).toHaveLength(1)
   })
 
@@ -960,26 +963,9 @@ describe('prepareMutation', () => {
 })
 
 describe('resolveAiAgentTools mutation interception (Step 5.6)', () => {
-  let warnSpy: jest.Mock
-
-  // `resolveAiAgentTools` populates the tool registry on first use, which
-  // compiles and imports the generated ai-tools registry. On a cold CI runner
-  // that one-time cost lands inside whichever test happens to run first and
-  // blows the default 5s per-test budget; the loader memoizes, so paying it
-  // here keeps every test below on the default timeout.
-  beforeAll(async () => {
-    await ensureModuleToolsLoaded()
-  }, 120_000)
-
   beforeEach(() => {
     resetAgentRegistryForTests()
     toolRegistry.clear()
-    warnSpy = testLogger.warn
-    warnSpy.mockClear()
-  })
-
-  afterEach(() => {
-    warnSpy.mockRestore()
   })
 
   afterAll(() => {

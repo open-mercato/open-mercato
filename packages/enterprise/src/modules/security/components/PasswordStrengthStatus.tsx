@@ -45,9 +45,9 @@ function RequirementItem({ fulfilled, hasInput, label }: RequirementItemProps) {
       )}
     >
       {hasInput ? (
-        fulfilled ? <Check className="size-4" /> : <X className="size-4" />
+        fulfilled ? <Check className="size-4 shrink-0" /> : <X className="size-4 shrink-0" />
       ) : (
-        <span className="inline-block size-4 rounded-full border border-muted-foreground/50" />
+        <span className="inline-block size-4 shrink-0 rounded-full border border-muted-foreground/50" />
       )}
       <span>{label}</span>
     </li>
@@ -67,7 +67,11 @@ function resolveRequirementLabel(
     )
   }
   if (requirement.id === 'maxBytes') {
-    return t('auth.password.requirements.maxBytes', 'At most {max} bytes (UTF-8)', { max: requirement.value ?? PASSWORD_MAX_BYTES })
+    return t(
+      'auth.password.requirements.maxBytes',
+      'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)',
+      { max: requirement.value ?? PASSWORD_MAX_BYTES },
+    )
   }
 
   const requirementText = requirementTextById[requirement.id]

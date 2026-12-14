@@ -1,3 +1,4 @@
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 /**
  * Workflows Module - Activity Executor Service
  *
@@ -27,8 +28,15 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
+import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
+  WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
 import {
   callWebhookConfigSchema,
@@ -80,6 +88,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -258,6 +267,7 @@ export interface ActivityExecutionResult {
   success: boolean
   output?: any
   error?: string
+  errorCode?: WorkflowFailureCode
   retryCount: number
   executionTimeMs: number
   async?: boolean // Marks activity as async (queued)
@@ -281,6 +291,33 @@ export class ActivityExecutionError extends Error {
     super(message)
     this.name = 'ActivityExecutionError'
   }
+}
+
+/**
+ * An activity refusal that no retry can change, decided from the activity's
+ * own inputs without any I/O (e.g. a command the code never declared, or a run
+ * with no workflow user). `executeActivity` fails it on the first attempt
+ * instead of sleeping through the retry backoff — synchronous activities run
+ * inside the workflow execution transaction, so every backoff kept a database
+ * connection idle in that transaction (#11272). A refusal that depends on a
+ * lookup (tenant policy, RBAC) MUST stay a plain error: those lookups fail
+ * closed on transient errors, which a retry can still recover from.
+ *
+ * Recognised structurally (`activityRefused: true`), like dry-run refusals, so
+ * it survives crossing a module boundary.
+ */
+export class ActivityRefusalError extends Error {
+  readonly activityRefused = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityRefusalError'
+  }
+}
+
+function isActivityRefusal(error: unknown): error is ActivityRefusalError {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
 }
 
 /**
@@ -627,7 +664,13 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
-      if (error instanceof CallApiRefusalError) break
+      if (
+        error instanceof CallApiRefusalError ||
+        error instanceof InvokeAgentTriggerGrantError ||
+        error instanceof InvokeAgentPrincipalMissingError ||
+        error instanceof WorkflowExecutionPrincipalMissingError
+      ) break
+      if (isActivityRefusal(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -684,6 +727,7 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
+    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -1094,7 +1138,7 @@ export async function executeUpdateEntity(
   // Gate 1 — the CODE declares this command possible.
   const workflowSafeCommand = getWorkflowSafeCommand(commandId)
   if (!workflowSafeCommand) {
-    throw new Error('UPDATE_ENTITY command is not allowed')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not allowed')
   }
 
   // Gate 2 — this TENANT switched it on. A tenant that never saved the setting
@@ -1115,7 +1159,7 @@ export async function executeUpdateEntity(
 
   const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
   if (!actorUserId) {
-    throw new Error('UPDATE_ENTITY requires an authenticated workflow user')
+    throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
 
   const authorized = await workflowUserHasAllFeatures(
@@ -1595,6 +1639,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1606,6 +1652,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1617,6 +1665,18 @@ function tryResolveAgentWorkflowBridge(
   } catch {
     return undefined
   }
+}
+
+class InvokeAgentTriggerGrantError extends Error {
+  readonly code = INVOKE_AGENT_TRIGGER_GRANT_REQUIRED
+}
+
+export async function createInvokeAgentTriggerGrantError(): Promise<Error> {
+  const { t } = await resolveTranslations()
+  return new InvokeAgentTriggerGrantError(t(
+    INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+    INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  ))
 }
 
 export async function executeInvokeAgent(
@@ -1631,7 +1691,10 @@ export async function executeInvokeAgent(
       .join('; ')
     throw new Error(`INVOKE_AGENT config invalid: ${issues}`)
   }
-  const { agentId, input, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
+    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    : input
 
   // The Review section is resolved HERE, against the context the step ran with,
   // for the same reason a USER_TASK's assignment is resolved at creation rather
@@ -1663,7 +1726,10 @@ export async function executeInvokeAgent(
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    throw new Error(
+    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+      throw await createInvokeAgentTriggerGrantError()
+    }
+    throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
@@ -1679,7 +1745,7 @@ export async function executeInvokeAgent(
   if (context.branchInstanceId) {
     const outcome = await bridge.invokeAgentForWorkflow({
       agentId,
-      input,
+      input: agentInput,
       onResult,
       ctx: {
         tenantId: context.workflowInstance.tenantId,
@@ -1695,6 +1761,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }
@@ -1736,7 +1805,7 @@ export async function executeInvokeAgent(
     stepId,
     signalName: INVOKE_AGENT_SIGNAL_NAME,
     agentId,
-    input: (input ?? {}) as Record<string, any>,
+    input: agentInput,
     onResult,
     ...(outputMapping ? { outputMapping } : {}),
     ...(subject ? { subject } : {}),
@@ -2058,8 +2127,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for event-triggered instances with
- *      no human initiator. Soft-deleted definitions resolve to no principal.
+ *   2. The definition's `createdBy` (author) for instances with no initiator.
+ *      Event-trigger markers and soft-deleted definitions resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2083,6 +2152,7 @@ export async function resolveWorkflowPrincipalUserId(
   }
 
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return null
   if (initiatorUserId) return initiatorUserId
 
   if (definition?.deletedAt) return null
@@ -2091,6 +2161,8 @@ export async function resolveWorkflowPrincipalUserId(
 
 const CALL_API_MAX_REDIRECTS = 3
 const CALL_API_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
+class InvokeAgentPrincipalMissingError extends Error {}
 
 export class CallApiRefusalError extends Error {}
 
@@ -2174,7 +2246,7 @@ async function fetchCallApiWithGuardedRedirects(
   let { method, headers, body } = init
 
   for (let redirects = 0; ; redirects++) {
-    const response = await fetch(url.href, {
+    const response = await fetchWithApiKeyVerificationRetry(url.href, {
       method,
       headers,
       body,

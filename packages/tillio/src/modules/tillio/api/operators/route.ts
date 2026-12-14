@@ -156,7 +156,7 @@ export async function POST(req: Request) {
       { credentialsService, scope, appUrl, withLock: createTillioLock(em, tillioOperatorLockKey(scope)) },
       { plugin: parsedBody.data.plugin, config: parsedBody.data.config, label: guardedLabel },
     )
-    await guarded.runAfterSuccess()
+    await guarded.runAfterSuccess(operator.id)
     return NextResponse.json({
       ok: true,
       operator: { id: operator.id, plugin: operator.plugin, tenantDomain: operator.tenantDomain },

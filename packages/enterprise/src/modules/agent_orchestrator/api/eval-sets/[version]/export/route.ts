@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import {
   EVAL_SET_EXPORT_CURRENT,
   EVAL_SET_SNAPSHOT_LATEST,
@@ -67,8 +68,7 @@ function filenameFor(agentId: string, version: string, extension: string): strin
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const { version: rawVersion } = await ctx.params
   const version = evalSetExportVersionSchema.safeParse(decodeParam(rawVersion))
@@ -76,9 +76,12 @@ export async function GET(req: Request, ctx: RouteContext) {
   const url = new URL(req.url)
   const query = evalSetExportQuerySchema.safeParse(Object.fromEntries(url.searchParams))
   if (!query.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
-  const { agentDefinitionId, format } = query.data
+  const { agentDefinitionId, format, includeCaseVersions } = query.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  const scope = { tenantId: auth.tenantId, organizationId }
   if (!(await hasEvalSetFeatures(container, auth, scope, EVAL_SET_EXPORT_FEATURES))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -87,7 +90,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const snapshot = version.data === EVAL_SET_EXPORT_CURRENT ? EVAL_SET_SNAPSHOT_LATEST : version.data
   let pinned: Awaited<ReturnType<typeof resolveSnapshotPin>>
   try {
-    pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot)
+    pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot, includeCaseVersions ? { includeCaseVersions } : undefined)
   } catch (err) {
     if (err instanceof EvalSetUnresolvedError) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (err instanceof EvalSetTooLargeError) {
@@ -97,7 +100,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
 
   await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
-  const exported = evalSetFileForExport(pinned.manifest)
+  const exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
   if (!exported.ok) {
     return NextResponse.json(
       {
@@ -131,7 +134,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Download an eval set (current approved cases or a frozen manifest) as a JSON or YAML file',
       description:
-        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` lists (URI-encoded, comma-separated) the llm_judge assertion keys stored as `gate` that were exported as `warn`. Decrypted case inputs leave the system in this file. Gated by agent_orchestrator.eval.export.',
+        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`, and `includeCaseVersions=true` to include timestamps for current cases. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` lists (URI-encoded, comma-separated) the llm_judge assertion keys stored as `gate` that were exported as `warn`. Decrypted case inputs leave the system in this file. Gated by agent_orchestrator.eval.export.',
       responses: [{ status: 200, description: 'The eval-set file as an attachment', mediaType: 'application/json' }],
       errors: [
         { status: 400, description: 'Invalid version, query, or missing tenant context', schema: errorSchema },
