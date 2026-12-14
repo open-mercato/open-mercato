@@ -3,6 +3,29 @@
 import * as React from 'react'
 import { createContext, useContext } from 'react'
 
+/** Per-series style for `LineChart` / `BarChart`, keyed by category in `seriesStyles`. */
+export type ChartSeriesStyle = {
+  /** Dashed stroke for a forecast, target or previous period. The legend and tooltip follow. */
+  dashed?: boolean
+  /** Neutral colour for a comparison or baseline; the series does not use up a palette colour. */
+  muted?: boolean
+}
+
+/** A reference mark: `axis: 'x'` draws a vertical line (e.g. "now"), `axis: 'y'` a horizontal one (e.g. a target). */
+export type ChartReferenceLine = {
+  axis: 'x' | 'y'
+  /** Position in data units: a category from `index`, or a number on a value axis. */
+  value: string | number
+  label?: string
+  dashed?: boolean
+}
+
+/** Neutral series colour; falls back to `--muted-foreground` for stylesheets without the chart legend token. */
+export const MUTED_SERIES_COLOR = 'var(--chart-legend-gray, var(--muted-foreground))'
+export const REFERENCE_LINE_COLOR = 'var(--muted-foreground)'
+export const SERIES_DASH_ARRAY = '6 4'
+export const REFERENCE_LINE_DASH_ARRAY = '4 4'
+
 export type ChartConfig = {
   [key: string]: {
     label?: string
@@ -85,6 +108,8 @@ interface ChartTooltipContentProps {
   indicator?: 'line' | 'dot' | 'dashed'
   nameKey?: string
   categoryLabels?: Record<string, string>
+  /** Series marked `dashed` get the dashed indicator, whatever `indicator` is. */
+  seriesStyles?: Record<string, ChartSeriesStyle>
 }
 
 export function ChartTooltipContent({
@@ -97,6 +122,7 @@ export function ChartTooltipContent({
   indicator = 'dot',
   nameKey,
   categoryLabels,
+  seriesStyles,
 }: ChartTooltipContentProps) {
   if (!active || !payload?.length) {
     return null
@@ -116,22 +142,23 @@ export function ChartTooltipContent({
           // already be the display label, which can collide with another series' key.
           const lookupKey = !nameKey && typeof item.dataKey === 'string' ? item.dataKey : rawName
           const name = categoryLabels?.[lookupKey] ?? categoryLabels?.[rawName] ?? rawName
+          const itemIndicator = seriesStyles?.[lookupKey]?.dashed ? 'dashed' : indicator
           return (
             <div key={index} className="flex items-center justify-between gap-8">
               <div className="flex items-center gap-2">
-                {indicator === 'dot' && (
+                {itemIndicator === 'dot' && (
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{ backgroundColor: item.color }}
                   />
                 )}
-                {indicator === 'line' && (
+                {itemIndicator === 'line' && (
                   <span
                     className="h-0.5 w-3 shrink-0 rounded-full"
                     style={{ backgroundColor: item.color }}
                   />
                 )}
-                {indicator === 'dashed' && (
+                {itemIndicator === 'dashed' && (
                   <span
                     className="h-0.5 w-3 shrink-0 rounded-full border-t-2 border-dashed"
                     style={{ borderColor: item.color }}
@@ -187,4 +214,21 @@ export function resolveChartColor(color: string | undefined, index: number): str
     return color
   }
   return CHART_COLORS[index % CHART_COLORS.length]
+}
+
+/**
+ * Resolves one colour per category. `colors` stays positional (aligned with `categories`);
+ * muted series take `MUTED_SERIES_COLOR` and are skipped when assigning the default palette,
+ * so the remaining series keep the colours they would have without the muted one.
+ */
+export function resolveSeriesColors(
+  categories: string[],
+  colors: string[] | undefined,
+  seriesStyles: Record<string, ChartSeriesStyle> | undefined,
+): string[] {
+  let paletteIndex = 0
+  return categories.map((category, idx) => {
+    if (seriesStyles?.[category]?.muted) return MUTED_SERIES_COLOR
+    return resolveChartColor(colors?.[idx], paletteIndex++)
+  })
 }

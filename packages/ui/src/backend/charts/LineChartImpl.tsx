@@ -13,7 +13,8 @@ import {
   ResponsiveContainer,
   Legend,
 } from 'recharts'
-import { ChartTooltipContent, resolveChartColor } from './ChartUtils'
+import { ChartTooltipContent, SERIES_DASH_ARRAY, resolveSeriesColors } from './ChartUtils'
+import { renderReferenceLines } from './ChartReferenceLines'
 import type { LineChartProps } from './LineChart'
 
 type ImplProps = Pick<
@@ -32,6 +33,8 @@ type ImplProps = Pick<
   | 'animate'
   | 'areaOpacity'
   | 'accessibilityLayer'
+  | 'seriesStyles'
+  | 'referenceLines'
 > & {
   valueFormatter: (value: number) => string
 }
@@ -51,8 +54,16 @@ export default function LineChartImpl({
   animate = true,
   areaOpacity = 0.2,
   accessibilityLayer = true,
+  seriesStyles,
+  referenceLines,
 }: ImplProps) {
-  const getLineColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
+  const seriesColors = resolveSeriesColors(categories, colors, seriesStyles)
+  const getLineColor = (idx: number): string => seriesColors[idx]
+  // Dashed series get a plain dashed legend icon; the others keep the Recharts default.
+  const dashProps = (category: string) =>
+    seriesStyles?.[category]?.dashed
+      ? { strokeDasharray: SERIES_DASH_ARRAY, legendType: 'plainline' as const }
+      : {}
   const ChartComponent = showArea ? RechartsAreaChart : RechartsLineChart
 
   return (
@@ -82,7 +93,13 @@ export default function LineChartImpl({
           width={56}
         />
         <Tooltip
-          content={<ChartTooltipContent valueFormatter={valueFormatter} categoryLabels={categoryLabels} />}
+          content={
+            <ChartTooltipContent
+              valueFormatter={valueFormatter}
+              categoryLabels={categoryLabels}
+              seriesStyles={seriesStyles}
+            />
+          }
           cursor={{ stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '3 3' }}
         />
         {showLegend && categories.length > 1 && (
@@ -105,6 +122,7 @@ export default function LineChartImpl({
                 fill={getLineColor(idx)}
                 fillOpacity={areaOpacity}
                 strokeWidth={2}
+                {...dashProps(category)}
                 connectNulls={connectNulls}
                 isAnimationActive={animate}
                 dot={false}
@@ -119,12 +137,14 @@ export default function LineChartImpl({
                 name={categoryLabels?.[category] ?? category}
                 stroke={getLineColor(idx)}
                 strokeWidth={2}
+                {...dashProps(category)}
                 connectNulls={connectNulls}
                 isAnimationActive={animate}
                 dot={false}
                 activeDot={{ r: 4, strokeWidth: 0 }}
               />
             ))}
+        {renderReferenceLines(referenceLines)}
       </ChartComponent>
     </ResponsiveContainer>
   )

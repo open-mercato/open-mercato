@@ -3,6 +3,7 @@
 import * as React from 'react'
 import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import type { ChartReferenceLine, ChartSeriesStyle } from './ChartUtils'
 
 export type BarChartDataItem = Record<string, string | number | null | undefined>
 
@@ -29,6 +30,10 @@ export type BarChartProps = {
   animate?: boolean
   /** Recharts keyboard/focus layer; pass false for decorative charts so the plot never takes focus. */
   accessibilityLayer?: boolean
+  /** Per-series style keyed by category: `dashed` draws outlined bars, `muted` a neutral baseline. */
+  seriesStyles?: Record<string, ChartSeriesStyle>
+  /** Reference marks; `axis` is the visual axis, so a target is `'y'` in the default layout and `'x'` in `layout="horizontal"`. */
+  referenceLines?: ChartReferenceLine[]
 }
 
 function defaultValueFormatter(value: number): string {
@@ -69,6 +74,8 @@ export function BarChart({
   heightClassName = 'h-52',
   animate = true,
   accessibilityLayer = true,
+  seriesStyles,
+  referenceLines,
 }: BarChartProps) {
   const hasWrapper = !!title && !bare
   const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className
@@ -123,6 +130,8 @@ export function BarChart({
           categoryLabels={categoryLabels}
           animate={animate}
           accessibilityLayer={accessibilityLayer}
+          seriesStyles={seriesStyles}
+          referenceLines={referenceLines}
           fillHeight={bare}
         />
       </div>
