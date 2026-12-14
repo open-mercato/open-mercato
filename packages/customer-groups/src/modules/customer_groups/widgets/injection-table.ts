@@ -14,7 +14,7 @@ export const injectionTable: ModuleInjectionTable = {
   // input the same way it does on the catalog price editor.
   'crud-form:sales.sales_tax_rate:fields': [
     {
-      widgetId: 'customer_groups.injection.group-picker-field',
+      widgetId: 'customer_groups.injection.sales-tax-rate-group-picker-field',
       priority: 100,
     },
   ],

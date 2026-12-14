@@ -1307,7 +1307,7 @@ Operator references a group from a price row or tax rate without inventing a UUI
 - **US-D1** — As an operator editing a catalog price row, I want to pick a customer group by name instead of pasting a UUID, so that I can't typo a group reference into permanent silence (§2.1); the sales tax-rate form uses the same picker (§7.2).
   - AC: the picker is searchable by code/name, shows `priority` inline so precedence is visible while authoring.
   - AC: a price row or tax rate whose stored `customer_group_id` matches no group renders an explicit `Unknown group (<uuid>)` error chip in place of the picker's normal selected-value display — never hidden (§7.3).
-  - AC: the picker is one injected widget per §7.3; it renders in `catalog.catalog_product_price` and `sales.sales_tax_rate` (§7.2). TC-CGRP-032 checks that the Sales picker replaces the UUID textbox and saves the selected group.
+  - AC: one injected picker renders per form in `catalog.catalog_product_price` and `sales.sales_tax_rate` (§7.2). TC-CGRP-032 checks that the Sales picker replaces the UUID textbox and that selection and clearing persist after reopening the form.
 
 ### Epic E — Credit Accounts & Ledger
 Finance operator manages purchase-on-account exposure.
@@ -1357,7 +1357,7 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 - Every list: `pageSize` ≤ 100, an explicit empty state, and an explicit no-access state distinct from empty.
 - The optimistic-lock conflict bar is the same visual pattern across Group Terms, Credit Account, and Approval Decide — one component, three call sites.
 - No hardcoded status colors; group `kind` (`b2c | b2b | internal | partner`), membership status, approval status, and credit-hold status all use DS status tokens.
-- The group picker (Epic D) is one widget, shared by the catalog price form and the sales tax-rate form (§7.2).
+- The catalog price and sales tax-rate widgets share a group picker component. The Sales widget enables clearing (§7.2).
 
 ---
 
@@ -1365,7 +1365,7 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ### 2026-12-14 (Sales tax-rate group picker, #6414)
 
-- The sales tax-rate form exposes its field injection spot and displays the shared group picker in place of its UUID textbox when the widget is available. TC-CGRP-032 covers the replacement and verifies the saved group through a separate GET.
+- The sales tax-rate form exposes its field injection spot and displays the shared group picker in place of its UUID textbox when the widget is available. The Sales picker can clear the group. The tax-rate PUT accepts an explicit `customerGroupId: null` to clear the assignment and preserves the assignment when the field is omitted. TC-CGRP-032 covers create, edit, clear, and reload, verifying persistence and omission through separate GET requests.
 
 ### 2026-12-12 (Release 5 re-landing step CG2a implemented, #12388)
 

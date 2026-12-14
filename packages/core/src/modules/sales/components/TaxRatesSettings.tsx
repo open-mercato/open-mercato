@@ -212,6 +212,7 @@ export function TaxRatesSettings() {
 
   const handleSubmit = React.useCallback(async (values: TaxRateFormValues) => {
     if (!dialog) return
+    const customerGroupId = values.customerGroupId
     const payload: Record<string, unknown> = {
       name: values.name.trim(),
       code: values.code.trim().toLowerCase(),
@@ -220,14 +221,17 @@ export function TaxRatesSettings() {
       regionCode: values.regionCode?.trim() || undefined,
       postalCode: values.postalCode?.trim() || undefined,
       city: values.city?.trim() || undefined,
-      customerGroupId: values.customerGroupId || undefined,
       isDefault: Boolean(values.isDefault),
     }
     const options = { errorMessage: translations.errors.save }
     if (dialog.mode === 'edit') {
-      await updateCrud('sales/tax-rates', { ...payload, id: dialog.entry.id }, options)
+      await updateCrud('sales/tax-rates', {
+        ...payload,
+        id: dialog.entry.id,
+        customerGroupId: customerGroupId === '' ? null : customerGroupId,
+      }, options)
     } else {
-      await createCrud('sales/tax-rates', payload, options)
+      await createCrud('sales/tax-rates', { ...payload, customerGroupId: customerGroupId || undefined }, options)
     }
     flash(translations.messages.saved, 'success')
     closeDialog()

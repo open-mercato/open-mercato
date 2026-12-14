@@ -4,6 +4,7 @@ import { login } from '@open-mercato/core/modules/core/__integration__/helpers/a
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { readJsonSafe as parseJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe';
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers';
 import {
   createCustomerGroupFixture,
   deleteCustomerGroupIfExists,
@@ -18,16 +19,38 @@ export const integrationMeta = { dependsOnModules: ['sales', 'customer_groups'] 
  *
  * `TaxRatesSettings` renders its `CrudForm` with `entityId="sales.sales_tax_rate"`,
  * so the `crud-form:sales.sales_tax_rate:fields` injection spot resolves and the
- * `customer_groups.injection.group-picker-field` widget replaces the host
+ * customer group widget replaces the host
  * free-text `customerGroupId` input — the same mechanism already proven on the
  * catalog price editor (`TC-CAT-PRICES-001`). Selecting a group in the UI must
- * persist `customerGroupId` on the created `sales_tax_rates` row.
+ * persist `customerGroupId` on create. Clearing it on edit must persist null.
  *
  * Self-contained: creates its own customer-group fixture and deletes it (plus
  * the tax rate it created) in `finally`.
  */
 const TAX_RATES_PATH = '/api/sales/tax-rates';
 const SALES_CONFIG_PATH = '/backend/config/sales';
+
+async function readTaxRate(request: APIRequestContext, token: string, id: string) {
+  const response = await apiRequest(
+    request, 'GET', `${TAX_RATES_PATH}?id=${encodeURIComponent(id)}&pageSize=1`, { token },
+  );
+  expect(response.status()).toBe(200);
+  const body = await readJsonSafe<{ items?: Array<{
+    id: string;
+    name: string;
+    customerGroupId: string | null;
+    updatedAt: string;
+  }> }>(response);
+  const row = body?.items?.[0];
+  if (!row || row.id !== id) throw new Error('[internal] Expected to read back the tax rate by ID');
+  return row;
+}
+
+async function openTaxRateEditor(page: Page, rateName: string) {
+  await page.getByRole('row', { name: new RegExp(rateName) }).getByRole('button', { name: 'Open actions' }).click();
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Edit tax rate' });
+}
 
 function uniqueStamp(): string {
   return `${Date.now()}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
@@ -61,8 +84,7 @@ async function deleteTaxRateIfExists(
 }
 
 test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
-  test('selecting a group on a tax rate persists customerGroupId', async ({ page, request }) => {
-    test.setTimeout(90_000);
+  test('selecting and clearing a tax rate group persists across reloads', async ({ page, request }) => {
     const token = await getAuthToken(request, 'admin');
     await login(page, 'admin');
     const stamp = uniqueStamp();
@@ -98,19 +120,41 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
       const savedBody = await parseJsonSafe<{ id?: string }>(await saved.text());
       taxRateId = expectId(savedBody?.id, 'created tax rate should have an id');
 
-      const raw = await apiRequest(
-        request,
-        'GET',
-        `${TAX_RATES_PATH}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
-        { token },
+      const created = await readTaxRate(request, token, taxRateId);
+      expect(created.name).toBe(rateName);
+      expect(created.customerGroupId).toBe(customerGroupId);
+
+      const updatedRateName = `${rateName} updated`;
+      const updateWithoutGroup = await apiRequest(request, 'PUT', TAX_RATES_PATH, {
+        token,
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: created.updatedAt },
+        data: { id: taxRateId, name: updatedRateName },
+      });
+      expect(updateWithoutGroup.status()).toBe(200);
+      expect(await readTaxRate(request, token, taxRateId)).toMatchObject({
+        name: updatedRateName, customerGroupId,
+      });
+
+      await page.reload();
+      const editor = await openTaxRateEditor(page, updatedRateName);
+      const group = editor.getByRole('group', { name: 'Customer group', exact: true });
+      const picker = group.getByRole('combobox');
+      await expect(picker).toHaveValue(new RegExp(groupName));
+      await group.getByRole('button', { name: 'Clear value' }).click();
+      await expect(picker).toHaveValue('');
+
+      const updateResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === TAX_RATES_PATH && response.request().method() === 'PUT',
       );
-      expect(raw.status(), `read-back tax rate failed: ${raw.status()}`).toBe(200);
-      const rawBody = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(raw);
-      const row = (rawBody?.items ?? [])[0];
-      expect(row, 'read-back tax rate should be present').toBeTruthy();
-      expect(row?.id).toBe(taxRateId);
-      expect(row?.name ?? row?.Name).toBe(rateName);
-      expect(row?.customerGroupId ?? row?.customer_group_id).toBe(customerGroupId);
+      await editor.getByRole('button', { name: 'Save' }).click();
+      const updated = await updateResponse;
+      expect(updated.status()).toBe(200);
+      expect(updated.request().postDataJSON()).toMatchObject({ customerGroupId: null });
+      expect((await readTaxRate(request, token, taxRateId)).customerGroupId).toBeNull();
+
+      await page.reload();
+      const reopened = await openTaxRateEditor(page, updatedRateName);
+      await expect(reopened.getByRole('combobox')).toHaveValue('');
     } finally {
       await deleteTaxRateIfExists(request, token, taxRateId);
       await deleteCustomerGroupIfExists(request, token, customerGroupId);
