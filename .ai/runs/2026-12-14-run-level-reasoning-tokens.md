@@ -65,8 +65,8 @@ Confined to `packages/enterprise/src/modules/agent_orchestrator/`:
 
 ### Phase 1: Data model mapping & reasoning token helper
 
-- [ ] 1.1 Add reasoningTokens to RunView and mapRun
-- [ ] 1.2 Export sumOptionalNumbers and add runReasoningTokens helper
+- [x] 1.1 Add reasoningTokens to RunView and mapRun — 1b23ac3923a
+- [x] 1.2 Export sumOptionalNumbers and add runReasoningTokens helper — 900ad4b6e20
 
 ### Phase 2: Trace UI display & translations
 
