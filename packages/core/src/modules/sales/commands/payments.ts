@@ -21,6 +21,7 @@ import {
   SalesPayment,
   SalesPaymentAllocation,
   SalesPaymentMethod,
+  SalesPaymentOperationKey,
 } from '../data/entities'
 import {
   paymentCreateSchema,
@@ -49,6 +50,11 @@ import {
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
+import {
+  findPaymentOperationKey,
+  isPaymentOperationKeyViolation,
+  resolvePaymentOperationKeyReplay,
+} from '../lib/paymentOperationKeys'
 import { PAYMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
 import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
@@ -64,6 +70,9 @@ import { resolveNotificationService } from '../../notifications/lib/notification
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { createMoney, resolveCurrency, type Currency } from '@open-mercato/shared/lib/money'
+import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -562,9 +571,52 @@ async function restorePaymentWithOrderProjections(
   })
 }
 
+type Translate = (key: string, fallback: string) => string
+
+type OperationKeyRequest = PaymentScope & { orderId: string; operationKey: string; amount: string; currencyCode: string }
+
+// Resolved before the transaction opens: a lookup while the order row lock is held
+// would need a second pooled connection per waiting create.
+async function resolveOperationKeyCurrency(
+  container: Parameters<typeof resolveCurrency>[0],
+  scope: PaymentScope,
+  currencyCode: string,
+): Promise<Currency | null> {
+  try {
+    return await resolveCurrency(container, { ...scope, code: currencyCode })
+  } catch {
+    return null
+  }
+}
+
+function answerRecordedOperationKey(
+  recorded: SalesPaymentOperationKey,
+  request: OperationKeyRequest,
+  translate: Translate,
+): string {
+  const replay = resolvePaymentOperationKeyReplay(recorded, request)
+  if (replay === 'duplicate' && recorded.paymentId) return recorded.paymentId
+  if (replay === 'retired') {
+    throw new CrudHttpError(409, {
+      error: translate('sales.payments.operation_key_retired', 'This operation key belongs to a payment that was removed and cannot be used again.'),
+      code: 'payment_operation_key_retired',
+    })
+  }
+  const conflict = new CrudHttpError(409, {
+    error: translate('sales.payments.operation_key_conflict', 'This operation key was already used for a payment with a different amount or currency.'),
+    code: 'payment_operation_key_conflict',
+  })
+  reportTelemetryError(conflict, {
+    module: 'sales',
+    code: 'sales.payment_operation_key_conflict',
+    attributes: { tenantId: request.tenantId, organizationId: request.organizationId, orderId: request.orderId },
+  })
+  throw conflict
+}
+
 const createPaymentCommand: CommandHandler<
   PaymentCreateInput,
-  { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null }
+  { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null; duplicate?: boolean }
 > = {
   id: 'sales.payments.create',
   async execute(rawInput, ctx) {
@@ -579,8 +631,21 @@ const createPaymentCommand: CommandHandler<
 
     const scope: PaymentScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
+    const operationKey = input.operationKey ?? null
+    const operationKeyRequest: OperationKeyRequest | null = operationKey
+      ? {
+          ...scope,
+          orderId: input.orderId,
+          operationKey,
+          amount: exactAmountString(input.amountExact, input.amount) ?? '0',
+          currencyCode: input.currencyCode,
+        }
+      : null
+    const operationKeyCurrency = operationKey
+      ? await resolveOperationKeyCurrency(ctx.container, scope, input.currencyCode)
+      : null
     let statusTransition = null as OrderStatusTransition | null
-    const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = await em.transactional(async (tx) => {
+    const committed = await em.transactional(async (tx) => {
       const order = assertFound(
         await findOneWithDecryption(tx, SalesOrder, { id: input.orderId }, {}, scope),
         'sales.payments.order_not_found'
@@ -598,6 +663,17 @@ const createPaymentCommand: CommandHandler<
       )
       if (order.deletedAt) {
         throw notFound('sales.payments.order_not_found')
+      }
+      if (operationKeyRequest) {
+        // A fast path only: the two unique indexes are the guard.
+        const recorded = await findPaymentOperationKey(tx, { ...scope, orderId: order.id, operationKey: operationKeyRequest.operationKey })
+        if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
+        if (!operationKeyCurrency) {
+          throw new CrudHttpError(400, {
+            error: translate('sales.payments.operation_key_currency_unresolved', 'The payment currency is not configured for this organization.'),
+            code: 'payment_operation_key_currency_unresolved',
+          })
+        }
       }
       // Guard the parent order's aggregate version (Gap A): a payment mutation
       // recalculates the order totals, so a stale parent must 409 before we touch it.
@@ -681,6 +757,7 @@ const createPaymentCommand: CommandHandler<
         order,
         paymentMethod,
         paymentReference: input.paymentReference ?? null,
+        operationKey,
         statusEntryId: input.statusEntryId ?? null,
         status,
         amount: exactAmountString(input.amountExact, input.amount) ?? '0',
@@ -788,10 +865,36 @@ const createPaymentCommand: CommandHandler<
           values: normalizeCustomFieldsInput(input.customFields),
         })
       }
+      if (operationKeyRequest && operationKeyCurrency) {
+        if (!payment.id) await tx.flush()
+        tx.persist(
+          tx.create(SalesPaymentOperationKey, {
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+            orderId: order.id,
+            operationKey: operationKeyRequest.operationKey,
+            paymentId: payment.id,
+            amount: moneyToColumns(createMoney(operationKeyRequest.amount, operationKeyCurrency)),
+          }),
+        )
+      }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)
       const totals = orderTotals.get(order.id)
       return { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore }
+    }).catch(async (err: unknown) => {
+      // Nothing committed: a status change made inside the rolled-back transaction must never emit.
+      statusTransition = null
+      if (!operationKeyRequest || !isPaymentOperationKeyViolation(err)) throw err
+      const fresh = (ctx.container.resolve('em') as EntityManager).fork()
+      const recorded = await findPaymentOperationKey(fresh, { ...scope, orderId: operationKeyRequest.orderId, operationKey: operationKeyRequest.operationKey })
+      if (!recorded) throw err
+      return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
     })
+    if (committed.recordedPaymentId) {
+      statusTransition = null
+      return { paymentId: committed.recordedPaymentId, duplicate: true }
+    }
+    const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = committed
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
@@ -846,11 +949,14 @@ const createPaymentCommand: CommandHandler<
     return { paymentId: payment.id, orderTotals: totals, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore }
   },
   captureAfter: async (_input, result, ctx) => {
+    if (result?.duplicate) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     return result?.paymentId ? loadPaymentSnapshot(em, result.paymentId, scope) : null
   },
   buildLog: async ({ result, snapshots }) => {
+    // A replay created nothing: an audit entry would carry an undo that deletes the original payment.
+    if (result?.duplicate) return { skipLog: true }
     const after = snapshots.after as PaymentSnapshot | undefined
     if (!after) return null
     const { translate } = await resolveTranslations()
