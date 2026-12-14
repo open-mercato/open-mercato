@@ -28,8 +28,12 @@ import azureBlobStorageDriver, {
   AzureBlobStorageDriver,
   DEFAULT_AZURE_UPLOAD_BUFFER_SIZE_BYTES,
   DEFAULT_AZURE_UPLOAD_MAX_CONCURRENCY,
+  MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS,
+  MAX_AZURE_UPLOAD_BUFFER_SIZE_BYTES,
+  MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES,
   azureBlobConfigSchema,
   azureBlobSettingsSchema,
+  isStandardAzureBlobEndpoint,
   normalizeAzureBlobBinding,
   parseAzureConnectionStringIdentity,
   readAzureBlobSettingsFromEnv,
@@ -405,12 +409,15 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
 
   describe('Auth modes, mutual exclusion, config validation & binding normalization', () => {
     it('resolves managed_identity, connection_string, sas, and account_key modes cleanly', () => {
+      const enterpriseEnv = { [ENTERPRISE_MODULES_ENV]: 'true' }
+
       // managed_identity (default when no explicit secret)
       const mi = resolveAzureBlobAuth({
         settings: azureBlobSettingsSchema.parse({
           container: 'attachments',
           accountName: 'prodacct',
         }),
+        env: enterpriseEnv,
       })
       expect(mi).toEqual({
         mode: 'managed_identity',
@@ -425,6 +432,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
           authMode: 'managed_identity',
           endpoint: 'https://storage.custom.example/blob/',
         }),
+        env: enterpriseEnv,
       })
       expect(miEndpoint.mode).toBe('managed_identity')
       expect(miEndpoint.endpoint).toBe('https://storage.custom.example/blob')
@@ -437,6 +445,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
           container: 'attachments',
           connectionString: conn,
         }),
+        env: enterpriseEnv,
       })
       expect(cs.mode).toBe('connection_string')
       expect(cs.accountName).toBe('prodacct')
@@ -450,6 +459,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
           accountName: 'prodacct',
           sasToken: 'sv=2022-11-02&ss=b&srt=co&sp=rwdlac&sig=TESTSIG123',
         }),
+        env: enterpriseEnv,
       })
       expect(sas.mode).toBe('sas')
       expect(sas.endpoint).toBe('https://prodacct.blob.core.windows.net')
@@ -461,6 +471,7 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
           accountName: 'prodacct',
           accountKey: TEST_ACCOUNT_KEY,
         }),
+        env: enterpriseEnv,
       })
       expect(ak.mode).toBe('account_key')
       expect(ak.accountKey).toBe(TEST_ACCOUNT_KEY)
@@ -861,11 +872,14 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         storagePath: key,
         operation: 'download',
         expiresInSeconds: 300,
+        contentType: 'application/pdf',
       })
       const parsedDl = new URL(dlUrl)
       expect(parsedDl.origin).toBe('https://testacct.blob.core.windows.net')
       expect(parsedDl.searchParams.get('sp')).toBe('r')
       expect(parsedDl.searchParams.get('sr')).toBe('b')
+      expect(parsedDl.searchParams.get('spr')).toBe('https')
+      expect(parsedDl.searchParams.get('rsct')).toBe('application/pdf')
       expect(parsedDl.searchParams.get('sig')).toBeTruthy()
 
       const ulCreateOnly = await akDriver.getSignedUrl({
@@ -877,7 +891,8 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
       })
       const parsedUl = new URL(ulCreateOnly)
       expect(parsedUl.searchParams.get('sp')).toBe('c')
-      expect(parsedUl.searchParams.get('rsct')).toBe('application/pdf')
+      expect(parsedUl.searchParams.get('rsct')).toBeNull()
+      expect(parsedUl.searchParams.get('spr')).toBe('https')
       expect(parsedUl.searchParams.get('sig')).toBeTruthy()
 
       // 2. connection_string with AccountKey -> Account/Service SAS
@@ -1325,6 +1340,844 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         expect(strictErr.code).toBe('delete_failed')
         expect(strictErr.message).not.toContain(TEST_ACCOUNT_KEY)
       }
+    })
+  })
+
+  describe('Security review regressions (Blockers 4-6, Majors 7 & 14, Minors/Nits)', () => {
+    it('Blocker 4: rejects connection-string parser differentials, unknown keys, whitespace around =, invalid AccountName/EndpointSuffix, and DevelopmentStorageProxyUri unless allowInternalEndpoints=true', async () => {
+      const baseEnv = createBaseEnv({
+        OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+        OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+        [ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]: 'false',
+      })
+
+      // Duplicate keys (case-insensitive SSRF differential)
+      const duplicateConn = `blobendpoint=https://safe.blob.core.windows.net;BlobEndpoint=http://169.254.169.254/metadata;AccountName=safe;AccountKey=${TEST_ACCOUNT_KEY}`
+      expect(parseAzureConnectionStringIdentity(duplicateConn)).toEqual({
+        accountName: null,
+        blobEndpoint: null,
+      })
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          connectionString: duplicateConn,
+        }).success,
+      ).toBe(false)
+      expect(
+        azureBlobStorageDriver.validateConfig({
+          config: {},
+          settings: { container: 'attachments', connectionString: duplicateConn },
+          stage: 'configured',
+        }),
+      ).toBe(false)
+
+      // Whitespace around '='
+      for (const wsConn of [
+        `AccountName =testacct;AccountKey=${TEST_ACCOUNT_KEY}`,
+        `AccountName= testacct;AccountKey=${TEST_ACCOUNT_KEY}`,
+        `BlobEndpoint =https://testacct.blob.core.windows.net;AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY}`,
+        `BlobEndpoint= https://testacct.blob.core.windows.net;AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY}`,
+      ]) {
+        expect(
+          azureBlobSettingsSchema.safeParse({ container: 'attachments', connectionString: wsConn })
+            .success,
+        ).toBe(false)
+      }
+
+      // Unknown key
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          connectionString: `AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};SneakyKey=evil`,
+        }).success,
+      ).toBe(false)
+
+      // Trailing hyphen in AccountName & invalid AccountName / EndpointSuffix
+      expect(
+        azureBlobSettingsSchema.safeParse({ container: 'attachments', accountName: 'badname-' })
+          .success,
+      ).toBe(false)
+      for (const badIdentConn of [
+        `AccountName=badname-;AccountKey=${TEST_ACCOUNT_KEY}`,
+        `AccountName=evil.com/path;AccountKey=${TEST_ACCOUNT_KEY}`,
+        `AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=evil.com/path`,
+        `AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=evil.com:8443`,
+        `AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=core.windows-.net`,
+      ]) {
+        expect(
+          azureBlobSettingsSchema.safeParse({
+            container: 'attachments',
+            connectionString: badIdentConn,
+          }).success,
+        ).toBe(false)
+      }
+
+      // DevelopmentStorageProxyUri rejected with unsafe_endpoint when allowInternalEndpoints !== true
+      const proxyConn = 'UseDevelopmentStorage=true;DevelopmentStorageProxyUri=http://127.0.0.1'
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          connectionString: proxyConn,
+        }).success,
+      ).toBe(false)
+
+      let proxyErr: unknown
+      try {
+        new AzureBlobStorageDriver({
+          settings: { container: 'attachments', connectionString: proxyConn },
+          env: baseEnv,
+        })
+      } catch (err) {
+        proxyErr = err
+      }
+      expect(isStorageDriverError(proxyErr)).toBe(true)
+      if (isStorageDriverError(proxyErr)) {
+        expect(proxyErr.code).toBe('unsafe_endpoint')
+      }
+
+      // Allowed when allowInternalEndpoints === true
+      const allowedProxyDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          connectionString: proxyConn,
+          allowInternalEndpoints: true,
+        },
+        env: createBaseEnv({
+          OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+          OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+          [ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]: 'true',
+        }),
+      })
+      expect(allowedProxyDriver.getEndpoint()).toBe('http://127.0.0.1:10000/devstoreaccount1')
+
+      // Constructs BlobServiceClient directly without BlobServiceClient.fromConnectionString()
+      const sdk = await import('@azure/storage-blob')
+      const fromConnSpy = jest.spyOn(sdk.BlobServiceClient, 'fromConnectionString')
+      try {
+        const directKeyDriver = new AzureBlobStorageDriver({
+          settings: {
+            container: 'attachments',
+            connectionString: `DefaultEndpointsProtocol=https;AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=core.windows.net`,
+            timeoutMs: 25,
+          },
+          env: baseEnv,
+          lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+        })
+        // Trigger initClients() via getSignedUrl (does not need network for AccountKey SAS)
+        const signed = await directKeyDriver.getSignedUrl({
+          storagePath: `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_direct_file.txt`,
+          operation: 'download',
+          expiresInSeconds: 60,
+        })
+        expect(signed).toContain('https://testacct.blob.core.windows.net/attachments/')
+        expect(fromConnSpy).not.toHaveBeenCalled()
+
+        const directSasDriver = new AzureBlobStorageDriver({
+          settings: {
+            container: 'attachments',
+            connectionString:
+              'BlobEndpoint=https://testacct.blob.core.windows.net;SharedAccessSignature=sv=2022-11-02&ss=b&srt=co&sp=r&sig=TESTSAS',
+            timeoutMs: 25,
+          },
+          env: baseEnv,
+          lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+        })
+        await expect(
+          directSasDriver.getSignedUrl({
+            storagePath: `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_direct_file.txt`,
+            operation: 'download',
+          }),
+        ).rejects.toMatchObject({ code: 'auth_failed' })
+        expect(fromConnSpy).not.toHaveBeenCalled()
+      } finally {
+        fromConnSpy.mockRestore()
+      }
+    })
+
+    it('Blocker 5: requires HTTPS endpoints when allowInternalEndpoints !== true (including DefaultEndpointsProtocol=http) and rejects ? / # on endpoints', async () => {
+      const noInternalEnv = createBaseEnv({
+        OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+        OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+        [ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]: 'false',
+      })
+
+      // Public plaintext HTTP endpoint -> unsafe_endpoint
+      let httpEndpointErr: unknown
+      try {
+        new AzureBlobStorageDriver({
+          settings: {
+            container: 'attachments',
+            accountName: 'testacct',
+            accountKey: TEST_ACCOUNT_KEY,
+            endpoint: 'http://storage.public.example',
+            allowInternalEndpoints: false,
+          },
+          env: noInternalEnv,
+        })
+      } catch (err) {
+        httpEndpointErr = err
+      }
+      expect(isStorageDriverError(httpEndpointErr)).toBe(true)
+      if (isStorageDriverError(httpEndpointErr)) {
+        expect(httpEndpointErr.code).toBe('unsafe_endpoint')
+      }
+
+      // DefaultEndpointsProtocol=http -> unsafe_endpoint
+      const httpConn = `DefaultEndpointsProtocol=http;AccountName=testacct;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=core.windows.net`
+      let httpConnErr: unknown
+      try {
+        new AzureBlobStorageDriver({
+          settings: {
+            container: 'attachments',
+            connectionString: httpConn,
+            allowInternalEndpoints: false,
+          },
+          env: noInternalEnv,
+        })
+      } catch (err) {
+        httpConnErr = err
+      }
+      expect(isStorageDriverError(httpConnErr)).toBe(true)
+      if (isStorageDriverError(httpConnErr)) {
+        expect(httpConnErr.code).toBe('unsafe_endpoint')
+      }
+
+      // validateConfig also throws unsafe_endpoint on DefaultEndpointsProtocol=http
+      expect(() =>
+        azureBlobStorageDriver.validateConfig({
+          config: {},
+          settings: { container: 'attachments', connectionString: httpConn },
+          stage: 'configured',
+        }),
+      ).toThrow(/https|DefaultEndpointsProtocol/i)
+
+      // Rejects '?' and '#' on endpoint (including trailing bare '?' / '#')
+      for (const badEndpoint of [
+        'https://testacct.blob.core.windows.net?foo=bar',
+        'https://testacct.blob.core.windows.net?',
+        'https://testacct.blob.core.windows.net#frag',
+        'https://testacct.blob.core.windows.net#',
+      ]) {
+        expect(
+          azureBlobSettingsSchema.safeParse({
+            container: 'attachments',
+            accountName: 'testacct',
+            endpoint: badEndpoint,
+          }).success,
+        ).toBe(false)
+        expect(() =>
+          azureBlobStorageDriver.validateConfig({
+            config: {},
+            settings: {
+              container: 'attachments',
+              accountName: 'testacct',
+              endpoint: badEndpoint,
+            },
+            stage: 'configured',
+          }),
+        ).toThrow(/query|fragment/i)
+      }
+
+      // SAS protocol: http:// endpoint with allowInternalEndpoints=true uses HttpsAndHttp;
+      // https:// endpoint uses Https only
+      const harness = createInMemoryAzureHarness('http://127.0.0.1:10000/devstoreaccount1', 'attachments')
+      const internalHttpDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          connectionString: 'UseDevelopmentStorage=true',
+          allowInternalEndpoints: true,
+        },
+        env: createBaseEnv({
+          OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+          OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+          [ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]: 'true',
+        }),
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        namespace: 'docs',
+        containerClientFactory: () => harness.containerClient,
+      })
+      const internalSas = await internalHttpDriver.getSignedUrl({
+        storagePath: `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_dev_file.txt`,
+        operation: 'download',
+        expiresInSeconds: 120,
+      })
+      expect(new URL(internalSas).searchParams.get('spr')).toBe('https,http')
+    })
+
+    it('Blocker 6: enforces defaultNamespace isolation across all object read/write/delete/toLocalPath/listObjects/getSignedUrl ops', async () => {
+      const harness = createInMemoryAzureHarness()
+      const scope = { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID }
+      const driver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'invoices',
+        containerClientFactory: () => harness.containerClient,
+      })
+
+      const ownKey = `invoices/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_abcd_own.txt`
+      const otherKey = `hr/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_abcd_secret.txt`
+      harness.blobs.set(ownKey, {
+        body: Buffer.from('own-data'),
+        contentType: 'text/plain',
+        etag: '"e1"',
+        lastModified: new Date(),
+      })
+      harness.blobs.set(otherKey, {
+        body: Buffer.from('hr-data'),
+        contentType: 'text/plain',
+        etag: '"e2"',
+        lastModified: new Date(),
+      })
+
+      // Empty partitionCode defaults to defaultNamespace ('invoices'), so ownKey works & otherKey fails
+      expect(
+        driver.prepareStoragePath({
+          partitionCode: '',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'a.txt',
+        }),
+      ).toMatch(/^invoices\//)
+      expect((await driver.read('', ownKey)).buffer.toString('utf8')).toBe('own-data')
+      await expect(driver.read('', otherKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.readStream('', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.toLocalPath('', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.delete('', otherKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.deleteStrict('', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deletePendingUpload('', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+
+      // Foreign partitionCode ('hr') rejected across ALL object operations
+      expect(() =>
+        driver.prepareStoragePath({
+          partitionCode: 'hr',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+        }),
+      ).toThrow(/namespace/i)
+      await expect(
+        driver.store({
+          partitionCode: 'hr',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+          buffer: Buffer.from('x'),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(
+        driver.storeStream({
+          partitionCode: 'hr',
+          orgId: TEST_ORG_ID,
+          tenantId: TEST_TENANT_ID,
+          fileName: 'x.txt',
+          stream: Readable.from([Buffer.from('x')]),
+        }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.read('hr', otherKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.readStream('hr', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.toLocalPath('hr', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.delete('hr', otherKey)).rejects.toMatchObject({ code: 'scope_violation' })
+      await expect(driver.deleteStrict('hr', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.deletePendingUpload('hr', otherKey)).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(driver.listObjects({ prefix: 'hr/' })).rejects.toMatchObject({
+        code: 'scope_violation',
+      })
+      await expect(
+        driver.getSignedUrl({ storagePath: otherKey, operation: 'download' }),
+      ).rejects.toMatchObject({ code: 'scope_violation' })
+    })
+
+    it('Major 7: fails closed when isSuperAdmin is undefined and credentialsEnvPrefix is not allowlisted', () => {
+      const tenantConn = `DefaultEndpointsProtocol=https;AccountName=tenanta;AccountKey=${TEST_ACCOUNT_KEY};EndpointSuffix=core.windows.net`
+      const env = createBaseEnv({
+        OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+        OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+        UNLISTED_AZ_CONNECTION_STRING: tenantConn,
+      })
+
+      // resolveAzureBlobAuth with isSuperAdmin omitted -> permission_denied
+      let authErr: unknown
+      try {
+        resolveAzureBlobAuth({
+          settings: { container: 'attachments' },
+          credentialsEnvPrefix: 'UNLISTED_AZ',
+          env,
+        })
+      } catch (err) {
+        authErr = err
+      }
+      expect(isStorageDriverError(authErr)).toBe(true)
+      if (isStorageDriverError(authErr)) {
+        expect(authErr.code).toBe('permission_denied')
+      }
+
+      // Constructor with isSuperAdmin omitted -> permission_denied
+      let ctorErr: unknown
+      try {
+        new AzureBlobStorageDriver({
+          settings: { container: 'attachments' },
+          config: { credentialsEnvPrefix: 'UNLISTED_AZ' },
+          env,
+        })
+      } catch (err) {
+        ctorErr = err
+      }
+      expect(isStorageDriverError(ctorErr)).toBe(true)
+      if (isStorageDriverError(ctorErr)) {
+        expect(ctorErr.code).toBe('permission_denied')
+      }
+
+      // driver.create with non-privileged host -> permission_denied
+      let createErr: unknown
+      try {
+        azureBlobStorageDriver.create(
+          {
+            settings: { container: 'attachments' },
+            config: { credentialsEnvPrefix: 'UNLISTED_AZ' },
+            rawConfig: { credentialsEnvPrefix: 'UNLISTED_AZ' },
+          },
+          { logger: SILENT_LOGGER, env },
+        )
+      } catch (err) {
+        createErr = err
+      }
+      expect(isStorageDriverError(createErr)).toBe(true)
+      if (isStorageDriverError(createErr)) {
+        expect(createErr.code).toBe('permission_denied')
+      }
+    })
+
+    it('Major 14: aborts active storeStream uploads on deletePendingUpload, propagates abortSignal to stageBlock, wraps readStream with timeout & Bearer/SharedKey scrubbing, re-checks DNS per op, and tightens isStandardAzureBlobEndpoint', async () => {
+      const scope = { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID }
+      const targetKey = `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_active_upload.bin`
+
+      // 1. deletePendingUpload aborts active storeStream & stageBlock receives abortSignal
+      let stageBlockSignal: AbortSignal | undefined
+      let stageBlockAborted = false
+      let stageStartedResolve: (() => void) | undefined
+      const stageStarted = new Promise<void>((resolve) => {
+        stageStartedResolve = resolve
+      })
+
+      const stagingClient: AzureContainerClientLike = {
+        async exists() {
+          return true
+        },
+        getBlockBlobClient() {
+          return {
+            async uploadData() {},
+            async stageBlock(_blockId, _body, _len, opts) {
+              stageBlockSignal = opts?.abortSignal
+              stageStartedResolve?.()
+              return new Promise((_resolve, reject) => {
+                if (opts?.abortSignal?.aborted) {
+                  stageBlockAborted = true
+                  reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+                  return
+                }
+                opts?.abortSignal?.addEventListener(
+                  'abort',
+                  () => {
+                    stageBlockAborted = true
+                    reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+                  },
+                  { once: true },
+                )
+              })
+            },
+            async uploadStream(stream) {
+              // Simulate @azure/storage-blob's uploadStream which omits abortSignal when calling this.stageBlock()
+              const chunks: Buffer[] = []
+              for await (const c of stream) {
+                chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+                await this.stageBlock!('blk1', chunks[0], chunks[0].length, {})
+              }
+            },
+            async deleteIfExists() {
+              return { succeeded: true }
+            },
+          }
+        },
+        listBlobsFlat() {
+          return { async *[Symbol.asyncIterator]() {} }
+        },
+      }
+
+      const uploadDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+          timeoutMs: 5000,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'docs',
+        containerClientFactory: () => stagingClient,
+      })
+
+      const slowSource = new Readable({
+        read() {
+          this.push(Buffer.from('chunk-1'))
+        },
+      })
+      const uploadPromise = uploadDriver.storeStream({
+        partitionCode: 'docs',
+        orgId: TEST_ORG_ID,
+        tenantId: TEST_TENANT_ID,
+        fileName: 'active_upload.bin',
+        storagePath: targetKey,
+        stream: slowSource,
+      })
+      // Prevent unhandled rejection before expect
+      uploadPromise.catch(() => undefined)
+
+      await stageStarted
+      expect(stageBlockSignal).toBeDefined()
+      expect(stageBlockSignal?.aborted).toBe(false)
+
+      await uploadDriver.deletePendingUpload('docs', targetKey)
+      await expect(uploadPromise).rejects.toMatchObject({ code: 'timeout' })
+      expect(stageBlockAborted).toBe(true)
+      expect(slowSource.destroyed).toBe(true)
+
+      // 2. readStream wraps stream in scrubbing PassThrough (scrubbing Bearer & SharedKey) and enforces timeout
+      let downloadMode: 'leaky_error' | 'stall' = 'leaky_error'
+      const streamTestClient: AzureContainerClientLike = {
+        async exists() {
+          return true
+        },
+        getBlockBlobClient() {
+          return {
+            async uploadData() {},
+            async uploadStream() {},
+            async deleteIfExists() {
+              return { succeeded: true }
+            },
+            async download() {
+              if (downloadMode === 'leaky_error') {
+                const failing = new Readable({
+                  read() {
+                    this.destroy(
+                      new Error(
+                        `Upstream failure Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.SECRET_JWT SharedKey testacct:TOPSECRET_HMAC== SharedKeyLite testacct:LITE_HMAC==`,
+                      ),
+                    )
+                  },
+                })
+                return { readableStreamBody: failing }
+              }
+              // Stalled stream that never pushes or ends
+              const stalled = new Readable({ read() {} })
+              return { readableStreamBody: stalled }
+            },
+          }
+        },
+        listBlobsFlat() {
+          return { async *[Symbol.asyncIterator]() {} }
+        },
+      }
+
+      const streamDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+          timeoutMs: 60,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'docs',
+        containerClientFactory: () => streamTestClient,
+      })
+
+      downloadMode = 'leaky_error'
+      const errStream = await streamDriver.readStream('docs', targetKey)
+      let streamErr: unknown
+      try {
+        await readStreamToBuffer(errStream)
+      } catch (err) {
+        streamErr = err
+      }
+      expect(isStorageDriverError(streamErr)).toBe(true)
+      if (isStorageDriverError(streamErr)) {
+        expect(streamErr.code).toBe('download_failed')
+        expect(streamErr.message).not.toContain('SECRET_JWT')
+        expect(streamErr.message).not.toContain('TOPSECRET_HMAC')
+        expect(streamErr.message).not.toContain('LITE_HMAC')
+      }
+
+      downloadMode = 'stall'
+      const stalledStream = await streamDriver.readStream('docs', targetKey)
+      await expect(readStreamToBuffer(stalledStream)).rejects.toMatchObject({ code: 'timeout' })
+
+      // 3. Re-verifies custom endpoints against DNS SSRF per op (DNS rebinding after first op)
+      const harness = createInMemoryAzureHarness('https://rebind.example', 'attachments')
+      let dnsCalls = 0
+      const rebindDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+          endpoint: 'https://rebind.example',
+          allowInternalEndpoints: false,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'docs',
+        lookupHost: async () => {
+          dnsCalls += 1
+          return dnsCalls === 1
+            ? [{ address: '93.184.216.34', family: 4 }]
+            : [{ address: '169.254.169.254', family: 4 }]
+        },
+        containerClientFactory: () => harness.containerClient,
+      })
+
+      await expect(rebindDriver.probe()).resolves.toMatchObject({ ok: true })
+      await expect(rebindDriver.probe()).resolves.toMatchObject({
+        ok: false,
+        code: 'unsafe_endpoint',
+      })
+      expect(dnsCalls).toBe(2)
+
+      // 4. Tightened isStandardAzureBlobEndpoint rejects non-standard port & multi-label subdomain
+      expect(isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net', 'testacct')).toBe(
+        true,
+      )
+      expect(
+        isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net:443', 'testacct'),
+      ).toBe(true)
+      expect(
+        isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net:8443', 'testacct'),
+      ).toBe(false)
+      expect(isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net:8443')).toBe(false)
+      expect(isStandardAzureBlobEndpoint('https://sub.testacct.blob.core.windows.net')).toBe(false)
+      expect(
+        isStandardAzureBlobEndpoint('https://sub.testacct.blob.core.windows.net', 'testacct'),
+      ).toBe(false)
+      expect(isStandardAzureBlobEndpoint('https://testacct-.blob.core.windows.net')).toBe(false)
+      expect(isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net/extra')).toBe(
+        false,
+      )
+      expect(isStandardAzureBlobEndpoint('https://testacct.blob.core.windows.net?foo=1')).toBe(
+        false,
+      )
+      expect(isStandardAzureBlobEndpoint('http://testacct.blob.core.windows.net')).toBe(false)
+
+      for (const nonStandard of [
+        'https://testacct.blob.core.windows.net:8443',
+        'https://sub.testacct.blob.core.windows.net',
+      ]) {
+        const d = new AzureBlobStorageDriver({
+          settings: {
+            container: 'attachments',
+            accountName: 'testacct',
+            accountKey: TEST_ACCOUNT_KEY,
+            endpoint: nonStandard,
+            allowInternalEndpoints: false,
+          },
+          env: createBaseEnv(),
+          lookupHost: async () => [{ address: '169.254.169.254', family: 4 }],
+          containerClientFactory: () => harness.containerClient,
+        })
+        await expect(d.probe()).resolves.toMatchObject({ ok: false, code: 'unsafe_endpoint' })
+      }
+    })
+
+    it('Minors & Nits: validateConfig explicit allowInternal, expiresInSeconds >= 1, 7-day Managed Identity SAS startsOn clamping, toLocalPath/listObjects timeout AbortSignal, normalizeAzureBlobBinding accountName from endpoint, resolveAzureBlobAuth edition gate, and bounded uploadBufferSizeBytes', async () => {
+      const scope = { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID }
+      const key = `docs/org_${TEST_ORG_ID}/tenant_${TEST_TENANT_ID}/1700_minor_file.txt`
+
+      // 1. validateConfig ignores process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] when settings.allowInternalEndpoints is undefined
+      const prevAllowInternal = process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+      process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = 'true'
+      try {
+        expect(() =>
+          azureBlobStorageDriver.validateConfig({
+            config: {},
+            settings: {
+              container: 'attachments',
+              accountName: 'testacct',
+              endpoint: 'http://127.0.0.1:10000/devstoreaccount1',
+            },
+            stage: 'configured',
+          }),
+        ).toThrow(/HTTPS|internal|private|unsafe/i)
+      } finally {
+        if (prevAllowInternal === undefined) {
+          delete process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV]
+        } else {
+          process.env[ALLOW_INTERNAL_STORAGE_ENDPOINTS_ENV] = prevAllowInternal
+        }
+      }
+
+      // 2. expiresInSeconds requires finite >= 1 & 7-day Managed Identity SAS clamps startsOn
+      const harness = createInMemoryAzureHarness()
+      const miDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          authMode: 'managed_identity',
+          accountName: 'testacct',
+        },
+        env: createBaseEnv({ OM_STORAGE_AZURE_ACCOUNT_KEY: undefined }),
+        scope,
+        namespace: 'docs',
+        containerClientFactory: () => ({
+          containerClient: harness.containerClient,
+          serviceClient: harness.serviceClient,
+        }),
+      })
+
+      for (const badExpires of [0.5, 0, -10, Number.NaN, Number.POSITIVE_INFINITY, MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS + 1]) {
+        await expect(
+          miDriver.getSignedUrl({
+            storagePath: key,
+            operation: 'download',
+            expiresInSeconds: badExpires,
+          }),
+        ).rejects.toMatchObject({ code: 'invalid_config' })
+      }
+
+      await miDriver.getSignedUrl({
+        storagePath: key,
+        operation: 'download',
+        expiresInSeconds: MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS,
+      })
+      expect(harness.delegationKeyCalls).toHaveLength(1)
+      const { startsOn, expiresOn } = harness.delegationKeyCalls[0]
+      expect(expiresOn.getTime() - startsOn.getTime()).toBeLessThanOrEqual(
+        MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS * 1000,
+      )
+
+      // 3. listObjects & toLocalPath pass timeout AbortSignal and abort on stall
+      let listSignal: AbortSignal | undefined
+      const slowListAndReadClient: AzureContainerClientLike = {
+        async exists() {
+          return true
+        },
+        getBlockBlobClient() {
+          return {
+            async uploadData() {},
+            async uploadStream() {},
+            async deleteIfExists() {
+              return { succeeded: true }
+            },
+            async download() {
+              return { readableStreamBody: new Readable({ read() {} }) }
+            },
+          }
+        },
+        listBlobsFlat(opts) {
+          listSignal = opts?.abortSignal
+          return {
+            async *[Symbol.asyncIterator]() {
+              await new Promise(() => {})
+            },
+          }
+        },
+      }
+      const timeoutDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+          timeoutMs: 50,
+        },
+        env: createBaseEnv(),
+        scope,
+        namespace: 'docs',
+        containerClientFactory: () => slowListAndReadClient,
+      })
+      await expect(timeoutDriver.listObjects({ prefix: 'docs/' })).rejects.toMatchObject({
+        code: 'timeout',
+      })
+      expect(listSignal).toBeDefined()
+      expect(listSignal?.aborted).toBe(true)
+
+      await expect(timeoutDriver.toLocalPath('docs', key)).rejects.toMatchObject({
+        code: 'timeout',
+      })
+
+      // 4. normalizeAzureBlobBinding extracts accountName from endpoint
+      const endpointOnlyBinding = normalizeAzureBlobBinding({
+        settings: {
+          container: 'attachments',
+          endpoint: 'https://derivedacct.blob.core.windows.net/',
+        },
+        config: {},
+      })
+      expect(endpointOnlyBinding.accountName).toBe('derivedacct')
+      expect(endpointOnlyBinding.endpoint).toBe('https://derivedacct.blob.core.windows.net')
+
+      const sasConnBinding = normalizeAzureBlobBinding({
+        settings: {
+          container: 'attachments',
+          connectionString:
+            'BlobEndpoint=https://derivedacct.blob.core.windows.net;SharedAccessSignature=sv=2022&sig=abc',
+        },
+        config: {},
+      })
+      expect(sasConnBinding.accountName).toBe('derivedacct')
+
+      // 5. resolveAzureBlobAuth enforces assertEnterpriseStorageEnabled
+      let editionErr: unknown
+      try {
+        resolveAzureBlobAuth({
+          settings: { container: 'attachments', accountName: 'testacct' },
+          env: { [ENTERPRISE_MODULES_ENV]: 'false' },
+        })
+      } catch (err) {
+        editionErr = err
+      }
+      expect(isStorageDriverError(editionErr)).toBe(true)
+      if (isStorageDriverError(editionErr)) {
+        expect(editionErr.code).toBe('edition_unavailable')
+      }
+
+      // 6. uploadBufferSizeBytes is bounded
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          accountName: 'testacct',
+          uploadBufferSizeBytes: MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES - 1,
+        }).success,
+      ).toBe(false)
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          accountName: 'testacct',
+          uploadBufferSizeBytes: MAX_AZURE_UPLOAD_BUFFER_SIZE_BYTES + 1,
+        }).success,
+      ).toBe(false)
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          accountName: 'testacct',
+          uploadBufferSizeBytes: MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES,
+        }).success,
+      ).toBe(true)
     })
   })
 
