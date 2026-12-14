@@ -47,6 +47,8 @@ Make `attachments` optional at the application module boundary so a fresh `creat
 
 ## Progress
 
+PR: #12542
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Prove Directory and Backend Chrome can run without Attachments
