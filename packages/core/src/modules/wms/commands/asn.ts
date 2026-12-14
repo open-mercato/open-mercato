@@ -1,5 +1,6 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { withRequiredFeatures } from './featureGuard'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -421,6 +422,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -436,6 +438,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     PutawayTask,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -1617,6 +1620,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           if (serialNumbers.length > 0 && priorReceivedQty > 0.000001) {
             assertIncomingSerialsAreNew(serialNumbers, line.serialNumbers)
           }
+          if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
+            throw new CrudHttpError(422, { error: 'tracking_required' })
+          }
           line.receivedQty = toNumericString(attempt.targetReceivedQty)
           line.qcStatus = 'failed'
           line.rejectionReason =
@@ -2112,11 +2118,11 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
     buildCrudLog(ctx, input, result?.asnId ?? null, 'wms.audit.asn.close', 'Complete ASN', WMS_ASN_RESOURCE),
 }
 
-registerCommand(createAsnCommand)
-registerCommand(updateAsnCommand)
-registerCommand(deleteAsnCommand)
-registerCommand(createReceivingLineCommand)
-registerCommand(updateReceivingLineCommand)
-registerCommand(deleteReceivingLineCommand)
-registerCommand(receiveAsnLineCommand)
-registerCommand(closeAsnCommand)
+registerCommand(withRequiredFeatures(createAsnCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(updateAsnCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(deleteAsnCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(createReceivingLineCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(updateReceivingLineCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(deleteReceivingLineCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(receiveAsnLineCommand, [['wms.receive_inventory']]))
+registerCommand(withRequiredFeatures(closeAsnCommand, [['wms.manage_asn']]))

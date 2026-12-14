@@ -9,6 +9,7 @@ import { createDashboardWidgetsExtension } from './dashboard-widgets'
 import { createEnrichersExtension } from './enrichers'
 import { createEventsExtension } from './events'
 import { createGuardsExtension } from './guards'
+import { createGuidedToursExtension, createTourAnchorsExtension } from './guided-tours'
 import { createInboxActionsExtension } from './inbox-actions'
 import { createInjectionWidgetsExtension } from './injection-widgets'
 import { createInterceptorsExtension } from './interceptors'
@@ -45,5 +46,7 @@ export function loadGeneratorExtensions(resolver?: AgentFilesResolver): Generato
     createDashboardWidgetsExtension(),
     createInjectionWidgetsExtension(),
     createWorkflowsExtension(),
+    createTourAnchorsExtension(),
+    createGuidedToursExtension(),
   ]
 }

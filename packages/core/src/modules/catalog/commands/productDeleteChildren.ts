@@ -32,6 +32,7 @@ export type ProductDeleteVariantSnapshot = {
   statusEntryId: string | null
   isDefault: boolean
   isActive: boolean
+  omnibusExempt?: boolean | null
   weightValue: string | null
   weightUnit: string | null
   dimensions: VariantDimensions | null
@@ -147,12 +148,14 @@ export async function captureProductDeleteChildren(
   owner: Pick<ProductDeleteOwner, 'id' | 'organizationId' | 'tenantId' | 'optionSchemaId'>,
 ): Promise<ProductDeleteChildrenSnapshot> {
   const scope = { tenantId: owner.tenantId, organizationId: owner.organizationId }
-  const variantRecords = await findWithDecryption(em, CatalogProductVariant, { product: owner.id }, {}, scope)
+  const variantRecords = await findWithDecryption(em, CatalogProductVariant, { ...scope, product: owner.id }, {}, scope)
   const variantIds = variantRecords.map((variant) => variant.id)
   const priceRecords = await findWithDecryption(
     em,
     CatalogProductPrice,
-    variantIds.length ? { $or: [{ variant: { $in: variantIds } }, { product: owner.id }] } : { product: owner.id },
+    variantIds.length
+      ? { ...scope, $or: [{ variant: { $in: variantIds } }, { product: owner.id }] }
+      : { ...scope, product: owner.id },
     {},
     scope,
   )
@@ -179,6 +182,7 @@ export async function captureProductDeleteChildren(
       statusEntryId: variant.statusEntryId ?? null,
       isDefault: variant.isDefault,
       isActive: variant.isActive,
+      omnibusExempt: variant.omnibusExempt ?? null,
       weightValue: variant.weightValue ?? null,
       weightUnit: variant.weightUnit ?? null,
       dimensions: variant.dimensions ? cloneJson(variant.dimensions) : null,
@@ -501,6 +505,7 @@ export function buildProductDeleteChildrenRestorePhases(
             statusEntryId: snapshot.statusEntryId ?? null,
             isDefault: snapshot.isDefault,
             isActive: snapshot.isActive,
+            omnibusExempt: snapshot.omnibusExempt ?? null,
             weightValue: snapshot.weightValue ?? null,
             weightUnit: snapshot.weightUnit ?? null,
             dimensions: snapshot.dimensions ? cloneJson(snapshot.dimensions) : null,

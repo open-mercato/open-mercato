@@ -18,14 +18,13 @@ For the recommended Windows monorepo workflow, run the Windows-native prerequisi
 :::
 
 - **Node.js 24+** - aligns with the runtime requirements. Use `nvm`/`fnm` to switch versions if needed.
-- **Yarn (via Corepack)** - enable it once per machine:
+- **Yarn (via Corepack)** - enable it once per machine. Corepack uses the Yarn version pinned in the checkout:
   ```bash
   corepack enable
-  corepack prepare yarn@stable --activate
   ```
 - **Visual Studio 2022 Build Tools** - required for the recommended native Windows monorepo workflow. Some Node.js dependencies include native modules and can fail on a clean machine without the Visual C++ toolchain.
 - **Microsoft Visual C++ Redistributable 2015+ x64** - required on Windows for native binaries used by the toolchain in the recommended native local workflow.
-- **Docker & Docker Compose** - required for running PostgreSQL with pgvector and Redis.
+- **Docker & Docker Compose** - used by `yarn setup` to start PostgreSQL with pgvector, Redis and Meilisearch. To use services you manage, see [Use your own infrastructure](./monorepo#use-your-own-infrastructure).
 - **OpenSSL** - handy for generating random secrets while configuring `.env`.
 - **GraphicsMagick, Ghostscript, and Poppler** (optional) - required for LLM-based OCR on PDFs:
   - **macOS**: `brew install graphicsmagick ghostscript poppler`
@@ -36,7 +35,6 @@ Recommended PowerShell commands on Windows:
 
 ```powershell
 corepack enable
-corepack prepare yarn@stable --activate
 winget install Microsoft.VisualStudio.2022.BuildTools
 winget install Microsoft.VCRedist.2015+.x64
 ```
@@ -59,15 +57,7 @@ If you are using a standalone app, these tools are strongly recommended because 
 - **Visual Studio Code** - recommended general-purpose editor for standalone apps. Download: [code.visualstudio.com/Download](https://code.visualstudio.com/Download)
 - **Cursor** - recommended AI-first editor if you prefer an IDE workflow instead of a terminal-only CLI workflow. Download: [cursor.com/download](https://cursor.com/download)
 
-Copy `.env.example` to `.env` and configure at least:
-
-```bash
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/open-mercato
-JWT_SECRET=$(openssl rand -hex 32)
-REDIS_URL=redis://localhost:6379
-```
-
-The pgvector extension is automatically installed in all databases, enabling vector search features out of the box.
+Follow the [setup steps](./setup#setup-steps-recommended) to create the environment files and start the app. The shipped PostgreSQL container includes the pgvector extension for vector search.
 
 ### Required PostgreSQL extensions
 

@@ -27,6 +27,12 @@ jest.mock('../../events', () => ({
   emitWmsEvent: jest.fn(async () => undefined),
 }))
 
+const reportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportError(...args) }),
+}))
+
 const findOneWithDecryption = jest.fn()
 const findWithDecryption = jest.fn()
 
@@ -43,6 +49,8 @@ const VARIANT_ID = '77777777-7777-4777-8777-777777777777'
 const PRODUCT_ID = '33333333-3333-4333-8333-333333333333'
 const USER_ID = '99999999-9999-4999-8999-999999999999'
 const REFERENCE_ID = '88888888-8888-4888-8888-888888888888'
+const FOREIGN_TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const FOREIGN_ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function createEm(variantRows: Array<{ product_id: string | null }>) {
   const execute = jest.fn(async () => variantRows)
@@ -72,6 +80,7 @@ function createCtx(em: ReturnType<typeof createEm>['em']) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
@@ -152,6 +161,7 @@ describe('wms inventory low stock event profile resolution', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
     findWithDecryption.mockReset()
+    reportError.mockReset()
     ;(emitWmsEvent as jest.Mock).mockClear()
   })
 
@@ -226,5 +236,130 @@ describe('wms inventory low stock event profile resolution', () => {
     await adjustDown(em, -8)
 
     expect(lowStockEmissions()).toEqual([])
+  })
+
+  it('excludes dock/staging balances from available quantity, matching sales/reservation availability', async () => {
+    const { em, execute } = createEm([{ product_id: PRODUCT_ID }])
+    const bin = buildBalance()
+    bin.quantityOnHand = '10'
+    const dock = {
+      ...buildBalance(),
+      id: 'balance-2',
+      location: { id: 'dock-location', type: 'dock' },
+      quantityOnHand: '20',
+    }
+
+    findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === WarehouseLocation) {
+        return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+      }
+      if (entity === InventoryBalance) return bin
+      if (entity === InventoryMovement) return null
+      if (entity === ProductInventoryProfile) {
+        if (where.catalogVariantId === VARIANT_ID) {
+          return {
+            tenantId: TENANT,
+            organizationId: ORG,
+            catalogProductId: PRODUCT_ID,
+            catalogVariantId: VARIANT_ID,
+            reorderPoint: '15',
+            safetyStock: '5',
+          }
+        }
+      }
+      return null
+    })
+    findWithDecryption.mockImplementation(async (_em, entity) => {
+      // Dock stock (20) would push the naive sum (22, after the -8 adjust) above
+      // the reorder point (15) and hide the low-stock state; only the bin
+      // balance is eligible, matching how sales/reservations compute availability.
+      if (entity === InventoryBalance) return [bin, dock]
+      return []
+    })
+
+    await adjustDown(em, -8)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(lowStockEmissions()).toEqual([
+      [
+        'wms.inventory.low_stock',
+        expect.objectContaining({
+          catalogVariantId: VARIANT_ID,
+          availableQuantity: '2',
+          state: 'below_safety_stock',
+        }),
+      ],
+    ])
+  })
+  it.each([
+    ['another organization', TENANT, FOREIGN_ORG],
+    ['another tenant', FOREIGN_TENANT, FOREIGN_ORG],
+  ])('ignores balance rows of %s for the same variant', async (_label, foreignTenant, foreignOrg) => {
+    const { em } = createEm([{ product_id: PRODUCT_ID }])
+    const own = buildBalance()
+    const foreign = { ...buildBalance(), id: 'balance-foreign', tenantId: foreignTenant, organizationId: foreignOrg, quantityOnHand: '100' }
+    mockLookups(own, {
+      variant: {
+        tenantId: TENANT,
+        organizationId: ORG,
+        catalogProductId: PRODUCT_ID,
+        catalogVariantId: VARIANT_ID,
+        reorderPoint: '10',
+        safetyStock: '5',
+      },
+      product: null,
+    })
+    findWithDecryption.mockImplementation(async (_em, entity, where: Record<string, unknown>) => {
+      if (entity !== InventoryBalance) return []
+      return [own, foreign].filter(
+        (row) =>
+          (where.organizationId === undefined || where.organizationId === row.organizationId) &&
+          (where.tenantId === undefined || where.tenantId === row.tenantId),
+      )
+    })
+
+    await adjustDown(em, -8)
+
+    const balanceQuery = findWithDecryption.mock.calls.find((call) => call[1] === InventoryBalance)
+    expect(balanceQuery?.[2]).toEqual(
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT, catalogVariantId: VARIANT_ID }),
+    )
+    const profileQuery = findOneWithDecryption.mock.calls.find((call) => call[1] === ProductInventoryProfile)
+    expect(profileQuery?.[2]).toEqual(
+      expect.objectContaining({ organizationId: ORG, tenantId: TENANT, catalogVariantId: VARIANT_ID }),
+    )
+    expect(reportError).not.toHaveBeenCalled()
+    expect(lowStockEmissions()).toEqual([
+      [
+        'wms.inventory.low_stock',
+        expect.objectContaining({ catalogVariantId: VARIANT_ID, availableQuantity: '2', organizationId: ORG }),
+      ],
+    ])
+  })
+
+  it('reports a failed low-stock check without failing the inventory command', async () => {
+    const { em } = createEm([{ product_id: PRODUCT_ID }])
+    mockLookups(buildBalance(), {
+      variant: {
+        tenantId: TENANT,
+        organizationId: ORG,
+        catalogProductId: PRODUCT_ID,
+        catalogVariantId: VARIANT_ID,
+        reorderPoint: '10',
+        safetyStock: '5',
+      },
+      product: null,
+    })
+    const failure = new Error('balance lookup failed')
+    findWithDecryption.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) throw failure
+      return []
+    })
+
+    await expect(adjustDown(em, -8)).resolves.toBeUndefined()
+
+    expect(lowStockEmissions()).toEqual([])
+    expect(reportError).toHaveBeenCalledWith(failure, { module: 'wms', code: 'wms.low_stock_check_failed' })
   })
 })

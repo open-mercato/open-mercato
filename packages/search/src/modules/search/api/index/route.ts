@@ -1,6 +1,9 @@
+import { filterResultsByVisibility, resolveConfiguredResultFilter } from '../../../../lib/result-visibility'
+import type { SearchResult } from '../../../../types'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { SearchIndexer } from '../../../../indexer/search-indexer'
 import type { SearchService } from '../../../../service'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
@@ -11,6 +14,7 @@ import type { VectorSearchStrategy } from '../../../../strategies/vector.strateg
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebugWarn, searchError } from '../../../../lib/debug'
 import { indexOpenApi } from '../openapi'
+import { resolveReadableEntityTypes, type SearchEntityConfigLookup } from '../../lib/entity-access'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['search.view'] },
@@ -39,12 +43,42 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url)
-  const entityIdParam = url.searchParams.get('entityId')
+  const entityIdParam = url.searchParams.get('entityId') || undefined
   const limit = parseLimit(url.searchParams.get('limit'))
   const offset = parseOffset(url.searchParams.get('offset'))
 
   const container = await createRequestContainer()
   try {
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const emptyPage = { entries: [], limit, offset }
+    if (scope.filterIds?.length === 0) return NextResponse.json(emptyPage)
+
+    if (!container.hasRegistration('rbacService') || !container.hasRegistration('searchIndexer')) {
+      return NextResponse.json(
+        { error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') },
+        { status: 503 },
+      )
+    }
+    const rbac = container.resolve<Pick<RbacService, 'loadAcl' | 'loadOrganizationAcls'>>('rbacService')
+    const searchIndexer = container.resolve<SearchEntityConfigLookup>('searchIndexer')
+    const tenantId = scope.tenantId ?? auth.tenantId
+    const selectedOrganizationId = scope.selectedId?.trim() || null
+    const organizationIds = selectedOrganizationId ? [selectedOrganizationId] : scope.filterIds
+    const requestedEntityTypes = entityIdParam ? [entityIdParam] : undefined
+    const scopedAcls = organizationIds?.length === 1
+      ? new Map([[organizationIds[0], await rbac.loadAcl(auth.sub, { tenantId, organizationId: organizationIds[0] })]])
+      : await rbac.loadOrganizationAcls(auth.sub, tenantId, organizationIds)
+    const entityAccess = Array.from(scopedAcls, ([organizationId, acl]) => ({
+      organizationId,
+      entityIds: resolveReadableEntityTypes(
+        searchIndexer,
+        { grantedFeatures: acl.features, isSuperAdmin: acl.isSuperAdmin },
+        requestedEntityTypes,
+      ) ?? null,
+    }))
+    const readableScopes = entityAccess.filter(({ entityIds }) => entityIds === null || entityIds.length > 0)
+    if (readableScopes.length === 0) return NextResponse.json(emptyPage)
+
     // Get the vector strategy from search service
     let searchService: SearchService
     try {
@@ -75,21 +109,32 @@ export async function GET(req: Request) {
       )
     }
 
-    // List vector entries via the strategy
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (Array.isArray(scope.filterIds) && scope.filterIds.length === 0) {
-      return NextResponse.json({ entries: [], limit, offset })
-    }
-    const organizationId =
-      typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0 ? scope.selectedId.trim() : undefined
-    const entries = await vectorStrategy.listEntries({
-      tenantId: auth.tenantId,
-      organizationId,
-      entityId: entityIdParam ?? undefined,
+    const listedEntries = await vectorStrategy.listEntries({
+      tenantId,
+      organizationId: selectedOrganizationId ?? undefined,
+      organizationIds: organizationIds ?? undefined,
+      entityId: entityIdParam,
+      entityAccess: readableScopes,
       limit,
       offset,
     })
+    const scopedEntries = listedEntries.filter((entry) =>
+      entry.tenantId === tenantId && readableScopes.some(({ organizationId, entityIds }) =>
+        (organizationId === null || organizationId === entry.organizationId)
+        && (entityIds === null || entityIds.includes(entry.entityId)),
+      ),
+    )
 
+    const candidates = scopedEntries.map((entry) => ({
+      entry,
+      result: { entityId: entry.entityId, recordId: entry.recordId, organizationId: entry.organizationId, score: 1, source: 'vector' } satisfies SearchResult,
+    }))
+    const visible = new Set(await filterResultsByVisibility(
+      candidates.map((candidate) => candidate.result),
+      { tenantId, organizationId: selectedOrganizationId, organizationIds, viewer: { auth, container } },
+      (entityId) => resolveConfiguredResultFilter(searchIndexer.getEntityConfig(entityId)),
+    ))
+    const entries = candidates.filter((candidate) => visible.has(candidate.result)).map((candidate) => candidate.entry)
     return NextResponse.json({ entries, limit, offset })
   } catch (error: unknown) {
     const err = error as { status?: number; statusCode?: number }

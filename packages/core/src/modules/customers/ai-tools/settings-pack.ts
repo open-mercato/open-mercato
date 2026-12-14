@@ -5,8 +5,9 @@
  * pipeline stages, dictionaries, and address-format settings. All reads are
  * tenant + organization scoped through the existing encryption helpers.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerDictionaryEntry,
@@ -14,15 +15,8 @@ import {
   CustomerPipelineStage,
   CustomerSettings,
 } from '../data/entities'
-import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
-
-function resolveEm(ctx: CustomersToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CustomersToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import { resolveEm } from './_shared'
+import type { CustomersAiToolDefinition } from './types'
 
 const getSettingsInput = z.object({}).passthrough()
 
@@ -39,45 +33,45 @@ const getSettingsTool: CustomersAiToolDefinition = {
   requiredFeatures: ['customers.settings.manage'],
   tags: ['read', 'customers'],
   handler: async (_rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId, organizationId, where } = scope
+    if (scope.denyAll) return { pipelines: [], pipelineStages: [], dictionaries: {}, addressFormat: 'line_first' }
     const em = resolveEm(ctx)
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
     const [pipelines, stages, dictionaryEntries, settings] = await Promise.all([
       findWithDecryption<CustomerPipeline>(
         em,
         CustomerPipeline,
-        where as any,
-        { orderBy: { createdAt: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { orderBy: { createdAt: 'asc' } },
+        scope,
       ),
       findWithDecryption<CustomerPipelineStage>(
         em,
         CustomerPipelineStage,
-        where as any,
-        { orderBy: { pipelineId: 'asc', order: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { orderBy: { pipelineId: 'asc', order: 'asc' } },
+        scope,
       ),
       findWithDecryption<CustomerDictionaryEntry>(
         em,
         CustomerDictionaryEntry,
-        where as any,
-        { orderBy: { kind: 'asc', label: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        where,
+        { orderBy: { kind: 'asc', label: 'asc' } },
+        scope,
       ),
-      ctx.organizationId
+      organizationId
         ? findOneWithDecryption<CustomerSettings>(
             em,
             CustomerSettings,
-            { tenantId, organizationId: ctx.organizationId } as any,
+            { tenantId, organizationId },
             undefined,
-            buildScope(ctx, tenantId),
+            scope,
           )
         : null,
     ])
-    const pipelineRows = pipelines.filter((row) => row.tenantId === tenantId)
-    const stageRows = stages.filter((row) => row.tenantId === tenantId)
-    const dictionaryRows = dictionaryEntries.filter((row) => row.tenantId === tenantId)
+    const pipelineRows = pipelines.filter((row) => isInAiToolScope(row, scope))
+    const stageRows = stages.filter((row) => isInAiToolScope(row, scope))
+    const dictionaryRows = dictionaryEntries.filter((row) => isInAiToolScope(row, scope))
     const dictionaries: Record<string, Array<{
       id: string
       value: string
@@ -130,32 +124,33 @@ const listPipelineStagesTool: CustomersAiToolDefinition = {
   tags: ['read', 'customers', 'pipelines'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listPipelineStagesInput.parse(rawInput)
+    if (scope.denyAll) return { pipelines: [], pipelineStages: [] }
     const em = resolveEm(ctx)
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
-    const stageWhere: Record<string, unknown> = { ...where }
-    if (input.pipelineId) stageWhere.pipelineId = input.pipelineId
+    const stageWhere: FilterQuery<CustomerPipelineStage> = {
+      ...scope.where,
+      ...(input.pipelineId ? { pipelineId: input.pipelineId } : {}),
+    }
     const [pipelines, stages] = await Promise.all([
       findWithDecryption<CustomerPipeline>(
         em,
         CustomerPipeline,
-        where as any,
-        { orderBy: { createdAt: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        scope.where,
+        { orderBy: { createdAt: 'asc' } },
+        scope,
       ),
       findWithDecryption<CustomerPipelineStage>(
         em,
         CustomerPipelineStage,
-        stageWhere as any,
-        { orderBy: { pipelineId: 'asc', order: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        stageWhere,
+        { orderBy: { pipelineId: 'asc', order: 'asc' } },
+        scope,
       ),
     ])
     return {
       pipelines: pipelines
-        .filter((row) => row.tenantId === tenantId)
+        .filter((row) => isInAiToolScope(row, scope))
         .map((row) => ({
           id: row.id,
           name: row.name,
@@ -164,7 +159,7 @@ const listPipelineStagesTool: CustomersAiToolDefinition = {
           tenantId: row.tenantId ?? null,
         })),
       pipelineStages: stages
-        .filter((row) => row.tenantId === tenantId)
+        .filter((row) => isInAiToolScope(row, scope))
         .map((row) => ({
           id: row.id,
           pipelineId: row.pipelineId,

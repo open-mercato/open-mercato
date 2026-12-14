@@ -97,11 +97,15 @@ function expectedPublicResponse(link: CheckoutLink) {
     themeMode: 'auto',
     pricingMode: 'fixed',
     fixedPriceAmount: 49.99,
+    fixedPriceAmountExact: '49.99',
     fixedPriceCurrencyCode: 'USD',
     fixedPriceIncludesTax: true,
     fixedPriceOriginalAmount: 69.99,
+    fixedPriceOriginalAmountExact: '69.99',
     customAmountMin: 10,
+    customAmountMinExact: '10',
     customAmountMax: 100,
+    customAmountMaxExact: '100',
     customAmountCurrencyCode: 'EUR',
     priceListItems: link.priceListItems,
     gatewayProviderKey: 'mock',
@@ -118,6 +122,7 @@ function expectedPublicResponse(link: CheckoutLink) {
     status: link.status,
     checkoutType: 'pay_link',
     publicCustomFields: [{ key: 'campaign', label: 'Campaign', value: 'Community', kind: 'text', multi: false }],
+    legalEntity: null,
     available: true,
     remainingUses: 7,
     requiresPassword: false,
@@ -164,6 +169,26 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(expectedPublicResponse(link))
+  })
+
+  it('includes additive legalEntity name when configured for the link tenant', async () => {
+    const resolveLegalEntity = jest.fn(async () => ({
+      identity: { name: 'Merchant GmbH' },
+      source: 'tenant',
+    }))
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      hasRegistration: (key: string) => key === 'legalEntityService' || key === 'em',
+      resolve: (key: string) => (key === 'legalEntityService' ? { resolve: resolveLegalEntity } : {}),
+    } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ...expectedPublicResponse(link),
+      legalEntity: { name: 'Merchant GmbH' },
+    })
+    expect(resolveLegalEntity).toHaveBeenCalledWith({ scope: { tenantId: link.tenantId } })
   })
 
   it('keeps the password challenge minimal and does not load custom fields', async () => {

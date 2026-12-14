@@ -59,6 +59,27 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "flow": {
+          "name": "flow",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "password",
+            "magic_link",
+            "invitation"
+          ],
+          "mappedType": "enum"
+        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -110,6 +131,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "otp_code_hash": {
           "name": "otp_code_hash",
           "type": "text",
@@ -127,6 +165,26 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "principal_type": {
+          "name": "principal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'user'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "user",
+            "customer_user"
+          ],
+          "mappedType": "enum"
+        },
         "provider_challenge": {
           "name": "provider_challenge",
           "type": "jsonb",
@@ -143,6 +201,26 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "json"
+        },
+        "step": {
+          "name": "step",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'challenge'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "challenge",
+            "enroll"
+          ],
+          "mappedType": "enum"
         },
         "tenant_id": {
           "name": "tenant_id",
@@ -219,7 +297,26 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "mfa_challenges_flow_check",
+          "expression": "\"flow\" in ('password', 'magic_link', 'invitation')",
+          "definition": "check (\"flow\" in ('password', 'magic_link', 'invitation'))",
+          "columnName": "flow"
+        },
+        {
+          "name": "mfa_challenges_principal_type_check",
+          "expression": "\"principal_type\" in ('user', 'customer_user')",
+          "definition": "check (\"principal_type\" in ('user', 'customer_user'))",
+          "columnName": "principal_type"
+        },
+        {
+          "name": "mfa_challenges_step_check",
+          "expression": "\"step\" in ('challenge', 'enroll')",
+          "definition": "check (\"step\" in ('challenge', 'enroll'))",
+          "columnName": "step"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null
@@ -244,6 +341,26 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "json"
+        },
+        "audience": {
+          "name": "audience",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'backoffice'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "backoffice",
+            "portal"
+          ],
+          "mappedType": "enum"
         },
         "created_at": {
           "name": "created_at",
@@ -419,12 +536,13 @@
       "indexes": [
         {
           "columnNames": [
+            "audience",
             "scope",
             "tenant_id"
           ],
           "composite": true,
           "constraint": false,
-          "keyName": "idx_mfa_enforcement_scope",
+          "keyName": "idx_mfa_enforcement_audience_scope",
           "primary": false,
           "unique": false
         },
@@ -439,7 +557,14 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "mfa_enforcement_policies_audience_check",
+          "expression": "\"audience\" in ('backoffice', 'portal')",
+          "definition": "check (\"audience\" in ('backoffice', 'portal'))",
+          "columnName": "audience"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null
@@ -516,6 +641,26 @@
           "enumItems": [],
           "mappedType": "boolean"
         },
+        "principal_type": {
+          "name": "principal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'user'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "user",
+            "customer_user"
+          ],
+          "mappedType": "enum"
+        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "uuid",
@@ -571,12 +716,13 @@
       "indexes": [
         {
           "columnNames": [
+            "principal_type",
             "user_id",
             "is_used"
           ],
           "composite": true,
           "constraint": false,
-          "keyName": "idx_mfa_recovery_codes_user",
+          "keyName": "idx_mfa_recovery_codes_principal",
           "primary": false,
           "unique": false
         },
@@ -591,7 +737,194 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "mfa_recovery_codes_principal_type_check",
+          "expression": "\"principal_type\" in ('user', 'customer_user')",
+          "definition": "check (\"principal_type\" in ('user', 'customer_user'))",
+          "columnName": "principal_type"
+        }
+      ],
+      "triggers": [],
+      "foreignKeys": {},
+      "comment": null
+    },
+    {
+      "name": "mfa_verification_states",
+      "schema": "public",
+      "columns": {
+        "attempts": {
+          "name": "attempts",
+          "type": "int",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "integer"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "gen_random_uuid()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "locked_until": {
+          "name": "locked_until",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "principal_type": {
+          "name": "principal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'user'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "user",
+            "customer_user"
+          ],
+          "mappedType": "enum"
+        },
+        "reset_at": {
+          "name": "reset_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "mfa_verification_states_pkey",
+          "primary": true,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "principal_type",
+            "user_id"
+          ],
+          "composite": true,
+          "constraint": true,
+          "keyName": "mfa_verification_states_tenant_principal_user_unique",
+          "primary": false,
+          "unique": true
+        }
+      ],
+      "checks": [
+        {
+          "name": "mfa_verification_states_principal_type_check",
+          "expression": "\"principal_type\" in ('user', 'customer_user')",
+          "definition": "check (\"principal_type\" in ('user', 'customer_user'))",
+          "columnName": "principal_type"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null
@@ -1226,6 +1559,26 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "principal_type": {
+          "name": "principal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'user'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "user",
+            "customer_user"
+          ],
+          "mappedType": "enum"
+        },
         "provider_metadata": {
           "name": "provider_metadata",
           "type": "jsonb",
@@ -1245,6 +1598,23 @@
         },
         "secret": {
           "name": "secret",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "secret_hash": {
+          "name": "secret_hash",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -1332,23 +1702,24 @@
       "indexes": [
         {
           "columnNames": [
-            "tenant_id"
-          ],
-          "composite": false,
-          "constraint": false,
-          "keyName": "idx_user_mfa_methods_tenant",
-          "primary": false,
-          "unique": false
-        },
-        {
-          "columnNames": [
+            "principal_type",
             "user_id",
             "type",
             "is_active"
           ],
           "composite": true,
           "constraint": false,
-          "keyName": "idx_user_mfa_methods_user_type",
+          "keyName": "idx_user_mfa_methods_principal_type",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "idx_user_mfa_methods_tenant",
           "primary": false,
           "unique": false
         },
@@ -1363,7 +1734,14 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "user_mfa_methods_principal_type_check",
+          "expression": "\"principal_type\" in ('user', 'customer_user')",
+          "definition": "check (\"principal_type\" in ('user', 'customer_user'))",
+          "columnName": "principal_type"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null

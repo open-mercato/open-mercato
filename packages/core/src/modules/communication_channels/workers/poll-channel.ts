@@ -19,6 +19,7 @@ import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { NormalizedInboundMessage } from '../lib/adapter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'poll-channel' })
 
@@ -82,7 +83,8 @@ type CredentialsServiceLike = {
  *   4. Call `adapter.fetchHistory({ channelId, credentials, since: lastPolledAt })`.
  *   5. For each normalized message, dispatch `ingest_inbound_message` (idempotent on
  *      `(channel_id, external_message_id)`).
- *   6. Update `channel.lastPolledAt = NOW()` on success.
+ *   6. On success, update `channel.lastPolledAt = NOW()` and the cursor under a row lock,
+ *      unless a concurrent poll already moved the sync cursor this job started from.
  *   7. On error: classify, set `channel.status` accordingly, set `last_error`, emit
  *      `channel.requires_reauth` after failed 401 recovery, retry transient failures up to MAX.
  *
@@ -162,8 +164,13 @@ export default async function handle(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-    } catch {
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+    } catch (err) {
+      const unavailableReason = credentialsUnavailableReason(err)
+      if (unavailableReason) {
+        await handleUnavailableCredentials(err, unavailableReason, em, channel, scope, startingProgress)
+        return
+      }
       credentials = {}
     }
   }
@@ -175,6 +182,7 @@ export default async function handle(
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialsScope,
     },
@@ -224,7 +232,7 @@ export default async function handle(
         logger.warn('poll authentication failure could not be reported', { channelId: channel.id })
       }
       const forced = await refreshCredentialsIfNeeded(
-        { adapter, channelId: channel.id, credentials, scope: credentialsScope, force: true },
+        { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope, force: true },
         refreshDeps,
       )
       if (!forced.refreshed) throw err
@@ -245,6 +253,7 @@ export default async function handle(
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
@@ -306,38 +315,17 @@ export default async function handle(
     return
   }
 
-  // Update poll cursor + clear any stale error state.
-  channel.lastPolledAt = new Date()
-  if (channel.lastError) channel.lastError = null
-  // Recover the channel from any prior non-fatal error state. The previous
-  // poll(s) may have set status='error' after exhausting transient-retry
-  // attempts, but a fresh successful poll means the upstream is healthy
-  // again — flip it back to 'connected' so the scheduler keeps it in
-  // rotation and the user doesn't have to manually reconnect.
-  // We DON'T touch 'requires_reauth' here (that lifecycle state is owned
-  // by the credential-refresh / OAuth flow) or 'disconnected' (owned by
-  // the cascade-on-user-delete subscriber).
-  if (channel.status === 'error') {
-    channel.status = 'connected'
-  }
   // Providers encode their cursor as base64-encoded JSON in `nextCursor`; we
   // decode it back to an object so the next tick can pass it straight into
   // `fetchHistory` as `channelState`. Decode failures fall back to the prior
   // state (next tick bootstraps from there).
-  //
-  // Push-delivery state (Spec C) — watch/subscription identifiers and expiry — is
-  // owned by the push register/renew commands, not the sync cursor. A provider's
-  // `fetchHistory` returns only sync-cursor fields, so persisting the decoded
-  // cursor as a full replace would silently wipe push state and stop
-  // `gmail-renew-watch` from renewing it. Carry
-  // the hub-owned push keys forward whenever the new cursor omits them.
-  if (typeof nextCursor === 'string' && nextCursor.length > 0) {
-    const decoded = decodeChannelStateCursor(nextCursor)
-    if (decoded) {
-      channel.channelState = preservePushState(channel.channelState, decoded)
-    }
+  const decodedCursor =
+    typeof nextCursor === 'string' && nextCursor.length > 0 ? decodeChannelStateCursor(nextCursor) : null
+  const committed = await commitPollProgress(em, channel, scope, startingProgress.cursor, decodedCursor)
+  if (!committed) {
+    logger.debug('poll progress not committed (sync cursor moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
+    return
   }
-  await em.flush()
 
   // Drain contract (review H1, 2026-05-26): adapters that have additional
   // pages beyond this tick's batch (large mailboxes, mid-deltaLink walks,
@@ -362,6 +350,74 @@ export default async function handle(
   }
 }
 
+type UnavailableCredentialsReason = 'no-dek' | 'sealed-while-disabled' | 'undecryptable'
+
+function credentialsUnavailableReason(err: unknown): UnavailableCredentialsReason | null {
+  if (!err || typeof err !== 'object') return null
+  const { code, reason } = err as { code?: unknown; reason?: unknown }
+  if (code !== 'CREDENTIALS_ENCRYPTION_UNAVAILABLE') return null
+  if (reason === 'no-dek' || reason === 'sealed-while-disabled' || reason === 'undecryptable') return reason
+  return null
+}
+
+/**
+ * A `no-dek` key outage keeps the channel status so the next scheduled tick retries. The other
+ * reasons mean the stored credentials stay unreadable until they are re-entered. Neither calls the
+ * adapter nor advances the cursor.
+ */
+async function handleUnavailableCredentials(
+  err: unknown,
+  reason: UnavailableCredentialsReason,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  logger.warn('channel credentials unavailable; skipping poll', { channelId: channel.id, reason })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.poll_credentials_unavailable',
+      attributes: { channelId: channel.id, providerKey: channel.providerKey, reason },
+    })
+  } catch {
+    logger.warn('unavailable poll credentials could not be reported', { channelId: channel.id })
+  }
+  if (reason === 'no-dek') {
+    await writePollFailure(em, channel, scope, startingProgress, (current) => {
+      current.lastError = 'credentials_unavailable'
+    })
+    return
+  }
+  await markRequiresReauth('credentials_unreadable', em, channel, scope, startingProgress)
+}
+
+async function markRequiresReauth(
+  reason: string,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
+    current.lastError = reason
+    current.status = 'requires_reauth'
+  })
+  if (!committed) return
+  await emitCommunicationChannelsEvent(
+    'communication_channels.channel.requires_reauth',
+    {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      channelType: channel.channelType,
+      reason,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { persistent: true },
+  )
+}
+
 function decodeChannelStateCursor(cursor: string): Record<string, unknown> | null {
   try {
     const decoded = Buffer.from(cursor, 'base64').toString('utf8')
@@ -373,6 +429,34 @@ function decodeChannelStateCursor(cursor: string): Record<string, unknown> | nul
   } catch {
     return null
   }
+}
+
+/**
+ * Commit a successful poll under a row lock, only when the sync cursor (push keys excluded)
+ * still equals the one this job started from. Push-delivery keys are carried over from the
+ * locked row because the register/renew commands own them. A non-fatal `error` status is
+ * flipped back to `connected`; `requires_reauth` and `disconnected` belong to the credential
+ * and disconnect flows and are left untouched.
+ */
+async function commitPollProgress(
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingCursor: Record<string, unknown>,
+  decodedCursor: Record<string, unknown> | null,
+): Promise<boolean> {
+  const committed = await withLockedChannel(em, { ...channel, ...scope }, async (locked) => {
+    if (!locked.isActive) return false
+    if (!sameSyncState(startingCursor, locked.channelState)) return false
+    locked.lastPolledAt = new Date()
+    if (locked.status === 'connected' || locked.status === 'error') {
+      locked.status = 'connected'
+      if (locked.lastError) locked.lastError = null
+    }
+    if (decodedCursor) locked.channelState = preservePushState(locked.channelState, decodedCursor)
+    return true
+  })
+  return committed === true
 }
 
 async function handlePollError(
@@ -387,23 +471,7 @@ async function handlePollError(
   const classification = classifyOutboundError(err)
 
   if (isReauthError(classification)) {
-    const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
-      current.lastError = classification.message
-      current.status = 'requires_reauth'
-    })
-    if (!committed) return
-    await emitCommunicationChannelsEvent(
-      'communication_channels.channel.requires_reauth',
-      {
-        channelId: channel.id,
-        providerKey: channel.providerKey,
-        channelType: channel.channelType,
-        reason: classification.message,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? null,
-      },
-      { persistent: true },
-    )
+    await markRequiresReauth(classification.message, em, channel, scope, startingProgress)
     return
   }
 

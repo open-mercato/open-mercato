@@ -1,255 +1,726 @@
-import React from 'react';
-import type { JSX } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { JSX, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import Layout from '@theme/Layout';
 import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
+import useBaseUrl from '@docusaurus/useBaseUrl';
+import { usePluginData } from '@docusaurus/useGlobalData';
+import type { DocsCatalogData, DocsCatalogEntry } from '../plugins/docsCatalogPlugin';
 
-const customizationTutorials = [
+type SpotlightItem = {
+  id: string;
+  title: string;
+  to: string;
+  image: string;
+  alt: string;
+};
+
+type TaxonomyCard = {
+  icon: 'modules' | 'automation' | 'access' | 'crm' | 'builder' | 'market';
+  title: string;
+  links: Array<{
+    label: string;
+    to: string;
+    external?: boolean;
+  }>;
+};
+
+type TaxonomyPanel = {
+  id: string;
+  label: string;
+  cards: TaxonomyCard[];
+};
+
+type StarterGuide = {
+  id: string;
+  title: string;
+  summary: string;
+  to: string;
+};
+
+const spotlightItems: SpotlightItem[] = [
   {
-    title: 'Build your first Open Mercato app',
-    description:
-      'Walk through the default application shell, routing overlays, and where to plug in custom modules.',
-    to: '/customization/build-first-app',
+    id: 'crm',
+    title: 'Track deals in the CRM',
+    to: '/user-guide/customers/deals',
+    image: '/img/docs/om-docs-spotlight-crm.webp',
+    alt: 'Two CRM pipeline deal cards showing value, probability and expected close.',
   },
   {
-    title: 'Create your first module',
-    description: 'Scaffold the Inventory module and surface its first admin page in the sidebar.',
-    to: '/customization/create-first-module',
+    id: 'workflows',
+    title: 'Build an approval workflow',
+    to: '/user-guide/workflows/creating-workflows',
+    image: '/img/docs/om-docs-spotlight-workflows.webp',
+    alt: 'Sales order workflow with approval and rejection paths branching from a pending decision.',
   },
   {
-    title: 'Create the data structures',
-    description: 'Model MikroORM entities, validators, and migrations for the Inventory module.',
-    to: '/customization/create-inventory-data',
+    id: 'catalog',
+    title: 'Browse the product catalog',
+    to: '/user-guide/products-and-sales-channels',
+    image: '/img/docs/om-docs-spotlight-catalog.webp',
+    alt: 'Product catalog listing with item photos, SKUs, product types and availability.',
   },
   {
-    title: 'Create the data API',
-    description: 'Expose REST endpoints for the Inventory module using the CRUD factory.',
-    to: '/customization/create-inventory-api',
+    id: 'playground',
+    title: 'Test an agent in Playground',
+    to: '/framework/ai-assistant/playground',
+    image: '/img/docs/om-docs-spotlight-playground.webp',
+    alt: 'Agent Playground with the Deal health check agent selected and the JSON input editor.',
   },
 ];
 
-const frameworkHighlights = [
+const taxonomyPanels: TaxonomyPanel[] = [
   {
-    title: 'Dependency injection container',
-    description: 'See how the Awilix container wires services per request.',
-    to: '/framework/ioc/container',
+    id: 'odx-capabilities',
+    label: 'Capabilities',
+    cards: [
+      {
+        icon: 'modules',
+        title: 'Application development',
+        links: [
+          { label: 'How Open Mercato stores business data →', to: '/framework/database/entities' },
+          { label: 'Extend a module →', to: '/customization/create-first-module' },
+          { label: 'Build a CRUD API →', to: '/framework/api/crud-factory' },
+        ],
+      },
+      {
+        icon: 'automation',
+        title: 'Automation and AI',
+        links: [
+          { label: 'Commands, events and workflows →', to: '/framework/events/overview' },
+          { label: 'Explore AI agents →', to: '/framework/ai-assistant/agents' },
+          { label: 'Connect an MCP client →', to: '/framework/ai-assistant/mcp' },
+        ],
+      },
+      {
+        icon: 'access',
+        title: 'Access and infrastructure',
+        links: [
+          { label: 'Configure role permissions →', to: '/framework/rbac/overview' },
+          { label: 'Encrypt tenant data →', to: '/architecture/data-encryption' },
+          { label: 'Run queues and workers →', to: '/framework/events/queue-workers' },
+        ],
+      },
+    ],
   },
   {
-    title: 'Module authoring & discovery',
-    description: 'Understand how modules are discovered, overridden, and registered across the platform.',
+    id: 'odx-products',
+    label: 'Products',
+    cards: [
+      {
+        icon: 'crm',
+        title: 'CRM',
+        links: [
+          { label: 'Manage companies →', to: '/user-guide/customers/companies' },
+          { label: 'Find people and contacts →', to: '/user-guide/customers/people' },
+          { label: 'Track deals →', to: '/user-guide/customers/deals' },
+        ],
+      },
+      {
+        icon: 'builder',
+        title: 'Workflow builder',
+        links: [
+          { label: 'Create a workflow →', to: '/user-guide/workflows/creating-workflows' },
+          { label: 'Add a human task →', to: '/user-guide/workflows/user-tasks' },
+          { label: 'Monitor a run →', to: '/user-guide/workflows/monitoring' },
+        ],
+      },
+      {
+        icon: 'market',
+        title: 'Module marketplace',
+        links: [
+          { label: 'Browse available modules →', to: 'https://modules.openmercato.com/', external: true },
+          { label: 'Add a module to your app →', to: '/cli/module-add' },
+          { label: 'Publish a custom module →', to: '/framework/modules/publishing-custom-modules' },
+        ],
+      },
+    ],
+  },
+];
+
+const starterGuides: StarterGuide[] = [
+  {
+    id: 'framework-modules-overview',
+    title: 'What a module owns',
+    summary:
+      'See how a module owns records, operations and screens, how the app discovers it, and how neighboring modules cooperate.',
     to: '/framework/modules/overview',
   },
   {
-    title: 'Routes and pages',
-    description: 'Configure frontend and backend routes with metadata-driven auth and navigation.',
-    to: '/framework/modules/routes-and-pages',
-  },
-  {
-    title: 'Entities and migrations',
-    description: 'Structure MikroORM entities per module and keep migrations tenant-safe.',
-    to: '/framework/database/entities',
-  },
-];
-
-const userGuideSections = [
-  {
-    title: 'User guide overview',
-    description: 'Tour the admin dashboard experience and learn where to find core tools.',
-    to: '/user-guide/overview',
-  },
-  {
-    title: 'Dashboard layout',
-    description: 'Understand widgets, navigation, and global search on the home page.',
-    to: '/user-guide/overview#what-you-see-on-the-home-page',
-  },
-  {
-    title: 'Login & authentication',
-    description: 'Review the sign-in flow, organization picker, and session persistence.',
-    to: '/user-guide/login',
-  },
-  {
-    title: 'Resetting access',
-    description: 'See how admins and users handle password resets and recovery.',
-    to: '/user-guide/login#resetting-access',
-  },
-];
-
-const screenshots = [
-  {
-    src: '/screenshots/open-mercato-homepage.png',
-    alt: 'Open Mercato dashboard overview',
-  },
-  {
-    src: '/screenshots/open-mercato-users-management.png',
-    alt: 'Users management list',
-  },
-  {
-    src: '/screenshots/open-mercato-define-custom-fields.png',
-    alt: 'Custom fields configuration',
-  },
-  {
-    src: '/screenshots/open-mercato-custom-entity-records.png',
-    alt: 'Custom entity records table',
-  },
-];
-
-const gettingStartedLinks = [
-  {
-    title: 'Create a Standalone App',
-    description: 'Scaffold a new project with npx create-mercato-app — the fastest way to start building.',
+    id: 'customization-standalone-app',
+    title: 'Run your first Open Mercato app',
+    summary:
+      'Create a local Open Mercato app with the released starter, bring its services online and sign in to the back office.',
     to: '/customization/standalone-app',
   },
   {
-    title: 'Install Locally',
-    description: 'Spin up the platform in minutes with the guided setup.',
-    to: '/installation/setup',
+    id: 'framework-database-entities',
+    title: 'How Open Mercato stores business data',
+    summary:
+      'Follow a business record into PostgreSQL. Learn how entities, references and tenant scope fit together, and when to add a custom field.',
+    to: '/framework/database/entities',
   },
   {
-    title: 'Explore Core Use Cases',
-    description: 'See how teams ship CRMs, ERPs, and commerce backends on Open Mercato.',
-    to: '/introduction/use-cases',
+    id: 'customization-create-first-module',
+    title: 'Add a page from your own module',
+    summary:
+      'Register an app-owned module, give it a feature permission and expose a new backend page through the Open Mercato module registry.',
+    to: '/customization/create-first-module',
   },
   {
-    title: 'Discover the architecture',
-    description: 'Understand the system topology before extending modules.',
-    to: '/architecture/system-overview',
+    id: 'framework-events-overview',
+    title: 'Commands, events and workflows',
+    summary:
+      'Follow an order from a command to an event, then into a workflow that waits for an operator to review it.',
+    to: '/framework/events/overview',
+  },
+  {
+    id: 'framework-rbac-overview',
+    title: 'Give a role access to the right records',
+    summary:
+      'See how tenant scope, organization visibility and feature permissions work together across modules and APIs.',
+    to: '/framework/rbac/overview',
+  },
+  {
+    id: 'framework-ai-assistant-playground',
+    title: 'Run an agent in Playground',
+    summary:
+      'Test a focused AI agent on live tenant data, inspect its tool loop and follow proposed mutations into approval.',
+    to: '/framework/ai-assistant/playground',
+  },
+  {
+    id: 'user-guide-overview',
+    title: 'Tour the back office',
+    summary:
+      'Find your way around the admin console, navigation, global search and everyday operational workspaces.',
+    to: '/user-guide/overview',
+  },
+  {
+    id: 'api-overview',
+    title: 'Make your first API request',
+    summary:
+      'Authenticate with an API key, respect tenant and organization scope, and explore auto-discovered module endpoints.',
+    to: '/api/overview',
   },
 ];
 
-function HomepageHeader() {
-  return (
-    <header className="hero hero--primary">
-      <div className="container">
-        <h1 className="hero__title">Welcome to Open Mercato</h1>
-        <p className="hero__subtitle">
-          Open Mercato is a new‑era, AI‑supportive ERP foundation framework.
-        </p>
-        <p>
-          It’s modular, extensible, and designed for teams that want strong defaults with room to customize everything.
-        </p>
-        <div>
-          <Link className="button button--lg button--secondary" to="/introduction/use-cases">
-            Get Started
-          </Link>
-          <Link className="button button--lg button--outline button--white margin-left--sm" to="/architecture/system-overview">
-            Explore Architecture
-          </Link>
-        </div>
-      </div>
-    </header>
-  );
+function normalizeSearchValue(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
 }
 
-function CustomizationTutorials() {
-  return (
-    <section className="margin-top--xl">
-      <div className="container">
-        <h2>Customization Tutorial</h2>
-        <div className="feature-grid">
-          {customizationTutorials.map((tutorial) => (
-            <Link key={tutorial.title} className="feature-card" to={tutorial.to}>
-              <h3>{tutorial.title}</h3>
-              <p>{tutorial.description}</p>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function ScreenshotGallery() {
-  return (
-    <section className="margin-vert--xl">
-      <div className="container">
-        <h2>Product Screenshots</h2>
-        <p>Preview core admin experiences. Click any tile to open the full-size capture.</p>
-        <div className="screenshot-grid">
-          {screenshots.map((shot) => (
-            <a key={shot.src} href={shot.src} target="_blank" rel="noopener noreferrer" className="screenshot-link">
-              <img src={shot.src} alt={shot.alt} loading="lazy" className="screenshot-thumb" />
-              <span>{shot.alt}</span>
-            </a>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function GettingStarted() {
-  return (
-    <section className="margin-vert--xl">
-      <div className="container">
-        <h2>Getting Started</h2>
-        <p>Start with setup, understand the platform capabilities, then dive into user-facing workflows.</p>
-        <div className="feature-grid">
-          {gettingStartedLinks.map((link) => (
-            <Link key={link.title} className="feature-card" to={link.to}>
-              <h3>{link.title}</h3>
-              <p>{link.description}</p>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function UserGuide() {
-  return (
-    <section className="margin-vert--xl">
-      <div className="container">
-        <h2>User Guide</h2>
-        <p>Share these guides with operators who need a tour of the admin console and onboarding flows.</p>
-        <div className="feature-grid">
-          {userGuideSections.map((section) => (
-            <Link key={section.title} className="feature-card" to={section.to}>
-              <h3>{section.title}</h3>
-              <p>{section.description}</p>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function FrameworkHighlights() {
-  return (
-    <section className="margin-vert--xl">
-      <div className="container">
-        <h2>Framework</h2>
-        <p>Deep dive into the runtime primitives that power modules, data, and routing.</p>
-        <div className="feature-grid">
-          {frameworkHighlights.map((highlight) => (
-            <Link key={highlight.title} className="feature-card" to={highlight.to}>
-              <h3>{highlight.title}</h3>
-              <p>{highlight.description}</p>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
-}
+type SearchableEntry = {
+  title: string;
+  group: string;
+  description: string;
+  url: string;
+  titleKey: string;
+  searchKey: string;
+};
 
 export default function Home(): JSX.Element {
+  const catalogData = usePluginData('open-mercato-docs-catalog') as DocsCatalogData | undefined;
+  const sections = catalogData?.sections ?? [];
+  const catalogEntries = catalogData?.entries ?? [];
+  const totalCount = catalogData?.totalCount ?? catalogEntries.length;
+
+  const [query, setQuery] = useState('');
+  const [activePanelIndex, setActivePanelIndex] = useState(0);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const archiveRef = useRef<HTMLDetailsElement>(null);
+  const panelButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const logoDarkSrc = useBaseUrl('/img/docs/open-mercato-logo-dark.svg');
+  const logoLightSrc = useBaseUrl('/img/docs/open-mercato-logo-light.svg');
+  const releasePosterSrc = useBaseUrl('/img/docs/om-docs-release-package.webp');
+  const automationPosterSrc = useBaseUrl('/img/docs/om-docs-automation-gloss.webp');
+
+  const spotlightUrls = useMemo(
+    () =>
+      spotlightItems.map((item) => ({
+        ...item,
+        imageSrc: item.image,
+      })),
+    [],
+  );
+
+  const searchableEntries = useMemo<SearchableEntry[]>(() => {
+    const mapByUrl = new Map<string, SearchableEntry>();
+
+    for (const guide of starterGuides) {
+      mapByUrl.set(guide.to, {
+        title: guide.title,
+        group: 'Guides',
+        description: guide.summary,
+        url: guide.to,
+        titleKey: normalizeSearchValue(guide.title),
+        searchKey: normalizeSearchValue(
+          `${guide.title} ${guide.summary} Guides ${guide.id.replace(/[-/]/g, ' ')}`,
+        ),
+      });
+    }
+
+    for (const entry of catalogEntries as DocsCatalogEntry[]) {
+      if (mapByUrl.has(entry.path)) {
+        continue;
+      }
+      mapByUrl.set(entry.path, {
+        title: entry.title,
+        group: entry.section,
+        description: entry.description,
+        url: entry.path,
+        titleKey: normalizeSearchValue(entry.title),
+        searchKey: normalizeSearchValue(
+          `${entry.title} ${entry.description} ${entry.section} ${entry.id.replace(/[-/]/g, ' ')}`,
+        ),
+      });
+    }
+
+    return Array.from(mapByUrl.values());
+  }, [catalogEntries]);
+
+  const trimmedQuery = query.trim();
+  const fullTextSearchUrl = trimmedQuery
+    ? `/search?${new URLSearchParams({ q: trimmedQuery })}`
+    : '/search';
+  const normalizedQuery = normalizeSearchValue(trimmedQuery);
+  const searchTerms = useMemo(
+    () => normalizedQuery.split(/\s+/).filter(Boolean),
+    [normalizedQuery],
+  );
+  const isFiltering = searchTerms.length > 0;
+
+  const matchingEntries = useMemo(() => {
+    if (!isFiltering) {
+      return [];
+    }
+
+    const scoreRow = (row: SearchableEntry): number =>
+      Number(row.titleKey === normalizedQuery) * 3 +
+      Number(row.titleKey.includes(normalizedQuery)) * 2 +
+      searchTerms.filter((term) => row.titleKey.includes(term)).length;
+
+    return searchableEntries
+      .filter((row) => searchTerms.every((term) => row.searchKey.includes(term)))
+      .sort((first, second) => scoreRow(second) - scoreRow(first));
+  }, [isFiltering, normalizedQuery, searchTerms, searchableEntries]);
+
+  const syncQueryToUrl = (nextValue: string): void => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const url = new URL(window.location.href);
+    const cleaned = nextValue.trim();
+    if (cleaned) {
+      url.searchParams.set('q', cleaned);
+    } else {
+      url.searchParams.delete('q');
+    }
+    window.history.replaceState(null, '', url.toString());
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return undefined;
+    }
+
+    const syncFromUrl = (): void => {
+      const initialQuery = new URLSearchParams(window.location.search).get('q') ?? '';
+      setQuery(initialQuery);
+    };
+
+    const openAnchorTarget = (): void => {
+      const hashId = window.location.hash.slice(1);
+      if (!hashId) {
+        return;
+      }
+      if (hashId === 'odx-archive') {
+        setArchiveOpen(true);
+        return;
+      }
+      const target = document.getElementById(hashId);
+      if (target && archiveRef.current?.contains(target)) {
+        setArchiveOpen(true);
+        requestAnimationFrame(() => target.scrollIntoView());
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      const inputElement = searchInputRef.current;
+      if (!inputElement) {
+        return;
+      }
+      if (event.key === 'Escape' && event.target === inputElement) {
+        setQuery('');
+        syncQueryToUrl('');
+        inputElement.blur();
+        return;
+      }
+      const targetElement = event.target instanceof Element ? event.target : null;
+      const isTyping = Boolean(
+        targetElement?.closest('input,textarea,select,[contenteditable="true"]'),
+      );
+      const isCommandShortcut =
+        (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+      const isSlashShortcut =
+        !isTyping && !event.altKey && !event.metaKey && !event.ctrlKey && event.key === '/';
+
+      if (isCommandShortcut || isSlashShortcut) {
+        event.preventDefault();
+        inputElement.focus();
+        inputElement.select();
+      }
+    };
+
+    syncFromUrl();
+    openAnchorTarget();
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('hashchange', openAnchorTarget);
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('hashchange', openAnchorTarget);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  const handleQueryChange = (nextValue: string): void => {
+    setQuery(nextValue);
+    syncQueryToUrl(nextValue);
+  };
+
+  const handleBarAnchorClick = (hashTarget: '#odx-taxonomy' | '#odx-archive'): void => {
+    if (query) {
+      handleQueryChange('');
+    }
+    if (hashTarget === '#odx-archive') {
+      setArchiveOpen(true);
+    }
+  };
+
+  const handleTaxonomyKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      return;
+    }
+    event.preventDefault();
+    const totalPanels = taxonomyPanels.length;
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? totalPanels - 1
+          : (totalPanels + index + (event.key === 'ArrowRight' ? 1 : -1)) % totalPanels;
+    setActivePanelIndex(nextIndex);
+    panelButtonRefs.current[nextIndex]?.focus();
+  };
+
   return (
-    <Layout>
+    <Layout noFooter wrapperClassName="odx-landing-wrapper">
       <Head>
+        <title>Open Mercato Docs | Guides and reference</title>
         <meta
           name="description"
-          content="Documentation for the Open Mercato framework covering modules, APIs, data extensibility, and admin customization."
+          content="Run your first Open Mercato app, build a module, automate a workflow and use Agent Orchestrator. Browse the framework, API, CLI and operator guides."
         />
       </Head>
-      <HomepageHeader />
-      <main>
-        <ScreenshotGallery />
-        <UserGuide />
-        <GettingStarted />
-        <CustomizationTutorials />
-        <FrameworkHighlights />
+
+      <main id="odx-index">
+        <div id="odx-nav-wrap">
+          <header id="odx-mast">
+            <div id="odx-brand">
+              <a href="https://www.openmercato.com" aria-label="Open Mercato homepage">
+                <img
+                  src={logoDarkSrc}
+                  alt="Open Mercato"
+                  className="omd-logo-img omd-logo-img--light"
+                  width={143}
+                  height={36}
+                />
+                <img
+                  src={logoLightSrc}
+                  alt="Open Mercato"
+                  className="omd-logo-img omd-logo-img--dark"
+                  width={143}
+                  height={36}
+                />
+              </a>
+              <span aria-hidden="true">/</span>
+              <Link to="/" aria-current="page">
+                Docs
+              </Link>
+            </div>
+
+            <div id="odx-finder">
+              <form
+                role="search"
+                aria-label="Search documentation"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  syncQueryToUrl(query);
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  aria-hidden="true"
+                >
+                  <circle cx="10.6" cy="10.6" r="6.7" />
+                  <path d="m15.6 15.6 5 5" />
+                </svg>
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  id="odx-search"
+                  name="q"
+                  aria-label="Search documentation"
+                  placeholder="Search guides, APIs and commands"
+                  autoComplete="off"
+                  value={query}
+                  onChange={(event) => handleQueryChange(event.target.value)}
+                />
+                <button
+                  type="button"
+                  hidden={!isFiltering}
+                  onClick={() => {
+                    handleQueryChange('');
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  Clear
+                </button>
+                <kbd aria-hidden="true" hidden={isFiltering}>
+                  /
+                </kbd>
+              </form>
+            </div>
+
+            <Link to="/api/overview">API reference ↗</Link>
+          </header>
+
+          <nav id="odx-bar" aria-label="Documentation navigation">
+            <Link to="/introduction/overview">Introduction</Link>
+            <Link to="/installation">Getting started</Link>
+            <Link to="/architecture/system-overview">Architecture</Link>
+            <a
+              href="#odx-taxonomy"
+              onClick={() => handleBarAnchorClick('#odx-taxonomy')}
+            >
+              Capabilities and products
+            </a>
+            <a
+              href="#odx-archive"
+              onClick={() => handleBarAnchorClick('#odx-archive')}
+            >
+              All documentation
+            </a>
+          </nav>
+        </div>
+
+        <section id="odx-results" aria-labelledby="odx-results-title" hidden={!isFiltering}>
+          <h2 id="odx-results-title">Search results</h2>
+          <p role="status" aria-live="polite">
+            {isFiltering
+              ? matchingEntries.length > 0
+                ? `${matchingEntries.length} ${matchingEntries.length === 1 ? 'page' : 'pages'} for “${trimmedQuery}”.`
+                : `No catalog entries match “${trimmedQuery}”.`
+              : ''}
+          </p>
+          <Link className="odx-full-text-search" to={fullTextSearchUrl}>
+            Search article contents
+          </Link>
+          <ul>
+            {matchingEntries.map((row) => (
+              <li key={row.url}>
+                <Link to={row.url}>
+                  <small>{row.group}</small>
+                  <strong>{row.title}</strong>
+                  {row.description ? <span>{row.description}</span> : null}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section id="odx-features" hidden={isFiltering}>
+          <div id="odx-explore-title">
+            <h1>Explore Open Mercato</h1>
+            <Link to="/introduction/overview">New here? Start with the overview →</Link>
+          </div>
+
+          <div id="odx-posters">
+            <a
+              aria-label="What’s new in Open Mercato (GitHub releases)"
+              data-poster="cover-releases"
+              href="https://github.com/open-mercato/open-mercato/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <div>
+                <h2>What’s new in Open Mercato</h2>
+              </div>
+              <img
+                src={releasePosterSrc}
+                loading="lazy"
+                alt="A finished lime package with a checkmark lifts out of an open carton."
+              />
+            </a>
+
+            <Link
+              aria-label="Build AI agents and automations"
+              data-poster="cover-orchestrator"
+              to="/framework/ai-assistant/overview"
+            >
+              <div>
+                <h2>Build AI agents and automations</h2>
+              </div>
+              <img
+                src={automationPosterSrc}
+                loading="lazy"
+                alt="A trigger starts an AI agent, which branches to a messaging tool and a database."
+              />
+            </Link>
+          </div>
+        </section>
+
+        <section id="odx-spotlights" hidden={isFiltering}>
+          <h2>Product spotlight</h2>
+          <div>
+            {spotlightUrls.map((item) => (
+              <Link key={item.id} to={item.to} data-spot={item.id}>
+                <img src={item.imageSrc} loading="lazy" alt={item.alt} />
+                <span>{item.title}</span>
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <section id="odx-taxonomy" data-switched="" hidden={isFiltering}>
+          <div id="odx-taxhead">
+            <h2>Capabilities and products</h2>
+            <div id="odx-view" role="group" aria-label="Browse by capability or product">
+              {taxonomyPanels.map((panel, index) => (
+                <button
+                  key={panel.id}
+                  ref={(node) => {
+                    panelButtonRefs.current[index] = node;
+                  }}
+                  type="button"
+                  aria-controls={panel.id}
+                  aria-pressed={activePanelIndex === index}
+                  onClick={() => setActivePanelIndex(index)}
+                  onKeyDown={(event) => handleTaxonomyKeyDown(event, index)}
+                >
+                  {panel.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {taxonomyPanels.map((panel, index) => (
+            <section
+              key={panel.id}
+              id={panel.id}
+              data-category-panel={panel.label}
+              hidden={activePanelIndex !== index}
+            >
+              <h3>{panel.label}</h3>
+              <div>
+                {panel.cards.map((card) => (
+                  <article key={card.title} data-icon={card.icon}>
+                    <h4>{card.title}</h4>
+                    <ul role="list">
+                      {card.links.map((link) => (
+                        <li key={link.label}>
+                          {link.external ? (
+                            <a href={link.to} target="_blank" rel="noopener noreferrer">
+                              {link.label}
+                            </a>
+                          ) : (
+                            <Link to={link.to}>{link.label}</Link>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ))}
+        </section>
+
+        <details
+          id="odx-archive"
+          ref={archiveRef}
+          open={archiveOpen}
+          hidden={isFiltering}
+          onToggle={(event) => {
+            setArchiveOpen(event.currentTarget.open);
+          }}
+        >
+          <summary>
+            All documentation <span>{totalCount} pages</span>
+          </summary>
+
+          <section id="odx-guides">
+            <h2>Start with a guide</h2>
+            <div>
+              {starterGuides.map((guide) => (
+                <Link
+                  key={guide.id}
+                  to={guide.to}
+                  data-doc={guide.id}
+                  data-summary={guide.summary}
+                >
+                  <strong>{guide.title}</strong>
+                  <span>{guide.summary}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+
+          <div id="odx-directory">
+            <nav id="odx-topics" aria-label="Documentation topics">
+              <h2>Topics</h2>
+              {sections.map((section) => (
+                <a key={section.id} href={`#${section.id}`}>
+                  {section.title}
+                </a>
+              ))}
+            </nav>
+
+            <section id="odx-reference">
+              <h2>Reference</h2>
+              {sections.map((section) => (
+                <section key={section.id} id={section.id} data-topic={section.title}>
+                  <h3>{section.title}</h3>
+                  <ul role="list">
+                    {section.entries.map((entry) => (
+                      <li key={entry.id}>
+                        <Link
+                          to={entry.path}
+                          data-doc={entry.id}
+                          data-summary={entry.description}
+                        >
+                          {entry.title}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </section>
+          </div>
+        </details>
       </main>
     </Layout>
   );

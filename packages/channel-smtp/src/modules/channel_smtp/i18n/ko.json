@@ -1,0 +1,20 @@
+{
+  "channel_smtp.credentials.fromAddress.helpText": "릴레이가 발송 권한을 가진 보낸 사람 주소입니다.",
+  "channel_smtp.credentials.fromAddress.label": "보낸 사람 주소",
+  "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_smtp.credentials.host.helpText": "SMTP 릴레이 호스트 이름입니다. 사설 주소와 루프백 주소는 사용할 수 없습니다.",
+  "channel_smtp.credentials.host.label": "SMTP 호스트",
+  "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+  "channel_smtp.credentials.password.helpText": "SMTP AUTH 비밀번호 또는 앱 전용 비밀번호입니다.",
+  "channel_smtp.credentials.password.label": "비밀번호",
+  "channel_smtp.credentials.port.helpText": "보통 STARTTLS는 587, 암시적 TLS는 465를 사용합니다.",
+  "channel_smtp.credentials.port.label": "SMTP 포트",
+  "channel_smtp.credentials.port.placeholder": "587",
+  "channel_smtp.credentials.tls.helpText": "평문 전송을 허용하려면 OM_CHANNEL_SMTP_ALLOW_INSECURE_TRANSPORT를 설정해야 합니다.",
+  "channel_smtp.credentials.tls.label": "전송 보안",
+  "channel_smtp.credentials.tls.options.none": "평문(운영자 허용 필요)",
+  "channel_smtp.credentials.tls.options.starttls": "STARTTLS(일반적으로 포트 587)",
+  "channel_smtp.credentials.tls.options.tls": "암시적 TLS(일반적으로 포트 465)",
+  "channel_smtp.credentials.user.helpText": "릴레이에서 발급한 SMTP AUTH 사용자 이름입니다.",
+  "channel_smtp.credentials.user.label": "사용자 이름"
+}

@@ -1,10 +1,11 @@
 {
   "name": "@open-mercato/ui",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "scripts": {
+    "lint": "eslint . --max-warnings 111",
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
@@ -170,7 +171,9 @@
     "@types/jest": "^30.0.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
-    "glob": "^14.0.5",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.4",
+    "glob": "^14.0.6",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
     "react": "19.2.8",
