@@ -37,7 +37,7 @@ describe('enum label maps (consistency pass Area 4)', () => {
   })
 
   it('trace detail renders guardrail phase/result and tool status through t()', () => {
-    const source = readFileSync(join(MODULE_ROOT, 'backend/traces/[id]/page.tsx'), 'utf8')
+    const source = readFileSync(join(MODULE_ROOT, 'components/trace/TraceExplorer.tsx'), 'utf8')
     const guardrailsCard = readFileSync(join(MODULE_ROOT, 'components/trace/GuardrailsCard.tsx'), 'utf8')
     expect(guardrailsCard).toContain('agent_orchestrator.traces.detail.guardrailPhase.${check.phase}')
     expect(guardrailsCard).toContain('agent_orchestrator.traces.detail.guardrailResult.${check.result}')

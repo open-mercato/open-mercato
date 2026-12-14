@@ -64,6 +64,17 @@ import {
   type SearchTokenProviderWithPostgresSupport,
 } from '../search/tokenProvider'
 import {
+  isRateLimitAdmissionProviderError,
+  prepareRateLimitAdmissionProvider,
+  RateLimitAdmissionProviderError,
+  readSelectedRateLimitAdmissionProviderId,
+  setRateLimitAdmissionProviderManifestLoader,
+  setRateLimitAdmissionProviderRegistrations,
+  validateRateLimitAdmissionProviderRegistrations,
+  type RateLimitAdmissionProviderManifest,
+  type RateLimitAdmissionProviderRegistration,
+} from '../ratelimit/admission'
+import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
 } from '../../modules/overrides'
@@ -1089,6 +1100,77 @@ export async function prepareSearchTokenProviderFromAppRoot(
     }),
   )
   return prepareSearchTokenProvider()
+}
+
+const RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE = 'rate-limit-admission-providers.generated.ts'
+
+async function readNodeRateLimitAdmissionProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<RateLimitAdmissionProviderManifest> {
+  const manifestPath = path.join(generatedDir, RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { rateLimitAdmissionProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `rate-limit-admission-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as RateLimitAdmissionProviderManifest
+  } catch (error) {
+    if (isRateLimitAdmissionProviderError(error)) throw error
+    throw new RateLimitAdmissionProviderError(
+      'load_failed',
+      '[internal] The rate-limit admission provider manifest could not be loaded. Check src/providers/rate-limit-admission.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated rate-limit admission provider manifest from an app checkout. */
+export async function loadRateLimitAdmissionProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly RateLimitAdmissionProviderRegistration[]> {
+  const loaded = await readNodeRateLimitAdmissionProviderManifest(appDir, options)
+  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.rateLimitAdmissionProviders)) {
+    throw new RateLimitAdmissionProviderError(
+      'invalid_registration',
+      '[internal] The app rate-limit admission provider manifest must export a rateLimitAdmissionProviders array.',
+    )
+  }
+  const validated = validateRateLimitAdmissionProviderRegistrations(loaded.rateLimitAdmissionProviders)
+  setRateLimitAdmissionProviderRegistrations(validated)
+  return validated
+}
+
+/** Early rate-limit admission provider preparation for Node entrypoints booting from an app root. */
+export async function prepareRateLimitAdmissionProviderFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<Awaited<ReturnType<typeof prepareRateLimitAdmissionProvider>>> {
+  if (!readSelectedRateLimitAdmissionProviderId(process.env)) {
+    return { kind: 'disabled' }
+  }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  setRateLimitAdmissionProviderManifestLoader(() =>
+    readNodeRateLimitAdmissionProviderManifest(resolved.appDir, {
+      generatedDir: options?.generatedDir ?? resolved.generatedDir,
+      format: options?.format,
+    }),
+  )
+  return prepareRateLimitAdmissionProvider()
 }
 
 /**
