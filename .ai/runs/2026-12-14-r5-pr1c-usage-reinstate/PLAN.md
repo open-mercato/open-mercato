@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | reinstateUsage with a locked budget re-read and origin on budget_exhausted | inline | todo | — |
+| 1 | 1.1 | reinstateUsage with a locked budget re-read and origin on budget_exhausted | inline | done | pending |
 | 1 | 1.2 | reinstateCodeUse with cap refusals and the code.exhausted emit | inline | todo | — |
 | 2 | 2.1 | Notification type promotions.usage.reinstate_blocked with copy and docs | inline | todo | — |
 | 2 | 2.2 | Reinstate subscribers on sales.order.confirmed and sales.order.revived with the refusal policy | inline | todo | — |
