@@ -8,8 +8,10 @@ import { MikroORM } from '@mikro-orm/postgresql'
 import { Client } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { PrivacyEraseResult } from '@open-mercato/shared/modules/privacy'
 import { CheckoutSession, CheckoutSessionEvent } from '../../data/entities'
 import type { CartCheckoutView } from '../../lib/cartCheckoutView'
+import { createCheckoutSessionPrivacyHandler } from '../../lib/privacy'
 import { Migration20261214172825_checkout } from '../../migrations/Migration20261214172825_checkout'
 import { cancelSessionCommand, createSessionCommand } from '../session'
 
@@ -206,6 +208,40 @@ describeWithPostgres('checkout.session.create concurrency on PostgreSQL', () => 
     expect(rows.filter((row) => row.status === 'open')).toHaveLength(1)
     expect(await cancelEventsFor(target.session.id)).toBe(1)
     expect(cancelledEmitsFor(target.session.id)).toBe(1)
+  }, CASE_TIMEOUT_MS)
+
+  it('retains personal data and reports a blocker when submission wins the erasure row lock', async () => {
+    const target = await create(randomUUID())
+    const email = `qa-erasure-${randomUUID()}@example.test`
+    const phone = '+48123456789'
+    await observer.query('update checkout_sessions set email = $1, phone = $2 where id = $3', [email, phone, target.session.id])
+    const handler = createCheckoutSessionPrivacyHandler({ em: orm.em.fork() })
+    const blocker = new Client(connection)
+    await blocker.connect()
+    let erasure: Promise<PrivacyEraseResult> | undefined
+    try {
+      await blocker.query('begin')
+      await blocker.query('select id from checkout_sessions where id = $1 for update', [target.session.id])
+      erasure = handler.eraseSubject!({
+        scope: { tenantId, organizationId },
+        lookup: { emails: [email] },
+      }, { dryRun: false, mode: 'anonymize' })
+      await waitForBlockedBackends(1)
+      await blocker.query("update checkout_sessions set status = 'submitting', updated_at = now() where id = $1", [target.session.id])
+      await blocker.query('commit')
+
+      const result = await erasure
+      expect(result.anonymized).toBe(0)
+      expect(result.anonymizedRefs).toEqual([])
+      expect(result.blockers).toEqual([
+        expect.objectContaining({ table: 'checkout_sessions', count: 1, reason: 'open_case' }),
+      ])
+      const stored = await observer.query('select status, email, phone from checkout_sessions where id = $1', [target.session.id])
+      expect(stored.rows).toEqual([{ status: 'submitting', email, phone }])
+    } finally {
+      await blocker.end()
+      if (erasure) await Promise.allSettled([erasure])
+    }
   }, CASE_TIMEOUT_MS)
 
   it('tolerates losing the supersede CAS and still ends with one live session', async () => {

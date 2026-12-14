@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -818,14 +819,29 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
         const base = scopeWhere(request.scope)
         const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
         const sessionIds = sessions.map((session) => session.id)
-        const mutate = async (txEm: EntityManager) => {
+        const mutate = async (txEm: EntityManager): Promise<PrivacyEraseResult> => {
           const managed = await findWithDecryption(
             txEm,
             CheckoutSession,
-            { ...base, id: { $in: sessionIds }, status: { $nin: [...SESSION_IN_FLIGHT_STATUSES] } },
-            undefined,
+            { ...base, id: { $in: sessionIds } },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
             decryptScope,
           )
+          const newlyInFlight = managed.filter((session) => SESSION_IN_FLIGHT_STATUSES.has(session.status))
+          if (newlyInFlight.length > 0) {
+            return {
+              ...emptyEraseResult(),
+              blockers: [{
+                table: 'checkout_sessions',
+                count: newlyInFlight.length,
+                reason: 'open_case',
+                ...(request.subject ? { subject: request.subject } : {}),
+                retainedUntil: null,
+                canFallbackAnonymize: false,
+              }],
+              tableBreakdown: [{ table: 'checkout_sessions', action: 'blocked', count: newlyInFlight.length, reason: 'open_case' }],
+            }
+          }
           for (const session of managed) {
             session.email = null
             session.phone = null
@@ -833,12 +849,19 @@ export function createCheckoutSessionPrivacyHandler(deps: CheckoutSessionPrivacy
             session.billingAddress = null
           }
           await txEm.flush()
+          const anonymizedRefs = managed.map(toSessionRef)
+          return {
+            ...emptyEraseResult(),
+            anonymized: anonymizedRefs.length,
+            touched: anonymizedRefs,
+            anonymizedRefs,
+            tableBreakdown: anonymizedRefs.length > 0
+              ? [{ table: 'checkout_sessions', action: 'anonymize', count: anonymizedRefs.length }]
+              : [],
+          }
         }
 
-        if (ownerTx) await mutate(ownerTx)
-        else await em.fork().transactional(mutate)
-
-        return result
+        return ownerTx ? mutate(ownerTx) : em.fork().transactional(mutate)
       }
 
       const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt

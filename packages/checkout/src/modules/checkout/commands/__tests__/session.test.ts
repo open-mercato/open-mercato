@@ -14,9 +14,6 @@ jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
 }))
 
 const mockReportError = jest.fn()
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
-}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) => em.find(entity, where),
@@ -26,10 +23,21 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import { randomUUID } from 'node:crypto'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CheckoutSessionEvent } from '../../data/entities'
 import type { CartCheckoutView } from '../../lib/cartCheckoutView'
 import { hashCheckoutSessionToken } from '../../lib/sessionToken'
 import { cancelSessionCommand, createSessionCommand, updateSessionCommand } from '../session'
+
+const stopReportingErrors = registerTelemetryRuntime({
+  canUseGlobalTracePropagation: () => false,
+  captureTraceContext: () => ({}),
+  continueTrace: (_carrier, _name, work) => work(),
+  recordHttpDuration: () => undefined,
+  reportError: mockReportError,
+  shutdown: async () => undefined,
+})
+afterAll(stopReportingErrors)
 
 type Row = Record<string, any>
 
@@ -418,6 +426,18 @@ describe('checkout.session.create', () => {
       module: 'checkout',
       code: 'checkout.session_event_emit_failed',
     }))
+  })
+
+  it('returns the committed session token when both event emission and its telemetry sink fail', async () => {
+    mockEmitCheckoutEvent.mockRejectedValueOnce(new Error('queue unavailable'))
+    mockReportError.mockImplementationOnce(() => { throw new Error('telemetry unavailable') })
+
+    const result = await create(makeCtx(makeEm(), { cartService: cartServiceWith(view()) }))
+
+    expect(result.token).toEqual(expect.any(String))
+    expect(hashCheckoutSessionToken(result.token)).toBe(result.session.tokenHash)
+    expect(sessions).toContainEqual(expect.objectContaining({ id: result.session.id, status: 'open' }))
+    expect(mockReportError).toHaveBeenCalledTimes(1)
   })
 })
 

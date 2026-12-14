@@ -5,7 +5,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CheckoutSession,
   type CheckoutSessionChannel,
@@ -74,7 +74,7 @@ async function emitAfterCommit(events: PendingCheckoutEvent[]): Promise<void> {
     try {
       await emitCheckoutEvent(event.eventId, event.payload)
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'checkout',
         code: 'checkout.session_event_emit_failed',
         attributes: { eventId: event.eventId, sessionId: event.payload.sessionId },

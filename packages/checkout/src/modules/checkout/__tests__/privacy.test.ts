@@ -450,9 +450,8 @@ describe('createCheckoutSessionPrivacyHandler', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         id: { $in: ['session-1'] },
-        status: { $nin: ['submitting', 'awaiting_payment'] },
       },
-      undefined,
+      { lockMode: expect.anything(), refresh: true, orderBy: { id: 'asc' } },
       scope,
     )
     expect(row).toEqual(expect.objectContaining({
@@ -499,7 +498,7 @@ describe('createCheckoutSessionPrivacyHandler', () => {
     expect(flush).not.toHaveBeenCalled()
   })
 
-  it('leaves a session that started submitting after the scan untouched', async () => {
+  it('reports a blocker when a session starts submitting after the scan', async () => {
     const row = session({ id: 'session-late', status: 'open', email: 'jan@example.com', phone: '+48123' })
     const { em, flush } = createSessionEm([row])
     const handler = createCheckoutSessionPrivacyHandler({ em: em as never })
@@ -515,10 +514,14 @@ describe('createCheckoutSessionPrivacyHandler', () => {
       { dryRun: false, mode: 'anonymize' },
     )
 
-    expect(result.blockers).toEqual([])
+    expect(result.blockers).toEqual([
+      expect.objectContaining({ table: 'checkout_sessions', count: 1, reason: 'open_case' }),
+    ])
+    expect(result.anonymized).toBe(0)
+    expect(result.anonymizedRefs).toEqual([])
     expect(row.email).toBe('jan@example.com')
     expect(row.phone).toBe('+48123')
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).not.toHaveBeenCalled()
   })
 
   it('fails closed on an e-mail it cannot decrypt', async () => {
