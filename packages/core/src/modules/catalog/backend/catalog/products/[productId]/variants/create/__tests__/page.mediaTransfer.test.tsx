@@ -13,6 +13,9 @@ const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? ke
 let mockForm: { initialValues: VariantFormValues; isLoading: boolean; onSubmit: (values: VariantFormValues) => Promise<void> } | null = null
 
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ error: jest.fn() }) }))
+jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
+  useCatalogCommercialLookups: () => ({ taxRatesPath: '/api/sales/tax-rates', loading: false, error: null }),
+}))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({ ErrorMessage: () => null, RecordNotFoundState: () => null }))

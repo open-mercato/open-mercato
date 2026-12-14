@@ -41,9 +41,9 @@ import type { CartVisibilityResult, ResolvedAssortmentScope } from './visibility
 // also gets its reservation extended ("cart activity", D-R4-8) before `evaluate()` runs,
 // with a lapsed one dropped from `codes` and the row removed with a
 // `promotion_no_longer_valid` warning. `cart.promotions.apply` is the one place a NEW
-// code-bearing row is created (its own placeholder, persisted in its own transaction
-// before this phase's caller — `cart.reprice` — ever runs), so by the time this phase
-// reads `CartPromotionApplication` a just-applied code is already there.
+// code-bearing row is created (its own placeholder, persisted and flushed in an earlier
+// phase of the same locked transaction that then runs this phase — slice CA0b), so by the
+// time this phase reads `CartPromotionApplication` a just-applied code is already there.
 //
 // SPEC-018 discipline (`packages/core/AGENTS.md` — "Entity Update Safety"): this phase's
 // body is split into a READ section (the code housekeeping below, `promotionsService.evaluate()`,

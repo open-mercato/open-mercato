@@ -7,6 +7,7 @@ import type {
   SearchResultLink,
   SearchEntityConfig,
   PresenterEnricherFn,
+  PresenterEnricherContext,
 } from '../types'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -194,6 +195,25 @@ async function fetchDocsBatch(
   }
 
   return allDocs
+}
+
+type IndexDocRow = { entity_type: string; entity_id: string; doc: Record<string, unknown> }
+
+async function projectDocsByEntityType(
+  rows: IndexDocRow[],
+  projectDocs: NonNullable<PresenterEnricherContext['projectDocs']>,
+): Promise<IndexDocRow[]> {
+  const byEntityType = new Map<string, IndexDocRow[]>()
+  for (const row of rows) {
+    const group = byEntityType.get(row.entity_type) ?? []
+    group.push(row)
+    byEntityType.set(row.entity_type, group)
+  }
+  const projected = await Promise.all(Array.from(byEntityType.entries()).map(async ([entityType, group]) => {
+    const docs = await projectDocs(entityType as EntityId, group.map((row) => row.doc))
+    return group.map((row, index) => ({ ...row, doc: docs[index] ?? {} }))
+  }))
+  return projected.flat()
 }
 
 /** Result type for presenter and links computation */
@@ -389,7 +409,7 @@ export function createPresenterEnricher(
   queryEngine?: QueryEngine,
   encryptionService?: TenantDataEncryptionService | null,
 ): PresenterEnricherFn {
-  return async (results, tenantId, organizationId) => {
+  return async (results, tenantId, organizationId, context) => {
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const persistedSources = new Set(['tokens', 'vector', 'fulltext'])
@@ -398,8 +418,9 @@ export function createPresenterEnricher(
     const allowed = await filterQueryIndexSearchRecords(db, scope, candidates)
     const allowedResults = new Set(allowed.map((candidate) => candidate.result))
     results = results.filter((result) => !scope.blockedEntityTypes.includes(result.entityId) && (!persistedSources.has(result.source) || allowedResults.has(result)))
+    const projecting = Boolean(context?.projectDocs)
     const shouldEnrich = (result: SearchResult): boolean =>
-      needsSearchResultEnrichment(result) || entityConfigMap.has(result.entityId as EntityId)
+      projecting || needsSearchResultEnrichment(result) || entityConfigMap.has(result.entityId as EntityId)
 
     const missingResults = results.filter(shouldEnrich)
     if (missingResults.length === 0) return results
@@ -457,9 +478,13 @@ export function createPresenterEnricher(
       }),
     )
 
+    const visibleDocs = context?.projectDocs
+      ? await projectDocsByEntityType(decryptedDocs, context.projectDocs)
+      : decryptedDocs
+
     // Build doc lookup map for fast access
     const docMap = new Map<string, Record<string, unknown>>()
-    for (const row of decryptedDocs) {
+    for (const row of visibleDocs) {
       docMap.set(`${row.entity_type}:${row.entity_id}`, row.doc)
     }
 
@@ -500,6 +525,14 @@ export function createPresenterEnricher(
       if (!shouldEnrich(result)) return result
       const key = `${result.entityId}:${result.recordId}`
       const enriched = enrichmentMap.get(key)
+      if (projecting) {
+        return {
+          ...result,
+          presenter: enriched?.presenter ?? undefined,
+          url: result.url ?? enriched?.url,
+          links: enriched?.links ?? result.links,
+        }
+      }
       if (!enriched) return result
       return {
         ...result,
