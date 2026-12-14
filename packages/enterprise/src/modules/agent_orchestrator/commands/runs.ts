@@ -12,6 +12,7 @@ import { getRerunOfRunId } from '../lib/runtime/rerunContext'
 import { invalidateAgentRunCache } from '../lib/crudCache'
 import { costMicrosToColumns, createCostCurrencyResolver } from '../lib/pricing/costMoney'
 import { integrityOutcomeSchema } from '../lib/guardrails/integrity/summary'
+import { externalRunStateSchema } from '../lib/runtime/externalRunState'
 
 const createAgentRunSchema = z.object({
   tenantId: z.string().uuid(),
@@ -297,7 +298,68 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   },
 }
 
-export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string }> = {
+const runScopeSchema = z.object({
+  runId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+})
+
+const waitExternalAgentRunSchema = runScopeSchema.extend({
+  externalRunId: z.string().min(1).max(200),
+  state: externalRunStateSchema,
+})
+export type WaitExternalAgentRunInput = z.infer<typeof waitExternalAgentRunSchema>
+
+/**
+ * `running → waiting_external`: the external runner accepted the run. Stamps the
+ * runtime-native id (trace-ingest key half) and parks the pending state in the
+ * run's `output`. Conditional on `running`, so a run cancelled meanwhile stays put.
+ */
+export const waitExternalAgentRunCommand: CommandHandler<WaitExternalAgentRunInput, { runId: string; waiting: boolean }> = {
+  id: 'agent_orchestrator.runs.wait_external',
+  async execute(rawInput, ctx) {
+    const input = waitExternalAgentRunSchema.parse(rawInput)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const run = await em.findOne(AgentRun, { id: input.runId, tenantId: input.tenantId, organizationId: input.organizationId })
+    if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    if (run.status !== 'running') return { runId: run.id, waiting: false }
+    run.status = 'waiting_external'
+    run.externalRunId = input.externalRunId
+    run.output = input.state
+    run.updatedAt = new Date()
+    await em.flush()
+    await invalidateAgentRunCache(
+      ctx.container,
+      { id: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+      'agent_orchestrator.runs.wait_external',
+    )
+    return { runId: run.id, waiting: true }
+  },
+}
+
+/**
+ * Atomic claim of a waiting run for settlement: `waiting_external → running` in
+ * one conditional UPDATE. Exactly one of concurrent `complete()` / `fail()` /
+ * sweeper / cancel calls wins; the others see `claimed: false` and return the
+ * stored result. The winner then settles through `runs.complete` / `runs.fail`
+ * / `runs.cancel`.
+ */
+export const claimExternalAgentRunCommand: CommandHandler<z.infer<typeof runScopeSchema>, { runId: string; claimed: boolean }> = {
+  id: 'agent_orchestrator.runs.claim_external',
+  async execute(rawInput, ctx) {
+    const input = runScopeSchema.parse(rawInput)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const affected = await em.nativeUpdate(
+      AgentRun,
+      { id: input.runId, tenantId: input.tenantId, organizationId: input.organizationId, status: 'waiting_external' },
+      { status: 'running', updatedAt: new Date() },
+    )
+    return { runId: input.runId, claimed: affected > 0 }
+  },
+}
+
+/** Terminal `cancelled` transition for a run the caller already claimed (status `running`). */
+export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId: string; cancelled: boolean }> = {
   id: 'agent_orchestrator.runs.cancel',
   async execute(rawInput, ctx) {
     const input = cancelAgentRunSchema.parse(rawInput)
@@ -308,6 +370,7 @@ export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId:
     const scope = { tenantId, organizationId }
     const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    if (run.status !== 'running' && run.status !== 'waiting_external') return { runId: run.id, cancelled: false }
     run.status = 'cancelled'
     if (input.reason !== undefined) run.errorMessage = input.reason
     // Cancelled runs may still have consumed tokens before aborting — stamp usage/cost when supplied.
@@ -330,11 +393,13 @@ export const cancelAgentRunCommand: CommandHandler<CancelAgentRunInput, { runId:
       organizationId: run.organizationId,
     }, { persistent: true })
 
-    return { runId: run.id }
+    return { runId: run.id, cancelled: true }
   },
 }
 
 registerCommand(createAgentRunCommand)
 registerCommand(completeAgentRunCommand)
 registerCommand(failAgentRunCommand)
+registerCommand(waitExternalAgentRunCommand)
+registerCommand(claimExternalAgentRunCommand)
 registerCommand(cancelAgentRunCommand)

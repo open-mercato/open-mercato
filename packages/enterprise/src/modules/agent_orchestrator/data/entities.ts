@@ -10,7 +10,11 @@ import type {
   ProcessWorkflowMode,
 } from './validators'
 
-export type AgentRunStatus = 'running' | 'ok' | 'error' | 'cancelled'
+/**
+ * `waiting_external`: the run was handed to an external hosted runtime and waits
+ * for `agentExternalRunService.complete()` / `fail()` or the expiry sweeper.
+ */
+export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | 'cancelled'
 
 /** Distinguishes production traffic from eval replays across runs and proposals. */
 export type AgentRunSource = 'runtime' | 'eval'

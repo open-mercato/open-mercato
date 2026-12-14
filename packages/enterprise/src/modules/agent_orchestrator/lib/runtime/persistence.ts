@@ -13,6 +13,8 @@ import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
+import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
+import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
 import type { AgentRunInvokerKind } from '../../data/entities'
 import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
@@ -110,6 +112,24 @@ export type AgentRunCtx = {
    * aborted run stops burning tokens and settles cleanly as `'cancelled'`.
    */
   abortSignal?: AbortSignal
+  /**
+   * Set by a workflow caller that can wait for a deferred outcome (the queued
+   * INVOKE_AGENT path). Without it an external-runtime agent invoked from a
+   * workflow is refused with `external_runtime_not_deferrable` before its runner
+   * starts. Ignored by the native and OpenCode runtimes.
+   */
+  deferrable?: boolean
+  /**
+   * The INVOKE_AGENT disposition config an external proposal run needs when it
+   * settles later (`agentExternalRunService.complete()` disposes the proposal
+   * it creates). Stored on the waiting run; ignored by the other runtimes.
+   */
+  deferredDisposition?: AgentDeferredDisposition
+}
+
+export type AgentDeferredDisposition = {
+  onResult: DispositionOnResult
+  review?: AgentDispositionReview
 }
 
 export type AgentInvoker =

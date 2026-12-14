@@ -67,6 +67,14 @@ import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/m
 import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
 import { DispositionServiceImpl } from './lib/disposition/dispositionService'
 import { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
+import {
+  AGENT_EXTERNAL_RUN_SERVICE_DI_KEY,
+  createAgentExternalRunService,
+} from './lib/runtime/agentExternalRunService'
+import {
+  AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY,
+  agentRuntimeRunnerRegistry,
+} from './lib/runtime/runnerRegistry'
 import { ContextResolverImpl } from './lib/context/contextResolver'
 import { DocumentIngestServiceImpl } from './lib/context/documentIngest'
 import { resolveDefaultOcrProvider } from './lib/context/documentOcrProvider'
@@ -220,6 +228,8 @@ function registerLegacy(container: AppContainer) {
           dispositionService,
         }),
     ).proxy().scoped()).resolve(container)),
+    [AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY]: asValue(agentRuntimeRunnerRegistry),
+    [AGENT_EXTERNAL_RUN_SERVICE_DI_KEY]: asScopedService((scope) => createAgentExternalRunService(scope)),
     agentOrchestratorPrivacyHandler: asScopedService((scope) =>
       createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
         workflowPrivacyService:

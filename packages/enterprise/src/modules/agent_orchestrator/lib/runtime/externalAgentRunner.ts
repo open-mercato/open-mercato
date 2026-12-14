@@ -1,0 +1,181 @@
+import type { AwilixContainer } from 'awilix'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AgentResult } from '../../data/validators'
+import type { AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveAgentDefinitionHash } from '../trace/definitionHash'
+import { withAuditedCommand } from '../identity/agentWriteScope'
+import { extractFileInput } from './fileInput'
+import {
+  buildCommandContext,
+  createRun,
+  failRun,
+  withRunAuditCorrelation,
+  type AgentRunCtx,
+} from './persistence'
+import { ExternalRunnerUnavailableError } from './errors'
+import { getAgentRuntimeRunner, type AgentRunnerStartResult } from './runnerRegistry'
+import { buildExternalRunState, toPendingResult } from './externalRunState'
+import {
+  createAgentExternalRunService,
+  EXTERNAL_RUNTIME_LABEL,
+  settleExternalRunOutput,
+} from './agentExternalRunService'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'external-agent-runner' })
+
+export const EXTERNAL_RUNNER_INVALID_RESULT_CODE = 'external_runner_invalid_result'
+export const EXTERNAL_RUNNER_START_FAILED_CODE = 'external_runner_start_failed'
+
+export type ExternalAgentRunDispatcherDeps = {
+  container: AwilixContainer
+  commandBus: CommandBus
+}
+
+function isValidPending(result: AgentRunnerStartResult): result is Extract<AgentRunnerStartResult, { kind: 'pending' }> {
+  return (
+    result.kind === 'pending' &&
+    typeof result.externalRunId === 'string' &&
+    result.externalRunId.length > 0 &&
+    result.externalRunId.length <= 200 &&
+    result.expiresAt instanceof Date &&
+    Number.isFinite(result.expiresAt.getTime())
+  )
+}
+
+/**
+ * Runs an agent declared with `runtime: 'external'` on its registered runner.
+ * AO persists the run first (`runtime = 'external'`), hands the runner its id,
+ * and then either settles the runner's synchronous result (schema, guardrails,
+ * proposal, evals — like the native tail) or parks the run in
+ * `waiting_external` and returns the `pending` result.
+ */
+export class ExternalAgentRunDispatcher {
+  private readonly container: AwilixContainer
+  private readonly commandBus: CommandBus
+
+  constructor(deps: ExternalAgentRunDispatcherDeps) {
+    this.container = deps.container
+    this.commandBus = deps.commandBus
+  }
+
+  async run(entry: AgentRegistryEntry, rawInput: unknown, ctx: AgentRunCtx): Promise<AgentResult> {
+    const runnerKey = entry.externalRunner ?? null
+    const runner = runnerKey ? getAgentRuntimeRunner(runnerKey) : undefined
+    if (!runner) throw new ExternalRunnerUnavailableError(entry.id, runnerKey)
+
+    const { input } = extractFileInput(rawInput)
+    const baseCommandCtx = buildCommandContext(this.container, ctx)
+    const runId = await createRun(this.commandBus, baseCommandCtx, {
+      source: ctx.source,
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+      agentId: entry.id,
+      input,
+      parentRunId: ctx.parentRunId ?? null,
+      runtime: EXTERNAL_RUNTIME_LABEL,
+      model: entry.defaultModel ?? null,
+      workflowInstanceId: ctx.workflowInstanceId ?? null,
+      stepId: ctx.stepId ?? null,
+      invocationId: ctx.invocationId ?? null,
+      agentType: entry.agentType ?? null,
+      definitionHash: resolveAgentDefinitionHash(entry),
+    })
+    const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, { agentId: entry.id })
+    if (ctx.onRunPersisted) {
+      try {
+        ctx.onRunPersisted(runId)
+      } catch (error) {
+        logger.warn('onRunPersisted hook failed', { agentId: entry.id, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+
+    let started: AgentRunnerStartResult
+    try {
+      started = await runner.start(entry, input, { ...ctx, runId })
+    } catch (error) {
+      logger.warn('external runner failed to start', {
+        agentId: entry.id,
+        runner: runner.key,
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.external_runner_start_failed',
+        attributes: { runId, runner: runner.key },
+      })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: EXTERNAL_RUNNER_START_FAILED_CODE })
+      throw error
+    }
+
+    if (started.kind === 'completed') {
+      const outcome = await settleExternalRunOutput(
+        { container: this.container, commandBus: this.commandBus },
+        {
+          id: runId,
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          agentId: entry.id,
+          workflowInstanceId: ctx.workflowInstanceId ?? null,
+          stepId: ctx.stepId ?? null,
+          source: ctx.source ?? 'runtime',
+        },
+        entry,
+        buildExternalRunState({
+          runId,
+          externalRunId: runId,
+          expiresAt: new Date(),
+          runner: runner.key,
+          userId: ctx.userId,
+          runAs: ctx.runAs ?? null,
+        }),
+        started.result,
+      )
+      if (outcome.status === 'error') throw outcome.error
+      return outcome.result
+    }
+
+    if (!isValidPending(started)) {
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: EXTERNAL_RUNNER_INVALID_RESULT_CODE })
+      throw new Error(`[internal] ${EXTERNAL_RUNNER_INVALID_RESULT_CODE}: runner "${runner.key}" returned an invalid pending result`)
+    }
+
+    const state = buildExternalRunState({
+      runId,
+      externalRunId: started.externalRunId,
+      expiresAt: started.expiresAt,
+      runner: runner.key,
+      userId: ctx.userId,
+      runAs: ctx.runAs ?? null,
+      disposition: ctx.deferredDisposition ?? null,
+    })
+    const { result } = await withAuditedCommand(() =>
+      this.commandBus.execute<Record<string, unknown>, { runId: string; waiting: boolean }>(
+        'agent_orchestrator.runs.wait_external',
+        {
+          input: {
+            runId,
+            tenantId: ctx.tenantId,
+            organizationId: ctx.organizationId,
+            externalRunId: started.externalRunId,
+            state,
+          },
+          ctx: commandCtx,
+        },
+      ),
+    )
+    if (!result.waiting) {
+      throw new Error(`[internal] external run ${runId} left the running state before it could wait`)
+    }
+    if (started.progress) {
+      try {
+        await createAgentExternalRunService(this.container).progress(runId, started.progress)
+      } catch (error) {
+        logger.warn('external run progress emit failed', { runId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return toPendingResult(state)
+  }
+}
