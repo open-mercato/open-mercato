@@ -70,8 +70,8 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 1: Schema, Entities, and Stacked Migration
 
-- [ ] 1.1 Update entities and data-model documentation
-- [ ] 1.2 Add stacked migration, update snapshot, and add schema/hydration tests
+- [x] 1.1 Update entities and data-model documentation — b142b99b032
+- [x] 1.2 Add stacked migration, update snapshot, and add schema/hydration tests — fc1f5be4b3b
 
 ### Phase 2: Close PII Encryption Gaps
 
