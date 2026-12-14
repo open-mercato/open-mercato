@@ -85,17 +85,7 @@
     },
     "infra": {
       "description": "Rare, special-case skills.",
-<<<<<<< HEAD
-      "skills": ["om-dev-container-maintenance", "om-integration-builder"]
-=======
-      "skills": [
-        "om-dev-container-maintenance",
-        "om-integration-builder",
-        "om-backup-database",
-        "om-rotate-encryption-keys",
-        "om-repair-resource-type-references"
-      ]
->>>>>>> 8e72617240 (fix(resources): repair historical type references through an agent skill (#10887))
+      "skills": ["om-dev-container-maintenance", "om-integration-builder", "om-repair-resource-type-references"]
     }
   }
 }
