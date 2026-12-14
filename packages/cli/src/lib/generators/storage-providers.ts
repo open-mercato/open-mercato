@@ -113,15 +113,16 @@ export const retiredStorageProviderKeys: ReadonlyArray<string> = []
   }
   return `${header}import * as appStorageManifest from '${toImportSpecifier(outputDir, manifestFile)}'
 
+const manifestExports = appStorageManifest as unknown as {
+  storageProviders?: ReadonlyArray<StorageProviderRegistration>
+  retiredStorageProviderKeys?: ReadonlyArray<string>
+}
+
 export const storageProviders: ReadonlyArray<StorageProviderRegistration> =
-  Array.isArray((appStorageManifest as { storageProviders?: unknown }).storageProviders)
-    ? (appStorageManifest as { storageProviders: ReadonlyArray<StorageProviderRegistration> }).storageProviders
-    : []
+  Array.isArray(manifestExports.storageProviders) ? manifestExports.storageProviders : []
 
 export const retiredStorageProviderKeys: ReadonlyArray<string> =
-  Array.isArray((appStorageManifest as { retiredStorageProviderKeys?: unknown }).retiredStorageProviderKeys)
-    ? (appStorageManifest as { retiredStorageProviderKeys: ReadonlyArray<string> }).retiredStorageProviderKeys
-    : []
+  Array.isArray(manifestExports.retiredStorageProviderKeys) ? manifestExports.retiredStorageProviderKeys : []
 `
 }
 

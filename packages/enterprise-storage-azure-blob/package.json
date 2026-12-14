@@ -23,7 +23,10 @@
       "edition": "enterprise",
       "labelKey": "attachments.storageProviders.azureBlob.label",
       "defaultLabel": "Azure Blob Storage",
-      "credentialModes": ["workload_identity", "env"],
+      "credentialModes": [
+        "workload_identity",
+        "env"
+      ],
       "capabilities": {
         "streamingUpload": true,
         "streamingDownload": true,
@@ -57,7 +60,9 @@
           "defaultLabel": "Credentials env prefix",
           "helpKey": "attachments.partitions.form.credentialsEnvPrefixHelp",
           "defaultHelp": "Reads {PREFIX}_CONNECTION_STRING, {PREFIX}_ACCOUNT_NAME, {PREFIX}_ACCOUNT_KEY, or {PREFIX}_SAS_TOKEN from environment variables (superadmin or allowlisted prefixes only).",
-          "credentialModes": ["env"]
+          "credentialModes": [
+            "env"
+          ]
         }
       ],
       "requiredEnv": [

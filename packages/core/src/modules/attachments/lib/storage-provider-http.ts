@@ -78,6 +78,7 @@ export async function canViewStorageProviderCatalog(
   auth: AuthContext,
   organizationId: string | null,
 ): Promise<boolean> {
+  if (!auth) return false
   if (auth.isSuperAdmin === true) return true
   if (!auth.sub) return false
   try {

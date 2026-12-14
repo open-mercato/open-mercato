@@ -23,7 +23,9 @@
       "edition": "enterprise",
       "labelKey": "attachments.storageProviders.cloudflareR2.label",
       "defaultLabel": "Cloudflare R2",
-      "credentialModes": ["env"],
+      "credentialModes": [
+        "env"
+      ],
       "capabilities": {
         "streamingUpload": true,
         "streamingDownload": true,
@@ -80,7 +82,9 @@
           "defaultLabel": "Credentials env prefix",
           "helpKey": "attachments.partitions.form.credentialsEnvPrefixHelp",
           "defaultHelp": "Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables (superadmin or allowlisted prefixes only).",
-          "credentialModes": ["env"]
+          "credentialModes": [
+            "env"
+          ]
         }
       ],
       "requiredEnv": [

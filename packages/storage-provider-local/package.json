@@ -46,7 +46,9 @@
       "edition": "oss",
       "labelKey": "attachments.storageProviders.local.label",
       "defaultLabel": "Local filesystem",
-      "credentialModes": ["none"],
+      "credentialModes": [
+        "none"
+      ],
       "capabilities": {
         "streamingUpload": true,
         "streamingDownload": true,

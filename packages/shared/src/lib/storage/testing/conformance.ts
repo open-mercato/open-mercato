@@ -14,6 +14,29 @@ import {
   type StorageDriverInstance,
 } from '../storage-driver'
 
+type JestMatchers = {
+  toBe(expected: unknown): void
+  toEqual(expected: unknown): void
+  toContain(expected: unknown): void
+  toBeGreaterThan(expected: number): void
+  toBeDefined(): void
+  toBeTruthy(): void
+  toThrow(expected?: unknown): void
+  resolves: {
+    toBeUndefined(): Promise<void>
+  }
+  rejects: {
+    toThrow(expected?: unknown): Promise<void>
+  }
+  not: JestMatchers
+}
+
+declare const describe: (name: string, fn: () => void) => void
+declare const it: (name: string, fn: () => void | Promise<void>) => void
+declare const beforeEach: (fn: () => void | Promise<void>) => void
+declare const afterEach: (fn: () => void | Promise<void>) => void
+declare const expect: (actual: unknown) => JestMatchers
+
 export interface StorageDriverConformanceOptions {
   readonly name: string
   readonly createDriver: () => Promise<StorageDriverInstance> | StorageDriverInstance

@@ -23,7 +23,10 @@
       "edition": "enterprise",
       "labelKey": "attachments.storageProviders.gcs.label",
       "defaultLabel": "Google Cloud Storage",
-      "credentialModes": ["workload_identity", "env"],
+      "credentialModes": [
+        "workload_identity",
+        "env"
+      ],
       "capabilities": {
         "streamingUpload": true,
         "streamingDownload": true,
@@ -57,7 +60,9 @@
           "defaultLabel": "Credentials env prefix",
           "helpKey": "attachments.partitions.form.credentialsEnvPrefixHelp",
           "defaultHelp": "Reads {PREFIX}_KEY_FILE (0600 non-symlink service-account key file) from environment variables (superadmin or allowlisted prefixes only).",
-          "credentialModes": ["env"]
+          "credentialModes": [
+            "env"
+          ]
         }
       ],
       "requiredEnv": [

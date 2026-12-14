@@ -31,9 +31,9 @@ export function getProviderStatusVariant(status: StorageProviderCatalogEntry['st
 }
 
 const S3_BASE_FIELDS: readonly StorageConfigFieldDescriptor[] = [
-  { key: 'bucket', labelKey: 'attachments.partitions.form.s3BucketLabel', defaultLabel: 'Bucket', type: 'text', placeholder: 'my-company-attachments' },
-  { key: 'region', labelKey: 'attachments.partitions.form.s3RegionLabel', defaultLabel: 'Region', type: 'text', placeholder: 'us-east-1' },
-  { key: 'endpoint', labelKey: 'attachments.partitions.form.s3EndpointLabel', defaultLabel: 'Custom Endpoint', type: 'text', placeholder: 'https://fra1.digitaloceanspaces.com', helpKey: 'attachments.partitions.form.s3EndpointHelp', defaultHelp: 'Leave empty for AWS S3. Required for MinIO, DigitalOcean Spaces, etc.' },
+  { key: 'bucket', labelKey: 'attachments.partitions.form.s3BucketLabel', defaultLabel: 'Bucket', type: 'text', defaultPlaceholder: 'my-company-attachments' },
+  { key: 'region', labelKey: 'attachments.partitions.form.s3RegionLabel', defaultLabel: 'Region', type: 'text', defaultPlaceholder: 'us-east-1' },
+  { key: 'endpoint', labelKey: 'attachments.partitions.form.s3EndpointLabel', defaultLabel: 'Custom Endpoint', type: 'text', defaultPlaceholder: 'https://fra1.digitaloceanspaces.com', helpKey: 'attachments.partitions.form.s3EndpointHelp', defaultHelp: 'Leave empty for AWS S3. Required for MinIO, DigitalOcean Spaces, etc.' },
   { key: 'forcePathStyle', labelKey: 'attachments.partitions.form.s3ForcePathStyleLabel', defaultLabel: 'Force Path Style (required for MinIO)', type: 'boolean' },
 ]
 
@@ -67,7 +67,7 @@ export function PartitionStorageDriverSection({
     selectedDriver === 's3'
       ? [
           ...(s3CredentialsSource === 'env'
-            ? [{ key: 'credentialsEnvPrefix', labelKey: 'attachments.partitions.form.s3CredsPrefixLabel', defaultLabel: 'Credentials Env Prefix', type: 'text' as const, placeholder: 'OM_INTEGRATION_STORAGE_S3', helpKey: 'attachments.partitions.form.s3CredsPrefixHelp', defaultHelp: 'Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables.' }]
+            ? [{ key: 'credentialsEnvPrefix', labelKey: 'attachments.partitions.form.s3CredsPrefixLabel', defaultLabel: 'Credentials Env Prefix', type: 'text' as const, defaultPlaceholder: 'OM_INTEGRATION_STORAGE_S3', helpKey: 'attachments.partitions.form.s3CredsPrefixHelp', defaultHelp: 'Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables.' }]
             : []),
           ...S3_BASE_FIELDS,
         ]
@@ -196,7 +196,7 @@ export function PartitionStorageDriverSection({
             return (
               <div key={field.key} className="space-y-1.5">
                 <Label htmlFor={fieldId}>{label}</Label>
-                <Input id={fieldId} value={readString(field.key)} onChange={(event) => onConfigChange(field.key, event.target.value)} placeholder={field.placeholder} className={field.key.toLowerCase().includes('prefix') ? 'font-mono' : undefined} />
+                <Input id={fieldId} value={readString(field.key)} onChange={(event) => onConfigChange(field.key, event.target.value)} placeholder={field.placeholderKey ? t(field.placeholderKey, field.defaultPlaceholder ?? '') : field.defaultPlaceholder} className={field.key.toLowerCase().includes('prefix') ? 'font-mono' : undefined} />
                 {help ? <p className="text-xs text-muted-foreground">{help}</p> : null}
               </div>
             )
