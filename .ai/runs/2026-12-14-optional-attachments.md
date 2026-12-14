@@ -51,8 +51,8 @@ Make `attachments` optional at the application module boundary so a fresh `creat
 
 ### Phase 1: Prove Directory and Backend Chrome can run without Attachments
 
-- [ ] 1.1 Gate attachment-backed logos in backendChrome and export URL helper
-- [ ] 1.2 Split Directory branding page into server/client with disabled-mode fallback and i18n
+- [x] 1.1 Gate attachment-backed logos in backendChrome and export URL helper — 055efdd616
+- [x] 1.2 Split Directory branding page into server/client with disabled-mode fallback and i18n — b934c54449
 
 ### Phase 2: Update the Empty starter preset, docs, and standalone verification
 
