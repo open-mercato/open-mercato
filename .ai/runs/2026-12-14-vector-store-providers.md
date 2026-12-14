@@ -74,8 +74,8 @@ Implement app-owned npm vector-store providers (`@open-mercato/search/vector/pro
 
 ### Phase 4: Settings UI, i18n, docs & template sync
 
-- [ ] 4.1 Update `VectorSearchSection`, `SearchSettingsPageClient`, `GlobalSearchSection`, and all 5 i18n locales
-- [ ] 4.2 Update infrastructure-providers docs, `.env.example`, template sync, and client-boundary/bundle checks
+- [x] 4.1 Update `VectorSearchSection`, `SearchSettingsPageClient`, `GlobalSearchSection`, and all 5 i18n locales — 4f7947ae26
+- [x] 4.2 Update infrastructure-providers docs, `.env.example`, template sync, and client-boundary/bundle checks — 6c1f732693
 
 ### Phase 5: Integration tests, Delta archive, validation, review & deep QA
 
