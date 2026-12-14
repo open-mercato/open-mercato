@@ -288,7 +288,7 @@ export function MiniWeekCalendar({
         <div className="mt-3 space-y-1.5 border-t pt-3">
           {summaryEvents.map(({ event, dayLabel, isToday: isActiveDay }) => {
             const dateStr = event.scheduledAt ?? event.occurredAt ?? event.createdAt
-            const time = dateStr ? new Date(dateStr).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : ''
+            const time = dateStr ? new Date(dateStr).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : ''
             const isCanceled = isCanceledInteractionStatus(event.status)
             return (
               <div key={event.id} className="flex items-center gap-2 text-xs">

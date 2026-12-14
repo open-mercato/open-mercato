@@ -1,8 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
-import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
-import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import {
   resolveNotificationService,
   type NotificationService,
@@ -11,7 +8,6 @@ import {
   buildFeatureNotificationFromType,
   buildNotificationFromType,
 } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
-import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
 import { notificationTypes } from '../notifications'
 import type { AiPendingAction } from '../data/entities'
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from './pending-action-types'
@@ -69,22 +65,6 @@ function resolveServiceSoftly(
   }
 }
 
-async function resolveDefaultLocaleCopy(
-  typeDef: NotificationTypeDefinition,
-  variables: Record<string, string>,
-): Promise<{ title: string; body: string | undefined }> {
-  try {
-    const dictionary = await loadDictionary(defaultLocale)
-    const translate = createTranslator(dictionary)
-    return {
-      title: translate(typeDef.titleKey, variables),
-      body: typeDef.bodyKey ? translate(typeDef.bodyKey, variables) : undefined,
-    }
-  } catch {
-    return { title: typeDef.titleKey, body: typeDef.bodyKey }
-  }
-}
-
 export async function notifyPendingActionAwaitingApproval(
   container: PendingActionNotifyContainer,
   row: PendingActionNotifyRow,
@@ -108,7 +88,6 @@ export async function notifyPendingActionAwaitingApproval(
     linkHref: buildPendingActionDetailHref(row.id),
     groupKey: row.id,
   }
-  const copy = await resolveDefaultLocaleCopy(typeDef, variables)
   const serviceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
@@ -120,8 +99,6 @@ export async function notifyPendingActionAwaitingApproval(
         ...commonOptions,
         recipientUserId: row.createdByUserId,
       })
-      requesterInput.title = copy.title
-      if (copy.body !== undefined) requesterInput.body = copy.body
       await notificationService.create(requesterInput, serviceContext)
     } catch (error) {
       logger.warn('Failed to notify pending action requester', { pendingActionId: row.id, err: error })
@@ -134,8 +111,6 @@ export async function notifyPendingActionAwaitingApproval(
       ...commonOptions,
       requiredFeature: AI_PENDING_ACTION_APPROVE_FEATURE,
     })
-    approverInput.title = copy.title
-    if (copy.body !== undefined) approverInput.body = copy.body
     await notificationService.createForFeature(
       { ...approverInput, restrictRecipientsToOrganization: true },
       serviceContext,

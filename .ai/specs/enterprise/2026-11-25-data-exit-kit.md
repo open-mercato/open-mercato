@@ -62,7 +62,7 @@ flowchart LR
     D3[module without file → default exporter]
   end
   subgraph ENT[Enterprise data_exit]:::new
-    API[/api/data-exit/*] --> Q[(queue data-exit-run)]
+    API[/api/data_exit/*] --> Q[(queue data-exit-run)]
     SCH[scheduler: dispatch-due every 5 min] --> Q
     Q --> W[worker data_exit:run]
     W --> P[planner → items]
@@ -126,6 +126,14 @@ Zod schemas validate ids (`<moduleId>.<snake>`), that a strategy only claims ent
 - Paging: keyset on primary key (`id > :last ORDER BY id LIMIT 1000`), one read-only repeatable-read transaction **per batch** (not per run — long snapshots would bloat vacuum on 100 GB databases); the manifest declares `consistency: 'per-batch'` and the run's `startedAt/finishedAt` window.
 - Values: database column names; `plain` mode decrypts via `tenantEncryptionService.decryptEntityPayload(entityId, row, tenantId, orgId)` (`tenantDataEncryptionService.ts:642`), custom-field values via `decryptCustomFieldValue`, custom-entity documents via `decryptCustomEntityDocument`. `encrypted` mode reads raw rows and never calls the decryptor.
 - Always denied (both modes, cannot be overridden by a declaration): password/secret/token hashes and encryption-map `hashField` lookup hashes, whole credential tables (`api_keys`, `integration_credentials`, sessions, password resets, email verifications, `user_mfa_methods`, `mfa_recovery_codes`, `sudo_sessions`, `scim_tokens`), plus every module's `denyFields`. The denylist lives in `lib/secretsDenylist.ts`; omitted column **names** (never values) are listed in the manifest. The export unions module hash denials with the effective persisted maps for the target scope, including each organization policy for a tenant-wide export.
+
+### GDPR tenant return
+
+Use the existing Enterprise Data Exit planner, authorization, plain-mode decryption, streaming archive, and audited downloads for tenant offboarding. Add an explicit `gdpr_return` profile to estimate and create scope runs. The profile defaults to all data-owning modules and files in the authorized scope. Its manifest records the profile and distinguishes covered data, policy exemptions, and unresolved sources.
+
+For this profile, each module declares an allowlist of mapped fields and nested leaf paths under its existing Data Exit declaration. Scope and cursor columns follow the same allowlist as other fields. Exclude credentials, lookup hashes, and opaque structured payloads without a safe projection. Require owner-controlled, scoped enumeration of out-of-database data, including attachments and module artifacts. Validate object boundaries and use the existing safe output writer. Missing projections or unresolved required objects make the result incomplete, with omission names and reason codes in the manifest. No excluded values appear in manifests or audit logs. Preserve existing behavior for scope exports without the profile.
+
+Expose the same profile via the existing `POST /api/data_exit/estimate` and `POST /api/data_exit/runs` (optional `profile: 'gdpr_return'`), corresponding CLI `estimate/export --profile gdpr_return`, and the Enterprise Data Exit workspace. Use the existing all-organization or organization scope grants, plain export permission and download checks. Add the scoped, decrypted field/leaf projection, external files and incomplete-manifest checks in [TC-PRIVACY-017](GDPR/2026-11-16-privacy-dsr-engine.md#integration-coverage).
 
 ### Archive format
 
@@ -200,21 +208,21 @@ Sensitive data: parts in `plain` mode contain decrypted PII. They are stored in 
 
 ## 📝 API Contracts
 
-All under `/api/data-exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations, including archived organizations that can have retained data. Features are evaluated in the target organization, and tenant-wide operations require the feature for every organization in that scope. A tenant with no organizations requires a tenant-wide grant. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
+All under `/api/data_exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations, including archived organizations that can have retained data. Features are evaluated in the target organization, and tenant-wide operations require the feature for every organization in that scope. A tenant with no organizations requires a tenant-wide grant. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
 
 | Method & path | Feature | Request → Response |
 |---|---|---|
-| `POST /api/data-exit/estimate` | `data_exit.view` + scope feature | `{ tenantId?, organizationId?, moduleIds?, includeFiles }` → `{ modules: [{ moduleId, strategyId, format, records, files, bytes, exact }], totals, estimatedParts }`. Uses `pg_class.reltuples` for default exporters when the tenant share is unknown (`exact: false`) and `count(*)` with a 5 s statement timeout per table otherwise; strategy `estimate()` for custom ones. |
-| `POST /api/data-exit/runs` | scope feature (+ `export_plain` if `mode=plain`) | `{ tenantId?, organizationId?, moduleIds?, mode, includeFiles, partSizeBytes?, scheduledFor? }` → `202 { runId, progressJobId \| null }` (progress job created when the run starts). 409 `run_limit` when a run for the same scope is already `queued`/`running`. |
-| `GET /api/data-exit/runs` | `data_exit.view` | `page`, `pageSize ≤ 100`, `status?` → list with totals/progress |
-| `GET /api/data-exit/runs/:id` | `data_exit.view` | run + items + parts (no storage keys) |
-| `POST /api/data-exit/runs/:id/cancel` | scope feature | → `{ status }`; sealed parts kept until expiry |
-| `POST /api/data-exit/runs/:id/resume` | scope feature | only when `resumable` |
-| `GET /api/data-exit/runs/:id/parts/:seq` | `data_exit.download` | streamed `application/zip` with `Content-Disposition`; every download writes an action-log entry `data_exit.part.downloaded` (run, seq, user — no data) |
+| `POST /api/data_exit/estimate` | `data_exit.view` + scope feature | `{ tenantId?, organizationId?, moduleIds?, includeFiles }` → `{ modules: [{ moduleId, strategyId, format, records, files, bytes, exact }], totals, estimatedParts }`. Uses `pg_class.reltuples` for default exporters when the tenant share is unknown (`exact: false`) and `count(*)` with a 5 s statement timeout per table otherwise; strategy `estimate()` for custom ones. |
+| `POST /api/data_exit/runs` | scope feature (+ `export_plain` if `mode=plain`) | `{ tenantId?, organizationId?, moduleIds?, mode, includeFiles, partSizeBytes?, scheduledFor? }` → `202 { runId, progressJobId \| null }` (progress job created when the run starts). 409 `run_limit` when a run for the same scope is already `queued`/`running`. |
+| `GET /api/data_exit/runs` | `data_exit.view` | `page`, `pageSize ≤ 100`, `status?` → list with totals/progress |
+| `GET /api/data_exit/runs/:id` | `data_exit.view` | run + items + parts (no storage keys) |
+| `POST /api/data_exit/runs/:id/cancel` | scope feature | → `{ status }`; sealed parts kept until expiry |
+| `POST /api/data_exit/runs/:id/resume` | scope feature | only when `resumable` |
+| `GET /api/data_exit/runs/:id/parts/:seq` | `data_exit.download` | streamed `application/zip` with `Content-Disposition`; every download writes an action-log entry `data_exit.part.downloaded` (run, seq, user — no data) |
 
 Events (`events.ts`, `createModuleEvents`): `data_exit.run.queued`, `data_exit.run.started`, `data_exit.run.completed`, `data_exit.run.failed`, `data_exit.run.cancelled`, `data_exit.part.downloaded` — payloads carry ids and counts only; `clientBroadcast: true` on run state events so the page refreshes via the DOM Event Bridge. Notifications: requester gets `data_exit.run.completed|failed` in-app notification.
 
-CLI (`cli.ts`): `mercato data-exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] [--out <dir>|--store]`, `mercato data-exit estimate …`, `mercato data-exit status <runId>`, `mercato data-exit resume <runId>`. `--out` writes parts to a local directory using the DSR engine's export-destination rules (fresh private dir, no symlinks, exclusive create).
+CLI (`cli.ts`): `mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] [--out <dir>|--store]`, `mercato data_exit estimate …`, `mercato data_exit status <runId>`, `mercato data_exit resume <runId>`. `--out` writes parts to a local directory using the DSR engine's export-destination rules (fresh private dir, no symlinks, exclusive create).
 
 ## 📝 UI/UX
 
@@ -321,6 +329,11 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 2. Docs: `apps/docs/docs/enterprise/data-exit.mdx` (format, modes, custody, scale tuning).
 3. One-line `Superseded by` note in the DSR engine spec's Tenant export section (done in this PR).
 
+### GDPR return rollout
+
+1. Add profile options and declaration schemas additively, with tests for legacy scope runs, plain-export permissions, and nested field allowlists.
+2. Roll projection and external-object declarations out with the all-module program. Exercise API, CLI and workspace parity, safe paths and incomplete outcomes through TC-PRIVACY-017.
+
 ## Final Compliance Report — 2026-11-25
 
 - AGENTS.md reviewed: root, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md` (module, ACL, events, encryption), `progress`, `queue`, `ui` guidance via fact sheet.
@@ -331,6 +344,10 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 - Open: Q2–Q4 need maintainer confirmation.
 
 ## Changelog
+
+### 2026-12-09
+
+- Preserved the GDPR field and object coverage requirements through an explicit tenant-return profile on the existing Data Exit runner.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

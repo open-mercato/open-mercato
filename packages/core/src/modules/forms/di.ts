@@ -32,6 +32,7 @@ import { resolveCaptchaVerifier, type CaptchaVerifier } from './services/captcha
 import { DefaultPrefillResolver, type PrefillResolver } from './services/prefill-resolver'
 import { emitFormsEvent } from './events'
 import { formsEventPayloadSchemas } from './events-payloads'
+import { createFormsPrivacyHandler } from './lib/privacy'
 
 /**
  * Forms module DI registrar.
@@ -286,6 +287,12 @@ export function register(container: AppContainer): void {
       },
     ).proxy().scoped()).resolve(scope)
     }),
+    formsPrivacyHandler: asScopedService((scope) =>
+      createFormsPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        () => scope.resolve<EncryptionService>('formsEncryptionService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
 }
 

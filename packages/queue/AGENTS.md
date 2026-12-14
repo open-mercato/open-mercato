@@ -15,6 +15,9 @@ Use `@open-mercato/queue` for all background job processing. MUST NOT implement 
 2. **MUST export `metadata`** with `{ queue, id?, concurrency? }` from every worker file
 3. **MUST test with both strategies** — verify workers process correctly with `local` and `async`
 4. **MUST coalesce recompute-from-state jobs** — give the queue a `coalesceBy: (payload) => '<entity>:<id>'` (or pass `{ coalesce: { key } }` per enqueue) for any job that recomputes an aggregate, projection or broadcast, so a burst of triggers runs it once and the last trigger still gets a run that sees it. Prefer `coalesceBy` on the queue: it is declared once and no call site can forget it. MUST NOT hand-roll coalescing inside the worker.
+5. **MUST pass BullMQ options through `bullMQOptions(...)`** (`@open-mercato/queue`) whenever code constructs a `bullmq` `Queue`, `Worker` or `QueueEvents` directly, so `REDIS_KEY_PREFIX` namespaces it. `packages/core/src/__tests__/redis-key-prefix-gate.test.ts` fails a file that imports `bullmq` without it.
+6. **MUST emit queue execution metrics via `recordJobExecution`** (`@open-mercato/queue-provider-kit/metrics`) in any new driver dispatch path (`om.queue.wait_time`, `om.queue.job.duration`, `om.queue.job.retries`), labeled only by `queue.name` (and `outcome` on duration) — never attach tenant or job IDs to metric labels.
+7. **MUST treat `metadata._tenant` as observability-only** — the strategies attribute every attributable job to its tenant (`@open-mercato/queue-provider-kit/attribution`) in any new driver enqueue/dispatch path (`attachTenantMetadata` at enqueue, `runWithJobTenant` around the handler). The value is unverified: never use it for authorization, tenant scoping, job context providers or metric labels; never write the security-bearing `metadata.tenantId` instead.
 
 ## Ask First
 

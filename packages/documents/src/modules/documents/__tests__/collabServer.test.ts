@@ -826,6 +826,34 @@ describe('documents collaboration Redis configuration', () => {
     })).toThrow('deployment-scoped Redis key prefix')
   })
 
+  it.each([
+    ['global unset, collab unset', undefined, undefined, null],
+    ['global unset, collab set', undefined, 'om:collab:eu', 'om:collab:eu'],
+    ['global set, collab unset', '{om-prod}', undefined, '{om-prod}:open-mercato:documents:collab'],
+    ['global set, collab set', 'om-stg', 'om:collab:eu', 'om-stg:om:collab:eu'],
+  ])('composes the production prefix with REDIS_KEY_PREFIX (%s)', (_label, globalPrefix, collabPrefix, expected) => {
+    const environment: NodeJS.ProcessEnv = {
+      NODE_ENV: 'production',
+      DOCUMENTS_COLLAB_REDIS_URL: 'redis://cache.example.test:6379',
+      ...(globalPrefix ? { REDIS_KEY_PREFIX: globalPrefix } : {}),
+      ...(collabPrefix ? { DOCUMENTS_COLLAB_REDIS_PREFIX: collabPrefix } : {}),
+    }
+    if (expected === null) {
+      expect(() => resolveDocumentsCollabRedisConfiguration(environment)).toThrow('DOCUMENTS_COLLAB_REDIS_PREFIX is required')
+      return
+    }
+    expect(resolveDocumentsCollabRedisConfiguration(environment)?.prefix).toBe(expected)
+  })
+
+  it('validates DOCUMENTS_COLLAB_REDIS_PREFIX before composing it with REDIS_KEY_PREFIX', () => {
+    expect(() => resolveDocumentsCollabRedisConfiguration({
+      NODE_ENV: 'production',
+      DOCUMENTS_COLLAB_REDIS_URL: 'redis://cache.example.test:6379',
+      REDIS_KEY_PREFIX: 'om-stg',
+      DOCUMENTS_COLLAB_REDIS_PREFIX: 'invalid prefix',
+    })).toThrow('deployment-scoped Redis key prefix')
+  })
+
   it('uses an isolated development namespace when Redis is local', () => {
     expect(resolveDocumentsCollabRedisConfiguration({
       NODE_ENV: 'development',
