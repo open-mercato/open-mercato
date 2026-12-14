@@ -137,6 +137,11 @@ test.describe('TC-DIR-015: Sidebar logo aspect-ratio rendering', () => {
       await expect(sidebarLogo).toBeVisible();
       await expect(sidebarLogo).toHaveClass(/object-contain/);
       await expect(sidebarLogo).not.toHaveClass(/rounded-full/);
+      await expect
+        .poll(() => sidebarLogo.evaluate((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0), {
+          message: 'The sidebar logo should finish loading before it is measured',
+        })
+        .toBe(true);
 
       const metrics = await sidebarLogo.evaluate((img) => {
         const element = img as HTMLImageElement;
