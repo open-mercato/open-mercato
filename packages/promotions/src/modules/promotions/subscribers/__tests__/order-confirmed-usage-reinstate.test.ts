@@ -256,7 +256,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
     expect(usage.revertedAt).toBe(REVERTED_AT)
   })
 
-  it('reports and rethrows a reinstate failure, rolls back and runs no post-commit effect', async () => {
+  it('reports and rethrows a reinstate failure and runs no post-commit effect', async () => {
     const harness = createFakeEm({ orderStatus: 'confirmed' })
     seedRevertedUsage(harness)
     timelineSink.current = harness.timeline
@@ -509,6 +509,17 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
 
       expect(orderStatus(harness)).toBe('on_hold')
       expect(notify).not.toHaveBeenCalled()
+    })
+
+    it('acknowledges a re-cancel answered 404 (the order was deleted meanwhile) without notifying', async () => {
+      const harness = createFakeEm({ orderStatus: 'confirmed' })
+      seedClaimedCode(harness)
+      const { commandBus } = salesOrdersUpdate(harness, { error: new CrudHttpError(404, { error: 'Sales order not found' }) })
+
+      await expect(handle(payload, buildCtx(harness.em, {}, { commandBus }))).resolves.toBeUndefined()
+
+      expect(notify).not.toHaveBeenCalled()
+      expect(reportError).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ code: 'promotions.order_usage_refusal_failed' }))
     })
 
     it('recognises a superseded refusal by its code, not by its class', async () => {

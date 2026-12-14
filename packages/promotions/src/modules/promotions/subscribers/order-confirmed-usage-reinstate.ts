@@ -20,8 +20,8 @@ const logger = createLogger('promotions').child({ component: 'order-usage-reinst
 /**
  * SPEC-055 §Order Lifecycle Usage Subscribers (Release 5 PR1c). Reinstates an order's reverted
  * promotion and code usage once the order is live again. `sales.order.confirmed` also covers the
- * undo of a delete, which emits no `sales.order.revived`; `order-revived-usage-reinstate.ts` covers
- * every other exit from a cancelled status. Both run `handleOrderUsageReinstate`, which acts on the
+ * undo of a delete that restores a `confirmed` order (the restore emits no `sales.order.revived`);
+ * `order-revived-usage-reinstate.ts` covers every exit from a cancelled status. Both run `handleOrderUsageReinstate`, which acts on the
  * order's current row, so a revival to `confirmed` that delivers both events is handled once.
  */
 export const metadata = {
@@ -184,7 +184,7 @@ async function notifyRefusal(
   orderId: string,
   scope: PromotionsCodeScope,
   outcome: UsageReinstateBlockedOutcome,
-): Promise<unknown | null> {
+): Promise<unknown> {
   try {
     await createUsageReinstateBlockedNotification(container, { ...scope, orderId, outcome })
     return null
@@ -198,7 +198,8 @@ async function notifyRefusal(
 /**
  * SPEC-055 "Refusal policy" (D-R5-PR1, plan RL-16): a revived order whose usage cannot be reinstated
  * is cancelled again by a system actor through `sales.orders.update`, fenced by
- * `assertRefusalStillWarranted`. A superseded refusal notifies nobody. Any `409` from the cancel
+ * `assertRefusalStillWarranted`. A superseded refusal notifies nobody, and neither does a `404`
+ * (the order was deleted before the cancel could lock it). Any `409` from the cancel
  * (`assertOrderCanBeCancelled`, the recurring-order guard) means `sales` refuses: the order stays
  * live, staff get the "not cancelled" body, and the event is acknowledged because a retry cannot
  * succeed. Any other error, a missing "canceled" status entry included, notifies the same way and
@@ -236,6 +237,10 @@ async function refuseRevival(
   } catch (error) {
     if (isRefusalSupersededError(error)) {
       logger.debug('[internal] promotions order usage refusal superseded before the cancel committed', { ...attributes, reason: error.reason })
+      return
+    }
+    if (isCrudHttpError(error) && error.status === 404) {
+      logger.debug('[internal] promotions order usage refusal skipped: the order was deleted before the cancel', attributes)
       return
     }
     const salesRefused = isCrudHttpError(error) && error.status === 409
