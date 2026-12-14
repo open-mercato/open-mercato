@@ -317,6 +317,7 @@ test('PostgreSQL enforces persisted FIFO claim order across independent workers,
         env,
         throwOnDeferred: true,
         sourceFactory: () => makeSource('dest-a', { onOpen: () => releaseA(), waitBeforeFinish: waitAFinish }),
+        enqueueRun: async () => undefined,
       },
     )
     await aStarted
