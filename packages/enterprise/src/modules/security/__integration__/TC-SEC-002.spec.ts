@@ -216,7 +216,7 @@ for (const messages of outageLocales) {
       expect(denied.status()).toBe(500)
       expect(await denied.json()).toEqual({ ok: false, error: messages.error })
       expect(await denied.headerValues('set-cookie')).toEqual([])
-      await expect(page.getByRole('alert').and(page.getByText(messages.alert, { exact: true }))).toBeVisible()
+      await expect(page.getByTestId('login-service-unavailable').getByText(messages.alert, { exact: true })).toBeVisible()
       await expect(submit).toBeEnabled()
       await expect(passwordInput).toBeEnabled()
 
