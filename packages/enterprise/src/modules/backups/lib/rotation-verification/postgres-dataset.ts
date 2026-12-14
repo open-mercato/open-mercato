@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { EntityMetadata } from '@mikro-orm/core'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
-import { isStaleSalesRotationField, rotationMapExclusion } from '@open-mercato/core/modules/entities/lib/rotation-stock-maps'
+import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from '@open-mercato/core/modules/entities/lib/rotation-stock-maps'
 import { isWebSearchRotationRow, transformWebSearchCiphertexts, unmappedRotationStores } from '@open-mercato/core/modules/entities/lib/rotate-unmapped-stores'
 import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
@@ -35,7 +35,7 @@ export type PostgresRotationOptions = {
 }
 type Rule = { tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean; credentialsEnvelope?: true; allowPlaintext?: true }
 type Column = { name: string; type: string }
-type Table = { name: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean; unmappedColumns?: readonly string[]; systemKeyId?: string; withoutOrganizationColumn?: true }
+type Table = { name: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean; unmappedColumns?: readonly string[]; systemKeyId?: string; accessLogAggregate?: Record<string, string[]>; withoutOrganizationColumn?: true }
 type SqlRow = Record<string, string | null>
 type PostgresRotationDataset = RotationDataset & {
   /** Read-only comparison iterator: target key only, without intent verification. */
@@ -154,6 +154,8 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
   if (maps.length > MAX_MAPS) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
   const metas = new Map(listEntityMetadata(context.entityManager).map((meta) => [resolveEntityIdFromMetadata(meta), meta]))
   const tables = new Map<string, Table>()
+  const activeAccessLogRules: Rule[] = []
+  let accessLogTable: Table | undefined
   const systemEntities = new Set(context.systemScopedEntityIds ?? getDefaultEncryptionMaps(tryGetModules() ?? []).filter((entry) => entry.keyScope === 'system').map((entry) => entry.entityId))
   const emptyMaps: string[] = []
   for (const map of maps) {
@@ -194,6 +196,14 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
       tables.set(name, table)
     }
     table.rules.push(...rules)
+    if (!context.organizationId && map.entityId === accessLogRotationEntityId) {
+      accessLogTable = table
+      activeAccessLogRules.push(...rules.filter(rule => rule.active))
+    }
+  }
+  if (accessLogTable) {
+    const aggregate = resolveAccessLogOrganizationAggregate(activeAccessLogRules)
+    if (aggregate.size) accessLogTable.accessLogAggregate = Object.fromEntries(aggregate)
   }
   for (const map of context.systemRotationMaps ?? []) {
     if (context.tenantId || context.organizationId || map.keyScope !== 'system') throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
@@ -433,10 +443,13 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
             return value
           })
           const values = new Map<string, LogicalValue>(table.columns.map((entry) => [entry.name, raw[entry.name] ?? null]))
+          const aggregateColumns = organizationId === null && table.accessLogAggregate && Object.hasOwn(table.accessLogAggregate, tenantId)
+            ? table.accessLogAggregate[tenantId]
+            : undefined
           const rules = table.rules.filter((rule) => (rule.tenantId === null || rule.tenantId === tenantId) && (rule.organizationId === null || rule.organizationId === organizationId || table.withoutOrganizationColumn))
           for (const rule of rules) {
             const value = raw[rule.column]
-            if (value == null) continue
+            if (value == null || aggregateColumns?.includes(rule.column)) continue
             if (!table.systemKeyId && rule.tenantId === null && !rules.some((entry) => entry.active && entry.tenantId === tenantId && entry.column === rule.column && (!rule.hashColumn || entry.hashColumn === rule.hashColumn))) throw new Error('[internal] ROTATION_GLOBAL_FALLBACK_UNSUPPORTED')
             const columnType = table.columns.find((entry) => entry.name === rule.column)!.type
             if (!rule.active && !rules.some((entry) => entry.active && entry.column === rule.column)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
@@ -471,6 +484,15 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
               if (phase === 'after' && raw[rule.hashColumn] !== expected) throw new Error('[internal] ROTATION_DATA_MISMATCH')
               values.set(rule.hashColumn, expected)
             }
+          }
+          for (const column of aggregateColumns ?? []) {
+            const value = raw[column]
+            if (value == null) continue
+            const type = table.columns.find(entry => entry.name === column)!.type
+            const envelope: unknown = type === 'json' || type === 'jsonb' ? JSON.parse(value) : value
+            if (typeof envelope !== 'string' || !isRotationCiphertextShape(envelope)) continue
+            const plaintext = await decode(envelope, tenantId, phase)
+            values.set(column, { authenticated: logical(parseRotationFieldValue(plaintext, source => new ExactJsonNumber(source))) })
           }
           for (const column of table.unmappedColumns ?? []) {
             const value = raw[column]
