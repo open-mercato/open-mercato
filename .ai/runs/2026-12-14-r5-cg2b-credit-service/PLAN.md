@@ -20,7 +20,7 @@
 | 1 | 1.3 | Reserve, release and link under the account row lock with after-commit events | inline | done | ec02bddd9d |
 | 1 | 1.4 | Settle and adjust with the savepoint unique-race handling | inline | done | a647172d90 |
 | 1 | 1.5 | Scoped DI keys customerCreditService and customerCreditServiceFactory | inline | done | 90f86aa19e |
-| 2 | 2.1 | Real-Postgres concurrency and Money suite | inline | todo | — |
+| 2 | 2.1 | Real-Postgres concurrency and Money suite | inline | done | pending |
 | 2 | 2.2 | Spec changelog: CG2b implemented | inline | todo | — |
 
 ## Goal
