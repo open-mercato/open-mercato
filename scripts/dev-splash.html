@@ -974,7 +974,6 @@
       }
       .git-repo-change svg { flex: none; }
       .git-repo-change[hidden] { display: none; }
-      #git-repo-later { margin-top: -6px; }
       .git-repo-change:not(:disabled):hover { background: var(--hover); }
       .git-repo-change:disabled { cursor: not-allowed; }
       #git-repo-preview-icon { display: inline-flex; }
@@ -1214,7 +1213,6 @@
             <svg class="git-repo-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
         </div>
-        <button class="git-repo-change" id="git-repo-later" type="button" hidden></button>
         <button class="git-repo-change" id="git-repo-restore" type="button" hidden></button>
         <div class="git-repo-message" id="git-repo-message" role="status"></div>
         <div class="git-repo-grid" id="git-repo-grid" hidden>
@@ -1285,7 +1283,6 @@
       const gitRepoToggle = document.getElementById('git-repo-toggle')
       const gitRepoPreview = document.getElementById('git-repo-preview')
       const gitRepoTarget = document.getElementById('git-repo-target')
-      const gitRepoLater = document.getElementById('git-repo-later')
       const gitRepoRestore = document.getElementById('git-repo-restore')
       const gitRepoPreviewIcon = document.getElementById('git-repo-preview-icon')
       const gitRepoPreviewVisibility = document.getElementById('git-repo-preview-visibility')
@@ -1327,6 +1324,7 @@
       let buildingActionInFlight = false
       let gitRepoActionInFlight = false
       let gitRepoFormOpen = false
+      let gitRepoPromptOpen = false
       const gitRepoQuietMessages = new Set([
         'Publish this local repository to GitHub.',
         'Create a new GitHub repository for this project.',
@@ -1380,7 +1378,6 @@
           buildingResult_terminal_missing: 'No supported terminal was detected. Run {command} in the project directory.',
           gitRepoHeading: 'GitHub repository',
           gitRepoChange: 'Change',
-          gitRepoLater: 'Not now',
           gitRepoOwner: 'Owner',
           gitRepoName: 'Repository',
           gitRepoVisibility: 'Visibility',
@@ -1464,7 +1461,6 @@
           buildingResult_terminal_missing: 'Nie wykryto obsługiwanego terminala. Uruchom {command} w katalogu projektu.',
           gitRepoHeading: 'Repozytorium GitHub',
           gitRepoChange: 'Zmień',
-          gitRepoLater: 'Nie teraz',
           gitRepoOwner: 'Właściciel',
           gitRepoName: 'Repozytorium',
           gitRepoVisibility: 'Widoczność',
@@ -1548,7 +1544,6 @@
           buildingResult_terminal_missing: 'No se detectó una terminal compatible. Ejecuta {command} en el directorio del proyecto.',
           gitRepoHeading: 'Repositorio de GitHub',
           gitRepoChange: 'Cambiar',
-          gitRepoLater: 'Ahora no',
           gitRepoOwner: 'Propietario',
           gitRepoName: 'Repositorio',
           gitRepoVisibility: 'Visibilidad',
@@ -1632,7 +1627,6 @@
           buildingResult_terminal_missing: 'Kein unterstütztes Terminal erkannt. Führe {command} im Projektverzeichnis aus.',
           gitRepoHeading: 'GitHub-Repository',
           gitRepoChange: 'Aendern',
-          gitRepoLater: 'Nicht jetzt',
           gitRepoOwner: 'Besitzer',
           gitRepoName: 'Repository',
           gitRepoVisibility: 'Sichtbarkeit',
@@ -2440,25 +2434,15 @@
         }
       }
 
-      function getGitRepoDismissKey(gitRepoFlow) {
-        return `om-dev-splash:git-repo-dismissed:${gitRepoFlow?.defaultRepoName || ''}`
-      }
-
-      function isGitRepoDismissed(gitRepoFlow) {
+      function isGitRepoPromptQuiet(gitRepoFlow) {
+        if (gitRepoPromptOpen) return false
+        const key = `om-dev-splash:git-repo-prompted:${gitRepoFlow?.defaultRepoName || ''}`
         try {
-          return window.localStorage.getItem(getGitRepoDismissKey(gitRepoFlow)) === '1'
-        } catch {
-          return false
-        }
-      }
-
-      function setGitRepoDismissed(gitRepoFlow, dismissed) {
-        try {
-          if (dismissed) window.localStorage.setItem(getGitRepoDismissKey(gitRepoFlow), '1')
-          else window.localStorage.removeItem(getGitRepoDismissKey(gitRepoFlow))
+          if (window.localStorage.getItem(key) === '1') return true
+          window.localStorage.setItem(key, '1')
         } catch {}
-        gitRepoFormOpen = false
-        renderGitRepoFlow(lastState)
+        gitRepoPromptOpen = true
+        return false
       }
 
       function renderGitRepoPreview() {
@@ -2562,7 +2546,6 @@
         if (gitRepoShell.hidden) {
           gitRepoGrid.hidden = true
           gitRepoTarget.hidden = true
-          gitRepoLater.hidden = true
           gitRepoRestore.hidden = true
           gitRepoAction.hidden = true
           gitRepoLink.hidden = true
@@ -2625,15 +2608,16 @@
           || gitRepoFlow?.actionState === 'creating_remote_repo'
         const canStart = showForm
           && (gitRepoFlow?.repoState === 'missing' || gitRepoFlow?.repoState === 'local_only')
-        const dismissed = canStart && !busy && isGitRepoDismissed(gitRepoFlow)
+        if (busy) gitRepoPromptOpen = true
+        const dismissed = canStart && !busy && isGitRepoPromptQuiet(gitRepoFlow)
         const formOpen = canStart && gitRepoFormOpen && !busy && !dismissed
 
-        gitRepoLater.hidden = !canStart || busy || dismissed
-        gitRepoLater.textContent = t('gitRepoLater')
-        gitRepoLater.onclick = () => setGitRepoDismissed(gitRepoFlow, true)
         gitRepoRestore.hidden = !dismissed
         gitRepoRestore.innerHTML = `${gitRepoMarkSvg}<span>${escapeHtml(t('gitRepoPublish'))}</span>`
-        gitRepoRestore.onclick = () => setGitRepoDismissed(gitRepoFlow, false)
+        gitRepoRestore.onclick = () => {
+          gitRepoPromptOpen = true
+          renderGitRepoFlow(lastState)
+        }
 
         gitRepoAction.hidden = !canStart || dismissed
         gitRepoAction.disabled = busy
