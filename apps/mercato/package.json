@@ -68,6 +68,7 @@
     "@open-mercato/gateway-autopay": "workspace:*",
     "@open-mercato/gateway-stripe": "workspace:*",
     "@open-mercato/gateway-tpay": "workspace:*",
+    "@open-mercato/guided-tours": "workspace:*",
     "@open-mercato/gus-regon": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
     "@open-mercato/marketing-automation": "workspace:*",

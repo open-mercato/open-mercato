@@ -85,6 +85,8 @@ const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
   analytics: 'registry.analytics',
   translations: 'registry.translatable-fields',
   workflows: 'registry.workflows',
+  'tour-anchors': 'registry.tour-anchors',
+  'guided-tours': 'registry.guided-tours',
   'inbox-actions': 'registry.inbox-actions',
   'data/enrichers': 'registry.enrichers',
   'data/guards': 'registry.guards',
