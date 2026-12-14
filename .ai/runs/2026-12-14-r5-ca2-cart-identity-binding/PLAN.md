@@ -16,7 +16,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Optional customer_accounts dependency: customer-session helper, capability label, next/server.js | inline | done | 0ffbab3adb |
-| 1 | 1.2 | Identity binding at the top of resolveCurrentCart | inline | todo | — |
+| 1 | 1.2 | Identity binding at the top of resolveCurrentCart | inline | done | 050b88b6d7 |
 | 1 | 1.3 | Merge sourceToken identity check before and under the cart locks | inline | todo | — |
 | 1 | 1.4 | One-direction guard in cart.reprice under the cart lock | inline | todo | — |
 | 1 | 1.5 | Real-PostgreSQL merge identity race on the CA0b harness | inline | todo | — |
