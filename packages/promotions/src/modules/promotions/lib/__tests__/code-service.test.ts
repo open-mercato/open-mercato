@@ -22,6 +22,7 @@ import {
   type PromotionCodeServiceContainer,
   type PromotionsCodeScope,
 } from '../code-service'
+import { createPostCommitEffects } from '../post-commit-effects'
 
 // `isCrudCacheEnabled()` memoizes the flag on first use, so it is set before any test
 // runs. Containers without a `cache` registration resolve no cache and stay no-ops.
@@ -1038,6 +1039,28 @@ describe('PromotionCodeService — post-commit cache repair on replay', () => {
 
     expect(await readCodeCache(cache, String(code.id))).toEqual({ list: null, record: null })
     expect(code.used).toBe(0)
+  })
+  it('revertCodeUse: with a postCommit collector the invalidation waits for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'ONCE', usage: 'single', used: 1, active: false })
+    seedCodeUsage(tables, { codeId: String(code.id), customerId: 'cust-1', cartId: 'cart-1', orderId: 'order-1' })
+    const { cache } = flakyCache()
+    await primeCodeCache(cache, String(code.id), { id: code.id, used: 1, active: false })
+    const service = new PromotionCodeService(fakeContainer(undefined, cache))
+    const postCommit = createPostCommitEffects()
+
+    await expect(
+      service.revertCodeUse(EM(em), { orderId: 'order-1' }, SCOPE, { postCommit: postCommit.effects }),
+    ).resolves.toEqual({ ok: true, revertedCount: 1 })
+    expect(code.used).toBe(0)
+    expect(await readCodeCache(cache, String(code.id))).toEqual({
+      list: { items: [{ id: code.id, used: 1, active: false }] },
+      record: { id: code.id, used: 1, active: false },
+    })
+
+    await postCommit.flush()
+
+    expect(await readCodeCache(cache, String(code.id))).toEqual({ list: null, record: null })
   })
 })
 

@@ -13,9 +13,9 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import {
   CustomerAddress,
@@ -59,6 +59,7 @@ import {
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -82,7 +83,6 @@ import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
@@ -261,7 +261,7 @@ type CompanyInteractionSnapshot = {
   custom?: Record<string, unknown>
 } & InteractionRestoreDetails
 
-type CompanySnapshot = {
+type CompanyUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -306,6 +306,12 @@ type CompanySnapshot = {
   }>
   members: Array<{
     profileId: string
+  }>
+}
+
+type CompanySnapshot = Omit<CompanyUpdateSnapshot, 'members'> & {
+  members: Array<{
+    profileId: string
     personEntityId: string
   }>
   addresses: CompanyAddressSnapshot[]
@@ -317,6 +323,12 @@ type CompanySnapshot = {
 
 type CompanyRelationshipTypeChange = ReturnType<typeof stageCompanyRelationshipTypeReplacement>
 type CompanyUpdateResult = { entityId: string; updatedAt: Date; relationshipTypes?: CompanyRelationshipTypeChange }
+
+type CompanyUpdateUndoPayload = {
+  before?: CompanyUpdateSnapshot | null
+  after?: CompanyUpdateSnapshot | null
+  relationshipTypes?: CompanyRelationshipTypeChange
+}
 
 type CompanyUndoPayload = {
   before?: CompanySnapshot | null
@@ -330,14 +342,31 @@ async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options: { includeRestoreDetails?: boolean } = {},
-): Promise<CompanySnapshot | null> {
-  const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, undefined, ctx)
+  options: { updateOnly: true },
+): Promise<CompanyUpdateSnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<CompanySnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<CompanySnapshot | CompanyUpdateSnapshot | null> {
+  const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, {
+    populate: ['companyProfile'],
+    strategy: LoadStrategy.JOINED,
+  }, ctx)
   if (!entity || entity.kind !== 'company') return null
   ensureTenantScope(ctx, entity.tenantId)
   ensureOrganizationScope(ctx, entity.organizationId)
   const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
-  const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
+  const populatedProfile = entity.companyProfile
+  if (populatedProfile && (populatedProfile.tenantId !== entity.tenantId || populatedProfile.organizationId !== entity.organizationId)) return null
+  const profile = populatedProfile ?? await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
   if (!profile) return null
   const tagIds = await loadEntityTagIds(em, entity)
   const deals = await findWithDecryption(
@@ -354,45 +383,13 @@ async function loadCompanySnapshot(
     { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
     scope,
   )
-  const addresses = await findWithDecryption(
-    em,
-    CustomerAddress,
-    { entity, ...scope },
-    {
-      orderBy: { createdAt: 'asc' },
-      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
-    },
-    scope,
-  )
-  const comments = await findWithDecryption(
-    em,
-    CustomerComment,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    scope,
-  )
-  const activities = await findWithDecryption(
-    em,
-    CustomerActivity,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    scope,
-  )
-  const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await findWithDecryption(
-    em,
-    CustomerInteraction,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
-    scope,
-  )
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: COMPANY_ENTITY_ID,
     recordId: profile.id,
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
   })
-  return {
+  const snapshot = {
     entity: {
       id: entity.id,
       organizationId: entity.organizationId,
@@ -436,6 +433,48 @@ async function loadCompanySnapshot(
         dealId: link.deal.id,
         createdAt: link.createdAt,
       })),
+  } satisfies Omit<CompanyUpdateSnapshot, 'members'>
+  if (options.updateOnly) {
+    return {
+      ...snapshot,
+      members: members.filter((member) => member.entity).map((member) => ({ profileId: member.id })),
+    }
+  }
+
+  const addresses = await findWithDecryption(
+    em,
+    CustomerAddress,
+    { entity, ...scope },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
+    scope,
+  )
+  const comments = await findWithDecryption(
+    em,
+    CustomerComment,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const activities = await findWithDecryption(
+    em,
+    CustomerActivity,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
+  const interactions = await findWithDecryption(
+    em,
+    CustomerInteraction,
+    { entity, ...scope },
+    { orderBy: { createdAt: 'asc' } },
+    scope,
+  )
+  return {
+    ...snapshot,
     members: members
       .filter((member) => member.entity)
       .map((member) => ({
@@ -667,14 +706,7 @@ const createCompanyCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const organization = await findOneWithDecryption(
-      em,
-      Organization,
-      { id: parsed.organizationId, tenant: parsed.tenantId, deletedAt: null },
-      { fields: ['id'] },
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!organization) throw forbidden()
+    await ensureOrganizationBelongsToTenant(em, parsed)
 
     const nextInteractionName = parsed.nextInteraction?.name ? parsed.nextInteraction.name.trim() : null
     const nextInteractionRefId = normalizeOptionalString(parsed.nextInteraction?.refId)
@@ -974,7 +1006,7 @@ const updateCompanyCommand = {
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadCompanySnapshot(em, parsed.id, ctx)
+    const snapshot = await loadCompanySnapshot(em, parsed.id, ctx, { updateOnly: true })
     return snapshot ? { before: snapshot } : {}
   },
   async execute(
@@ -1099,13 +1131,13 @@ const updateCompanyCommand = {
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadCompanySnapshot(em, result.entityId, ctx)
+    return await loadCompanySnapshot(em, result.entityId, ctx, { updateOnly: true })
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
-    const capturedBefore = snapshots.before as CompanySnapshot | undefined
+    const capturedBefore = snapshots.before as CompanyUpdateSnapshot | undefined
     if (!capturedBefore) return null
-    const capturedAfter = snapshots.after as CompanySnapshot | undefined
+    const capturedAfter = snapshots.after as CompanyUpdateSnapshot | undefined
     const relationshipTypes = result?.relationshipTypes
     const before = relationshipTypes ? { ...capturedBefore, relationshipTypes: relationshipTypes.before } : capturedBefore
     const afterSnapshot = capturedAfter && (relationshipTypes ? { ...capturedAfter, relationshipTypes: relationshipTypes.after } : capturedAfter)
@@ -1125,12 +1157,12 @@ const updateCompanyCommand = {
           before,
           after: afterSnapshot ?? null,
           ...(relationshipTypes ? { relationshipTypes } : {}),
-        } satisfies CompanyUndoPayload,
+        } satisfies CompanyUpdateUndoPayload,
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<CompanyUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const baseEm = (ctx.container.resolve('em') as EntityManager).fork()

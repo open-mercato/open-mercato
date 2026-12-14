@@ -59,13 +59,13 @@ function compareKeys(left, right) {
 }
 
 function parseArgs(argv) {
-  const opts = { json: false, localesFilter: null, moduleFilter: null, samples: 0 }
+  const opts = { json: false, localesFilter: null, moduleFilter: null, samples: 0, baseRefs: [] }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--print-baseline') opts.printBaseline = true
     else if (arg === '--baseline') opts.baseline = true
     else if (arg === '--update-baseline') opts.update = true
-    else if (arg === '--base-ref' && argv[i + 1]) opts.baseRef = argv[++i]
+    else if (arg === '--base-ref' && argv[i + 1]) opts.baseRefs.push(argv[++i])
     else if (arg === '--json') opts.json = true
     else if (arg === '--locale' && argv[i + 1]) {
       opts.localesFilter = argv[i + 1].split(',').map((s) => s.trim()).filter(Boolean)
@@ -162,15 +162,16 @@ function checkBaseline(perLocale, opts) {
   const file = path.join(ROOT, baselineFile)
   const recorded = JSON.parse(fs.readFileSync(file, 'utf8'))
   if (recorded.version !== 2) throw new Error('Invalid translation baseline version')
-  const budgets = [recorded.locales]
-  if (opts.baseRef) {
+  const budgetGroups = [[recorded.locales]]
+  const parentBudgets = []
+  for (const baseRef of opts.baseRefs) {
     const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
-    const prior = git('ls-tree', opts.baseRef, '--', baselineFile).trim()
-      ? JSON.parse(git('show', `${opts.baseRef}:${baselineFile}`))
+    const prior = git('ls-tree', baseRef, '--', baselineFile).trim()
+      ? JSON.parse(git('show', `${baseRef}:${baselineFile}`))
       : null
-    if (prior?.version === 2) budgets.push(prior.locales)
+    if (prior?.version === 2) parentBudgets.push(prior.locales)
     else {
-      const historical = historicalBudget(opts.baseRef)
+      const historical = historicalBudget(baseRef)
       if (prior) {
         for (const [locale, modules] of Object.entries(historical)) {
           for (const [module, debt] of Object.entries(modules)) {
@@ -179,18 +180,21 @@ function checkBaseline(perLocale, opts) {
           }
         }
       }
-      budgets.push(historical)
+      parentBudgets.push(historical)
     }
   }
+  if (parentBudgets.length) budgetGroups.push(parentBudgets)
   for (const [locale, modules] of Object.entries(current)) {
     for (const [module, debt] of Object.entries(modules)) {
       const formerCoreModule = module.includes('/') && !modules[module.split('/').pop()]
         ? module.split('/').pop()
         : null
       for (const kind of ['identical', 'short', 'empty']) {
-        for (const budget of budgets) {
-          const moduleBudget = budget[locale]?.[module] ?? (formerCoreModule ? budget[locale]?.[formerCoreModule] : undefined)
-          const allowed = new Set(moduleBudget?.[kind] ?? [])
+        for (const group of budgetGroups) {
+          const allowed = new Set(group.flatMap((budget) => {
+            const moduleBudget = budget[locale]?.[module] ?? (formerCoreModule ? budget[locale]?.[formerCoreModule] : undefined)
+            return moduleBudget?.[kind] ?? []
+          }))
           const added = debt[kind].filter((key) => !allowed.has(key))
           if (added.length) throw new Error(`New ${kind} translations in ${locale}/${module}: ${added.join(', ')}. For intentional exceptions, see scripts/i18n-values-allowlist.json.`)
         }

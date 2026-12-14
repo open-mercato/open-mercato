@@ -353,6 +353,7 @@
   "checkout.payPage.fields.booleanTrue": "Si",
   "checkout.payPage.fields.customAmount": "Importe",
   "checkout.payPage.fields.selectPlaceholder": "Seleccionar...",
+  "checkout.payPage.footer.operatedBy": "Operado por {name}",
   "checkout.payPage.footer.subtitle": "Pagina publica de pago configurada en checkout.",
   "checkout.payPage.header.autoProvider": "Configurado en checkout",
   "checkout.payPage.header.pageLabel": "Pagina",
