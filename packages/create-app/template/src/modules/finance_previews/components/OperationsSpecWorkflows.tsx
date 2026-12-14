@@ -337,6 +337,7 @@ function Schedule({ title, rows }: { title: string; rows: ScheduleRow[] }) {
             pageSize: 12,
             total: rows.length,
             totalPages: Math.max(1, Math.ceil(rows.length / 12)),
+            totalIsCapped: false,
             onPageChange: setPage,
           }}
           emptyState={<EmptyState title={common.empty} size="sm" />}
