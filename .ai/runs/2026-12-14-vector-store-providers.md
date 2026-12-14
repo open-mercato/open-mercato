@@ -58,9 +58,9 @@ Implement app-owned npm vector-store providers (`@open-mercato/search/vector/pro
 
 ### Phase 1: Stock characterization & provider port/resolver
 
-- [ ] 1.1 Characterize stock pgvector behavior on existing unit/pg tests
-- [ ] 1.2 Add `@open-mercato/search/vector/provider` contract, registry, resolver, runtime, and conformance suite
-- [ ] 1.3 Add CLI `vector-providers` generator, bootstrap wiring, watch plan, and app/template provider manifests
+- [x] 1.1 Characterize stock pgvector behavior on existing unit/pg tests — 6739a59689
+- [x] 1.2 Add `@open-mercato/search/vector/provider` contract, registry, resolver, runtime, and conformance suite — 330cd6a939
+- [x] 1.3 Add CLI `vector-providers` generator, bootstrap wiring, watch plan, and app/template provider manifests — bbda1cffd2
 
 ### Phase 2: Provider packages
 
