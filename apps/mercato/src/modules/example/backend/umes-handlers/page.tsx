@@ -420,7 +420,7 @@ export default function UmesHandlersPage() {
                 </div>
                 <div
                   data-testid={`phase-ad-status-${row.id.toLowerCase()}`}
-                  className={row.ok ? 'min-w-0 text-sm text-green-700' : 'min-w-0 text-sm text-amber-700'}
+                  className={row.ok ? 'min-w-0 text-sm text-status-success-text' : 'min-w-0 text-sm text-status-warning-text'}
                 >
                   {row.ok ? t('example.umes.handlers.phaseAD.status.ok') : t('example.umes.handlers.phaseAD.status.missing')}
                 </div>
