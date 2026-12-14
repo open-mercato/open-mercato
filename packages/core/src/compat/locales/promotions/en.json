@@ -1,5 +1,6 @@
 {
   "auth.acl.modules.promotions": "Promotions",
+  "notifications.categories.promotions": "Promotions",
   "promotions.audit.code.create": "Create promotional code",
   "promotions.audit.code.delete": "Delete promotional code",
   "promotions.audit.code.update": "Update promotional code",
@@ -268,6 +269,9 @@
   "promotions.list.searchPlaceholder": "Search promotions...",
   "promotions.list.title": "Promotions",
   "promotions.nav.group": "Promotions",
+  "promotions.notifications.usageReinstateBlocked.bodyCancelled": "Order {orderId} was revived, but its promotion or code usage could not be restored without exceeding a limit. The order was returned to cancelled.",
+  "promotions.notifications.usageReinstateBlocked.bodyNotCancelled": "Order {orderId} was revived, but its promotion or code usage could not be restored without exceeding a limit. The order could not be cancelled, so it stays live with a discount that no usage backs. Review it.",
+  "promotions.notifications.usageReinstateBlocked.title": "Promotion usage could not be reinstated",
   "promotions.operators.eq": "Equals",
   "promotions.operators.gt": "Greater than",
   "promotions.operators.gte": "Greater than or equal",

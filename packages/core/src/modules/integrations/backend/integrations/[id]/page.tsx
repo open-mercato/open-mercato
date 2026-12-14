@@ -1347,6 +1347,8 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                       fields={credentialFormFields}
                       initialValues={credentialFormValues}
                       onSubmit={handleSaveCredentials}
+                      readOnly={isSavingCredentials}
+                      readOnlyDisplay="fields"
                       embedded
                       hideFooterActions
                     />
