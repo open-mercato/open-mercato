@@ -968,129 +968,135 @@ export function VectorSearchSection({
               <Spinner size="sm" />
               <span>{t('search.settings.loadingLabel', 'Loading settings...')}</span>
             </div>
-          ) : isStoreUnavailable ? (
-            storeUnavailableBanner
-          ) : !isEmbeddingConfigured ? (
-            <div className="p-4 rounded-md bg-status-warning-bg border border-status-warning-border">
-              <div className="flex items-start gap-3">
-                <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-                <div>
-                  <p className="text-sm font-medium text-status-warning-text">
-                    {t('search.settings.vectorNotConfigured', 'No embedding provider configured')}
-                  </p>
-                  <p className="text-xs text-status-warning-text mt-1">
-                    {t('search.settings.vectorNotConfiguredHint', 'Configure an embedding provider in the Configuration tab to enable indexing.')}
-                  </p>
-                </div>
-              </div>
-            </div>
           ) : (
             <div className="space-y-4">
-              {/* Document Count */}
-              {embeddingSettings?.documentCount !== null && embeddingSettings?.documentCount !== undefined && (
-                <div className="rounded-md border border-border p-4 max-w-xs">
-                  <p className="text-sm text-muted-foreground">{t('search.settings.vectorDocumentsLabel', 'Embeddings')}</p>
-                  <p className="text-2xl font-bold">{embeddingSettings.documentCount.toLocaleString()}</p>
-                </div>
-              )}
-
-              {/* Auto-Indexing Toggle */}
-              <div className="flex items-start gap-4 p-4 rounded-md border border-border">
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <input
-                      id="search-auto-indexing"
-                      type="checkbox"
-                      className="h-4 w-4 rounded border-muted-foreground/40"
-                      checked={autoIndexingChecked}
-                      onChange={(event) => updateAutoIndexing(event.target.checked)}
-                      disabled={autoIndexingDisabled}
-                    />
-                    <Label htmlFor="search-auto-indexing" className="text-sm font-medium">
-                      {t('search.settings.autoIndexing.label', 'Enable auto-indexing')}
-                    </Label>
-                    {embeddingSaving ? <Spinner size="sm" className="text-muted-foreground" /> : null}
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1 ml-6">
-                    {t('search.settings.autoIndexing.description', 'Automatically index new and updated records for vector search.')}
-                  </p>
-                  {embeddingSettings?.autoIndexingLocked && (
-                    <p className="text-xs text-destructive mt-1 ml-6">
-                      {t('search.settings.autoIndexing.locked', 'Disabled via environment variable.')}
-                    </p>
-                  )}
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+                <p className="text-xs text-muted-foreground" data-testid="vector-reindex-destination">
+                  {t('search.settings.vectorReindex.destination', 'Destination: {{store}} · Current tenant', {
+                    store: activeStoreLabel,
+                  })}
+                </p>
+                {storeStatusBadge}
               </div>
 
-              {/* Reindex Actions */}
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-sm font-semibold">{t('search.settings.vectorReindex.title', 'Reindex Data')}</h3>
-                  <p className="text-xs text-muted-foreground" data-testid="vector-reindex-destination">
-                    {t('search.settings.vectorReindex.destination', 'Destination: {{store}} · Current tenant', {
-                      store: activeStoreLabel,
-                    })}
-                  </p>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {t('search.settings.vectorReindex.description', 'Rebuild vector embeddings for all indexed entities. This will purge existing data and regenerate all embeddings.')}
-                </p>
-
-                {!activeStoreCanPurge && (
-                  <div role="alert" className="p-3 rounded-md bg-status-warning-bg border border-status-warning-border">
-                    <p className="text-xs text-status-warning-text">
-                      {t('search.settings.vectorReindex.purgeUnsupported', 'Full rebuild with purge is not supported by the active vector store.')}
-                    </p>
-                  </div>
-                )}
-
-                {/* Active reindex lock banner */}
-                {vectorReindexLock && (
-                  <div className="p-3 rounded-md bg-status-info-bg border border-status-info-border">
-                    <div className="flex items-start gap-3">
-                      <Spinner size="sm" className="flex-shrink-0 mt-0.5 text-status-info-icon" />
-                      <div className="flex-1">
-                        <p className="text-sm font-medium text-status-info-text">
-                          {t('search.settings.reindexInProgress', 'Reindex operation in progress')}
-                        </p>
-                        <p className="text-xs text-status-info-text mt-1">
-                          {t('search.settings.reindexInProgressDetails', 'Action: {{action}} | Started {{minutes}} minutes ago', {
-                            action: vectorReindexLock.action,
-                            minutes: vectorReindexLock.elapsedMinutes,
-                          })}
-                        </p>
-                      </div>
+              {isStoreUnavailable ? (
+                storeUnavailableBanner
+              ) : !isEmbeddingConfigured ? (
+                <div className="p-4 rounded-md bg-status-warning-bg border border-status-warning-border">
+                  <div className="flex items-start gap-3">
+                    <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <div>
+                      <p className="text-sm font-medium text-status-warning-text">
+                        {t('search.settings.vectorNotConfigured', 'No embedding provider configured')}
+                      </p>
+                      <p className="text-xs text-status-warning-text mt-1">
+                        {t('search.settings.vectorNotConfiguredHint', 'Configure an embedding provider in the Configuration tab to enable indexing.')}
+                      </p>
                     </div>
                   </div>
-                )}
-
-                <div className="flex items-center gap-2 p-2 rounded bg-status-warning-bg">
-                  <svg className="h-4 w-4 text-status-warning-icon flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                  </svg>
-                  <p className="text-xs text-status-warning-text">
-                    {t('search.settings.vectorReindex.warning', 'This may take a while for large datasets and will consume API credits.')}
-                  </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  onClick={handleVectorReindexClick}
-                  disabled={embeddingLoading || embeddingSaving || vectorReindexing || vectorReindexLock !== null || isStoreUnavailable || !activeStoreCanPurge}
-                >
-                  {vectorReindexing || vectorReindexLock !== null ? (
-                    <>
-                      <Spinner size="sm" className="mr-2" />
-                      {t('search.settings.vectorReindex.running', 'Reindexing...')}
-                    </>
-                  ) : (
-                    t('search.settings.vectorReindex.button', 'Full Reindex')
+              ) : (
+                <>
+                  {/* Document Count */}
+                  {embeddingSettings?.documentCount !== null && embeddingSettings?.documentCount !== undefined && (
+                    <div className="rounded-md border border-border p-4 max-w-xs">
+                      <p className="text-sm text-muted-foreground">{t('search.settings.vectorDocumentsLabel', 'Embeddings')}</p>
+                      <p className="text-2xl font-bold">{embeddingSettings.documentCount.toLocaleString()}</p>
+                    </div>
                   )}
-                </Button>
-              </div>
+
+                  {/* Auto-Indexing Toggle */}
+                  <div className="flex items-start gap-4 p-4 rounded-md border border-border">
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="search-auto-indexing"
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-muted-foreground/40"
+                          checked={autoIndexingChecked}
+                          onChange={(event) => updateAutoIndexing(event.target.checked)}
+                          disabled={autoIndexingDisabled}
+                        />
+                        <Label htmlFor="search-auto-indexing" className="text-sm font-medium">
+                          {t('search.settings.autoIndexing.label', 'Enable auto-indexing')}
+                        </Label>
+                        {embeddingSaving ? <Spinner size="sm" className="text-muted-foreground" /> : null}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-1 ml-6">
+                        {t('search.settings.autoIndexing.description', 'Automatically index new and updated records for vector search.')}
+                      </p>
+                      {embeddingSettings?.autoIndexingLocked && (
+                        <p className="text-xs text-destructive mt-1 ml-6">
+                          {t('search.settings.autoIndexing.locked', 'Disabled via environment variable.')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Reindex Actions */}
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-semibold">{t('search.settings.vectorReindex.title', 'Reindex Data')}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t('search.settings.vectorReindex.description', 'Rebuild vector embeddings for all indexed entities. This will purge existing data and regenerate all embeddings.')}
+                    </p>
+
+                    {!activeStoreCanPurge && (
+                      <div role="alert" className="p-3 rounded-md bg-status-warning-bg border border-status-warning-border">
+                        <p className="text-xs text-status-warning-text">
+                          {t('search.settings.vectorReindex.purgeUnsupported', 'Full rebuild with purge is not supported by the active vector store.')}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Active reindex lock banner */}
+                    {vectorReindexLock && (
+                      <div className="p-3 rounded-md bg-status-info-bg border border-status-info-border">
+                        <div className="flex items-start gap-3">
+                          <Spinner size="sm" className="flex-shrink-0 mt-0.5 text-status-info-icon" />
+                          <div className="flex-1">
+                            <p className="text-sm font-medium text-status-info-text">
+                              {t('search.settings.reindexInProgress', 'Reindex operation in progress')}
+                            </p>
+                            <p className="text-xs text-status-info-text mt-1">
+                              {t('search.settings.reindexInProgressDetails', 'Action: {{action}} | Started {{minutes}} minutes ago', {
+                                action: vectorReindexLock.action,
+                                minutes: vectorReindexLock.elapsedMinutes,
+                              })}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 p-2 rounded bg-status-warning-bg">
+                      <svg className="h-4 w-4 text-status-warning-icon flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                      </svg>
+                      <p className="text-xs text-status-warning-text">
+                        {t('search.settings.vectorReindex.warning', 'This may take a while for large datasets and will consume API credits.')}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      onClick={handleVectorReindexClick}
+                      disabled={embeddingLoading || embeddingSaving || vectorReindexing || vectorReindexLock !== null || isStoreUnavailable || !activeStoreCanPurge}
+                    >
+                      {vectorReindexing || vectorReindexLock !== null ? (
+                        <>
+                          <Spinner size="sm" className="mr-2" />
+                          {t('search.settings.vectorReindex.running', 'Reindexing...')}
+                        </>
+                      ) : (
+                        t('search.settings.vectorReindex.button', 'Full Reindex')
+                      )}
+                    </Button>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </TabsContent>
