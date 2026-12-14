@@ -976,14 +976,18 @@
         border-color: var(--line); background: var(--hover); color: var(--muted); cursor: progress;
       }
       .git-repo-grid {
-        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.5fr); align-items: center; gap: 8px;
+        grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px;
         padding-top: 14px; border-top: 1px solid var(--line);
       }
-      .git-repo-grid:has(#git-repo-owner-field[hidden]) { grid-template-columns: minmax(0, 1fr); }
-      .git-repo-field[hidden], .git-repo-field[hidden] + .git-repo-slash { display: none; }
-      .git-repo-slash { color: var(--muted); font-size: 16px; }
-      .git-repo-submit { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .git-repo-submit .git-repo-field { flex: none; }
+      .git-repo-field[hidden] { display: none; }
+      .git-repo-field[hidden] + .git-repo-field { grid-column: 1 / -1; }
+      .git-repo-label { font-size: 12px; font-weight: 400; line-height: 1.4; }
+      .git-repo-preview {
+        grid-column: 1 / -1; margin: -4px 0 0; color: var(--muted); overflow-wrap: anywhere;
+        font: 400 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .git-repo-preview:empty { display: none; }
+      .start .git-repo-shell #git-repo-action { width: 100%; min-height: 34px; }
       .git-repo-input,
       .git-repo-select {
         min-height: 34px; padding: 0 10px; border-color: var(--line); border-radius: 8px; background: transparent;
@@ -1192,24 +1196,22 @@
         </div>
         <div class="git-repo-grid" id="git-repo-grid" hidden>
           <label class="git-repo-field" id="git-repo-owner-field" hidden>
-            <span class="git-repo-label sr-only" id="git-repo-owner-label">Owner</span>
+            <span class="git-repo-label" id="git-repo-owner-label">Owner</span>
             <select class="git-repo-select" id="git-repo-owner"></select>
           </label>
-          <span class="git-repo-slash" aria-hidden="true">/</span>
           <label class="git-repo-field">
-            <span class="git-repo-label sr-only" id="git-repo-name-label">Repository</span>
+            <span class="git-repo-label" id="git-repo-name-label">Repository</span>
             <input class="git-repo-input" id="git-repo-name" type="text" autocomplete="off" />
           </label>
-          <div class="git-repo-submit">
-            <label class="git-repo-field">
-              <span class="git-repo-label sr-only" id="git-repo-visibility-label">Visibility</span>
-              <select class="git-repo-select" id="git-repo-visibility">
-                <option value="private">Private</option>
-                <option value="public">Public</option>
-              </select>
-            </label>
-            <button class="button secondary" id="git-repo-action" type="button" hidden></button>
-          </div>
+          <div class="git-repo-preview" id="git-repo-preview"></div>
+          <label class="git-repo-field">
+            <span class="git-repo-label" id="git-repo-visibility-label">Visibility</span>
+            <select class="git-repo-select" id="git-repo-visibility">
+              <option value="private">Private</option>
+              <option value="public">Public</option>
+            </select>
+          </label>
+          <button class="button secondary" id="git-repo-action" type="button" hidden></button>
         </div>
         <div class="git-repo-secondary" id="git-repo-secondary" hidden></div>
       </section>
@@ -1256,6 +1258,7 @@
       const gitRepoVisibility = document.getElementById('git-repo-visibility')
       const gitRepoAction = document.getElementById('git-repo-action')
       const gitRepoToggle = document.getElementById('git-repo-toggle')
+      const gitRepoPreview = document.getElementById('git-repo-preview')
       const gitRepoLink = document.getElementById('git-repo-link')
       const gitRepoSecondary = document.getElementById('git-repo-secondary')
       const activityList = document.getElementById('activity-list')
@@ -2393,8 +2396,16 @@
         }
       }
 
+      function renderGitRepoPreview() {
+        const owner = gitRepoOwnerField.hidden ? '' : gitRepoOwner.value.trim()
+        const repoName = gitRepoName.value.trim()
+        gitRepoPreview.textContent = owner && repoName ? `github.com/${owner}/${repoName}` : ''
+      }
+
+      gitRepoOwner.addEventListener('change', renderGitRepoPreview)
       gitRepoName.addEventListener('input', () => {
         gitRepoName.dataset.userEdited = 'true'
+        renderGitRepoPreview()
       })
 
       async function startGitRepoFlow() {
@@ -2555,6 +2566,7 @@
           void startGitRepoFlow()
         }
 
+        renderGitRepoPreview()
         gitRepoName.disabled = busy || !showForm
         gitRepoVisibility.disabled = busy || !showForm
         gitRepoOwner.disabled = busy || !showOwnerField
