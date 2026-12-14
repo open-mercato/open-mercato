@@ -71,6 +71,7 @@ describe('findTriggerOperandProblem', () => {
     expect(findTriggerOperandProblem('gt', 5)).toBeNull()
     expect(findTriggerOperandProblem('in', ['paid'])).toBeNull()
     expect(findTriggerOperandProblem('gt', '')).toBeNull()
+    expect(findTriggerOperandProblem('in', '  ')).toBeNull()
     expect(findTriggerOperandProblem('eq', '5')).toBe('text')
     expect(findTriggerOperandProblem('eq', '005')).toBeNull()
     expect(findTriggerOperandProblem('startsWith', '5')).toBeNull()

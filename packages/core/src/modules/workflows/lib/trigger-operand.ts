@@ -1,13 +1,3 @@
-/**
- * Operator-aware text <-> operand conversion for trigger filter conditions.
- *
- * `evaluateFilterConditions` compares operands by type: gt/gte/lt/lte need a
- * number, in/notIn need an array, and text operators need a string. The editor
- * only has a text box, so these helpers turn what the user typed into the
- * operand its operator compares against, and render a stored operand back to
- * text that parses to the same value.
- */
-
 const NUMERIC_OPERATORS = new Set(['gt', 'gte', 'lt', 'lte'])
 const LIST_OPERATORS = new Set(['in', 'notIn'])
 const JSON_OPERATORS = new Set(['eq', 'neq', 'in', 'notIn'])
@@ -61,7 +51,7 @@ export function retargetTriggerOperand(operator: string, value: unknown): unknow
 export type TriggerOperandProblem = 'number' | 'list' | 'text'
 
 export function findTriggerOperandProblem(operator: string, value: unknown): TriggerOperandProblem | null {
-  if (value === '' || value === undefined) return null
+  if (value === undefined || (typeof value === 'string' && value.trim() === '')) return null
   if (NUMERIC_OPERATORS.has(operator)) return typeof value === 'number' && Number.isFinite(value) ? null : 'number'
   if (LIST_OPERATORS.has(operator)) return Array.isArray(value) ? null : 'list'
   if (JSON_OPERATORS.has(operator) && typeof value === 'string' && typeof parseJsonLiteral(value.trim()) !== 'string') return 'text'

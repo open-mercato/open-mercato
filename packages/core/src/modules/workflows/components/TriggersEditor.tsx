@@ -250,7 +250,7 @@ export function TriggersEditor({ value, onChange }: TriggersEditorProps) {
                 <div className="space-y-2">
                   <Label>{t('workflows.triggers.fields.filterConditions', 'Filter conditions')}</Label>
                   {filters.map((condition, index) => (
-                    <div key={index} className="grid grid-cols-[1fr_auto_1fr_auto] items-center gap-2">
+                    <div key={index} className="grid grid-cols-[1fr_auto_1fr_auto] items-start gap-2">
                       <Input
                         value={condition.field}
                         placeholder={t('workflows.triggers.placeholders.orderId', 'field')}
