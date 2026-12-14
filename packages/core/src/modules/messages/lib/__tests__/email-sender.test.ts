@@ -141,4 +141,56 @@ describe('messages email sender', () => {
       }),
     )
   })
+
+  it('reads email attachments via resolveForAttachmentRecord across remote storage providers', async () => {
+    const em = createEm()
+    const read = jest.fn(async () => ({ buffer: Buffer.from('cloud-pdf-bytes') }))
+    const resolveForAttachmentRecord = jest.fn(async () => ({ key: 'cloudflare-r2', read }))
+    const resolveForPartition = jest.fn()
+
+    await sendMessageEmailToRecipient({
+      em: em as never,
+      message: {
+        ...baseMessage,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      } as never,
+      recipientUserId: 'user-2',
+      recipientEmail: 'user2@example.com',
+      sender: { name: 'Alice', email: 'alice@example.com' },
+      objects: [],
+      attachments: [
+        {
+          fileName: 'cloud-invoice.pdf',
+          fileSize: 15,
+          mimeType: 'application/pdf',
+          partitionCode: 'private',
+          storagePath: 'private/org_org-1/tenant_tenant-1/cloud-invoice.pdf',
+          storageDriver: 'cloudflare-r2',
+        },
+      ],
+      storageDriverFactory: {
+        resolveForAttachmentRecord,
+        resolveForPartition,
+      } as never,
+    })
+
+    expect(resolveForAttachmentRecord).toHaveBeenCalledWith(
+      { partitionCode: 'private', storageDriver: 'cloudflare-r2' },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(resolveForPartition).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledWith('private', 'private/org_org-1/tenant_tenant-1/cloud-invoice.pdf')
+    expect(sendEmailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          {
+            filename: 'cloud-invoice.pdf',
+            content: Buffer.from('cloud-pdf-bytes').toString('base64'),
+            contentType: 'application/pdf',
+          },
+        ],
+      }),
+    )
+  })
 })

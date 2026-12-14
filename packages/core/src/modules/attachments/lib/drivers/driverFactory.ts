@@ -270,12 +270,22 @@ export class StorageDriverFactory {
     if (partition && !canUseAttachmentPartition(partition, scope)) {
       throw new AttachmentStorageConfigurationError('partition_missing')
     }
+    assertAttachmentStoragePartitionExists(Boolean(partition))
 
     if (!explicitDriver || (partition && (partition.storageDriver ?? 'local') === explicitDriver)) {
       return this.resolveForPartition(record.partitionCode, scope)
     }
 
-    // Explicit driver differs from partition's current driver (or partition is missing)
+    if (partition && getAttachmentStoragePolicy() === 'strict') {
+      if (typeof partition.storageDriver !== 'string' || partition.storageDriver.trim().length === 0) {
+        throw new AttachmentStorageConfigurationError('driver_missing')
+      }
+      if (!this.isRegisteredDriverKey(partition.storageDriver)) {
+        throw new AttachmentStorageConfigurationError('unknown_driver')
+      }
+    }
+
+    // Explicit driver differs from partition's current driver (or partition is missing under legacy)
     const isKnownRemote = Boolean(
       findCachedStorageProviderRegistration(explicitDriver) ||
       this.externalDrivers.has(explicitDriver) ||

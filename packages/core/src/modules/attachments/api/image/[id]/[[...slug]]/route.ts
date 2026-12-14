@@ -1,6 +1,10 @@
 import { resolveAttachmentPartition } from '../../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
-import { assertAttachmentStoragePartitionExists } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import {
+  assertAttachmentStoragePartitionExists,
+  isAttachmentStorageConfigurationError,
+} from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../../../../lib/access-runner'
 import { attachmentAccessErrorResponse } from '../../../../lib/access-errors'
 import { NextRequest, NextResponse } from 'next/server'
@@ -29,6 +33,27 @@ import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attach
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('attachments').child({ component: 'image' })
+
+const MISSING_STORAGE_OBJECT_CODES = new Set([
+  'ENOENT',
+  'NoSuchKey',
+  'NotFound',
+  'BlobNotFound',
+  'object_not_found',
+])
+
+function isMissingStorageObjectError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode]
+  return values.some((value) => typeof value === 'string' && MISSING_STORAGE_OBJECT_CODES.has(value))
+}
 
 const querySchema = z.object({
   width: z.coerce.number().int().min(1).max(4000).optional(),
@@ -89,10 +114,16 @@ async function readAttachmentImage(
     return NextResponse.json({ error: 'Unsupported media type' }, { status: 400 })
   }
 
-  const driver = await storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+  const storageScope = {
     tenantId: attachment.tenantId ?? '',
     organizationId: attachment.organizationId ?? '',
-  })
+  }
+  const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        storageScope,
+      )
+    : await storageDriverFactory.resolveForPartition(attachment.partitionCode, storageScope)
   const cacheKey = buildThumbnailCacheKey(width, height, cropType)
   try {
     let buffer: Buffer | null = null
@@ -146,6 +177,16 @@ async function readAttachmentImage(
       },
     })
   } catch (error) {
+    if (isAttachmentStorageConfigurationError(error)) throw error
+    if (isMissingStorageObjectError(error)) {
+      logger.warn('Attachment image missing from storage', {
+        attachmentId: attachment.id,
+        partitionCode: attachment.partitionCode,
+        storagePath: attachment.storagePath,
+        err: error,
+      })
+      return NextResponse.json({ error: 'File not available', code: 'STORAGE_FILE_MISSING' }, { status: 404 })
+    }
     logger.error('Image read failed', { err: error })
     return NextResponse.json({ error: 'Failed to render image' }, { status: 500 })
   }

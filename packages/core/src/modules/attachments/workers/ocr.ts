@@ -47,10 +47,16 @@ export async function runAttachmentOcrJob(rawPayload: AttachmentOcrJob, deps: At
     logger.info('Attachment removed before OCR ran; skipping', { attachmentId: job.attachmentId })
     return
   }
-  const driver = await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+  const driverScope = {
     tenantId: attachment.tenantId ?? '',
     organizationId: attachment.organizationId ?? '',
-  })
+  }
+  const driver = typeof deps.storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await deps.storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        driverScope,
+      )
+    : await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, driverScope)
   await processAttachmentOcr(
     deps.em,
     {
