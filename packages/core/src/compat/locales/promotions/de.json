@@ -1,5 +1,6 @@
 {
   "auth.acl.modules.promotions": "Aktionen",
+  "notifications.categories.promotions": "Aktionen",
   "promotions.audit.code.create": "Create promotional code",
   "promotions.audit.code.delete": "Delete promotional code",
   "promotions.audit.code.update": "Update promotional code",
@@ -268,6 +269,9 @@
   "promotions.list.searchPlaceholder": "Promotions durchsuchen...",
   "promotions.list.title": "Promotions",
   "promotions.nav.group": "Promotions",
+  "promotions.notifications.usageReinstateBlocked.bodyCancelled": "Die Bestellung {orderId} wurde reaktiviert, aber die Nutzung ihrer Aktion oder ihres Codes konnte nicht wiederhergestellt werden, ohne ein Limit zu überschreiten. Die Bestellung wurde wieder storniert.",
+  "promotions.notifications.usageReinstateBlocked.bodyNotCancelled": "Die Bestellung {orderId} wurde reaktiviert, aber die Nutzung ihrer Aktion oder ihres Codes konnte nicht wiederhergestellt werden, ohne ein Limit zu überschreiten. Die Bestellung konnte nicht storniert werden und bleibt daher aktiv, mit einem Rabatt, den keine Nutzung deckt. Bitte prüfen Sie sie.",
+  "promotions.notifications.usageReinstateBlocked.title": "Aktionsnutzung konnte nicht wiederhergestellt werden",
   "promotions.operators.eq": "Gleich",
   "promotions.operators.gt": "Größer als",
   "promotions.operators.gte": "Größer oder gleich",
