@@ -87,13 +87,7 @@ export const startsWith = textScorer('starts_with', `${I18N}.starts_with.field.v
 const regexConfig = baseConfigSchema.extend({
   pattern: z.string().min(1).superRefine((pattern, ctx) => {
     if (pattern.length > MAX_EVAL_PATTERN_LENGTH) {
-      ctx.addIssue({
-        code: 'too_big',
-        origin: 'string',
-        maximum: MAX_EVAL_PATTERN_LENGTH,
-        inclusive: true,
-        message: 'agent_orchestrator.evalAssertions.scorer.regex.errors.patternTooLong',
-      })
+      ctx.addIssue({ code: 'too_big', origin: 'string', maximum: MAX_EVAL_PATTERN_LENGTH, inclusive: true })
     }
   }),
   path: z.string().optional(),
@@ -114,6 +108,7 @@ export const regex: ScorerDefinition<RegexConfig> = {
       labelKey: `${I18N}.regex.field.pattern`,
       hintKey: `${I18N}.regex.field.pattern.hint`,
       required: true,
+      maxLength: MAX_EVAL_PATTERN_LENGTH,
     },
     { name: 'path', kind: 'text', labelKey: `${I18N}.field.path`, hintKey: `${I18N}.field.path.hint` },
     { name: 'caseInsensitive', kind: 'boolean', labelKey: `${I18N}.field.caseInsensitive`, default: false },
