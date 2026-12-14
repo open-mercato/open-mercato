@@ -13,7 +13,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Schema: operation_key column, partial unique index, ledger entity, migration and privacy entry | inline | todo | — |
+| 1 | 1.1 | Schema: operation_key column, partial unique index, ledger entity, migration and privacy entry | inline | done | pending |
 | 1 | 1.2 | Ledger helpers: read, retire and re-link a payment operation key | inline | todo | — |
 | 1 | 1.3 | Keyed sales.payments.create: fast-path read, ledger insert, duplicate and 409 answers | inline | todo | — |
 | 1 | 1.4 | Keep the ledger in step on undo, redo, delete and the order-graph paths | inline | todo | — |

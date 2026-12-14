@@ -1791,6 +1791,11 @@ export class SalesCreditMemoLine {
 @Entity({ tableName: 'sales_payments' })
 @Index({ name: 'sales_payments_scope_idx', properties: ['order', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_payments_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
+@Index({
+  name: 'sales_payments_order_operation_key_unique',
+  expression:
+    'create unique index "sales_payments_order_operation_key_unique" on "sales_payments" ("order_id", "operation_key") where "operation_key" is not null',
+})
 export class SalesPayment {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1809,6 +1814,9 @@ export class SalesPayment {
 
   @Property({ name: 'payment_reference', type: 'text', nullable: true })
   paymentReference?: string | null
+
+  @Property({ name: 'operation_key', type: 'text', nullable: true })
+  operationKey?: string | null
 
   @Property({ name: 'status_entry_id', type: 'uuid', nullable: true })
   statusEntryId?: string | null
@@ -1851,6 +1859,43 @@ export class SalesPayment {
 
   @OneToMany(() => SalesPaymentAllocation, (allocation) => allocation.payment)
   allocations = new Collection<SalesPaymentAllocation>(this)
+}
+
+// Reserves a payment operation key for life. Rows are never deleted: removing the
+// payment only clears payment_id. Plain uuid columns, because orders and payments
+// are hard-deleted while the ledger outlives both.
+@Entity({ tableName: 'sales_payment_operation_keys' })
+@Index({ name: 'sales_payment_operation_keys_scope_idx', properties: ['tenantId', 'organizationId', 'orderId'] })
+@Unique({ name: 'sales_payment_operation_keys_order_key_unique', properties: ['orderId', 'operationKey'] })
+export class SalesPaymentOperationKey {
+  [OptionalProps]?: 'paymentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'order_id', type: 'uuid' })
+  orderId!: string
+
+  @Property({ name: 'operation_key', type: 'text' })
+  operationKey!: string
+
+  @Property({ name: 'payment_id', type: 'uuid', nullable: true })
+  paymentId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'amount_' })
+  amount!: MoneyColumns
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }
 
 @Entity({ tableName: 'sales_payment_allocations' })

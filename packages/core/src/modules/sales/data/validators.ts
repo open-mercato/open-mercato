@@ -1232,6 +1232,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).optional(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),
@@ -1261,11 +1262,12 @@ export const paymentCreateSchema = scoped.extend({
     .optional(),
 })
 
+// A payment's operation key is set once, at create, and never changes.
 export const paymentUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(paymentCreateSchema.partial())
+  .merge(paymentCreateSchema.omit({ operationKey: true }).partial())
 
 export const noteCreateSchema = scoped.extend({
   contextType: z.enum(['order', 'quote', 'invoice', 'credit_memo']),
