@@ -61,6 +61,11 @@ export async function register(): Promise<void> {
       const { initializeEventTransports } = await import('@open-mercato/events/transport')
       const eventTransportManifest = await import('@/.mercato/generated/event-transport-providers.generated')
       await initializeEventTransports(eventTransportManifest.eventTransportProviders)
+      const vectorManifest = await import('@/.mercato/generated/vector-providers.generated')
+      if (vectorManifest.vectorProviders.length > 0 || process.env.VECTOR_STORE_PROVIDER?.trim()) {
+        const { initializeVectorStoreProviders } = await import('@open-mercato/search/vector/provider')
+        await initializeVectorStoreProviders(vectorManifest.vectorProviders)
+      }
     } catch (error) {
       const nodeProcess = process
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

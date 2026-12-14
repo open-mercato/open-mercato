@@ -40,6 +40,7 @@ import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guide
 import { setSchedulerTriggerProviderManifestLoader } from '@open-mercato/scheduler/trigger-provider'
 import { setRateLimitProviderManifestLoader } from '@open-mercato/shared/lib/ratelimit/provider'
 import { setEventTransportManifestLoader } from '@open-mercato/events/transport'
+import { setVectorStoreProviderManifestLoader } from '@open-mercato/search/vector/provider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -63,6 +64,7 @@ registerGuidedTourRegistryLoader(async () => {
 setSchedulerTriggerProviderManifestLoader(() => import('@/.mercato/generated/scheduler-providers.generated'))
 setRateLimitProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-providers.generated'))
 setEventTransportManifestLoader(() => import('@/.mercato/generated/event-transport-providers.generated'))
+setVectorStoreProviderManifestLoader(() => import('@/.mercato/generated/vector-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

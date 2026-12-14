@@ -23,10 +23,11 @@ jest.mock('../generators', () => ({
   generateSchedulerProviders: jest.fn(),
   generateRateLimitProviders: jest.fn(),
   generateEventTransportProviders: jest.fn(),
+  generateVectorProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -54,6 +55,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateSchedulerProviders).mockImplementation(async () => { calls.push('scheduler-providers'); return unchanged })
     jest.mocked(generators.generateRateLimitProviders).mockImplementation(async () => { calls.push('rate-limit-providers'); return unchanged })
     jest.mocked(generators.generateEventTransportProviders).mockImplementation(async () => { calls.push('event-transport-providers'); return unchanged })
+    jest.mocked(generators.generateVectorProviders).mockImplementation(async () => { calls.push('vector-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
   })
 
@@ -73,6 +75,7 @@ describe('runGenerateWatchSuite', () => {
     ['scheduler-providers', generators.generateSchedulerProviders],
     ['rate-limit-providers', generators.generateRateLimitProviders],
     ['event-transport-providers', generators.generateEventTransportProviders],
+    ['vector-providers', generators.generateVectorProviders],
   ] as const)('regenerates only the %s registry when the manifest appears or disappears', async (group, generate) => {
     jest.mocked(generate).mockResolvedValueOnce({
       ...unchanged,

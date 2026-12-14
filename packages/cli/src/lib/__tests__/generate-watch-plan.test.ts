@@ -77,9 +77,10 @@ describe('planGenerateWatchChanges', () => {
       change('scheduler-providers', '/app/src/providers/scheduler.ts'),
       change('rate-limit-providers', '/app/src/providers/rate-limit.ts'),
       change('event-transport-providers', '/app/src/providers/event-transport.ts'),
+      change('vector-providers', '/app/src/providers/vector.ts'),
     ])
     expect(plan.mode).toBe('incremental')
-    expect(plan.groups).toEqual(['web-research-adapters', 'cache-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi'])
+    expect(plan.groups).toEqual(['web-research-adapters', 'cache-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi'])
     expect(plan.registryOutputs).toEqual([])
     expect(plan.reasons).toEqual([])
   })
@@ -88,7 +89,7 @@ describe('planGenerateWatchChanges', () => {
     const path = '/customers/dependency.ts'
     const plan = planGenerateWatchChanges([change('api-route', '/customers/api/route.ts'), change(category, path)])
     expect(plan.mode).toBe('full')
-    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi'])
+    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi'])
     expect(plan.reasons).toEqual([expect.stringContaining(path)])
   })
 
