@@ -136,10 +136,10 @@ describe('@open-mercato/event-transport-provider-postgres', () => {
     expect(createdPools[0].pool.end).toHaveBeenCalledTimes(1)
   })
 
-  it('subscribes via LISTEN, dispatches notifications, handles disconnect reconnects, and unsubscribes cleanly', async () => {
+  it.each(['om_event_bridge', 'MyEvents'])('subscribes and reconnects on the exact channel %s', async (channel) => {
     jest.useFakeTimers()
     try {
-      const transport = createPostgresEventTransport({ reconnectDelayMs: 100 })
+      const transport = createPostgresEventTransport({ channel, reconnectDelayMs: 100 })
       const received: string[] = []
       const states: Array<{ state: string; reason?: string }> = []
 
@@ -155,10 +155,10 @@ describe('@open-mercato/event-transport-provider-postgres', () => {
       expect(handle.state).toBe('ready')
       expect(states).toEqual([{ state: 'ready', reason: undefined }])
       expect(createdClients).toHaveLength(1)
-      expect(createdClients[0].client.query).toHaveBeenCalledWith('LISTEN om_event_bridge')
+      expect(createdClients[0].client.query).toHaveBeenCalledWith(`LISTEN "${channel}"`)
 
       createdClients[0].client.emit('notification', {
-        channel: 'om_event_bridge',
+        channel,
         payload: '{"event":"example.todo.updated"}',
       })
       createdClients[0].client.emit('notification', {

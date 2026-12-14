@@ -274,7 +274,7 @@ export function createPostgresEventTransport(
         try {
           await client.connect()
           await lifecycle.ready()
-          await client.query(`LISTEN ${settings.channel}`)
+          await client.query(`LISTEN "${settings.channel}"`)
           if (unsubscribed || closed) {
             await client.end().catch(() => undefined)
             lifecycle.dispose()

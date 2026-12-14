@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { createPostgresEventTransport } from '@open-mercato/event-transport-provider-postgres'
 import {
   isDatabaseRuntimeEnabled,
   resolveCurrentDatabaseExecutionContext,
@@ -23,14 +22,13 @@ import {
   getActiveBrowserEventTransport,
   getBrowserEventTransportDiagnostics,
   getBrowserEventTransportState,
-  getInitializedPostgresEventTransport,
   isExplicitBrowserEventTransportSelected,
   registerEventTransportBeforeCloseHook,
   reportBrowserEventTransportSubscriptionState,
+  resolvePostgresEventTransport,
 } from './transport/runtime'
 import {
   isEventTransportError,
-  type EventTransportRuntime,
   type EventTransportSubscriptionHandle,
 } from './transport/types'
 import type { EmitOptions, EventPayload } from './types'
@@ -85,7 +83,6 @@ type BridgeEventClass = 'browser' | 'private' | 'unknown'
 type EnvelopeSource = 'postgres' | 'browser-transport'
 
 type BridgeState = {
-  postgresTransport: EventTransportRuntime | null
   postgresSubscription: EventTransportSubscriptionHandle | null
   postgresSubscribePromise: Promise<void> | null
   listeners: Map<CrossProcessEventListener, CrossProcessBridgeLane>
@@ -110,7 +107,6 @@ function getBridgeState(): BridgeState {
       }
       existing.listeners = migrated
     }
-    if (existing.postgresTransport === undefined) existing.postgresTransport = null
     if (existing.postgresSubscription === undefined) existing.postgresSubscription = null
     if (existing.postgresSubscribePromise === undefined) existing.postgresSubscribePromise = null
     if (existing.browserSubscription === undefined) existing.browserSubscription = null
@@ -121,7 +117,6 @@ function getBridgeState(): BridgeState {
     return existing as BridgeState
   }
   const created: BridgeState = {
-    postgresTransport: null,
     postgresSubscription: null,
     postgresSubscribePromise: null,
     listeners: new Map(),
@@ -167,12 +162,6 @@ function ensureLifecycleHooksRegistered(): void {
     registerEventTransportBeforeCloseHook(async () => {
       await closeBrowserSubscription()
       await closePostgresSubscription()
-      const currentState = getBridgeState()
-      const fallbackPostgres = currentState.postgresTransport
-      currentState.postgresTransport = null
-      if (fallbackPostgres && fallbackPostgres !== getInitializedPostgresEventTransport()) {
-        await fallbackPostgres.close().catch(() => undefined)
-      }
     })
   }
   if (!state.shutdownHookRegistered) {
@@ -181,17 +170,6 @@ function ensureLifecycleHooksRegistered(): void {
       await closeEventTransports()
     })
   }
-}
-
-function getPostgresTransport(): EventTransportRuntime {
-  ensureLifecycleHooksRegistered()
-  const initialized = getInitializedPostgresEventTransport()
-  if (initialized) return initialized
-  const state = getBridgeState()
-  if (!state.postgresTransport) {
-    state.postgresTransport = createPostgresEventTransport()
-  }
-  return state.postgresTransport
 }
 
 function listenerAcceptsEnvelope(
@@ -441,9 +419,11 @@ async function ensureCrossProcessListener(): Promise<void> {
   const state = getBridgeState()
   if (state.postgresSubscription || state.postgresSubscribePromise || !hasPgListeners(state)) return
 
-  const transport = getPostgresTransport()
+  ensureLifecycleHooksRegistered()
   let subscribePromise!: Promise<void>
   subscribePromise = (async () => {
+    const transport = await resolvePostgresEventTransport()
+    if (state.postgresSubscribePromise !== subscribePromise || !hasPgListeners(state)) return
     const handle = await transport.subscribe({
       onMessage: (serialized) => {
         try {
@@ -600,7 +580,9 @@ export async function publishCrossProcessEvent(
     return
   }
 
-  await getPostgresTransport().publish(serialized)
+  ensureLifecycleHooksRegistered()
+  const postgres = await resolvePostgresEventTransport()
+  await postgres.publish(serialized)
 }
 
 function fitsMessageLimit(serialized: string): boolean {

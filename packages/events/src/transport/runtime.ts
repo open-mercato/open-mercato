@@ -70,6 +70,7 @@ type InitializedEventTransportRuntime = {
 
 type EventTransportHostState = {
   loadManifest?: () => Promise<EventTransportManifest>
+  manifestPromise?: Promise<void>
   registrationsById: Map<string, RegisteredEventTransport>
   registrationsByPackage: Map<string, RegisteredEventTransport>
   initialization?: {
@@ -352,6 +353,18 @@ export function clearBrowserEventTransportSubscriptionState(): void {
   host.subscriptionReasonCode = undefined
 }
 
+async function ensureTransportManifest(timeoutMs: number): Promise<void> {
+  const host = getHost()
+  if (host.registrationsById.size > 0 || !host.loadManifest) return
+  host.manifestPromise ??= withDeadline(host.loadManifest, timeoutMs, 'load_failed').then((manifest) => {
+    if (!manifest || !Array.isArray(manifest.eventTransportProviders)) {
+      throw new EventTransportError('invalid_registration')
+    }
+    indexRegistrations(manifest.eventTransportProviders)
+  })
+  await host.manifestPromise
+}
+
 async function bootstrapEventTransports(
   selection: BrowserEventTransportSelection,
   registrations: readonly EventTransportRegistration[] | undefined,
@@ -364,49 +377,14 @@ async function bootstrapEventTransports(
   try {
     if (registrations !== undefined) {
       indexRegistrations(registrations)
-    } else if (host.registrationsById.size === 0 && host.loadManifest) {
-      const manifest = await withDeadline(host.loadManifest, timeoutMs, 'load_failed')
-      if (!manifest || !Array.isArray(manifest.eventTransportProviders)) {
-        throw new EventTransportError('invalid_registration')
-      }
-      indexRegistrations(manifest.eventTransportProviders)
+    } else {
+      await ensureTransportManifest(timeoutMs)
     }
 
     if (selection.mode === 'default') {
       const postgresEntry = findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_ID)
         ?? findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME)
-      if (postgresEntry) {
-        const context = {
-          providerId: postgresEntry.providerId,
-          packageName: postgresEntry.metadata.name,
-        }
-        let settings: unknown
-        if (postgresEntry.registration.settings) {
-          try {
-            settings = postgresEntry.registration.settings()
-          } catch (error) {
-            throw new EventTransportError('invalid_configuration', undefined, {
-              ...context,
-              cause: error,
-            })
-          }
-        }
-        const loaded = await withDeadline(
-          () => postgresEntry.registration.load(),
-          timeoutMs,
-          'load_failed',
-          context,
-        )
-        const definition = validateLoadedDefinition(loaded, postgresEntry)
-        const instance = await withDeadline(
-          (signal) => definition.createTransport({ settings, env, signal }),
-          timeoutMs,
-          'unavailable',
-          context,
-        )
-        const runtime = validateTransportRuntime(instance, postgresEntry)
-        host.postgresRuntime = runtime
-      }
+      if (postgresEntry) await resolvePostgresEventTransport({ env, timeoutMs })
       const resolved: InitializedEventTransportRuntime = {
         selection,
         providerId: DEFAULT_POSTGRES_EVENT_TRANSPORT_ID,
@@ -568,6 +546,7 @@ export async function resolvePostgresEventTransport(
   host.postgresInitPromise = (async () => {
     const env = options.env ?? process.env
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    await ensureTransportManifest(timeoutMs)
     const postgresEntry = findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_ID)
       ?? findRegisteredProvider(DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME)
     if (postgresEntry) {
@@ -711,7 +690,7 @@ export function closeEventTransports(): Promise<void> {
       }
     }
     const runtime = host.resolved?.runtime
-    const postgresRuntime = host.postgresRuntime
+    const postgresRuntime = host.postgresRuntime ?? await host.postgresInitPromise?.catch(() => null)
     if (runtime) {
       try {
         await runtime.close()
@@ -744,6 +723,7 @@ export function closeEventTransports(): Promise<void> {
     host.postgresRuntime = null
     host.postgresInitPromise = null
     host.initialization = undefined
+    host.manifestPromise = undefined
     host.initFailed = null
     host.subscriptionActive = false
     host.subscriptionState = 'unavailable'
