@@ -545,6 +545,125 @@ mercato-backup restore --json \
   --workspace /srv/recovery/workspace
 ```
 
+## Multi-destination backups and per-destination schedules
+
+Enterprise deployments implementing a 3-2-1 backup policy can declare up to 20 named storage destinations simultaneously (for example, local NVMe disk + offsite SSH/SFTP + Cloudflare R2 or S3) using strictly host environment variables, with zero credentials persisted in PostgreSQL or exposed to the browser. Existing single-destination deployments without `OM_BACKUP_DESTINATIONS` remain 100% backward compatible as an implicit `default` destination.
+
+### Multi-destination environment configuration (`OM_BACKUP_DESTINATIONS`)
+
+Declare a comma-separated list of unique lowercase slugs (`^[a-z0-9][a-z0-9_-]{0,63}$`, excluding reserved `all`) in `OM_BACKUP_DESTINATIONS`, optionally choose a default via `OM_BACKUP_DEFAULT_DESTINATION` (defaults to the first valid entry), and scope each destination's variables under `OM_BACKUP_DEST_<KEY>_*` where `<KEY>` is the destination ID uppercased with `-` replaced by `_`:
+
+```env
+# Declare named destinations (max 20)
+OM_BACKUP_DESTINATIONS=local-disk,offsite-ssh,r2-dr
+OM_BACKUP_DEFAULT_DESTINATION=offsite-ssh
+
+# Shared custody and workspace (OM_BACKUP_WORKSPACE or OM_RECOVERY_ROOT is required whenever any remote destination is declared)
+OM_BACKUP_WORKSPACE=/srv/recovery/workspace
+OM_BACKUP_RECIPIENTS_FILE=/srv/recovery/custody/recipients.txt
+OM_BACKUP_IDENTITY_FILE=/srv/recovery/custody/identity.txt
+OM_BACKUP_SOURCE_SERVICE=source
+
+# Destination 1: local-disk (built-in directory driver)
+OM_BACKUP_DEST_LOCAL_DISK_PROVIDER=open-mercato/directory
+OM_BACKUP_DEST_LOCAL_DISK_LABEL=Local NVMe
+OM_BACKUP_DEST_LOCAL_DISK_RETENTION_DAYS=7
+OM_BACKUP_DEST_LOCAL_DISK_FRESHNESS_HOURS=14
+OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR=/srv/recovery/local-backups
+
+# Destination 2: offsite-ssh (registered Enterprise SSH/SFTP driver)
+OM_BACKUP_DEST_OFFSITE_SSH_PROVIDER=open-mercato/ssh
+OM_BACKUP_DEST_OFFSITE_SSH_LABEL=EU Offsite SSH
+OM_BACKUP_DEST_OFFSITE_SSH_RETENTION_DAYS=35
+OM_BACKUP_DEST_OFFSITE_SSH_FRESHNESS_HOURS=26
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_HOST=backup-eu.internal
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_PORT=2222
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_USER=backup
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_REMOTE_DIR=/srv/backups
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_PRIVATE_KEY_FILE=/srv/recovery/custody/id_ed25519
+OM_BACKUP_DEST_OFFSITE_SSH_SSH_KNOWN_HOSTS_FILE=/srv/recovery/custody/known_hosts
+
+# Destination 3: r2-dr (registered Enterprise Cloudflare R2 driver)
+OM_BACKUP_DEST_R2_DR_PROVIDER=open-mercato/cloudflare-r2
+OM_BACKUP_DEST_R2_DR_LABEL=Cloudflare R2 DR
+OM_BACKUP_DEST_R2_DR_RETENTION_DAYS=90
+OM_BACKUP_DEST_R2_DR_FRESHNESS_HOURS=170
+OM_BACKUP_DEST_R2_DR_R2_ACCOUNT_ID=...
+OM_BACKUP_DEST_R2_DR_R2_BUCKET=om-prod-dr
+OM_BACKUP_DEST_R2_DR_R2_ACCESS_KEY_ID=...
+OM_BACKUP_DEST_R2_DR_R2_SECRET_ACCESS_KEY=...
+OM_BACKUP_DEST_R2_DR_R2_JURISDICTION=eu
+```
+
+Key operational guarantees:
+
+- **Strict per-destination env isolation**: Each destination receives a projected environment containing only its own `OM_BACKUP_DEST_<KEY>_*` variables (all sibling destination variables and top-level `OM_BACKUP_STORAGE_PROVIDER` / `OM_BACKUP_S3_*` / `OM_BACKUP_OUTPUT_DIR` / `OM_BACKUP_SSH_*` / `OM_BACKUP_R2_*` / `OM_BACKUP_GCS_*` / `OM_BACKUP_AZURE_*` variables are stripped). Stale top-level storage variables set alongside `OM_BACKUP_DESTINATIONS` are ignored and surfaced as non-fatal warnings in `mercato-backup configure` and `GET /api/backups/status`.
+- **Collision & shadowing guards**: Duplicate normalized keys (for example `local-disk` and `local_disk`), prefix-shadowing IDs (for example `ssh` and `ssh-eu`), and two destinations resolving to the same physical target fingerprint are rejected fail-closed so destinations cannot overwrite or expire each other's archives.
+- **Ambient cloud SDK credentials**: Cloud SDK default credential chains (Azure `DefaultAzureCredential` and GCP ADC) read ambient process/metadata identity rather than the projected env object. Deployments targeting two distinct GCP or Azure accounts in one process must provide explicit per-destination credential variables (`OM_BACKUP_DEST_<KEY>_GCS_KEY_FILE`, `OM_BACKUP_DEST_<KEY>_AZURE_CONNECTION_STRING` / `ACCOUNT_KEY` / `SAS_TOKEN`).
+- **FIFO single-flight & per-destination retention**: Triggering multiple destinations manually or from overlapping schedules queues one `pending` run per distinct destination and executes PostgreSQL exports sequentially in persisted FIFO order under the single-flight lock (returning `409 backup_running` only when the *same* destination already has a `running` or `pending` run). The retention worker sweeps each configured destination with its own `RETENTION_DAYS` and protects the newest completed backup **per destination**.
+
+### Standalone CLI `--destination` usage
+
+All standalone `mercato-backup` subcommands (`configure`, `preflight`, `create`, `status`, `verify`, `restore`, and `exercise`) accept `--destination <id>` (or the `OM_BACKUP_DESTINATION=<id>` environment variable fallback):
+
+```sh
+# 1. Statically inspect all declared destinations (read-only, zero driver imports, works without rights attestation)
+mercato-backup configure --json
+
+# 2. Create an encrypted backup directly to a named remote destination
+mercato-backup create --json \
+  --destination offsite-ssh \
+  --source-service source \
+  --workspace /srv/recovery/workspace \
+  --recipients-file /srv/recovery/custody/recipients.txt
+
+# 3. Create directly to a named local directory destination (routes OM_BACKUP_DEST_LOCAL_DISK_OUTPUT_DIR, bypassing top-level OM_BACKUP_OUTPUT_DIR)
+mercato-backup create --json \
+  --destination local-disk \
+  --source-service source \
+  --workspace /srv/recovery/workspace \
+  --recipients-file /srv/recovery/custody/recipients.txt
+
+# 4. Inspect or verify an archive on a specific destination (or export OM_BACKUP_DESTINATION=offsite-ssh)
+mercato-backup status --json \
+  --destination offsite-ssh \
+  --artifact-id <BACKUP_ID> \
+  --workspace /srv/recovery/workspace
+
+mercato-backup verify --json \
+  --destination offsite-ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace
+
+# 5. Preflight and restore quarantined from a named destination
+CHALLENGE=$(mercato-backup preflight --json \
+  --operation restore \
+  --destination offsite-ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --target-service scratch \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace | jq -r '.confirmationChallenge')
+
+mercato-backup restore --json \
+  --destination offsite-ssh \
+  --artifact-id <BACKUP_ID> \
+  --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+  --target-service scratch \
+  --confirm-target "$CHALLENGE" \
+  --identity-file /srv/recovery/custody/identity.txt \
+  --workspace /srv/recovery/workspace
+```
+
+CLI selection and fail-closed safety rules when `OM_BACKUP_DESTINATIONS` is set:
+
+- **`configure --json`**: Statically inspects every declared destination and returns `destinations[]` (`id`, `label`, `isDefault`, `providerId`, `mode`, `configured`, `missingEnv`, `warnings`, and optional `errorCode`) with remapped `OM_BACKUP_DEST_<KEY>_*` variable names and zero external driver `import()` calls.
+- **`create`**: When more than one destination is declared and neither `--destination`, `--storage-provider`, nor `--output` is passed, defaults to `OM_BACKUP_DEFAULT_DESTINATION` (or the first valid declared destination if unset).
+- **`restore`, `exercise`, and `preflight --operation restore|exercise`**: When more than one destination is declared and neither `--destination` (`OM_BACKUP_DESTINATION`), `--storage-provider`, nor a local `--artifact <path>` is provided, the CLI fails closed with `BACKUP_DESTINATION_REQUIRED` (exit code `3`) so recovery never guesses which destination to read from.
+- **Conflict & unknown-destination guards**: Passing `--destination` together with a `--storage-provider` that resolves a different provider fails closed with `BACKUP_DESTINATION_PROVIDER_CONFLICT` (exit code `3`). Passing an unknown or invalid `--destination` fails closed with `BACKUP_STORAGE_CONFIG_INVALID` (exit code `3`). All active commands enforce the three Enterprise rights flags before destination or driver resolution regardless of built-in or external provider.
+
 ### Local Docker OpenSSH QA harness
 
 To reproduce a live SSH/SFTP backup and restore locally against a disposable OpenSSH container with ephemeral keys:

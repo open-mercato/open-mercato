@@ -1,6 +1,6 @@
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -15,10 +15,19 @@ import {
   validateBackupStorageDriverPackageMetadata,
   type BackupStorageDriverDefinition,
   type BackupStorageEnvHint,
+  type BackupStorageMode,
   type BackupStorageProviderRegistration,
 } from '@open-mercato/shared/lib/backups/storage-driver'
 import { BackupError } from './engine/errors'
-import { resolveBackupConfig } from './config'
+import {
+  DEFAULT_BACKUP_DESTINATION_ID,
+  buildScopedDestinationEnv,
+  collectMultiDestinationStaleWarnings,
+  parseDeclaredDestinations,
+  remapDestinationEnvVar,
+  resolveBackupConfig,
+  type DeclaredDestinationEntry,
+} from './config'
 import {
   BackupStorageError,
   createBackupArtifactStorage,
@@ -32,6 +41,7 @@ import {
   adaptDriverToBackupArtifactStorage,
   collectStaleLegacyBackupTargetWarnings,
 } from './storageHost'
+import { backupTargetFingerprint } from './storageTarget'
 
 const logger = createLogger('backups').child({ component: 'cliRemote' })
 
@@ -46,6 +56,10 @@ export const FIRST_PARTY_BACKUP_STORAGE_PACKAGES: Readonly<Record<string, string
   'open-mercato/ssh': '@open-mercato/enterprise-backup-storage-ssh',
 })
 
+export const BACKUP_DESTINATION_ENV = 'OM_BACKUP_DESTINATION'
+export const BACKUP_DESTINATIONS_ENV = 'OM_BACKUP_DESTINATIONS'
+export const BACKUP_DEFAULT_DESTINATION_ENV = 'OM_BACKUP_DEFAULT_DESTINATION'
+
 const SIXTY_FIVE_MIB = 65n * 1024n * 1024n
 
 export type CliStorageProviderSource =
@@ -55,6 +69,18 @@ export type CliStorageProviderSource =
   | 'installation-package'
   | 'cli-module'
 
+export interface CliStaticDestinationInspection {
+  readonly id: string
+  readonly label: string
+  readonly isDefault: boolean
+  readonly providerId: string | null
+  readonly mode: BackupStorageMode | null
+  readonly configured: boolean
+  readonly missingEnv: readonly string[]
+  readonly warnings: readonly string[]
+  readonly errorCode?: string
+}
+
 export interface CliStaticStorageInspection {
   readonly storageProviderId: string | null
   readonly storageProviderSource: CliStorageProviderSource | null
@@ -62,6 +88,8 @@ export interface CliStaticStorageInspection {
   readonly missingEnv: readonly string[]
   readonly warnings: readonly string[]
   readonly errorCode?: string
+  readonly destinationId?: string | null
+  readonly destinations?: readonly CliStaticDestinationInspection[]
 }
 
 export interface CliResolvedBackupStorage {
@@ -70,6 +98,8 @@ export interface CliResolvedBackupStorage {
   readonly storage: BackupArtifactStorage
   readonly isRemote: boolean
   readonly warnings: readonly string[]
+  readonly destinationId?: string
+  readonly outputDir?: string
 }
 
 export function assertEnterpriseCliRights(
@@ -339,44 +369,500 @@ function readSettingsForFirstPartyDriver(
   }
 }
 
+function resolveDefaultDestinationId(
+  declared: readonly DeclaredDestinationEntry[],
+  env: Record<string, string | undefined>,
+): { defaultDestinationId: string | null; warning: string | null } {
+  const requestedDefault = env[BACKUP_DEFAULT_DESTINATION_ENV]?.trim() || null
+  if (requestedDefault) {
+    if (declared.some((entry) => entry.id === requestedDefault)) {
+      return { defaultDestinationId: requestedDefault, warning: null }
+    }
+    return {
+      defaultDestinationId:
+        declared.find((entry) => entry.errorCode === null)?.id ?? declared[0]?.id ?? null,
+      warning: `${BACKUP_DEFAULT_DESTINATION_ENV}="${requestedDefault}" does not match any entry in ${BACKUP_DESTINATIONS_ENV}; falling back to the first destination.`,
+    }
+  }
+  return {
+    defaultDestinationId:
+      declared.find((entry) => entry.errorCode === null)?.id ?? declared[0]?.id ?? null,
+    warning: null,
+  }
+}
+
+function remapEnvHint(hint: BackupStorageEnvHint, envKey: string | null): BackupStorageEnvHint {
+  if (!envKey) return hint
+  const remapped = remapDestinationEnvVar(hint.envVar, envKey)
+  if (remapped === hint.envVar) return hint
+  return {
+    ...hint,
+    envVar: remapped,
+    defaultHint: hint.defaultHint.replaceAll(hint.envVar, remapped),
+  }
+}
+
+function inspectBuiltinProviderStatic(
+  providerId: typeof BUILTIN_DIRECTORY_PROVIDER_ID | typeof BUILTIN_S3_PROVIDER_ID,
+  env: Record<string, string | undefined>,
+  envKey: string | null,
+): {
+  mode: BackupStorageMode
+  missingEnv: string[]
+  defaultLabel: string | null
+  fingerprint: string | null
+} {
+  const remap = (name: string) => (envKey ? remapDestinationEnvVar(name, envKey) : name)
+  if (providerId === BUILTIN_DIRECTORY_PROVIDER_ID) {
+    const rawDir = env.OM_BACKUP_OUTPUT_DIR?.trim() || null
+    if (!rawDir || !isAbsolute(rawDir)) {
+      return {
+        mode: 'local',
+        missingEnv: [remap('OM_BACKUP_OUTPUT_DIR')],
+        defaultLabel: null,
+        fingerprint: null,
+      }
+    }
+    const normalized = resolve(rawDir)
+    const dirName = basename(normalized) || 'directory'
+    return {
+      mode: 'local',
+      missingEnv: [],
+      defaultLabel: `Directory · ${dirName}`,
+      fingerprint: backupTargetFingerprint({
+        kind: 'directory',
+        outputDir: normalized,
+        label: `Directory · ${dirName}`,
+      }),
+    }
+  }
+
+  const missingEnv: string[] = []
+  const bucket = env.OM_BACKUP_S3_BUCKET?.trim() || null
+  if (!bucket) missingEnv.push(remap('OM_BACKUP_S3_BUCKET'))
+  const region = env.OM_BACKUP_S3_REGION?.trim() || 'us-east-1'
+  const rawEndpoint = env.OM_BACKUP_S3_ENDPOINT?.trim() || null
+  let endpoint: string | null = null
+  let endpointInvalid = false
+  if (rawEndpoint) {
+    try {
+      const parsed = new URL(rawEndpoint)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        endpointInvalid = true
+      } else {
+        endpoint = rawEndpoint
+      }
+    } catch {
+      endpointInvalid = true
+    }
+  }
+  if (endpointInvalid) missingEnv.push(remap('OM_BACKUP_S3_ENDPOINT'))
+  const accessKeyId = env.OM_BACKUP_S3_ACCESS_KEY_ID?.trim() || null
+  const secretAccessKey = env.OM_BACKUP_S3_SECRET_ACCESS_KEY?.trim() || null
+  if (!accessKeyId || !secretAccessKey) {
+    missingEnv.push(remap('OM_BACKUP_S3_CREDENTIALS'))
+  }
+  const rawPrefix = env.OM_BACKUP_S3_PREFIX?.trim() || null
+  const cleanedPrefix = rawPrefix ? rawPrefix.replace(/^\/+|\/+$/g, '') : ''
+  const prefix = cleanedPrefix.length > 0 ? cleanedPrefix : 'backups'
+  const forcePathStyle = parseBooleanWithDefault(env.OM_BACKUP_S3_FORCE_PATH_STYLE, Boolean(endpoint))
+
+  const fingerprint =
+    missingEnv.length === 0 && bucket && accessKeyId && secretAccessKey
+      ? backupTargetFingerprint({
+          kind: 's3',
+          bucket,
+          region,
+          endpoint,
+          prefix,
+          accessKeyId,
+          secretAccessKey,
+          sessionToken: env.OM_BACKUP_S3_SESSION_TOKEN?.trim() || null,
+          forcePathStyle,
+          label: `S3 · ${region}`,
+        })
+      : null
+
+  return {
+    mode: 'remote',
+    missingEnv,
+    defaultLabel: bucket ? `S3 · ${region}` : null,
+    fingerprint,
+  }
+}
+
+interface StaticSingleProviderResult {
+  readonly providerId: string | null
+  readonly source: CliStorageProviderSource | null
+  readonly mode: BackupStorageMode | null
+  readonly defaultLabel: string | null
+  readonly requiredEnv: readonly BackupStorageEnvHint[]
+  readonly missingEnv: readonly string[]
+  readonly errorCode?: string
+  readonly builtinFingerprint?: string | null
+}
+
+async function inspectSingleProviderStatic(params: {
+  providerId: string | null
+  providerModuleFlag?: string
+  env: Record<string, string | undefined>
+  envKey: string | null
+  getRegistrations: () => Promise<readonly BackupStorageProviderRegistration[]>
+}): Promise<StaticSingleProviderResult> {
+  const { providerId, providerModuleFlag, env, envKey, getRegistrations } = params
+  const providerVar = envKey ? `OM_BACKUP_DEST_${envKey}_PROVIDER` : BACKUP_STORAGE_PROVIDER_ENV
+
+  if (providerModuleFlag) {
+    try {
+      const inspected = await readAndValidateStaticPackage(providerModuleFlag, providerId, {
+        allowSymlinkTopDir: false,
+      })
+      const requiredEnv = inspected.driver.requiredEnv.map((h) => remapEnvHint(h, envKey))
+      const missingEnv = inspected.driver.requiredEnv
+        .filter((h) => !env[h.envVar]?.trim())
+        .map((h) => (envKey ? remapDestinationEnvVar(h.envVar, envKey) : h.envVar))
+      return {
+        providerId: inspected.driver.id,
+        source: 'cli-module',
+        mode: inspected.driver.mode,
+        defaultLabel: null,
+        requiredEnv,
+        missingEnv,
+      }
+    } catch (error) {
+      return {
+        providerId,
+        source: 'cli-module',
+        mode: null,
+        defaultLabel: null,
+        requiredEnv: [],
+        missingEnv: [providerVar],
+        errorCode: isBackupStorageDriverError(error) ? error.code : 'incompatible_driver',
+      }
+    }
+  }
+
+  if (!providerId) {
+    return {
+      providerId: null,
+      source: null,
+      mode: null,
+      defaultLabel: null,
+      requiredEnv: [],
+      missingEnv: envKey ? [providerVar] : [],
+      ...(envKey ? { errorCode: 'missing_provider' } : {}),
+    }
+  }
+
+  if (providerId === BUILTIN_S3_PROVIDER_ID || providerId === BUILTIN_DIRECTORY_PROVIDER_ID) {
+    const builtin = inspectBuiltinProviderStatic(providerId, env, envKey)
+    return {
+      providerId,
+      source: 'built-in',
+      mode: builtin.mode,
+      defaultLabel: builtin.defaultLabel,
+      requiredEnv: [],
+      missingEnv: builtin.missingEnv,
+      builtinFingerprint: builtin.fingerprint,
+    }
+  }
+
+  const registrations = await getRegistrations()
+  const reg = registrations.find((entry) => entry.id === providerId)
+  if (reg) {
+    const requiredEnv = reg.requiredEnv.map((h) => remapEnvHint(h, envKey))
+    const missingEnv = reg.requiredEnv
+      .filter((h) => !env[h.envVar]?.trim())
+      .map((h) => (envKey ? remapDestinationEnvVar(h.envVar, envKey) : h.envVar))
+    return {
+      providerId: reg.id,
+      source: 'app-manifest',
+      mode: reg.mode,
+      defaultLabel: null,
+      requiredEnv,
+      missingEnv,
+    }
+  }
+
+  const installDir = resolveFirstPartyPackageDirFromInstallation(providerId)
+  if (installDir) {
+    try {
+      const inspected = await readAndValidateStaticPackage(installDir, providerId, {
+        allowSymlinkTopDir: true,
+      })
+      const requiredEnv = inspected.driver.requiredEnv.map((h) => remapEnvHint(h, envKey))
+      const missingEnv = inspected.driver.requiredEnv
+        .filter((h) => !env[h.envVar]?.trim())
+        .map((h) => (envKey ? remapDestinationEnvVar(h.envVar, envKey) : h.envVar))
+      return {
+        providerId: inspected.driver.id,
+        source: 'installation-package',
+        mode: inspected.driver.mode,
+        defaultLabel: null,
+        requiredEnv,
+        missingEnv,
+      }
+    } catch (error) {
+      return {
+        providerId,
+        source: 'installation-package',
+        mode: null,
+        defaultLabel: null,
+        requiredEnv: [],
+        missingEnv: [providerVar],
+        errorCode: isBackupStorageDriverError(error) ? error.code : 'incompatible_driver',
+      }
+    }
+  }
+
+  return {
+    providerId,
+    source: null,
+    mode: null,
+    defaultLabel: null,
+    requiredEnv: [],
+    missingEnv: [providerVar],
+    errorCode: 'not_registered',
+  }
+}
+
 /**
  * Strictly static provider inspection for `mercato-backup configure`.
  * NEVER calls `import()` on any external driver module and safe on an unattested host.
  */
 export async function inspectCliBackupStorageStatic(params: {
+  destinationFlag?: string
   providerFlag?: string
   providerModuleFlag?: string
   env?: Record<string, string | undefined>
   registrations?: readonly BackupStorageProviderRegistration[]
 }): Promise<CliStaticStorageInspection> {
   const env = params.env ?? process.env
-  const requestedId = params.providerFlag?.trim() || env[BACKUP_STORAGE_PROVIDER_ENV]?.trim() || null
+  const rawDestinations = env[BACKUP_DESTINATIONS_ENV]?.trim() || null
+  const requestedDestinationId = params.destinationFlag?.trim() || env[BACKUP_DESTINATION_ENV]?.trim() || null
+  const explicitProviderFlag = params.providerFlag?.trim() || null
+
+  let cachedRegistrations: readonly BackupStorageProviderRegistration[] | null = params.registrations ?? null
+  const getRegistrations = async () => {
+    if (!cachedRegistrations) {
+      cachedRegistrations = await readBackupStorageProviderManifest()
+    }
+    return cachedRegistrations
+  }
+
+  // Multi-destination static inspection (ZERO dynamic import() calls)
+  if (rawDestinations) {
+    const warnings = collectMultiDestinationStaleWarnings(env)
+    const declared = parseDeclaredDestinations(rawDestinations)
+    const allValidKeys = declared
+      .filter((entry) => entry.errorCode === null && entry.envKey !== null)
+      .map((entry) => entry.envKey!)
+
+    const { defaultDestinationId, warning: defaultWarning } = resolveDefaultDestinationId(declared, env)
+    if (defaultWarning) warnings.push(defaultWarning)
+
+    const seenBuiltinFingerprints = new Map<string, string>()
+    const destinations: CliStaticDestinationInspection[] = []
+    const destinationMeta = new Map<
+      string,
+      {
+        source: CliStorageProviderSource | null
+        requiredEnv: readonly BackupStorageEnvHint[]
+      }
+    >()
+
+    for (const entry of declared) {
+      const isDefault = entry.id === defaultDestinationId
+      const envKey = entry.envKey
+      const explicitLabel = envKey ? env[`OM_BACKUP_DEST_${envKey}_LABEL`]?.trim() || null : null
+      const providerId = envKey ? env[`OM_BACKUP_DEST_${envKey}_PROVIDER`]?.trim() || null : null
+
+      if (entry.errorCode) {
+        const missingVar = envKey ? `OM_BACKUP_DEST_${envKey}_PROVIDER` : BACKUP_DESTINATIONS_ENV
+        destinations.push({
+          id: entry.id,
+          label: explicitLabel ?? entry.id,
+          isDefault,
+          providerId,
+          mode: null,
+          configured: false,
+          missingEnv: [missingVar],
+          warnings: [],
+          errorCode: entry.errorCode,
+        })
+        destinationMeta.set(entry.id, { source: null, requiredEnv: [] })
+        continue
+      }
+
+      if (!providerId) {
+        const providerVar = `OM_BACKUP_DEST_${envKey!}_PROVIDER`
+        destinations.push({
+          id: entry.id,
+          label: explicitLabel ?? entry.id,
+          isDefault,
+          providerId: null,
+          mode: null,
+          configured: false,
+          missingEnv: [providerVar],
+          warnings: [],
+          errorCode: 'missing_provider',
+        })
+        destinationMeta.set(entry.id, { source: null, requiredEnv: [] })
+        continue
+      }
+
+      const { env: scopedEnv, warnings: destWarnings } = buildScopedDestinationEnv(env, envKey!, allValidKeys)
+      const useModuleFlag =
+        params.providerModuleFlag &&
+        (requestedDestinationId === entry.id || (!requestedDestinationId && explicitProviderFlag === providerId))
+          ? params.providerModuleFlag
+          : undefined
+
+      const inspected = await inspectSingleProviderStatic({
+        providerId,
+        providerModuleFlag: useModuleFlag,
+        env: scopedEnv,
+        envKey: envKey!,
+        getRegistrations,
+      })
+
+      let errorCode = inspected.errorCode
+      const missingEnv = [...inspected.missingEnv]
+      if (!errorCode && inspected.builtinFingerprint) {
+        const existingOwner = seenBuiltinFingerprints.get(inspected.builtinFingerprint)
+        if (existingOwner) {
+          errorCode = 'duplicate_target_fingerprint'
+          const providerVar = `OM_BACKUP_DEST_${envKey!}_PROVIDER`
+          if (!missingEnv.includes(providerVar)) missingEnv.push(providerVar)
+        } else {
+          seenBuiltinFingerprints.set(inspected.builtinFingerprint, entry.id)
+        }
+      }
+
+      const configured = !errorCode && missingEnv.length === 0
+      destinations.push({
+        id: entry.id,
+        label: explicitLabel ?? inspected.defaultLabel ?? entry.id,
+        isDefault,
+        providerId: inspected.providerId,
+        mode: inspected.mode,
+        configured,
+        missingEnv,
+        warnings: destWarnings,
+        ...(errorCode ? { errorCode } : {}),
+      })
+      destinationMeta.set(entry.id, { source: inspected.source, requiredEnv: inspected.requiredEnv })
+      for (const w of destWarnings) {
+        if (!warnings.includes(w)) warnings.push(w)
+      }
+    }
+
+    if (requestedDestinationId) {
+      const selected = destinations.find((d) => d.id === requestedDestinationId)
+      if (!selected) {
+        return {
+          destinationId: requestedDestinationId,
+          storageProviderId: null,
+          storageProviderSource: null,
+          requiredEnv: [],
+          missingEnv: [BACKUP_DESTINATION_ENV],
+          warnings,
+          errorCode: 'unknown_destination',
+          destinations,
+        }
+      }
+      const meta = destinationMeta.get(selected.id) ?? { source: null, requiredEnv: [] }
+      if (explicitProviderFlag && selected.providerId && explicitProviderFlag !== selected.providerId) {
+        return {
+          destinationId: selected.id,
+          storageProviderId: selected.providerId,
+          storageProviderSource: meta.source,
+          requiredEnv: meta.requiredEnv,
+          missingEnv: selected.missingEnv,
+          warnings,
+          errorCode: 'destination_provider_conflict',
+          destinations,
+        }
+      }
+      return {
+        destinationId: selected.id,
+        storageProviderId: selected.providerId,
+        storageProviderSource: meta.source,
+        requiredEnv: meta.requiredEnv,
+        missingEnv: selected.missingEnv,
+        warnings,
+        ...(selected.errorCode ? { errorCode: selected.errorCode } : {}),
+        destinations,
+      }
+    }
+
+    if (explicitProviderFlag || params.providerModuleFlag) {
+      const explicitInspection = await inspectSingleProviderStatic({
+        providerId: explicitProviderFlag,
+        providerModuleFlag: params.providerModuleFlag,
+        env,
+        envKey: null,
+        getRegistrations,
+      })
+      return {
+        destinationId: null,
+        storageProviderId: explicitInspection.providerId,
+        storageProviderSource: explicitInspection.source,
+        requiredEnv: explicitInspection.requiredEnv,
+        missingEnv: explicitInspection.missingEnv,
+        warnings,
+        ...(explicitInspection.errorCode ? { errorCode: explicitInspection.errorCode } : {}),
+        destinations,
+      }
+    }
+
+    const primary = destinations.find((d) => d.isDefault) ?? destinations[0] ?? null
+    const primaryMeta = primary ? (destinationMeta.get(primary.id) ?? { source: null, requiredEnv: [] }) : { source: null, requiredEnv: [] }
+    return {
+      destinationId: primary?.id ?? null,
+      storageProviderId: primary?.providerId ?? null,
+      storageProviderSource: primaryMeta.source,
+      requiredEnv: primaryMeta.requiredEnv,
+      missingEnv: primary?.missingEnv ?? [],
+      warnings,
+      ...(primary?.errorCode ? { errorCode: primary.errorCode } : {}),
+      destinations,
+    }
+  }
+
+  // Legacy single-destination mode
+  if (requestedDestinationId && requestedDestinationId !== DEFAULT_BACKUP_DESTINATION_ID) {
+    return {
+      destinationId: requestedDestinationId,
+      storageProviderId: null,
+      storageProviderSource: null,
+      requiredEnv: [],
+      missingEnv: [BACKUP_DESTINATION_ENV],
+      warnings: [],
+      errorCode: 'unknown_destination',
+    }
+  }
+
+  const requestedId = explicitProviderFlag || env[BACKUP_STORAGE_PROVIDER_ENV]?.trim() || null
   const warnings = requestedId ? collectStaleLegacyBackupTargetWarnings(requestedId, env) : []
+  const destinationExtra = requestedDestinationId ? { destinationId: requestedDestinationId } : {}
 
   if (params.providerModuleFlag) {
-    try {
-      const inspected = await readAndValidateStaticPackage(params.providerModuleFlag, requestedId, {
-        allowSymlinkTopDir: false,
-      })
-      const missingEnv = inspected.driver.requiredEnv
-        .filter((h) => !env[h.envVar]?.trim())
-        .map((h) => h.envVar)
-      return {
-        storageProviderId: inspected.driver.id,
-        storageProviderSource: 'cli-module',
-        requiredEnv: inspected.driver.requiredEnv,
-        missingEnv,
-        warnings,
-      }
-    } catch (error) {
-      return {
-        storageProviderId: requestedId,
-        storageProviderSource: 'cli-module',
-        requiredEnv: [],
-        missingEnv: [BACKUP_STORAGE_PROVIDER_ENV],
-        warnings,
-        errorCode: isBackupStorageDriverError(error) ? error.code : 'incompatible_driver',
-      }
+    const inspected = await inspectSingleProviderStatic({
+      providerId: requestedId,
+      providerModuleFlag: params.providerModuleFlag,
+      env,
+      envKey: null,
+      getRegistrations,
+    })
+    return {
+      ...destinationExtra,
+      storageProviderId: inspected.providerId,
+      storageProviderSource: inspected.source,
+      requiredEnv: inspected.requiredEnv,
+      missingEnv: inspected.missingEnv,
+      warnings,
+      ...(inspected.errorCode ? { errorCode: inspected.errorCode } : {}),
     }
   }
 
@@ -387,6 +873,7 @@ export async function inspectCliBackupStorageStatic(params: {
           ? ['OM_BACKUP_S3_CREDENTIALS']
           : []
       return {
+        ...destinationExtra,
         storageProviderId: BUILTIN_S3_PROVIDER_ID,
         storageProviderSource: 'legacy-env',
         requiredEnv: [],
@@ -396,6 +883,7 @@ export async function inspectCliBackupStorageStatic(params: {
     }
     if (env.OM_BACKUP_OUTPUT_DIR?.trim()) {
       return {
+        ...destinationExtra,
         storageProviderId: BUILTIN_DIRECTORY_PROVIDER_ID,
         storageProviderSource: 'legacy-env',
         requiredEnv: [],
@@ -404,6 +892,7 @@ export async function inspectCliBackupStorageStatic(params: {
       }
     }
     return {
+      ...destinationExtra,
       storageProviderId: null,
       storageProviderSource: null,
       requiredEnv: [],
@@ -412,73 +901,20 @@ export async function inspectCliBackupStorageStatic(params: {
     }
   }
 
-  if (requestedId === BUILTIN_S3_PROVIDER_ID || requestedId === BUILTIN_DIRECTORY_PROVIDER_ID) {
-    const missingEnv: string[] = []
-    if (requestedId === BUILTIN_S3_PROVIDER_ID) {
-      if (!env.OM_BACKUP_S3_BUCKET?.trim()) missingEnv.push('OM_BACKUP_S3_BUCKET')
-      if (!env.OM_BACKUP_S3_ACCESS_KEY_ID?.trim() || !env.OM_BACKUP_S3_SECRET_ACCESS_KEY?.trim()) {
-        missingEnv.push('OM_BACKUP_S3_CREDENTIALS')
-      }
-    } else if (!env.OM_BACKUP_OUTPUT_DIR?.trim()) {
-      missingEnv.push('OM_BACKUP_OUTPUT_DIR')
-    }
-    return {
-      storageProviderId: requestedId,
-      storageProviderSource: 'built-in',
-      requiredEnv: [],
-      missingEnv,
-      warnings,
-    }
-  }
-
-  const registrations = params.registrations ?? (await readBackupStorageProviderManifest())
-  const reg = registrations.find((entry) => entry.id === requestedId)
-  if (reg) {
-    const missingEnv = reg.requiredEnv.filter((h) => !env[h.envVar]?.trim()).map((h) => h.envVar)
-    return {
-      storageProviderId: reg.id,
-      storageProviderSource: 'app-manifest',
-      requiredEnv: reg.requiredEnv,
-      missingEnv,
-      warnings,
-    }
-  }
-
-  const installDir = resolveFirstPartyPackageDirFromInstallation(requestedId)
-  if (installDir) {
-    try {
-      const inspected = await readAndValidateStaticPackage(installDir, requestedId, {
-        allowSymlinkTopDir: true,
-      })
-      const missingEnv = inspected.driver.requiredEnv
-        .filter((h) => !env[h.envVar]?.trim())
-        .map((h) => h.envVar)
-      return {
-        storageProviderId: inspected.driver.id,
-        storageProviderSource: 'installation-package',
-        requiredEnv: inspected.driver.requiredEnv,
-        missingEnv,
-        warnings,
-      }
-    } catch (error) {
-      return {
-        storageProviderId: requestedId,
-        storageProviderSource: 'installation-package',
-        requiredEnv: [],
-        missingEnv: [BACKUP_STORAGE_PROVIDER_ENV],
-        warnings,
-        errorCode: isBackupStorageDriverError(error) ? error.code : 'incompatible_driver',
-      }
-    }
-  }
-
+  const inspected = await inspectSingleProviderStatic({
+    providerId: requestedId,
+    env,
+    envKey: null,
+    getRegistrations,
+  })
   return {
-    storageProviderId: requestedId,
-    storageProviderSource: null,
-    requiredEnv: [],
-    missingEnv: [BACKUP_STORAGE_PROVIDER_ENV],
+    ...destinationExtra,
+    storageProviderId: inspected.providerId,
+    storageProviderSource: inspected.source,
+    requiredEnv: inspected.requiredEnv,
+    missingEnv: inspected.missingEnv,
     warnings,
-    errorCode: 'not_registered',
+    ...(inspected.errorCode ? { errorCode: inspected.errorCode } : {}),
   }
 }
 
@@ -567,30 +1003,20 @@ async function importAndInstantiateFromStaticPackage(
   return adaptDriverToBackupArtifactStorage(driver)
 }
 
-/**
- * Resolves an active backup storage provider for standalone `mercato-backup` commands.
- * Enforces all 3 Enterprise/commercial-rights gates BEFORE any external lookup or `import()`.
- */
-export async function resolveCliBackupStorage(params: {
-  providerFlag?: string
+async function resolveSingleCliProvider(params: {
+  providerId: string | null
   providerModuleFlag?: string
-  env?: Record<string, string | undefined>
+  env: Record<string, string | undefined>
   registrations?: readonly BackupStorageProviderRegistration[]
-}): Promise<CliResolvedBackupStorage | null> {
-  const env = params.env ?? process.env
-  const requestedId = params.providerFlag?.trim() || env[BACKUP_STORAGE_PROVIDER_ENV]?.trim() || null
-  if (!requestedId && !params.providerModuleFlag) {
-    return null
-  }
-
-  // Enforce all 3 Enterprise + commercial-rights flags BEFORE any external lookup or import()
-  assertEnterpriseCliRights(env)
-
-  const warnings = requestedId ? collectStaleLegacyBackupTargetWarnings(requestedId, env) : []
+  warnings: readonly string[]
+  destinationId?: string
+}): Promise<CliResolvedBackupStorage> {
+  const { providerId, providerModuleFlag, env, warnings, destinationId } = params
+  const destinationExtra = destinationId ? { destinationId } : {}
 
   try {
-    if (params.providerModuleFlag) {
-      const inspected = await readAndValidateStaticPackage(params.providerModuleFlag, requestedId, {
+    if (providerModuleFlag) {
+      const inspected = await readAndValidateStaticPackage(providerModuleFlag, providerId, {
         allowSymlinkTopDir: false,
       })
       const storage = await importAndInstantiateFromStaticPackage(inspected, env)
@@ -600,65 +1026,75 @@ export async function resolveCliBackupStorage(params: {
         storage,
         isRemote: isRemoteBackupStorage(storage),
         warnings,
+        ...destinationExtra,
       }
     }
 
-    if (requestedId === BUILTIN_DIRECTORY_PROVIDER_ID || requestedId === BUILTIN_S3_PROVIDER_ID) {
+    if (!providerId) {
+      throw new BackupStorageDriverError('invalid_settings', 'Backup storage provider ID is required.')
+    }
+
+    if (providerId === BUILTIN_DIRECTORY_PROVIDER_ID || providerId === BUILTIN_S3_PROVIDER_ID) {
       const cfg = await resolveBackupConfig({
         ...env,
-        [BACKUP_STORAGE_PROVIDER_ENV]: requestedId,
+        [BACKUP_STORAGE_PROVIDER_ENV]: providerId,
       })
       if (!cfg.target) {
         throw new BackupStorageDriverError(
           'invalid_settings',
-          `Built-in provider "${requestedId}" is missing required environment variables: ${cfg.missing.join(', ')}`,
+          `Built-in provider "${providerId}" is missing required environment variables: ${cfg.missing.join(', ')}`,
           { missing: cfg.missing },
         )
       }
       const storage = createBackupArtifactStorage(cfg.target)
+      const outputDir =
+        cfg.target.kind === 'directory' && 'outputDir' in cfg.target ? cfg.target.outputDir : undefined
       return {
-        providerId: requestedId,
+        providerId,
         source: 'built-in',
         storage,
         isRemote: isRemoteBackupStorage(storage),
         warnings,
+        ...destinationExtra,
+        ...(outputDir ? { outputDir } : {}),
       }
     }
 
     // Check registered app manifest first
     const registrations = params.registrations ?? (await readBackupStorageProviderManifest())
-    const reg = registrations.find((entry) => entry.id === requestedId)
+    const reg = registrations.find((entry) => entry.id === providerId)
     if (reg) {
       const cfg = await resolveBackupConfig(
-        { ...env, [BACKUP_STORAGE_PROVIDER_ENV]: requestedId! },
+        { ...env, [BACKUP_STORAGE_PROVIDER_ENV]: providerId },
         { registrations },
       )
       if (!cfg.target) {
         throw new BackupStorageDriverError(
           (cfg.providerErrorCode as BackupStorageDriverError['code']) || 'invalid_settings',
-          `Backup storage provider "${requestedId}" could not be initialized.`,
+          `Backup storage provider "${providerId}" could not be initialized.`,
           { missing: cfg.missing },
         )
       }
       const storage = createBackupArtifactStorage(cfg.target)
       return {
-        providerId: requestedId!,
+        providerId,
         source: 'app-manifest',
         storage,
         isRemote: isRemoteBackupStorage(storage),
         warnings,
+        ...destinationExtra,
       }
     }
 
     // Isolated recovery host: closed first-party ID -> package table anchored to installation
-    const installDir = resolveFirstPartyPackageDirFromInstallation(requestedId!)
+    const installDir = resolveFirstPartyPackageDirFromInstallation(providerId)
     if (!installDir) {
       throw new BackupStorageDriverError(
         'not_registered',
-        `Backup storage provider "${requestedId}" is not registered or installed.`,
+        `Backup storage provider "${providerId}" is not registered or installed.`,
       )
     }
-    const inspected = await readAndValidateStaticPackage(installDir, requestedId, {
+    const inspected = await readAndValidateStaticPackage(installDir, providerId, {
       allowSymlinkTopDir: true,
     })
     const storage = await importAndInstantiateFromStaticPackage(inspected, env)
@@ -668,10 +1104,179 @@ export async function resolveCliBackupStorage(params: {
       storage,
       isRemote: isRemoteBackupStorage(storage),
       warnings,
+      ...destinationExtra,
     }
   } catch (error) {
     throw mapDriverErrorToBackupError(error)
   }
+}
+
+/**
+ * Resolves an active backup storage provider or named multi-destination target for standalone
+ * `mercato-backup` commands.
+ * Enforces all 3 Enterprise/commercial-rights gates BEFORE any destination or driver resolution.
+ */
+export async function resolveCliBackupStorage(params: {
+  command?: string
+  operation?: string
+  destinationFlag?: string
+  providerFlag?: string
+  providerModuleFlag?: string
+  hasExplicitOutput?: boolean
+  hasExplicitArtifact?: boolean
+  env?: Record<string, string | undefined>
+  registrations?: readonly BackupStorageProviderRegistration[]
+}): Promise<CliResolvedBackupStorage | null> {
+  const env = params.env ?? process.env
+  const rawDestinations = env[BACKUP_DESTINATIONS_ENV]?.trim() || null
+  const requestedDestinationId = params.destinationFlag?.trim() || env[BACKUP_DESTINATION_ENV]?.trim() || null
+  const explicitProviderFlag = params.providerFlag?.trim() || null
+  const envProviderId = env[BACKUP_STORAGE_PROVIDER_ENV]?.trim() || null
+  const providerModuleFlag = params.providerModuleFlag?.trim() || undefined
+  const hasExplicitLocalPath = Boolean(params.hasExplicitOutput || params.hasExplicitArtifact)
+
+  // Nothing to resolve: pure legacy local path mode
+  if (!rawDestinations && !requestedDestinationId && !explicitProviderFlag && !envProviderId && !providerModuleFlag) {
+    return null
+  }
+  // Multi-destination env is set, but user explicitly supplied --output or --artifact with no destination/provider override
+  if (rawDestinations && !requestedDestinationId && !explicitProviderFlag && !providerModuleFlag && hasExplicitLocalPath) {
+    return null
+  }
+
+  // Enforce all 3 Enterprise + commercial-rights flags BEFORE any destination lookup, built-in resolution, or external import()
+  assertEnterpriseCliRights(env)
+
+  // Explicit --destination when OM_BACKUP_DESTINATIONS is unset
+  if (!rawDestinations && requestedDestinationId) {
+    if (requestedDestinationId !== DEFAULT_BACKUP_DESTINATION_ID) {
+      throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
+    }
+    const legacyProviderId =
+      envProviderId ||
+      (env.OM_BACKUP_S3_BUCKET?.trim()
+        ? BUILTIN_S3_PROVIDER_ID
+        : env.OM_BACKUP_OUTPUT_DIR?.trim()
+          ? BUILTIN_DIRECTORY_PROVIDER_ID
+          : null)
+    if (explicitProviderFlag && legacyProviderId && explicitProviderFlag !== legacyProviderId) {
+      throw new BackupError('BACKUP_DESTINATION_PROVIDER_CONFLICT', 3)
+    }
+    const resolvedProviderId = explicitProviderFlag ?? legacyProviderId
+    if (!resolvedProviderId && !providerModuleFlag) {
+      throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
+    }
+    const warnings = resolvedProviderId ? collectStaleLegacyBackupTargetWarnings(resolvedProviderId, env) : []
+    return resolveSingleCliProvider({
+      providerId: resolvedProviderId,
+      providerModuleFlag,
+      env,
+      registrations: params.registrations,
+      warnings,
+      destinationId: DEFAULT_BACKUP_DESTINATION_ID,
+    })
+  }
+
+  // Multi-destination mode (OM_BACKUP_DESTINATIONS is set)
+  if (rawDestinations) {
+    // Explicit --storage-provider / --storage-provider-module without --destination -> isolated-host provider override
+    if (!requestedDestinationId && (explicitProviderFlag || providerModuleFlag)) {
+      const warnings = explicitProviderFlag ? collectStaleLegacyBackupTargetWarnings(explicitProviderFlag, env) : []
+      return resolveSingleCliProvider({
+        providerId: explicitProviderFlag,
+        providerModuleFlag,
+        env,
+        registrations: params.registrations,
+        warnings,
+      })
+    }
+
+    const warnings = collectMultiDestinationStaleWarnings(env)
+    const declared = parseDeclaredDestinations(rawDestinations)
+    const allValidKeys = declared
+      .filter((entry) => entry.errorCode === null && entry.envKey !== null)
+      .map((entry) => entry.envKey!)
+
+    let selectedId: string | null = requestedDestinationId
+    if (!selectedId) {
+      const requiresExplicitOnMulti =
+        params.command === 'restore' ||
+        params.command === 'exercise' ||
+        (params.command === 'preflight' && (params.operation === 'restore' || params.operation === 'exercise'))
+      if (declared.length > 1 && requiresExplicitOnMulti) {
+        throw new BackupError('BACKUP_DESTINATION_REQUIRED', 3)
+      }
+      const { defaultDestinationId, warning: defaultWarning } = resolveDefaultDestinationId(declared, env)
+      if (defaultWarning) warnings.push(defaultWarning)
+      selectedId = defaultDestinationId
+    }
+
+    const entry = selectedId ? declared.find((candidate) => candidate.id === selectedId) : undefined
+    if (!entry || entry.errorCode !== null || !entry.envKey) {
+      throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
+    }
+
+    const destinationProviderId = env[`OM_BACKUP_DEST_${entry.envKey}_PROVIDER`]?.trim() || null
+    if (!destinationProviderId) {
+      throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
+    }
+
+    if (explicitProviderFlag && explicitProviderFlag !== destinationProviderId) {
+      throw new BackupError('BACKUP_DESTINATION_PROVIDER_CONFLICT', 3)
+    }
+
+    // Guard duplicate physical targets for built-in directory/s3 destinations
+    if (
+      destinationProviderId === BUILTIN_DIRECTORY_PROVIDER_ID ||
+      destinationProviderId === BUILTIN_S3_PROVIDER_ID
+    ) {
+      const seenFingerprints = new Map<string, string>()
+      for (const candidate of declared) {
+        if (candidate.errorCode !== null || !candidate.envKey) continue
+        const candidateProvider = env[`OM_BACKUP_DEST_${candidate.envKey}_PROVIDER`]?.trim() || null
+        if (
+          candidateProvider !== BUILTIN_DIRECTORY_PROVIDER_ID &&
+          candidateProvider !== BUILTIN_S3_PROVIDER_ID
+        ) {
+          continue
+        }
+        const { env: candidateScoped } = buildScopedDestinationEnv(env, candidate.envKey, allValidKeys)
+        const inspected = inspectBuiltinProviderStatic(candidateProvider, candidateScoped, candidate.envKey)
+        if (!inspected.fingerprint) continue
+        const owner = seenFingerprints.get(inspected.fingerprint)
+        if (owner) {
+          if (candidate.id === entry.id) {
+            throw new BackupError('BACKUP_STORAGE_CONFIG_INVALID', 3)
+          }
+        } else {
+          seenFingerprints.set(inspected.fingerprint, candidate.id)
+        }
+      }
+    }
+
+    const { env: scopedEnv, warnings: scopeWarnings } = buildScopedDestinationEnv(env, entry.envKey, allValidKeys)
+    warnings.push(...scopeWarnings)
+
+    return resolveSingleCliProvider({
+      providerId: destinationProviderId,
+      providerModuleFlag,
+      env: scopedEnv,
+      registrations: params.registrations,
+      warnings,
+      destinationId: entry.id,
+    })
+  }
+
+  // Legacy single-provider mode
+  const requestedId = explicitProviderFlag || envProviderId || null
+  const warnings = requestedId ? collectStaleLegacyBackupTargetWarnings(requestedId, env) : []
+  return resolveSingleCliProvider({
+    providerId: requestedId,
+    providerModuleFlag,
+    env,
+    registrations: params.registrations,
+    warnings,
+  })
 }
 
 /**
