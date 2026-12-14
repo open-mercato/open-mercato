@@ -11,7 +11,15 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  checkAuthRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -165,11 +173,15 @@ async function handleLoginRequest(req: Request) {
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — two layers, both checked before validation and DB work
+  // Rate limit — enforce both layers pre-auth before validation and DB work.
+  // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
+  // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
+  // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
   const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
   const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
     req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
+    useSignedClientCookieWithoutTrustedIp: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -339,6 +351,16 @@ async function handleLoginRequest(req: Request) {
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
+  if (rateLimitClientToken) {
+    res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
+      httpOnly: true,
+      path: '/api/auth',
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
+    })
+  }
   // A successful login changes the browser's identity. The scope-selection cookies
   // (`om_selected_org`, `om_selected_tenant`) outlive sessions by design (30-day
   // client-side max-age) and `applySuperAdminScope` honors them for super-admins

@@ -18,6 +18,10 @@ import {
 import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { sendCustomerInvitationEmail } from '@open-mercato/core/modules/customer_accounts/lib/invitationEmail'
 import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
+import {
+  checkPortalRoleAssignmentCeiling,
+  resolvePortalUserMutationDenialMessage,
+} from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -84,6 +88,8 @@ export async function POST(req: Request) {
       )
     : []
   const rolesById = new Map(roles.map((role) => [role.id, role]))
+  const validatedRoles: InstanceType<typeof CustomerRole>[] = []
+  const seenRoleIds = new Set<string>()
   for (const roleId of requestedRoleIds) {
     const role = rolesById.get(roleId)
     if (!role) {
@@ -91,6 +97,23 @@ export async function POST(req: Request) {
     }
     if (!role.customerAssignable) {
       return NextResponse.json({ ok: false, error: `Role "${role.name}" cannot be assigned by portal users` }, { status: 403 })
+    }
+    if (!seenRoleIds.has(role.id)) {
+      seenRoleIds.add(role.id)
+      validatedRoles.push(role)
+    }
+  }
+
+  if (validatedRoles.length > 0) {
+    const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
+    const denialCode = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
+    if (denialCode) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage(denialCode, translate) },
+        { status: 403 },
+      )
     }
   }
 

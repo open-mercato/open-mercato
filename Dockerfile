@@ -157,6 +157,7 @@ COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/e
 COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
@@ -363,6 +364,7 @@ COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/e
 COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/eslint-plugin-ds/package.json ./packages/eslint-plugin-ds/
 COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/

@@ -16,6 +16,7 @@ import { AgentEvalAssertion, AgentRun } from '../data/entities'
 import { AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE, getAgentOrchestratorQueue } from '../lib/queue'
 import { emitAgentOrchestratorEvent } from '../events'
 import { invalidateAgentRunCache } from '../lib/crudCache'
+import { createCostCurrencyResolver } from '../lib/pricing/costMoney'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'trace' })
 
@@ -48,6 +49,7 @@ const ingestTraceCommand: CommandHandler<IngestTraceCommandInput, IngestTraceRes
         em, ctx.container, scope, input.payload, run, authority?.source === 'opencode' ? authority.runId : undefined,
       ),
       offloadArtifactResult: createArtifactResultOffloader(ctx.container, scope),
+      resolveCostCurrency: createCostCurrencyResolver(ctx.container),
       ...(await resolveIngestContentCapture(ctx.container, scope, input.payload)),
     })
     // The ingest rewrites run status, usage and cost — everything the cached

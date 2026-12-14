@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolvePreset, generateModulesTs, applyStarterPreset } from './apply-starter-preset.js'
 import { STARTER_PRESETS, VALID_PRESET_IDS, type ModuleEntry } from './starter-presets.js'
-import { findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
+import { analyzeModuleCoupling, findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
 import { buildModuleIndex, missingModuleRequirements, resolveIndexedModule } from '../../../cli/src/lib/module-index.js'
+import { resolveModuleDependenciesForSpec } from '../../../cli/src/lib/testing/integration-discovery.js'
 import { createResolver } from '../../../cli/src/lib/resolver.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -23,10 +24,10 @@ test('resolvePreset: classic returns isClassic=true and empty modules', () => {
   assert.deepEqual(result.filesToRemove, [])
 })
 
-test('resolvePreset: empty returns 13-module list', () => {
+test('resolvePreset: empty returns 12-module list without attachments', () => {
   const result = resolvePreset('empty')
   assert.equal(result.isClassic, false)
-  assert.equal(result.modules.length, 13)
+  assert.equal(result.modules.length, 12)
   const ids = result.modules.map((m) => m.id)
   assert.deepEqual(ids, [
     'auth',
@@ -40,15 +41,12 @@ test('resolvePreset: empty returns 13-module list', () => {
     'dashboards',
     'events',
     'search',
-    'attachments',
     'api_keys',
   ])
+  assert.equal(ids.filter((id) => id === 'attachments').length, 0)
   assert.equal(result.modules.find((m) => m.id === 'events')?.from, '@open-mercato/events')
   // search backs the Cmd+K palette the app shell renders unconditionally (issue #5164)
   assert.equal(result.modules.find((m) => m.id === 'search')?.from, '@open-mercato/search')
-  // attachments owns POST /api/attachments, which the baseline directory branding page
-  // uploads the organization logo through (issue #5897)
-  assert.equal(result.modules.find((m) => m.id === 'attachments')?.from, '@open-mercato/core')
   // auth locks role-referencing ApiKey rows during RBAC setup, so `mercato init`
   // fails with "Metadata for entity ApiKey not found" without api_keys
   assert.equal(result.modules.find((m) => m.id === 'api_keys')?.from, '@open-mercato/core')
@@ -76,7 +74,7 @@ test('resolvePreset: crm returns 26-module list extending empty (includes attach
   assert.ok(ids.includes('api_docs'))
   assert.ok(ids.includes('audit_logs'))
   assert.ok(ids.includes('customers'))
-  assert.ok(ids.includes('attachments'))
+  assert.equal(ids.filter((id) => id === 'attachments').length, 1)
   assert.ok(ids.includes('messages'))
   assert.ok(ids.includes('dictionaries'))
   assert.ok(ids.includes('feature_toggles'))
@@ -135,12 +133,12 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
     'dashboards',
     'events',
     'search',
-    'attachments',
     'api_keys',
     'customers',
     'progress',
     'dictionaries',
     'feature_toggles',
+    'attachments',
     'catalog',
     'sales',
     'wms',
@@ -148,6 +146,7 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
     'wms_customers',
     'currencies',
   ])
+  assert.equal(ids.filter((id) => id === 'attachments').length, 1)
   assert.equal(result.modules.find((module) => module.id === 'wms')?.from, '@open-mercato/core')
   assert.equal(result.modules.find((module) => module.id === 'search')?.from, '@open-mercato/search')
 })
@@ -155,9 +154,10 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
 test('resolvePreset: wms-inventory adds only WMS and the Catalog dependency chain', () => {
   const result = resolvePreset('wms-inventory')
   assert.equal(result.isClassic, false)
+  assert.equal(result.modules.filter((module) => module.id === 'attachments').length, 1)
   assert.deepEqual(result.modules, [
     ...resolvePreset('empty').modules,
-    ...['dictionaries', 'currencies', 'catalog', 'wms'].map((id) => ({ id, from: '@open-mercato/core' })),
+    ...['dictionaries', 'currencies', 'attachments', 'catalog', 'wms'].map((id) => ({ id, from: '@open-mercato/core' })),
   ])
 })
 
@@ -298,7 +298,7 @@ test('applyStarterPreset: classic is a no-op', () => {
   }
 })
 
-test('applyStarterPreset: empty writes 12-module modules.ts and keeps example source present', () => {
+test('applyStarterPreset: empty writes 12-module modules.ts without attachments and keeps example source present', () => {
   const dir = makeTempDir()
   try {
     applyStarterPreset('empty', dir)
@@ -311,9 +311,7 @@ test('applyStarterPreset: empty writes 12-module modules.ts and keeps example so
     assert.ok(content.includes("id: 'events'"))
     assert.ok(content.includes("id: 'search'"))
     assert.ok(content.includes("from: '@open-mercato/search'"))
-    // attachments must register so the branding logo upload has a route to POST to
-    // (regression coverage for issue #5897)
-    assert.ok(content.includes("id: 'attachments'"))
+    assert.ok(!content.includes("id: 'attachments'"))
     assert.ok(!content.includes("id: 'customers'"))
     assert.ok(!content.includes('example_customers_sync'))
     assert.ok(existsSync(join(dir, 'src', 'modules', 'example')))
@@ -433,12 +431,6 @@ test('every non-classic preset enables the modules the template topbar gates on'
   }
 })
 
-// Drift guard: a preset that enables a module whose UI uploads through
-// `POST /api/attachments` without also enabling `attachments` ships an app where the
-// route is simply not registered, so the upload answers 404 while the rest of the page
-// keeps working. That silent failure is how issue #5897 escaped review — the baseline
-// `directory` branding page has always uploaded the organization logo that way.
-
 const PACKAGES_DIR = join(__dirname, '..', '..', '..')
 
 // Every module a preset can enable lives at `packages/<pkg>/src/modules/<id>`, so the
@@ -449,55 +441,23 @@ function moduleSourceDir(entry: ModuleEntry): string {
   return join(PACKAGES_DIR, entry.from.replace('@open-mercato/', ''), 'src', 'modules', entry.id)
 }
 
-function collectSourceFiles(dir: string): string[] {
-  const skipped = new Set(['__tests__', '__integration__', 'migrations', 'node_modules'])
-  const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (skipped.has(entry.name)) continue
-      files.push(...collectSourceFiles(join(dir, entry.name)))
-      continue
-    }
-    if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) files.push(join(dir, entry.name))
-  }
-  return files
-}
+test('the Empty absence probe runs without Attachments', () => {
+  const auth = moduleSourceDir({ id: 'auth', from: '@open-mercato/core' })
+  const spec = '__integration__/TC-AUTH-8784-preset-boot-empty.spec.ts'
+  assert.ok(resolveModuleDependenciesForSpec(auth, spec, { includeOptional: true }).includes('attachments'))
+  assert.ok(!resolveModuleDependenciesForSpec(auth, spec).includes('attachments'))
+})
 
-const attachmentUploaderCache = new Map<string, boolean>()
-
-function moduleUploadsToAttachments(entry: ModuleEntry): boolean {
-  const cached = attachmentUploaderCache.get(entry.id)
-  if (cached !== undefined) return cached
-  const moduleDir = moduleSourceDir(entry)
-  const uploads =
-    existsSync(moduleDir) &&
-    collectSourceFiles(moduleDir).some((file) =>
-      readFileSync(file, 'utf-8').includes("'/api/attachments'"),
-    )
-  attachmentUploaderCache.set(entry.id, uploads)
-  return uploads
-}
-
-test('every non-classic preset enabling an attachment uploader also enables attachments', () => {
-  // The guard is only meaningful while a baseline module really does upload; assert that
-  // premise so a future refactor turns this test red rather than vacuously green.
-  assert.ok(
-    moduleUploadsToAttachments({ id: 'directory', from: '@open-mercato/core' }),
-    'expected the directory branding page to upload the organization logo to /api/attachments',
-  )
-
-  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
-    const modules = resolvePreset(presetId).modules
-    const enabledIds = new Set(modules.map((m) => m.id))
-    const uploaders = modules
-      .filter((m) => m.id !== 'attachments')
-      .filter(moduleUploadsToAttachments)
-      .map((m) => m.id)
-    if (uploaders.length === 0) continue
-    assert.ok(
-      enabledIds.has('attachments'),
-      `preset "${presetId}" enables ${uploaders.join(', ')} — module(s) uploading through POST /api/attachments — but not the attachments module that registers the route`,
-    )
+test('presets without Attachments have no unguarded attachment consumers', () => {
+  const installed = buildModuleIndex(createResolver(join(PACKAGES_DIR, '..')))
+  for (const presetId of VALID_PRESET_IDS) {
+    const preset = resolvePreset(presetId)
+    const enabled = new Set(preset.modules.map((entry) => entry.id))
+    if (preset.isClassic || enabled.has('attachments')) continue
+    const peers = installed.filter((entry) => enabled.has(entry.id) || entry.id === 'attachments')
+    assert.ok(peers.some((entry) => entry.id === 'attachments'))
+    const report = analyzeModuleCoupling(peers, enabled)
+    assert.deepEqual(report.findings.filter((finding) => finding.target === 'attachments'), [])
   }
 })
 
@@ -537,6 +497,24 @@ test('every reduced preset closes hard dependencies and satisfies required exten
     const missingContributions = findMissingModuleContributions(modules)
     assert.deepEqual(missingContributions, [], `${presetId} is missing required extension contributions`)
   }
+})
+
+test('removing attachments from a catalog-enabled selection reports the missing hard dependency', () => {
+  const repository = join(__dirname, '..', '..', '..', '..')
+  const installed = buildModuleIndex(createResolver(repository))
+  const wmsWithoutAttachments = resolvePreset('wms-inventory').modules.filter((entry) => entry.id !== 'attachments')
+  const byId = new Map(wmsWithoutAttachments.map((entry) => [entry.id, entry.from]))
+  const modules = installed.map((entry) => ({
+    ...entry,
+    enabled: byId.get(entry.id) === entry.packageName,
+  }))
+  const missingHard = modules
+    .filter((entry) => entry.enabled)
+    .flatMap((entry) => missingModuleRequirements(entry, modules).map(({ path }) => path.join(' → ')))
+  assert.ok(
+    missingHard.some((chain) => chain.includes('catalog') && chain.includes('attachments')),
+    `expected catalog → attachments missing-dependency diagnostic, got: ${missingHard.join(', ')}`,
+  )
 })
 
 // Drift guard: `communication_channels` polls connected mailboxes and renews Gmail push
