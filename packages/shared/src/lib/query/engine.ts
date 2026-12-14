@@ -1837,59 +1837,71 @@ export class BasicQueryEngine implements QueryEngine {
       // scalar string regardless of contents, and a numeric kind must cast to
       // numeric instead of ordering the text CASE expression lexicographically (#5674)).
       let needsIdTiebreak = false
-      for (const s of isCountProjection ? [] : resolvedSorts) {
-        if (s.field.startsWith('cf:')) {
-          const key = s.field.slice(3)
-          const sortAlias = sanitize(`cf:${key}__sort`)
-          if (!cfSortAliases.includes(sortAlias)) {
-            const source = keySource.get(key)
-            const kind = cfSortKinds.get(key)
-            let sortExpr: RawBuilder<unknown> | null = null
-            if (source && kind && NUMERIC_CF_SORT_KINDS.has(kind)) {
-              const sourceAliasSafe = sanitize(source.alias || 'src')
-              const keyAliasSafe = sanitize(key)
-              const valAlias = `cfv_${sourceAliasSafe}_${keyAliasSafe}`
-              const numericColumn = kind === 'integer' ? 'value_int' : 'value_float'
-              sortExpr = sql<string | null>`max((${sql.ref(`${valAlias}.${numericColumn}`)})::numeric)`
-            } else {
-              const expr = cfValueExprByKey[key]
-              if (expr) sortExpr = sql<string | null>`max(${expr})`
-            }
-            if (sortExpr) {
-              q = q.select(sortExpr.as(sortAlias))
-              cfSortAliases.push(sortAlias)
-            }
-          }
-          // Only order by an alias the query actually selects. A key that resolved
-          // to no expression is dropped rather than emitted as an unselected alias,
-          // which is what the base-column branch below already does when
-          // `resolveBaseColumn` returns null.
-          if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
-            const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
-            q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
-            needsIdTiebreak = true
-          }
-        } else {
-          if (!requiresPlaintextSort) {
-            q = q.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? 'asc')
-            needsIdTiebreak = s.field !== 'id' || Boolean(s.fallbackFields?.length)
-          }
-        }
-      }
-      // Stable tiebreak so ties (or NULLs) don't reorder arbitrarily across pages
-      // (#5674). Only appended when a sort term actually made it into the ORDER
-      // BY — an entirely unresolved cf sort must stay a no-op, not gain an
-      // incidental `id` ordering the caller never asked for.
-      if (needsIdTiebreak) {
-        q = q.orderBy(qualify('id'), 'asc' as any)
-      }
-
       // Deduplicate if we joined CFs or extensions by grouping on base id. The count
       // shape has neither, and must stay barrier-free for its LIMIT to bind.
       const hasJoinedAggregates = !isCountProjection && (
         (opts.includeExtensions && (Array.isArray(opts.includeExtensions) ? (opts.includeExtensions.length > 0) : true)) ||
         Object.keys(cfValueExprByKey).length > 0
       )
+      const preferredIdOrder = !isCountProjection && !requiresPlaintextSort && Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0
+        ? opts.preferredIdOrder
+        : null
+      if (preferredIdOrder) {
+        q = q.leftJoin(
+          sql`unnest(${sql.val(preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
+          (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
+        )
+        q = q.orderBy(hasJoinedAggregates ? sql`min(_om_id_order._pos) asc nulls last` : sql`_om_id_order._pos asc nulls last`)
+        q = q.orderBy(qualify('id'), 'asc' as any)
+      } else {
+        for (const s of isCountProjection ? [] : resolvedSorts) {
+          if (s.field.startsWith('cf:')) {
+            const key = s.field.slice(3)
+            const sortAlias = sanitize(`cf:${key}__sort`)
+            if (!cfSortAliases.includes(sortAlias)) {
+              const source = keySource.get(key)
+              const kind = cfSortKinds.get(key)
+              let sortExpr: RawBuilder<unknown> | null = null
+              if (source && kind && NUMERIC_CF_SORT_KINDS.has(kind)) {
+                const sourceAliasSafe = sanitize(source.alias || 'src')
+                const keyAliasSafe = sanitize(key)
+                const valAlias = `cfv_${sourceAliasSafe}_${keyAliasSafe}`
+                const numericColumn = kind === 'integer' ? 'value_int' : 'value_float'
+                sortExpr = sql<string | null>`max((${sql.ref(`${valAlias}.${numericColumn}`)})::numeric)`
+              } else {
+                const expr = cfValueExprByKey[key]
+                if (expr) sortExpr = sql<string | null>`max(${expr})`
+              }
+              if (sortExpr) {
+                q = q.select(sortExpr.as(sortAlias))
+                cfSortAliases.push(sortAlias)
+              }
+            }
+            // Only order by an alias the query actually selects. A key that resolved
+            // to no expression is dropped rather than emitted as an unselected alias,
+            // which is what the base-column branch below already does when
+            // `resolveBaseColumn` returns null.
+            if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
+              const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
+              q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
+              needsIdTiebreak = true
+            }
+          } else {
+            if (!requiresPlaintextSort) {
+              q = q.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? 'asc')
+              needsIdTiebreak = s.field !== 'id' || Boolean(s.fallbackFields?.length)
+            }
+          }
+        }
+        // Stable tiebreak so ties (or NULLs) don't reorder arbitrarily across pages
+        // (#5674). Only appended when a sort term actually made it into the ORDER
+        // BY — an entirely unresolved cf sort must stay a no-op, not gain an
+        // incidental `id` ordering the caller never asked for.
+        if (needsIdTiebreak) {
+          q = q.orderBy(qualify('id'), 'asc' as any)
+        }
+      }
+
       if (hasJoinedAggregates) {
         q = q.groupBy(`${table}.id`)
       }
@@ -2027,12 +2039,12 @@ export class BasicQueryEngine implements QueryEngine {
         .slice((page - 1) * pageSize, page * pageSize)
         .map((row) => row.id)
 
-      if (sortTruncated && cap !== null && counted) {
+      if (sortTruncated && cap !== null) {
         encryptedSortRowCapWarning = {
           entity,
           sortFields: resolvedSorts.map((s) => s.field),
           maxRows: cap,
-          totalMatched: counted.total,
+          totalMatched: counted?.total ?? candidateRowsRaw.length,
         }
       }
 

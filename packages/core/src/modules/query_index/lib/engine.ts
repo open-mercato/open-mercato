@@ -1804,6 +1804,15 @@ export class HybridQueryEngine implements QueryEngine {
       const applySort = (q: AnyBuilder): AnyBuilder => {
         let next = q
         if (requiresPlaintextSort) return next
+        if (Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0) {
+          next = next.leftJoin(
+            sql`unnest(${sql.val(opts.preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
+            (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
+          )
+          next = next.orderBy(sql`_om_id_order._pos asc nulls last`)
+          next = next.orderBy(qualify('id'), SortDir.Asc)
+          return next
+        }
         for (const s of resolvedSorts) {
           const fieldName = String(s.field)
           if (fieldName.startsWith('cf:')) {
@@ -1990,12 +1999,12 @@ export class HybridQueryEngine implements QueryEngine {
           .slice((page - 1) * pageSize, page * pageSize)
           .map((row) => row.id)
 
-        if (sortTruncated && cap !== null && counted) {
+        if (sortTruncated && cap !== null) {
           encryptedSortRowCapWarning = {
             entity,
             sortFields: resolvedSorts.map((s) => String(s.field)),
             maxRows: cap,
-            totalMatched: counted.total,
+            totalMatched: counted?.total ?? candidateRowsRaw.length,
           }
         }
 

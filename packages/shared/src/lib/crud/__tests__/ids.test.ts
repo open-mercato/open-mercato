@@ -203,4 +203,43 @@ describe('crud ids helpers', () => {
     expect(isUuidListParam([idA])).toBe(false)
     expect(isUuidListParam(null)).toBe(false)
   })
+
+  describe('case-insensitive UUID canonicalization (CRUD-04 / #11849)', () => {
+    const lowerA = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const upperA = lowerA.toUpperCase()
+    const mixedA = 'AaAaAaAa-BbBb-4cCc-8dDd-EeEeEeEeEeEe'
+    const lowerB = 'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff'
+
+    it('canonicalizes UUID case and deduplicates before applying the input cap', () => {
+      expect(parseIdsParam([`${upperA},${lowerB}`, lowerA, mixedA])).toEqual([lowerA, lowerB])
+
+      // 200 unique IDs interleaved with uppercase duplicates of the first 50:
+      // case-insensitive deduplication MUST run before the 200-ID cap.
+      const unique200 = Array.from({ length: MAX_IDS_PER_REQUEST }, (_, idx) =>
+        `550e8400-e29b-41d4-a716-44665544${String(idx).padStart(4, '0')}`,
+      )
+      const interleaved: string[] = []
+      for (let i = 0; i < unique200.length; i += 1) {
+        interleaved.push(unique200[i])
+        if (i < 50) interleaved.push(unique200[i].toUpperCase())
+      }
+      const parsed = parseIdsParam(interleaved.join(','))
+      expect(parsed).toHaveLength(MAX_IDS_PER_REQUEST)
+      expect(parsed).toEqual(unique200)
+    })
+
+    it('produces identical intersections for lower, upper, and mixed UUIDs against scalar, $eq, and $in', () => {
+      for (const variant of [lowerA, upperA, mixedA]) {
+        const parsed = parseIdsParam(variant)
+        expect(mergeIdFilter({ id: lowerA }, parsed)).toEqual({ id: { $in: [lowerA] } })
+        expect(mergeIdFilter({ id: upperA }, parsed)).toEqual({ id: { $in: [lowerA] } })
+        expect(mergeIdFilter({ id: { $eq: lowerA } }, parsed)).toEqual({ id: { $in: [lowerA] } })
+        expect(mergeIdFilter({ id: { $eq: upperA } }, parsed)).toEqual({ id: { $in: [lowerA] } })
+        expect(mergeIdFilter({ id: { $in: [lowerA, lowerB] } }, parsed)).toEqual({ id: { $in: [lowerA] } })
+        expect(mergeIdFilter({ id: { $in: [upperA, lowerB] } }, [variant])).toEqual({ id: { $in: [lowerA] } })
+      }
+      // Empty intersection still yields empty $in
+      expect(mergeIdFilter({ id: { $in: [lowerB] } }, parseIdsParam(upperA))).toEqual({ id: { $in: [] } })
+    })
+  })
 })

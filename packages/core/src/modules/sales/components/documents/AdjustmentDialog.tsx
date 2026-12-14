@@ -19,6 +19,7 @@ import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/b
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { normalizeCustomFieldResponse, normalizeCustomFieldValues } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { DictionaryEntrySelect, type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -273,12 +274,31 @@ export function AdjustmentDialog({
   const loadTaxRates = React.useCallback(async (): Promise<TaxRateOption[]> => {
     if (taxRatesLoadedRef.current && taxRatesRef.current.length) return taxRatesRef.current
     try {
-      const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
-        '/api/sales/tax-rates?pageSize=200',
-        undefined,
-        { fallback: { items: [] } }
+      const collected = await collectPaginatedPages<Record<string, unknown>>(
+        async (page) => {
+          const response = await apiCall<{
+            items?: Array<Record<string, unknown>>
+            pageSize?: number
+            totalPages?: number
+            totalIsCapped?: boolean
+          }>(
+            `/api/sales/tax-rates?page=${page}&pageSize=100`,
+            undefined,
+            { fallback: { items: [] } },
+          )
+          if (!response.ok) {
+            throw new Error('Failed to load tax rates')
+          }
+          return {
+            items: Array.isArray(response.result?.items) ? response.result.items : [],
+            pageSize: typeof response.result?.pageSize === 'number' ? response.result.pageSize : null,
+            totalPages: typeof response.result?.totalPages === 'number' ? response.result.totalPages : null,
+            totalIsCapped: response.result?.totalIsCapped === true,
+          }
+        },
+        { pageSize: 100, maxPages: 50 },
       )
-      const items = Array.isArray(response.result?.items) ? response.result.items : []
+      const items = collected.items
       const parsed = items
         .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
         .filter((entry): entry is TaxRateOption => Boolean(entry))

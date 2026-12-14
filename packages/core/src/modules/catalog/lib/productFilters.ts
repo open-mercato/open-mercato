@@ -6,6 +6,7 @@ import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import { parseBooleanFlag } from "@open-mercato/shared/lib/boolean";
 import { sanitizeSearchTerm } from "@open-mercato/shared/lib/query/sanitizeSearchTerm";
+import { attachPreferredIdOrder } from "@open-mercato/shared/lib/query/types";
 import { findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import { warnOnEncryptedLikeFilter } from "@open-mercato/shared/lib/encryption/likeFilterWarning";
 import { buildAccentInsensitiveContainsPatternSql } from "@open-mercato/shared/lib/db/accentInsensitiveSearch";
@@ -199,7 +200,7 @@ export async function buildProductFilters(
             $ilike: raw(buildAccentInsensitiveContainsPatternSql(), [term]),
           },
         },
-        { fields: ["id"] },
+        { fields: ["id", "title", "sku"] },
         scope,
       ),
       warnOnEncryptedLikeFilter({
@@ -209,9 +210,11 @@ export async function buildProductFilters(
         tenantId: scope.tenantId,
       }),
     ]);
+    const needle = term.toLowerCase();
     return searchMatches
-      .map((product) => product.id)
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
+      .filter((product): product is typeof product & { id: string } => typeof product.id === "string" && product.id.length > 0)
+      .sort((a, b) => compareProductSearchRelevance(needle, a, b))
+      .map((product) => product.id);
   };
 
   const channelTask = async (): Promise<string[] | null> => {
@@ -330,7 +333,23 @@ export async function buildProductFilters(
   }
   Object.assign(filters, cfFilters);
   applyRestrictedProducts();
+  if (searchIds && searchIds.length > 0 && !hasExplicitProductSort(query)) {
+    const restricted = restrictedProductIds.value;
+    const rankedIds = restricted
+      ? searchIds.filter((id) => restricted.has(id))
+      : searchIds;
+    if (rankedIds.length > 0) {
+      attachPreferredIdOrder(filters, rankedIds);
+    }
+  }
   return filters;
+}
+
+export function hasExplicitProductSort(query: Record<string, unknown> | null | undefined): boolean {
+  if (!query || typeof query !== "object") return false;
+  return [query.sortField, query.sort].some(
+    (value) => typeof value === "string" && value.trim().length > 0,
+  );
 }
 
 export function scoreProductSearchRelevance(
@@ -347,4 +366,17 @@ export function scoreProductSearchRelevance(
   if (t.includes(needle)) return 4;
   if (s.includes(needle)) return 5;
   return 6;
+}
+
+export function compareProductSearchRelevance(
+  needle: string,
+  a: { id?: string | number | null; title?: string | null; sku?: string | null },
+  b: { id?: string | number | null; title?: string | null; sku?: string | null },
+): number {
+  const scoreA = scoreProductSearchRelevance(needle, a.title, a.sku);
+  const scoreB = scoreProductSearchRelevance(needle, b.title, b.sku);
+  if (scoreA !== scoreB) return scoreA - scoreB;
+  const titleCmp = (a.title ?? "").localeCompare(b.title ?? "");
+  if (titleCmp !== 0) return titleCmp;
+  return String(a.id ?? "").localeCompare(String(b.id ?? ""));
 }

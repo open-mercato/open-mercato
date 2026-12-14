@@ -1075,6 +1075,26 @@ export class ActionLogService {
     }
   }
 
+  async findByOperationId(
+    operationId: string,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): Promise<ActionLog | null> {
+    if (!operationId || !operationId.trim()) return null
+    const db = this.em.getKysely<any>()
+    let query = db
+      .selectFrom('action_logs')
+      .select(['id'])
+      .where('deleted_at', 'is', null)
+      .where(sql`context_json->>'operationId'`, '=', operationId.trim())
+    if (scope?.tenantId) query = query.where('tenant_id', '=', scope.tenantId)
+    if (scope?.organizationId) query = query.where('organization_id', '=', scope.organizationId)
+    const row = await query.orderBy('created_at', 'desc').limit(1).executeTakeFirst()
+    if (!row?.id) return null
+    const entry = await this.em.fork().findOne(ActionLog, { id: String(row.id), deletedAt: null })
+    if (!entry) return null
+    return this.decryptDetachedEntry(entry)
+  }
+
   async latestUndoableForResource(params: {
     actorUserId: string
     tenantId?: string | null

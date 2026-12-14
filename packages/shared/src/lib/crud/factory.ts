@@ -4,8 +4,8 @@ import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
-import { SortDir } from '@open-mercato/shared/lib/query/types'
+import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge, EncryptedSortRowCapWarning } from '@open-mercato/shared/lib/query/types'
+import { SortDir, readPreferredIdOrder } from '@open-mercato/shared/lib/query/types'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
@@ -56,7 +56,7 @@ import {
   type CustomFieldDefinitionIndex,
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
-import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -453,7 +453,7 @@ function buildExportFromColumns(items: any[], columnsConfig: CrudExportColumnCon
     return row
   })
   return {
-    columns: columns.map(({ field, header }) => ({ field, header })),
+    columns: disambiguateExportColumns(columns.map(({ field, header }) => ({ field, header }))),
     rows,
   }
 }
@@ -466,10 +466,10 @@ function buildExportFromCsv(
 ): PreparedExport {
   const used = new Set<string>()
   const resolvedHeaders = typeof csv.headers === 'function' ? csv.headers(query as any, ctx) : csv.headers
-  const columns = resolvedHeaders.map((header, idx) => ({
+  const columns = disambiguateExportColumns(resolvedHeaders.map((header, idx) => ({
     field: sanitizeFieldName(header || `column_${idx + 1}`, used, idx),
     header: header || `Column ${idx + 1}`,
-  }))
+  })))
   const rows = items.map((item) => {
     const values = csv.row(item, ctx) || []
     const row: Record<string, unknown> = {}
@@ -558,8 +558,7 @@ function normalizeFullRecordForExport(input: any): any {
   }
   const custom = extractAllCustomFieldEntries(input)
   for (const [rawKey, value] of Object.entries(custom)) {
-    const sanitizedKey = rawKey.replace(/^cf_/, '')
-    record[sanitizedKey] = value
+    record[rawKey] = value
   }
   return record
 }
@@ -2807,10 +2806,14 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           if (cfOrgField) addScopeColumn(cfOrgField.column, cfOrgField.property)
           if (cfTenantField) addScopeColumn(cfTenantField.column, cfTenantField.property)
         }
+        const preferredIdOrder = !hasExplicitSort && !exportFullRequested
+          ? readPreferredIdOrder(baseFilters)
+          : undefined
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
           includeCustomFields,
           sort,
+          ...(preferredIdOrder ? { preferredIdOrder } : {}),
           page,
           filters: mergedFilters,
           withDeleted,
@@ -2843,41 +2846,100 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         profiler.mark('query_options_ready')
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
-        let rawItems = res.items || []
-        const recordOrganizations = enricherRecordScope?.capture(rawItems)
-        const cfRecordScopes = listCustomFieldDecorator
-          ? captureCustomFieldRecordScopes(rawItems, cfOrgField, cfTenantField)
-          : undefined
-        rawItems = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
-        let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-        profiler.mark('transform_complete', { itemCount: transformedItems.length })
-        transformedItems = await decorateItemsWithCustomFields(
-          transformedItems,
-          ctx,
-          res.customFieldDefinitions,
-          cfRecordScopes,
-        )
-        if (recordOrganizations) enricherRecordScope?.associate(transformedItems, recordOrganizations)
-        profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
 
-        if (opts.list?.entityId && request) {
+        const resolveExportTranslationOverlay = () => {
+          if (!opts.list?.entityId || !request) return null
           try {
             const { overlay, resolveLocale } = getTranslationOverlayPlugin()
-            if (overlay && resolveLocale) {
-              const locale = resolveLocale(request)
-              if (locale) {
-                transformedItems = await overlay(transformedItems, {
-                  entityType: String(opts.list.entityId),
-                  locale,
-                  tenantId: ctx.auth?.tenantId ?? null,
-                  organizationId: ctx.selectedOrganizationId ?? null,
-                  container: ctx.container,
-                })
-              }
-            }
+            if (!overlay || !resolveLocale) return null
+            const locale = resolveLocale(request)
+            if (!locale) return null
+            return { overlay, locale }
           } catch (err) {
-            logger.warn('Translation overlay failed', { err })
+            logger.warn('Translation overlay locale resolution failed', { err })
+            return null
           }
+        }
+        const resolvedTranslationOverlay = resolveExportTranslationOverlay()
+
+        const transformListBatch = async (
+          batchRawItems: any[],
+          batchCustomFieldDefinitions: ResolvedCustomFieldDefinitions | undefined,
+          options: { associateEnrichers: boolean; applyTranslationOverlay: boolean },
+        ): Promise<any[]> => {
+          const batchRecordOrganizations = options.associateEnrichers
+            ? enricherRecordScope?.capture(batchRawItems)
+            : undefined
+          const batchCfRecordScopes = listCustomFieldDecorator
+            ? captureCustomFieldRecordScopes(batchRawItems, cfOrgField, cfTenantField)
+            : undefined
+          const stripped = stripScopeOnlyColumns(batchRawItems, scopeOnlyColumns)
+          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+          transformed = await decorateItemsWithCustomFields(
+            transformed,
+            ctx,
+            batchCustomFieldDefinitions,
+            batchCfRecordScopes,
+          )
+          if (batchRecordOrganizations) enricherRecordScope?.associate(transformed, batchRecordOrganizations)
+          if (options.applyTranslationOverlay && resolvedTranslationOverlay && transformed.length > 0) {
+            try {
+              transformed = await resolvedTranslationOverlay.overlay(transformed, {
+                entityType: String(opts.list!.entityId),
+                locale: resolvedTranslationOverlay.locale,
+                tenantId: ctx.auth?.tenantId ?? null,
+                organizationId: ctx.selectedOrganizationId ?? null,
+                container: ctx.container,
+              })
+            } catch (err) {
+              logger.warn('Translation overlay failed', { err })
+            }
+          }
+          return transformed
+        }
+
+        const buildSortCapExportErrorResponse = (warning: EncryptedSortRowCapWarning): Response => {
+          finishProfile({
+            result: 'export_sort_cap_exceeded',
+            cacheStatus,
+            itemCount: 0,
+            total: warning.totalMatched,
+          })
+          return new Response(
+            JSON.stringify({
+              error:
+                'Export cannot be completed with the requested sort because the encrypted in-memory sort row cap was exceeded. Retry with a supported non-encrypted sort (such as id) or use a background export.',
+              code: 'EXPORT_SORT_ROW_CAP_EXCEEDED',
+              entity: warning.entity,
+              sortFields: warning.sortFields,
+              maxRows: warning.maxRows,
+              totalMatched: warning.totalMatched,
+              retry: {
+                suggestedSortField: 'id',
+                suggestedSortDir: 'asc',
+                backgroundExportSupported: true,
+              },
+            }),
+            {
+              status: 422,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            },
+          )
+        }
+
+        if (exportRequested && requestedExport && res.meta?.encryptedSortRowCapWarning) {
+          return buildSortCapExportErrorResponse(res.meta.encryptedSortRowCapWarning)
+        }
+
+        const rawItems = res.items || []
+        const strippedFirstBatch = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
+        const transformedItems = await transformListBatch(rawItems, res.customFieldDefinitions, {
+          associateEnrichers: true,
+          applyTranslationOverlay: !exportFullRequested,
+        })
+        profiler.mark('transform_complete', { itemCount: transformedItems.length })
+        profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
+        if (opts.list?.entityId && request) {
           profiler.mark('translation_overlays_complete', { itemCount: transformedItems.length })
         }
 
@@ -2897,7 +2959,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (exportRequested && requestedExport) {
           const total = typeof res.total === 'number' ? res.total : rawItems.length
           const initialExportItems = exportFullRequested
-            ? (await projectItems(rawItems)).map(normalizeFullRecordForExport)
+            ? (await projectItems(strippedFirstBatch)).map(normalizeFullRecordForExport)
             : transformedItems
           const exportItems = [...initialExportItems]
           const exportPageSizeNumber = typeof page.pageSize === 'number' ? page.pageSize : exportPageSize
@@ -2916,21 +2978,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
                 page: { page: nextPage, pageSize: exportPageSizeNumber },
                 profiler: profiler.child('query_engine', { entity: queryEntity, page: nextPage, mode: 'export' }),
               })
-              let nextItemsRaw = nextRes.items || []
+              if (nextRes.meta?.encryptedSortRowCapWarning) {
+                return buildSortCapExportErrorResponse(nextRes.meta.encryptedSortRowCapWarning)
+              }
+              const nextItemsRaw = nextRes.items || []
               if (!nextItemsRaw.length) break
-              const nextCfRecordScopes = listCustomFieldDecorator
-                ? captureCustomFieldRecordScopes(nextItemsRaw, cfOrgField, cfTenantField)
-                : undefined
-              nextItemsRaw = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
-              let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-              nextTransformed = await decorateItemsWithCustomFields(
-                nextTransformed,
-                ctx,
-                nextRes.customFieldDefinitions,
-                nextCfRecordScopes,
-              )
+              const nextStripped = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
+              const nextTransformed = await transformListBatch(nextItemsRaw, nextRes.customFieldDefinitions, {
+                associateEnrichers: false,
+                applyTranslationOverlay: !exportFullRequested,
+              })
               const nextExportItems = exportFullRequested
-                ? (await projectItems(nextItemsRaw)).map(normalizeFullRecordForExport)
+                ? (await projectItems(nextStripped)).map(normalizeFullRecordForExport)
                 : nextTransformed
               exportItems.push(...nextExportItems)
               if (nextItemsRaw.length < exportPageSizeNumber) break
