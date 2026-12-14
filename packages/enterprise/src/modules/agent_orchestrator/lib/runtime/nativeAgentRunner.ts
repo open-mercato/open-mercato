@@ -56,7 +56,9 @@ import { resolveContextModule } from '../context/registry'
 import { getCurrentRunToolCallSink, withRunContext, type RunToolCallSink } from './runContext'
 import { resolveInvoker } from '../access/agentInvokeAccess'
 import { runWithProviderBudget } from './providerBudget'
-import { computeCostMinor } from './modelPricing'
+import { computeRunCost } from '../pricing/runCost'
+import { normalizeAiSdkUsage, normalizeTotalsUsage } from '../pricing/usageNormalizer'
+import type { NormalizedUsage, PriceSchedule } from '../pricing/types'
 import {
   buildNativeStepRecord,
   extractIgnoredCallSettings,
@@ -82,7 +84,9 @@ import {
   failRun,
   createProposal,
   shapeResult,
+  type RunUsageStamp,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   describeStructuredOutputFailure,
@@ -451,12 +455,13 @@ export class NativeAgentRunner {
     // fallback usage), cost from the static pricing table for the model that
     // actually answered (last step's resolved id beats the declared default).
     // Null tokens or an unknown model keep cost null — the UI renders `—`.
-    const buildUsageStamp = (): {
-      inputTokens?: number | null
-      outputTokens?: number | null
-      costMinor?: number | null
-      currency?: string | null
-    } => {
+    // Usage + estimated-cost stamp for the terminal transition (cost accounting
+    // spec): every model request is normalized (cache / reasoning split) and
+    // priced on its own with the schedule in force — tenant override, synced
+    // catalog or built-in snapshot — for the model that actually answered.
+    // An unpriced model keeps cost null; the UI renders `—`.
+    let runPriceSchedule: PriceSchedule | null = null
+    const buildUsageStamp = async (): Promise<RunUsageStamp> => {
       const summed = stepRecords.reduce(
         (acc, step) => ({
           inputTokens: acc.inputTokens + step.usage.inputTokens,
@@ -472,11 +477,43 @@ export class NativeAgentRunner {
       const resolvedModelId = [...stepRecords]
         .reverse()
         .find((step) => step.modelId && step.modelId !== 'unknown')?.modelId
-      const cost = computeCostMinor(resolvedModelId ?? entry.defaultModel ?? null, inputTokens, outputTokens)
+      const requests: NormalizedUsage[] =
+        stepRecords.length > 0
+          ? stepRecords
+              .map((step) => step.usageDetail ?? normalizeTotalsUsage(step.usage.inputTokens, step.usage.outputTokens))
+              .filter((usage): usage is NormalizedUsage => usage != null)
+          : [normalizeAiSdkUsage(fallbackUsage) ?? normalizeTotalsUsage(inputTokens, outputTokens)].filter(
+              (usage): usage is NormalizedUsage => usage != null,
+            )
+      let em: EntityManager | null = null
+      try {
+        em = (this.container.resolve('em') as EntityManager).fork()
+      } catch {
+        em = null
+      }
+      const cost = await computeRunCost(em, {
+        model: resolvedModelId ?? entry.defaultModel ?? null,
+        provider: this.resolveProviderId(entry),
+        tenantId: ctx.tenantId,
+        requests,
+      }).catch((err: unknown) => {
+        logger.warn('run cost computation failed', { runId, error: err instanceof Error ? err.message : String(err) })
+        return null
+      })
+      runPriceSchedule = cost?.schedule ?? null
       return {
         inputTokens,
         outputTokens,
-        ...(cost ? { costMinor: cost.costMinor, currency: cost.currency } : {}),
+        ...(cost?.usageDetail ? { usageDetail: cost.usageDetail as unknown as Record<string, unknown> } : {}),
+        ...(cost && cost.costMicros != null
+          ? {
+              costMinor: cost.costMinor,
+              costMicros: cost.costMicros,
+              currency: cost.currency,
+              pricingVersionId: cost.pricingVersionId,
+              costBreakdown: cost.costBreakdown as unknown as Record<string, unknown>,
+            }
+          : {}),
       }
     }
     const buildManifest = (): RunManifestInput | null => {
@@ -533,6 +570,7 @@ export class NativeAgentRunner {
           fallbackCall: attached.fallbackCall,
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
+          priceSchedule: runPriceSchedule,
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {
@@ -608,7 +646,7 @@ export class NativeAgentRunner {
         await failRun(this.commandBus, commandCtx, {
           runId,
           errorMessage: `[internal] agent run exceeded the ${runTimeoutMs}ms wall-clock deadline`,
-          ...buildUsageStamp(),
+          ...(await buildUsageStamp()),
         })
         throw new AgentRunTimeoutError(agentId, runTimeoutMs)
       }
@@ -636,7 +674,7 @@ export class NativeAgentRunner {
             : structuredFailure.recovered
       } else {
         const message = err instanceof Error ? err.message : String(err)
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
         await captureTrace()
         throw err
       }
@@ -681,7 +719,7 @@ export class NativeAgentRunner {
     const failRunAfterUnexpectedError = async (err: unknown): Promise<void> => {
       const message = err instanceof Error ? err.message : String(err)
       try {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...buildUsageStamp() })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: message, ...(await buildUsageStamp()) })
       } catch (failRunError) {
         reportSettleFailure(failRunError, 'agent_orchestrator.native_fail_run_failed', runId)
       }
@@ -759,7 +797,7 @@ export class NativeAgentRunner {
         : structuredFailure
           ? `${describeStructuredOutputFailure(structuredFailure)}: ${parsed.error.message}`
           : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...buildUsageStamp() })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...(await buildUsageStamp()) })
       await captureTrace()
       const blocked = verdict.blockedReason
       if (blocked) {
@@ -792,10 +830,8 @@ export class NativeAgentRunner {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
-        ...buildUsageStamp(),
+        confidence: deriveRunConfidence(result),
+        ...(await buildUsageStamp()),
       })
     } catch (err) {
       await failRunAfterUnexpectedError(err)

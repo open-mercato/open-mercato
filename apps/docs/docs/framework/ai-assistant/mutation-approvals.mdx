@@ -21,16 +21,16 @@ LLM-driven writes fail differently from scripted writes — prompt injection, ha
                    ┌─────────────┐
    AI tool call    │  pending    │  ── expires_at passes ──▶  expired
    (isMutation) ──▶│             │        (TTL worker)
-                   └──┬──┬────┬──┘
-                      │  │    │
-               user   │  │    │  user
-            cancels   │  │    │  confirms
-                      ▼  │    ▼
-                 cancelled    executing
-                              │       │
-                        success│      │failure
-                              ▼       ▼
-                        confirmed   failed
+                   └──┬───────┬──┘
+                      │       │
+               user   │       │  user
+            cancels   │       │  confirms
+                      ▼       ▼
+                 cancelled  executing ──┬─▶ failed
+                                        │
+                                 success│
+                                        ▼
+                                   confirmed
 ```
 
 Terminal states: `cancelled`, `expired`, `failed`, and `confirmed` (with `executionResult`).
@@ -99,7 +99,9 @@ Fires from `POST /api/ai/actions/:id/cancel`. Atomic `pending → cancelled`, wr
 
 ## TTL cleanup worker
 
-The `ai_assistant:pending-action-cleanup` worker runs every 5 minutes (system-scope interval registered by `setup.ts`). It scans every tenant for `status = 'pending' AND expires_at < now()` and transitions each row to `expired` under the same state-machine guard. Race-safe: any row that concurrently moved to `confirmed` or `cancelled` throws `AiPendingActionStateError` from the repo and is skipped without emitting.
+The `ai_assistant:pending-action-cleanup` worker runs every 5 minutes (system-scope interval registered by `setup.ts`). It scans for rows where `status = 'pending' AND expires_at < now()` and atomically transitions each row to `expired` with an `expectedStatus: 'pending'` guard, emitting `ai.action.expired` and clearing pending-action notifications.
+
+Rows in `executing` are **never** reaped back to `pending` or `expired` based on age alone: an interrupted or long-running execution has an unknown external/database outcome and could otherwise replay a committed mutation. Unresolved `executing` rows retain their `idempotency_key` even after `expires_at` (including for raw tool invocations); operators must reconcile against target audit records before retrying.
 
 Run manually (useful when debugging):
 
