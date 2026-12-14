@@ -56,5 +56,5 @@ Make `attachments` optional at the application module boundary so a fresh `creat
 
 ### Phase 2: Update the Empty starter preset, docs, and standalone verification
 
-- [ ] 2.1 Remove attachments from Empty preset and add explicitly to CRM, WMS, and WMS Inventory
-- [ ] 2.2 Document opt-in/opt-out/rollback and verify standalone Empty scaffold
+- [x] 2.1 Remove attachments from Empty preset and add explicitly to CRM, WMS, and WMS Inventory — 9f7e7d673e
+- [x] 2.2 Document opt-in/opt-out/rollback and verify standalone Empty scaffold — caf2e8f0fe
