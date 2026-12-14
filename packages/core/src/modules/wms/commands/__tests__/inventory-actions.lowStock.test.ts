@@ -336,6 +336,7 @@ describe('wms inventory low stock event profile resolution', () => {
       [
         'wms.inventory.low_stock',
         expect.objectContaining({ catalogVariantId: VARIANT_ID, availableQuantity: '2', organizationId: ORG }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
