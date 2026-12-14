@@ -10,6 +10,8 @@ import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-merc
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { extensionPoints } from '../../../extension-points'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
@@ -61,9 +63,9 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const { timeZone } = useDateLocaleSettings()
   const searchParams = useSearchParams()
 
+  const requestedTab = searchParams?.get('tab') ?? null
   const initialTab = ((): WorkspaceTab => {
-    const raw = searchParams?.get('tab')
-    return raw && (TAB_IDS as string[]).includes(raw) ? (raw as WorkspaceTab) : 'overview'
+    return requestedTab && (TAB_IDS as string[]).includes(requestedTab) ? (requestedTab as WorkspaceTab) : 'overview'
   })()
   const initialSection = ((): EvalSection => {
     const raw = searchParams?.get('section')
@@ -80,6 +82,9 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const [windowMetrics, setWindowMetrics] = React.useState<AgentWindowMetricsView | null>(null)
   const [reloadKey, setReloadKey] = React.useState(0)
   const [activeTab, setActiveTab] = React.useState<WorkspaceTab>(initialTab)
+  const [activeInjectedTab, setActiveInjectedTab] = React.useState<string | null>(
+    requestedTab && !(TAB_IDS as string[]).includes(requestedTab) ? requestedTab : null,
+  )
   const [evalSection, setEvalSection] = React.useState<EvalSection>(initialSection)
 
   React.useEffect(() => {
@@ -232,11 +237,38 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
     [agent, runMutation, retryLastMutation, t],
   )
 
+  const injectionContext = React.useMemo(
+    () => ({
+      agentId: agent?.id ?? agentId,
+      runtime: agent?.runtime ?? null,
+      externalRunner: agent?.externalRunner ?? null,
+    }),
+    [agent?.id, agent?.runtime, agent?.externalRunner, agentId],
+  )
+  const { widgets: injectedTabWidgets } = useInjectionWidgets(extensionPoints.hosts.agentDetailTabs.spotId, {
+    context: injectionContext,
+    triggerOnLoad: true,
+  })
+  const injectedTabs = React.useMemo(
+    () =>
+      (injectedTabWidgets ?? [])
+        .filter((widget) => (widget.placement?.kind ?? 'tab') === 'tab')
+        .map((widget) => ({
+          id: `ext:${widget.placement?.groupId ?? widget.widgetId}`,
+          label: widget.placement?.groupLabel ?? widget.module.metadata.title,
+          priority: typeof widget.placement?.priority === 'number' ? widget.placement.priority : 0,
+          Widget: widget.module.Widget,
+        }))
+        .sort((left, right) => right.priority - left.priority),
+    [injectedTabWidgets],
+  )
+
   const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals, timeZone), [runs, proposals, timeZone])
   const runtimeTokens = React.useMemo(() => computeRuntimeTokens(runs), [runs])
 
   const selectTab = React.useCallback((tab: WorkspaceTab, section?: EvalSection) => {
     setActiveTab(tab)
+    setActiveInjectedTab(null)
     if (section) setEvalSection(section)
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href)
@@ -277,6 +309,20 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
     ? ['overview', 'activity', 'evaluation', 'files', 'tokens']
     : ['overview', 'activity', 'evaluation', 'configuration']
   const activeValue: WorkspaceTab = allowedTabs.includes(activeTab) ? activeTab : 'overview'
+  const injectedActive = activeInjectedTab && injectedTabs.some((tab) => tab.id === activeInjectedTab) ? activeInjectedTab : null
+  const selectAnyTab = (value: string) => {
+    if (injectedTabs.some((tab) => tab.id === value)) {
+      setActiveInjectedTab(value)
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href)
+        url.searchParams.set('tab', value)
+        url.searchParams.delete('section')
+        window.history.replaceState(window.history.state, '', url.toString())
+      }
+      return
+    }
+    selectTab(value as WorkspaceTab)
+  }
 
   return (
     <Page>
@@ -293,7 +339,7 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
           onConfigure={() => setConfigOpen(true)}
         />
 
-        <Tabs value={activeValue} onValueChange={(value) => selectTab(value as WorkspaceTab)} variant="underline">
+        <Tabs value={injectedActive ?? activeValue} onValueChange={selectAnyTab} variant="underline">
           <TabsList>
             <TabsTrigger value="overview" leading={<LayoutGrid className="size-4" />}>
               {t('agent_orchestrator.agentDetail.tabs.overview', 'Overview')}
@@ -318,6 +364,11 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
                 {t('agent_orchestrator.agentDetail.tabs.configuration', 'Configuration')}
               </TabsTrigger>
             )}
+            {injectedTabs.map((tab) => (
+              <TabsTrigger key={tab.id} value={tab.id}>
+                {tab.label}
+              </TabsTrigger>
+            ))}
           </TabsList>
 
           <TabsContent value="overview" className="pt-4">
@@ -354,6 +405,11 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
               />
             </TabsContent>
           )}
+          {injectedTabs.map((tab) => (
+            <TabsContent key={tab.id} value={tab.id} className="pt-4">
+              <tab.Widget context={injectionContext} data={agent} />
+            </TabsContent>
+          ))}
         </Tabs>
 
         <SkillDrawer open={!!activeSkill} onOpenChange={(open) => { if (!open) setActiveSkill(null) }} skill={activeSkill} />

@@ -35,6 +35,8 @@ import { toolPanelStateFromResponse, type ToolPanelState } from '../../component
 import { runErrorStateFromBody } from '../../components/playgroundRunError'
 import { Chip, TYPE_ICON, RUNTIME_ICON, resolveAgentIcon } from '../../components/agentChips'
 import { PlaygroundEvalPanel } from './PlaygroundEvalPanel'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { extensionPoints } from '../../extension-points'
 import {
   EMPTY_PLAYGROUND_CALL_SETTINGS,
   buildPlaygroundCallSettings,
@@ -57,6 +59,7 @@ type AgentsResponse = { items?: Array<Record<string, unknown>> }
 type AgentResult =
   | { kind: 'research'; data: unknown }
   | { kind: 'proposal'; proposal: unknown }
+  | { kind: 'pending'; runId: string; externalRunId: string; expiresAt: string }
 
 type AgentRunResponse = AgentResult & { runId?: string | null; proposalId?: string | null }
 
@@ -664,6 +667,12 @@ export default function AgentPlaygroundPage() {
                 <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} agentLabel={selectedAgent?.label} />
               ) : null}
 
+              {result?.kind === 'pending' ? (
+                <Alert status="information" style="light">
+                  {t('agent_orchestrator.playground.result.waitingExternal')}
+                </Alert>
+              ) : null}
+
               {result?.kind === 'research' ? (
                 <section className="space-y-2">
                   <SectionHeader title={t('agent_orchestrator.playground.result.research')} />
@@ -745,7 +754,21 @@ export default function AgentPlaygroundPage() {
             it stays readable afterwards as the record of which sources answered. */}
         <WebSearchActivity className="mt-4" />
 
-        {result && runId ? (
+        <div className="mt-4 empty:hidden">
+          <InjectionSpot
+            spotId={extensionPoints.hosts.playgroundPanels.spotId}
+            context={{
+              agentId,
+              runtime: selectedAgent?.runtime ?? null,
+              externalRunner: selectedAgent?.externalRunner ?? null,
+              runId,
+              resultKind: result?.kind ?? null,
+            }}
+            data={result}
+          />
+        </div>
+
+        {result && runId && result.kind !== 'pending' ? (
           <div className="mt-4">
             <PlaygroundEvalPanel runId={runId} agentId={agentId} />
           </div>
