@@ -61,6 +61,27 @@ export function getBackupTargetTimeoutMs(target: BackupTargetConfig | null | und
 
 export function getEffectiveDestinations(config: ResolvedBackupConfig): ResolvedBackupDestination[] {
   if (Array.isArray(config.destinations) && config.destinations.length > 0) {
+    if (
+      !config.multiDestination &&
+      config.destinations.length === 1 &&
+      config.destinations[0].target !== config.target
+    ) {
+      const { capabilities: _prevCapabilities, ...base } = config.destinations[0]
+      const target = config.target
+      return [
+        {
+          ...base,
+          configured: target !== null,
+          providerId: getBackupTargetProviderId(target) ?? base.providerId,
+          kind: target?.kind ?? null,
+          mode: getBackupTargetMode(target),
+          ...(target?.capabilities ? { capabilities: target.capabilities } : {}),
+          target,
+          fingerprint: target ? backupTargetFingerprint(target) : null,
+          label: target?.label ?? base.label,
+        },
+      ]
+    }
     return config.destinations
   }
   const target = config.target

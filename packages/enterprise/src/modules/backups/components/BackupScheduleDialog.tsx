@@ -1,11 +1,15 @@
 'use client'
 
 import * as React from 'react'
-import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -208,19 +212,28 @@ export function BackupScheduleDialog({
       : [...allSchedules.map(serializeScheduleForPut), nextItem]
 
     const expectedVersions = allSchedules.map(({ id, updatedAt }) => ({ id, updatedAt }))
+    const expectedHeaderVersion =
+      editingSchedule?.updatedAt ??
+      allSchedules[0]?.updatedAt ??
+      OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
 
     setSubmitting(true)
     try {
-      const res = await apiCall<
-        BackupSchedulesResponseDto & { error?: string; code?: string }
-      >('/api/backups/schedules', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          expectedVersions,
-          schedules: updatedSchedules,
-        }),
-      })
+      const res = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(expectedHeaderVersion),
+        () =>
+          apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
+            '/api/backups/schedules',
+            {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                expectedVersions,
+                schedules: updatedSchedules,
+              }),
+            },
+          ),
+      )
 
       if (!res.ok || !res.result) {
         const body = res.result

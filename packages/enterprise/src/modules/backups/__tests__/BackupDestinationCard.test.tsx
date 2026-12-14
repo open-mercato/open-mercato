@@ -20,12 +20,15 @@ import type {
 } from '../components/types'
 
 const apiCallMock = jest.fn()
+const scopedHeadersMock = jest.fn((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
 const flashMock = jest.fn()
 const confirmMock = jest.fn()
 const surfaceRecordConflictMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, run: () => Promise<unknown>) =>
+    scopedHeadersMock(headers, run),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -277,6 +280,7 @@ function sampleRun(overrides: Partial<BackupRunDto> = {}): BackupRunDto {
 
 beforeEach(() => {
   jest.resetAllMocks()
+  scopedHeadersMock.mockImplementation((_headers: Record<string, string>, run: () => Promise<unknown>) => run())
   confirmMock.mockResolvedValue(true)
   surfaceRecordConflictMock.mockReturnValue(false)
 })
@@ -646,9 +650,13 @@ describe('Multi-destination UI components (Phase 4 Steps 4.1-4.3)', () => {
     )
     expect(screen.getByTestId('backups-schedule-toggle-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')).toBeDisabled()
 
-    // Toggle first schedule off -> PUT with expectedVersions
+    // Toggle first schedule off -> PUT with expectedVersions and optimistic-lock header
     fireEvent.click(screen.getByTestId('backups-schedule-toggle-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'))
     await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/backups/schedules', expect.objectContaining({ method: 'PUT' })))
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-12-08T10:00:00.000Z' },
+      expect.any(Function),
+    )
     const putBody = JSON.parse((apiCallMock.mock.calls[0][1] as { body: string }).body)
     expect(putBody.expectedVersions).toEqual([
       { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', updatedAt: '2026-12-08T10:00:00.000Z' },

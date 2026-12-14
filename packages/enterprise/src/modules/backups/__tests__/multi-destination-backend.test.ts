@@ -81,7 +81,12 @@ import {
   type SchedulerServiceLike,
 } from '../lib/scheduleService'
 import { executeBackupVerify } from '../lib/verifyService'
-import { findDestinationById } from '../lib/storageTarget'
+import {
+  backupTargetFingerprint,
+  findDestinationById,
+  getEffectiveDestinations,
+  resolveRunDestination,
+} from '../lib/storageTarget'
 import type { BackupArtifactStorage } from '../lib/storage'
 
 function createRichInMemoryEm(initialRows: BackupRun[] = []) {
@@ -1091,5 +1096,34 @@ describe('multi-destination backups Phase 2 & 3 backend', () => {
     const localDest = configWithDestFilter.destinations.find((d) => d.id === 'local-nvme')
     expect(localDest?.locationSummary).toBe('dest-local')
     expect(localDest?.locationSummary).not.toContain(tempDir)
+  })
+
+  it('9. honors single-destination target overrides on cloned ResolvedBackupConfig', async () => {
+    const baseConfig = await resolveBackupConfig({
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_S3_BUCKET: 'legacy-bucket',
+      OM_BACKUP_S3_ACCESS_KEY_ID: 'key-id',
+      OM_BACKUP_S3_SECRET_ACCESS_KEY: 'secret-key',
+      OM_BACKUP_SOURCE_SERVICE: 'test',
+    })
+    expect(baseConfig.multiDestination).toBe(false)
+    const dirTarget = { kind: 'directory' as const, outputDir: localDirA, label: 'override-dir' }
+    const cloned = { ...baseConfig, target: dirTarget }
+    const expectedFp = backupTargetFingerprint(dirTarget)
+
+    const effective = getEffectiveDestinations(cloned)
+    expect(effective).toHaveLength(1)
+    expect(effective[0]).toMatchObject({
+      kind: 'directory',
+      mode: 'local',
+      configured: true,
+      fingerprint: expectedFp,
+      label: 'override-dir',
+      target: dirTarget,
+    })
+
+    const matched = resolveRunDestination(cloned, { storageTargetFingerprint: expectedFp })
+    expect(matched?.target).toBe(dirTarget)
   })
 })

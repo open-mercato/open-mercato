@@ -408,7 +408,7 @@ export function buildScopedDestinationEnv(
 
 export function collectMultiDestinationStaleWarnings(env: NodeJS.ProcessEnv): string[] {
   const warnings: string[] = []
-  for (const key of Object.keys(env).sort()) {
+  for (const key of Object.keys(env).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     const val = env[key]
     if (typeof val !== 'string' || val.trim().length === 0) continue
     if (key.startsWith('OM_BACKUP_DEST_')) continue

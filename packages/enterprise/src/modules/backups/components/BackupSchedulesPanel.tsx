@@ -8,7 +8,8 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -94,22 +95,27 @@ export function BackupSchedulesPanel({
   const saveScheduleList = React.useCallback(
     async (
       nextSchedules: ReturnType<typeof serializeScheduleForPut>[],
-      targetId: string,
+      targetSchedule: BackupScheduleDto,
       successMessage: string,
     ) => {
-      setBusyScheduleId(targetId)
+      setBusyScheduleId(targetSchedule.id)
       try {
         const expectedVersions = schedules.map(({ id, updatedAt }) => ({ id, updatedAt }))
-        const res = await apiCall<
-          BackupSchedulesResponseDto & { error?: string; code?: string }
-        >('/api/backups/schedules', {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            expectedVersions,
-            schedules: nextSchedules,
-          }),
-        })
+        const res = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(targetSchedule.updatedAt),
+          () =>
+            apiCall<BackupSchedulesResponseDto & { error?: string; code?: string }>(
+              '/api/backups/schedules',
+              {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  expectedVersions,
+                  schedules: nextSchedules,
+                }),
+              },
+            ),
+        )
 
         if (!res.ok || !res.result) {
           const body = res.result
@@ -159,7 +165,7 @@ export function BackupSchedulesPanel({
       )
       await saveScheduleList(
         updated,
-        schedule.id,
+        schedule,
         nextEnabled
           ? t('backups.ui.schedules.enabledFlash', 'Backup schedule enabled.')
           : t('backups.ui.schedules.pausedFlash', 'Backup schedule paused.'),
@@ -186,7 +192,7 @@ export function BackupSchedulesPanel({
         .map(serializeScheduleForPut)
       await saveScheduleList(
         remaining,
-        schedule.id,
+        schedule,
         t('backups.ui.schedules.deletedFlash', 'Backup schedule deleted.'),
       )
     },

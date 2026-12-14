@@ -84,10 +84,18 @@ export async function claimBackupDeletion(
         : { kind: 'target_unavailable' }
     }
     if (run.status === 'completed') {
-      const newestWhere: Record<string, unknown> = { status: 'completed' }
-      if (run.storageTargetFingerprint) {
-        newestWhere.storageTargetFingerprint = run.storageTargetFingerprint
-      }
+      const newestWhere: Record<string, unknown> =
+        run.storageTargetFingerprint && config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+          : run.storageTargetFingerprint
+            ? {
+                status: 'completed',
+                $or: [
+                  { storageTargetFingerprint: run.storageTargetFingerprint },
+                  { storageTargetFingerprint: null },
+                ],
+              }
+            : { status: 'completed' }
       const newest = await tx.findOne(
         BackupRun,
         newestWhere,
