@@ -230,6 +230,15 @@ function requireRunScope(ctx: CommandRuntimeContext, action: string): { tenantId
   return { tenantId, organizationId }
 }
 
+/**
+ * An external run is settled only by the caller holding the `running` claim. Once
+ * another settler (the interrupted-settlement sweeper, a cancel) moved it to a
+ * terminal status, a late `complete` / `fail` from a stalled process is a no-op.
+ */
+function isSettledExternalRun(run: AgentRun): boolean {
+  return run.externalRunner != null && run.status !== AGENT_RUN_RUNNING_STATUS
+}
+
 export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { runId: string }> = {
   id: 'agent_orchestrator.runs.complete',
   async execute(rawInput, ctx) {
@@ -238,6 +247,7 @@ export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { ru
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    if (isSettledExternalRun(run)) return { runId: run.id }
     run.status = input.status
     run.output = input.output ?? null
     run.resultKind = input.resultKind ?? null
@@ -276,6 +286,7 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
+    if (isSettledExternalRun(run)) return { runId: run.id }
     run.status = 'error'
     run.errorMessage = input.errorMessage
     // Failed runs still consumed tokens — stamp usage/cost when supplied.

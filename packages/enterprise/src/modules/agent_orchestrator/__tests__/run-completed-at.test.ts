@@ -117,6 +117,32 @@ describe('runs.complete / runs.fail — forensic completed_at stamping', () => {
     )
     expect(row.completedAt).toBe(original)
   })
+
+  it('a late complete or fail does not overwrite an external run another settler already finished', async () => {
+    const { em, storeFor } = createFakeEm()
+    const settledAt = new Date('2026-12-14T10:00:00Z')
+    const row = seedRunningRun(storeFor, {
+      status: 'error',
+      externalRunner: 'elevenlabs',
+      errorMessage: 'external_settlement_interrupted',
+      completedAt: settledAt,
+    })
+    await completeAgentRunCommand.execute(
+      { runId: RUN_ID, status: 'ok', output: { kind: 'research', data: {} }, resultKind: 'research' },
+      makeCtx(em),
+    )
+    await failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'late' }, makeCtx(em))
+    expect(row.status).toBe('error')
+    expect(row.errorMessage).toBe('external_settlement_interrupted')
+    expect(row.output).toBeUndefined()
+  })
+
+  it('settles an external run the caller holds in running', async () => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor, { externalRunner: 'elevenlabs' })
+    await failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'external_timeout' }, makeCtx(em))
+    expect(row.status).toBe('error')
+  })
 })
 
 describe('runs.complete / runs.fail — tenant and organization scoping', () => {
