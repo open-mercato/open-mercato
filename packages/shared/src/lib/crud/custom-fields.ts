@@ -5,7 +5,9 @@ import type { WhereValue } from '@open-mercato/shared/lib/query/types'
 import type { TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
 import { decryptCustomFieldValue, resolveTenantEncryptionService } from '../encryption/customFieldValues'
 import { parseBooleanToken } from '../boolean'
+import { resolveLegacyCustomFieldFilter } from './advanced-filter-integration'
 import { extractCustomFieldEntries } from './custom-fields-client'
+import { IGNORED_FIELDS } from './write-payload'
 import { createLogger } from '../logger'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -100,6 +102,7 @@ export async function buildCustomFieldFiltersFromQuery(opts: {
   em: EntityManager
   tenantId: string | null | undefined
   fieldset?: string | string[] | null
+  allowsField?: (field: string) => boolean
 }): Promise<Record<string, WhereValue>> {
   const out: Record<string, WhereValue> = {}
   const entries = Object.entries(opts.query).filter(([k]) => k.startsWith('cf_'))
@@ -165,13 +168,13 @@ export async function buildCustomFieldFiltersFromQuery(opts: {
     }
   }
 
+  const allowsField = (field: string) => Object.hasOwn(byKey, field.slice(3)) && (opts.allowsField?.(field) ?? true)
   for (const [rawKey, rawVal] of entries) {
-    const isIn = rawKey.endsWith('In')
-    const key = isIn ? rawKey.replace(/^cf_/, '').replace(/In$/, '') : rawKey.replace(/^cf_/, '')
-    const def = byKey[key]
-    const fieldId = `cf:${key}`
-    if (!def) continue
-    if (isIn) {
+    const filter = resolveLegacyCustomFieldFilter(rawKey, allowsField)
+    if (!filter) continue
+    const def = byKey[filter.key]
+    const fieldId = `cf:${filter.key}`
+    if (filter.membership) {
       const list = Array.isArray(rawVal)
         ? (rawVal as unknown[])
         : String(rawVal)
@@ -191,6 +194,8 @@ export function splitCustomFieldPayload(raw: unknown): SplitCustomFieldPayload {
   const base: Record<string, unknown> = {}
   const custom: Record<string, unknown> = {}
   if (!raw || typeof raw !== 'object') return { base, custom }
+  const report = (raw as Record<symbol, unknown>)[IGNORED_FIELDS]
+  if (report !== undefined) Object.assign(base, { [IGNORED_FIELDS]: report })
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (key === 'customFields') {
       if (Array.isArray(value)) {

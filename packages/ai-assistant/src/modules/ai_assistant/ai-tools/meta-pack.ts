@@ -218,6 +218,30 @@ const updateTaskPlanTool = defineAiTool({
   },
 })
 
+const citeSourcesInput = z.object({
+  refs: z
+    .array(z.string().min(1).max(512))
+    .min(1)
+    .max(20)
+    .describe('Ids of the records your answer presents, in the order you mention them. Use the ref or id a tool returned in this turn.'),
+})
+
+const citeSourcesTool = defineAiTool({
+  name: 'meta.cite_sources',
+  displayName: 'Cite sources',
+  description:
+    'Declare which records read in this turn your answer presents. Accepted records appear under the answer as sources. Call once, together with the final answer.',
+  inputSchema: citeSourcesInput,
+  requiredFeatures: ['ai_assistant.view'],
+  tags: ['read', 'meta', 'citations-declaration'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    const input = citeSourcesInput.parse(rawInput)
+    if (!ctx.citationCandidates) return { accepted: 0, rejected: input.refs }
+    return ctx.citationCandidates.declare(input.refs)
+  },
+})
+
 const getPendingActionInput = z.object({
   pendingActionId: z.string().trim().pipe(z.guid('pendingActionId must be a UUID')),
 })
@@ -265,6 +289,7 @@ export const metaAiTools = [
   listAgentsTool,
   describeAgentTool,
   updateTaskPlanTool,
+  citeSourcesTool,
   getPendingActionTool,
 ]
 

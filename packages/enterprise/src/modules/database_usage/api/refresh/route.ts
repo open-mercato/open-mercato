@@ -92,7 +92,7 @@ export async function POST(req: Request) {
 export const openApi: OpenApiRouteDoc = {
   summary: 'Refresh installation-wide database usage snapshot',
   description:
-    'Requests a bounded, coalesced read-only PostgreSQL catalog metrics refresh subject to per-installation cooldown.',
+    'Requests a bounded, coalesced read-only PostgreSQL catalog metrics refresh subject to per-installation cooldown. API keys are accepted only when bound to a live installation superadmin, not organization-restricted, and both the key and its owner hold the route feature plus database_usage.automation.',
   methods: {
     POST: {
       summary: 'Refresh database usage snapshot',
@@ -105,7 +105,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Unexpected request body' },
         { status: 401, description: 'Authentication required' },
-        { status: 403, description: 'Installation superadmin access required' },
+        { status: 403, description: 'Installation superadmin access required (API keys also need database_usage.automation)' },
         { status: 404, description: 'Enterprise module disabled' },
         { status: 429, description: 'Cooldown active (see Retry-After)' },
         { status: 503, description: 'No usable snapshot available' },

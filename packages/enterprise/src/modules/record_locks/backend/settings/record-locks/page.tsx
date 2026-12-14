@@ -8,6 +8,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { TagsInput } from '@open-mercato/ui/backend/inputs'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -32,6 +33,8 @@ type RecordLockSettingsResponse = {
   settings?: RecordLockSettings
   updatedAt?: string | null
 }
+
+const SETTINGS_MUTATION_CONTEXT = 'record_locks.settings'
 
 const DEFAULT_SETTINGS: RecordLockSettings = {
   ...DEFAULT_RECORD_LOCK_SETTINGS,
@@ -64,6 +67,10 @@ export default function RecordLockingSettingsPage() {
   const [loading, setLoading] = React.useState(true)
   const [loadFailed, setLoadFailed] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: SETTINGS_MUTATION_CONTEXT,
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
 
   const normalizeResources = React.useCallback((input: string[]): string[] => {
     const seen = new Set<string>()
@@ -110,33 +117,39 @@ export default function RecordLockingSettingsPage() {
         ...settings,
         enabledResources: normalizeResources(settings.enabledResources ?? []),
       }
-      const call = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(updatedAt),
-        () => apiCallOrThrow<RecordLockSettingsResponse>(
-          '/api/record_locks/settings',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          },
-          { errorMessage: t('record_locks.settings.save_error', 'Failed to save settings') },
-        ),
-      )
+      await runMutation({
+        context: { formId: SETTINGS_MUTATION_CONTEXT, retryLastMutation },
+        mutationPayload: payload,
+        operation: async () => {
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(updatedAt),
+            () => apiCallOrThrow<RecordLockSettingsResponse>(
+              '/api/record_locks/settings',
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(payload),
+              },
+              { errorMessage: t('record_locks.settings.save_error', 'Failed to save settings') },
+            ),
+          )
 
-      const next = call.result?.settings ?? payload
-      setUpdatedAt(call.result?.updatedAt ?? null)
-      setSettings({
-        ...next,
-        enabledResources: normalizeResources(next.enabledResources ?? []),
+          const next = call.result?.settings ?? payload
+          setUpdatedAt(call.result?.updatedAt ?? null)
+          setSettings({
+            ...next,
+            enabledResources: normalizeResources(next.enabledResources ?? []),
+          })
+        },
+        onSuccess: () => flash(t('record_locks.settings.saved', 'Settings saved'), 'success'),
       })
-      flash(t('record_locks.settings.saved', 'Settings saved'), 'success')
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: () => void load() })) return
       flash(t('record_locks.settings.save_error', 'Failed to save settings'), 'error')
     } finally {
       setSaving(false)
     }
-  }, [load, normalizeResources, settings, t, updatedAt])
+  }, [load, normalizeResources, retryLastMutation, runMutation, settings, t, updatedAt])
 
   if (loading) {
     return (

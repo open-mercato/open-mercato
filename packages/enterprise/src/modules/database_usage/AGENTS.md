@@ -5,7 +5,7 @@ Enterprise module (`database_usage`, enabled by `OM_ENABLE_ENTERPRISE_MODULES=tr
 ## Always
 
 - Keep the module read-only: no deletes, rotation, vacuum or writes. Rotation stays in the module that owns the data.
-- Authorize every page/API path through `lib/authorization.ts` (active human installation superadmin with unrestricted org scope + `database_usage.view`/`.refresh`) before touching the catalog or the snapshot cache.
+- Authorize every page/API/MCP path through `lib/authorization.ts` (active human installation superadmin with unrestricted org scope + `database_usage.view`/`.refresh`) before touching the catalog or the snapshot cache. API keys and MCP tools additionally need `database_usage.automation` on both the key and its bound superadmin; unbound or organization-restricted keys stay denied. Spec: `.ai/specs/enterprise/2026-12-02-database-usage-maintenance-api-mcp.md`.
 - Keep `Cache-Control: private, no-store` on every `/api/database_usage/*` response.
 - Keep catalog work inside the bounded read-only transaction in `lib/collector.ts` (statement/lock timeouts, 2,000-relation cap). Row counts are estimates; never add `COUNT(*)`.
 - Attribute relations only through the generated entity-ownership registry (`getOrmEntityOwnership`); never hard-code module/table maps.

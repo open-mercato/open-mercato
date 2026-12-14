@@ -1,11 +1,18 @@
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
 
+export type ProgressListViewer = {
+  userId: string
+  managedOrganizationIds: string[] | null
+  canManageWithoutOrganization: boolean
+}
+
 export interface ProgressServiceContext {
   tenantId: string
   organizationId?: string | null
   organizationIds?: string[] | null
   userId?: string | null
+  listViewer?: ProgressListViewer
 }
 
 export interface ProgressService {
@@ -36,6 +43,15 @@ export const STALE_PENDING_TIMEOUT_SECONDS = 900
 // a job the sweep gave up on from one that failed for a real reason and must keep its
 // diagnostics. Declared here so the sweep and the revive filter cannot drift apart.
 export const STALE_SWEEP_ERROR_PREFIX = 'Job stale:'
+
+// Set in `ProgressJob.meta` when a job is failed before queue publication could be confirmed
+// (e.g. an enqueue timeout whose outcome is uncertain). `startJob` refuses to restart such a
+// job so a late queue delivery never executes work the user was already told failed.
+export const PROGRESS_JOB_NON_RESTARTABLE_META_KEY = 'nonRestartable'
+
+export function isNonRestartableProgressJob(job: Pick<ProgressJob, 'meta'> | null | undefined): boolean {
+  return job?.meta?.[PROGRESS_JOB_NON_RESTARTABLE_META_KEY] === true
+}
 
 export function calculateEta(
   processedCount: number,

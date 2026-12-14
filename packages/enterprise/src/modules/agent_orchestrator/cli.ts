@@ -592,7 +592,7 @@ const EVAL_REPORT_FILE_NAMES: Record<EvalReportFormat, string> = {
   junit: 'junit.xml',
 }
 const EVAL_GATE_USAGE =
-  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
+  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
   '  --tenant/--org fall back to OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID.\n' +
   '  --user (or OM_EVAL_USER_ID) runs the cases as that operator; without it they run as the agent\'s principal.'
 
@@ -657,7 +657,7 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  *     [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] \
  *     [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] \
  *     [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] \
- *     [--offline true] [--on-fixture-miss error|live] [--fixtures-from-run <runId> --record <dir> [--case <key>]] \
+ *     [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] \
  *     [--user <userId>]
  *
  * A thin wrapper over the SAME library the workbench uses — one scorer registry,
@@ -829,6 +829,7 @@ const evalGate: ModuleCli = {
       record: args.record,
       replay: args.replay,
       onFixtureMiss: args['on-fixture-miss'],
+      fixtureMatch: args['fixture-match'],
       perTrial: args.record !== undefined || args.offline === 'true' || Boolean(casesFile?.cases.some((entry) => entry.fixtures?.model)),
       fixturesFromRun: args['fixtures-from-run'],
       casesFile: casesFile ?? null,
@@ -1036,7 +1037,7 @@ async function exportFixturesFromRun(input: {
 }
 
 const EVAL_SET_USAGE =
-  'Usage: mercato agent_orchestrator eval-set export --agent <agentId> --tenant <tenantId> --org <organizationId> [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>]\n' +
+  'Usage: mercato agent_orchestrator eval-set export --agent <agentId> --tenant <tenantId> --org <organizationId> [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>] [--include-case-versions true]\n' +
   '       mercato agent_orchestrator eval-set validate <file> | --file <file>\n' +
   '       mercato agent_orchestrator eval-set import <file> | --file <file> --agent <agentId> --tenant <tenantId> --org <organizationId> [--approve true --user <userId>]\n' +
   '  export writes the current approved cases (or a frozen manifest) as an eval-set file; without --out it prints to stdout.\n' +
@@ -1073,6 +1074,12 @@ async function runEvalSetExport(rest: string[]): Promise<void> {
     process.exitCode = 2
     return
   }
+  const includeCaseVersions = parseOptionalBooleanFlag(args['include-case-versions'])
+  if (includeCaseVersions === null) {
+    console.error('--include-case-versions must be true or false')
+    process.exitCode = 2
+    return
+  }
   const rawSnapshot = args.snapshot ?? EVAL_SET_EXPORT_CURRENT
   const parsedSnapshot =
     rawSnapshot === EVAL_SET_EXPORT_CURRENT ? null : evalSetSnapshotSchema.safeParse(rawSnapshot)
@@ -1089,9 +1096,9 @@ async function runEvalSetExport(rest: string[]): Promise<void> {
   try {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
-    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot)
+    const pinned = await resolveSnapshotPin(em, scope, agentDefinitionId, snapshot, includeCaseVersions ? { includeCaseVersions } : undefined)
     await ensureRubricLibrary(collectRubricRefs(pinned.manifest.assertions.map((assertion) => assertion.config)))
-    exported = evalSetFileForExport(pinned.manifest)
+    exported = evalSetFileForExport(pinned.manifest, { caseVersions: pinned.caseVersions })
     version = pinned.version
   } catch (error) {
     if (error instanceof EvalSetUnresolvedError) {
@@ -1246,6 +1253,7 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
     const ctx: CommandRuntimeContext = {
       container,
       auth: null,
+      tenantId,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],
@@ -1256,6 +1264,12 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
     )
     result = executed.result
   } catch (error) {
+    if (isCrudHttpError(error) && error.body?.code === 'eval_set_cases_conflict') {
+      const keys = Array.isArray(error.body.caseKeys) ? error.body.caseKeys.join(', ') : ''
+      console.error(`Eval cases changed since export: ${keys}. Export a fresh copy and reconcile the edits before importing.`)
+      process.exitCode = 2
+      return
+    }
     if (isCrudHttpError(error) && error.status === 422) {
       console.error(`Invalid eval set file ${read.resolvedPath}:`)
       for (const line of importIssueLines(error.body)) console.error(line)
@@ -1274,13 +1288,16 @@ async function runEvalSetImport(rest: string[]): Promise<void> {
   console.log(`Updated:     ${formatImportCounts(result.updated)}`)
   console.log(`Unchanged:   ${formatImportCounts(result.unchanged)}`)
   console.log(`Cases are:   ${approve ? 'approved' : 'drafts (approve them in the UI, or re-run with --approve true --user <userId>)'}`)
+  for (const warning of result.warnings ?? []) {
+    console.warn(`Warning: ${warning.message}`)
+  }
 }
 
 /**
  * Eval-set files on disk.
  *
  *   yarn mercato agent_orchestrator eval-set export --agent <agentId> --tenant <id> --org <id> \
- *     [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>]
+ *     [--snapshot <current|latest|sha256:...>] [--format json|yaml] [--out <file>] [--include-case-versions true]
  *   yarn mercato agent_orchestrator eval-set validate <file>
  *   yarn mercato agent_orchestrator eval-set import <file> --agent <agentId> --tenant <id> --org <id> \
  *     [--approve true --user <userId>]

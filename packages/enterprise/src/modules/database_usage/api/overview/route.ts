@@ -60,7 +60,7 @@ export async function GET(req: Request) {
 export const openApi: OpenApiRouteDoc = {
   summary: 'Get installation-wide database usage overview',
   description:
-    'Returns cached or freshly collected PostgreSQL storage and row-estimate summaries across enabled modules for installation superadmins.',
+    'Returns cached or freshly collected PostgreSQL storage and row-estimate summaries across enabled modules for installation superadmins. API keys are accepted only when bound to a live installation superadmin, not organization-restricted, and both the key and its owner hold the route feature plus database_usage.automation.',
   methods: {
     GET: {
       summary: 'Get database usage overview',
@@ -71,7 +71,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query parameters' },
         { status: 401, description: 'Authentication required' },
-        { status: 403, description: 'Installation superadmin access required' },
+        { status: 403, description: 'Installation superadmin access required (API keys also need database_usage.automation)' },
         { status: 404, description: 'Enterprise module disabled' },
         { status: 503, description: 'No usable snapshot available' },
       ],

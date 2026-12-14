@@ -123,6 +123,7 @@ const crud = makeCrudRoute({
       FV.status_entry_id,
       FV.is_default,
       FV.is_active,
+      FV.omnibus_exempt,
       FV.weight_value,
       FV.weight_unit,
       'tax_rate_id',
@@ -152,6 +153,7 @@ const crud = makeCrudRoute({
           query,
           em,
           tenantId,
+          allowsField: ctx.listFieldPolicy?.allows,
         })
         Object.assign(filters, cfFilters)
       } catch {
@@ -266,6 +268,7 @@ const variantListItemSchema = z.object({
   status_entry_id: z.string().uuid().nullable().optional(),
   is_default: z.boolean().nullable().optional(),
   is_active: z.boolean().nullable().optional(),
+  omnibus_exempt: z.boolean().nullable().optional(),
   weight_value: z.number().nullable().optional(),
   weight_unit: z.string().nullable().optional(),
   dimensions: z.record(z.string(), z.unknown()).nullable().optional(),

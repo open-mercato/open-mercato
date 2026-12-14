@@ -36,6 +36,7 @@ let capturedSubmit: SubmitHandler | null = null
 let formValues: FormValues = {}
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   withScopedApiRequestHeaders: async (
     _headers: unknown,
@@ -61,6 +62,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: () => false,
 }))
 
@@ -322,6 +324,42 @@ describe('LineItemDialog service lines', () => {
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
     mockUpdateCrud.mockResolvedValue({ ok: true })
     mockCreateCrud.mockResolvedValue({ ok: true })
+  })
+
+  it('only offers services belonging to the document organization', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/catalog/services?')) {
+        return { ok: true, result: { items: [
+          { id: 'own-service', title: 'Parent service', organization_id: 'org-document' },
+          { id: 'child-service', title: 'Child service', organization_id: 'org-child' },
+          { id: 'header-service', title: 'Header organization service', organization_id: 'org-1' },
+          { id: 'unknown-service', title: 'Unknown organization service' },
+        ] } }
+      }
+      return { ok: true, result: { items: [] } }
+    })
+    render(
+      <LineItemDialog
+        open
+        kind="quote"
+        documentId="quote-1"
+        currencyCode="USD"
+        organizationId="org-document"
+        tenantId="tenant-1"
+        onOpenChange={() => {}}
+        onSaved={async () => {}}
+      />,
+    )
+    await waitFor(() => expect(capturedSubmit).toBeTruthy())
+    fireEvent.click(within(screen.getByTestId('field-lineMode')).getByRole('button', { name: 'Service' }))
+    fireEvent.change(await screen.findByPlaceholderText('Search service'), { target: { value: 'service' } })
+
+    const ownOption = await screen.findByRole('option', { name: /Parent service/ })
+    expect(screen.queryByRole('option', { name: /Child service/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Header organization service/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Unknown organization service/ })).not.toBeInTheDocument()
+    fireEvent.click(ownOption)
+    expect(formValues.serviceId).toBe('own-service')
   })
 
   it('clears the product and variant when an existing line becomes a service line', async () => {
