@@ -4,6 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { pricingOverrideCreateSchema } from '../../../data/validators'
 import {
@@ -45,6 +46,13 @@ async function commandContext(req: Request, handlerCtx: HandlerContext) {
   return { auth, container, ctx, tenantId: auth.tenantId }
 }
 
+function commandErrorResponse(err: unknown) {
+  if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+  const rejection = getCommandInterceptorHttpRejection(err)
+  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+  throw err
+}
+
 export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
   const scope = await commandContext(req, handlerCtx)
   if ('error' in scope) return scope.error
@@ -64,8 +72,7 @@ export async function POST(req: Request, handlerCtx: HandlerContext = {}) {
     })
     return NextResponse.json(result, { status: 201 })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
+    return commandErrorResponse(err)
   }
 }
 
@@ -82,8 +89,7 @@ export async function DELETE(req: Request, handlerCtx: HandlerContext = {}) {
     })
     return NextResponse.json(result)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
+    return commandErrorResponse(err)
   }
 }
 
