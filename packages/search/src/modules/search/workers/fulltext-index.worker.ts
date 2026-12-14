@@ -14,10 +14,10 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { searchDebug, searchDebugWarn, searchError, searchWarn } from '../../../lib/debug'
-import { clearReindexLock, isReindexLockDrained, updateReindexProgress } from '../lib/reindex-lock'
+import { clearReindexLock, getActiveFulltextReindexLock, isReindexLockDrained, updateReindexProgress } from '../lib/reindex-lock'
 import {
   completeReindexProgress,
-  hasActiveReindexProgress,
+  findActiveReindexProgressJob,
   incrementReindexProgress,
 } from '../lib/reindex-progress'
 
@@ -37,57 +37,30 @@ async function advanceFulltextReindexProgress(params: {
   em: EntityManager | null
   progressService: ProgressService | null
   tenantId: string
-  organizationId?: string | null
+  organizationId: string | null
   delta: number
+  generation: string | null
+  progressJobId: string | null
 }): Promise<void> {
-  if (!Number.isFinite(params.delta) || params.delta <= 0) return
-
-  if (params.progressService && params.em) {
-    const hasActiveProgress = await hasActiveReindexProgress({
-      em: params.em,
-      type: 'fulltext',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-    })
-
-    if (!hasActiveProgress) {
-      if (params.db) {
-        await clearReindexLock(params.db, params.tenantId, 'fulltext', params.organizationId ?? null)
-      }
-      return
-    }
-
-    const lockCounts = params.db
-      ? await updateReindexProgress(params.db, params.tenantId, 'fulltext', params.delta, params.organizationId ?? null)
-      : null
-
-    let completed = await incrementReindexProgress({
-      em: params.em,
-      progressService: params.progressService,
-      type: 'fulltext',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-      delta: params.delta,
-    })
-    if (!completed && lockCounts && isReindexLockDrained(lockCounts)) {
-      await completeReindexProgress({
-        em: params.em,
-        progressService: params.progressService,
-        type: 'fulltext',
-        tenantId: params.tenantId,
-        organizationId: params.organizationId ?? null,
-        resultSummary: { ...lockCounts },
-      })
-      completed = true
-    }
-    if (completed && params.db) {
-      await clearReindexLock(params.db, params.tenantId, 'fulltext', params.organizationId ?? null)
-    }
+  const { db, generation, organizationId, tenantId, progressJobId, progressService, em, delta } = params
+  if (progressService && !progressJobId) {
+    if (db && generation !== null) await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
     return
   }
 
-  if (params.db) {
-    await updateReindexProgress(params.db, params.tenantId, 'fulltext', params.delta, params.organizationId ?? null)
+  const lockCounts = db && generation !== null
+    ? await updateReindexProgress(db, tenantId, 'fulltext', delta, organizationId, generation)
+    : null
+  if ((generation !== null && !lockCounts) || !progressService || !em || !progressJobId) return
+
+  const progress = { em, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
+  let completed = await incrementReindexProgress({ ...progress, delta })
+  if (!completed && lockCounts && isReindexLockDrained(lockCounts)) {
+    await completeReindexProgress({ ...progress, resultSummary: { ...lockCounts } })
+    completed = true
+  }
+  if (completed && db && generation !== null) {
+    await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
   }
 }
 
@@ -331,6 +304,11 @@ export async function handleFulltextIndexJob(
         throw new Error('searchIndexer not available for batch indexing')
       }
 
+      const generation = db ? await getActiveFulltextReindexLock(db, tenantId, payloadOrganizationId) : null
+      const progressJob = progressService && em
+        ? await findActiveReindexProgressJob(em, 'fulltext', tenantId, payloadOrganizationId)
+        : null
+
       // Load and index the whole batch through a single bulk write instead of
       // one indexRecordById() call per record.
       const { indexed: successCount, skipped: skippedCount } = await searchIndexer.indexRecordsById({
@@ -340,14 +318,19 @@ export async function handleFulltextIndexJob(
         strategyId: 'fulltext',
       })
 
-      await advanceFulltextReindexProgress({
-        db,
-        em,
-        progressService,
-        tenantId,
-        organizationId: organizationId ?? null,
-        delta: records.length,
-      })
+      const runStartedAt = progressJob?.createdAt.getTime() ?? (generation === null ? 0 : Date.parse(generation))
+      if (runStartedAt <= Date.parse(job.createdAt)) {
+        await advanceFulltextReindexProgress({
+          db,
+          em,
+          progressService,
+          tenantId,
+          organizationId: payloadOrganizationId,
+          delta: records.length,
+          generation,
+          progressJobId: progressJob?.id ?? null,
+        })
+      }
 
       searchDebug('fulltext-index.worker', 'Batch indexed to fulltext', {
         jobId: jobCtx.jobId,

@@ -1,5 +1,5 @@
 
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type QueryExecutorProvider, sql } from 'kysely'
 import {
   prepareJob,
   finalizeJob,
@@ -58,6 +58,24 @@ function buildScope(
     partitionIndex: null,
     partitionCount: null,
   }
+}
+
+export async function getActiveFulltextReindexLock(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  organizationId: string | null,
+  options?: { forUpdate: true },
+): Promise<string | null> {
+  const { rows: [lock] } = await sql<{ generation: string; active: boolean }>`
+    select started_at::text as generation, finished_at is null as active
+    from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES.fulltext}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+    ${options?.forUpdate ? sql`for update` : sql``}
+  `.execute(db)
+  return lock?.active ? lock.generation : null
 }
 
 /**
@@ -182,7 +200,20 @@ export async function clearReindexLock(
   tenantId: string,
   type: ReindexLockType,
   organizationId?: string | null,
+  generation?: string,
 ): Promise<void> {
+  if (generation !== undefined) {
+    await db.updateTable('entity_index_jobs')
+      .set({ finished_at: sql`clock_timestamp()`, heartbeat_at: sql`clock_timestamp()` })
+      .where('entity_type', '=', LOCK_ENTITY_TYPES[type])
+      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
+      .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
+      .where(sql<boolean>`partition_index is null and partition_count is null`)
+      .where('finished_at', 'is', null)
+      .where(sql<boolean>`started_at = ${generation}`)
+      .execute()
+    return
+  }
   try {
     const scope = buildScope(type, tenantId, organizationId)
     await finalizeJob(db, scope)
@@ -204,6 +235,7 @@ export async function updateReindexProgress(
   type: ReindexLockType,
   processedDelta: number,
   organizationId?: string | null,
+  generation?: string,
 ): Promise<ReindexLockCounts | null> {
   try {
     const scope = buildScope(type, tenantId, organizationId)
@@ -221,10 +253,14 @@ export async function updateReindexProgress(
       .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
       .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
       .where('finished_at' as any, 'is', null)
+      .$if(generation !== undefined, (query) => query
+        .where(sql<boolean>`partition_index is null and partition_count is null`)
+        .where(sql<boolean>`started_at = ${generation}`))
       .returning(['processed_count' as any, 'total_count' as any])
       .execute() as LockCountRow[]
 
     if (rows.length > 0) return toLockCounts(rows[0])
+    if (generation !== undefined) return null
 
     // If no active lock exists, recreate it
     await prepareJob(db, scope, 'reindexing')
