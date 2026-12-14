@@ -4,6 +4,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   sidebarPreferencesInputSchema,
@@ -36,7 +37,9 @@ type SidebarCache = { deleteByTags?: (tags: string[]) => Promise<unknown> }
 async function invalidateSidebarCache(cache: SidebarCache | undefined, tenantId: string | null, tags: string[]) {
   try {
     await runWithCacheTenant(tenantId, () => cache?.deleteByTags?.(tags))
-  } catch {}
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.sidebar_cache_invalidation_failed' })
+  }
 }
 
 const sidebarSettingsSchema = z.object({

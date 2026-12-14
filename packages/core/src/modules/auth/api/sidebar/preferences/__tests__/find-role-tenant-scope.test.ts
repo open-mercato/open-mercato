@@ -16,6 +16,7 @@ const mockFindWithDecryption = jest.fn()
 const mockLoadRoleSidebarPreferences = jest.fn()
 const mockLoadRoleSidebarPreferenceUpdatedAt = jest.fn()
 const mockDeleteByTags = jest.fn()
+const mockReportError = jest.fn()
 
 const mockEm = {
   find: jest.fn(),
@@ -39,6 +40,10 @@ const mockContainer = {
     return null
   }),
 }
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((req: Request) => mockGetAuthFromRequest(req)),
@@ -166,6 +171,19 @@ describe('role sidebar preference cache invalidation', () => {
       `nav:sidebar:scope:user-1:${TENANT_ID}:${ORG_ID}:en`,
       ...roleTags,
     ])
+  })
+
+  it('reports cache invalidation failures without failing an already-saved role preference', async () => {
+    const error = new Error('[internal] cache unavailable')
+    mockDeleteByTags.mockRejectedValueOnce(error)
+
+    const response = await PUT(putRequest({ scope: { type: 'role', roleId: ROLE_ID } }))
+
+    expect(response.status).toBe(200)
+    expect(mockReportError).toHaveBeenCalledWith(error, {
+      module: 'auth',
+      code: 'auth.sidebar_cache_invalidation_failed',
+    })
   })
 
   it('evicts the role navigation tag when deleting a role preference directly', async () => {
