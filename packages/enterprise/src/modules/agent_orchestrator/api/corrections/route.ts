@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../lib/requestOrganization'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -31,7 +32,7 @@ const resultSchema = z.object({ correctionId: z.string().uuid(), evalCaseId: z.s
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -44,25 +45,29 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const em = (container.resolve('em') as EntityManager).fork()
   // Decrypt to match the established proposal-read site (commands/dispose.ts) — the
   // payload (→ proposedValue / eval-case expected) is the PII-bearing field.
   const proposal = await findOneWithDecryption(
     em,
     AgentProposal,
-    { id: parsed.data.proposalId, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null },
+    { id: parsed.data.proposalId, tenantId: auth.tenantId, organizationId, deletedAt: null },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    { tenantId: auth.tenantId, organizationId },
   )
   if (!proposal) return NextResponse.json({ error: 'Proposal not found' }, { status: 404 })
 
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId } as CommandRuntimeContext['auth'],
+    auth: { sub: auth.sub, tenantId: auth.tenantId, orgId: organizationId } as CommandRuntimeContext['auth'],
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 
@@ -72,7 +77,7 @@ export async function POST(req: Request) {
       {
         input: {
           tenantId: auth.tenantId,
-          organizationId: auth.orgId,
+          organizationId,
           proposalId: proposal.id,
           agentRunId: proposal.runId,
           workflowInstanceId: proposal.workflowInstanceId ?? null,

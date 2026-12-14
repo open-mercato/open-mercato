@@ -154,8 +154,25 @@ export function classifyCaseChange(input: {
   return 'changed'
 }
 
-function firstAgentRunId(trials: ReadonlyArray<AgentEvalCaseRun>): string | null {
-  return trials.find((trial) => trial.agentRunId)?.agentRunId ?? null
+/**
+ * Selects the representative trace (`agentRunId`) for one side of a case comparison.
+ * When the aggregated case status is `failed` or `error`, prefers the first trial
+ * with that failing/erroring status so multi-trial (`--repeat > 1`) trace links
+ * land on the broken execution instead of an earlier passing trial.
+ */
+export function selectRepresentativeAgentRunId(
+  trials: ReadonlyArray<AgentEvalCaseRun>,
+  status: CaseRunStatusSummary,
+): string | null {
+  if (status === 'failed' || status === 'error') {
+    const exact = trials.find((trial) => trial.status === status && Boolean(trial.agentRunId))
+    if (exact?.agentRunId) return exact.agentRunId
+    const broken = trials.find(
+      (trial) => (trial.status === 'failed' || trial.status === 'error') && Boolean(trial.agentRunId),
+    )
+    if (broken?.agentRunId) return broken.agentRunId
+  }
+  return trials.find((trial) => Boolean(trial.agentRunId))?.agentRunId ?? null
 }
 
 /**
@@ -245,8 +262,8 @@ export function diffSuiteRuns(
       scoreDelta,
       baseTrials: before.length,
       headTrials: after.length,
-      baseAgentRunId: firstAgentRunId(before),
-      headAgentRunId: firstAgentRunId(after),
+      baseAgentRunId: selectRepresentativeAgentRunId(before, baseStatus),
+      headAgentRunId: selectRepresentativeAgentRunId(after, headStatus),
       flippedAssertions,
     }
   })

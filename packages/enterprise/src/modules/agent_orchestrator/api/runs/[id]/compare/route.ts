@@ -5,9 +5,19 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  CurrencyNotResolvedError,
+  moneyInputSchema,
+  resolveCurrency,
+  serializeMoney,
+  type Currency,
+} from '@open-mercato/shared/lib/money'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, AgentSpan } from '../../../../data/entities'
-import { ARTIFACT_REFS } from '../../../../lib/trace/artifactStore'
+import { AgentGuardrailCheck, AgentRun, AgentSpan, AgentToolCall } from '../../../../data/entities'
+import { ARTIFACT_REFS, readArtifact } from '../../../../lib/trace/artifactStore'
 import { readTraceCapturePolicy } from '../../../../lib/trace/capturePolicy'
 import {
   hasTraceViewContentAccess,
@@ -17,22 +27,29 @@ import {
 import { readLlmSpanMetadata, type LlmSpanMetadata } from '../../../../lib/trace/genAiAttributes'
 import { findRunManifestView, type RunManifestView } from '../../../../lib/trace/runManifestView'
 import {
+  collectRunCostCurrencyCodes,
+  diffFinalOutput,
   diffManifests,
   diffRequestContent,
   diffRequestParams,
-  type JsonDiff,
-  type TextDiff,
+  diffResponseContent,
+  diffRunMetrics,
+  summarizeRunMetrics,
+  type RequestContentDiff,
+  type ResponseContentDiff,
+  type RunCompareMetrics,
 } from '../../../../lib/trace/runCompare'
 
+const logger = createLogger('agent_orchestrator').child({ component: 'run-compare-route' })
+
 /**
- * Side-by-side diff of one model call (`step`, the n-th `llm` span by sequence)
- * of two runs: run-manifest and request-parameter diffs on `trace.view`, plus
- * system-prompt / messages / tool-definition diffs of the captured request
- * content when the caller also holds `trace.view_content`. Both runs must be in
- * the caller's tenant and organization (404 otherwise); each run's spans and
- * content are read in that run's own scope, and every content read is
- * access-logged. A side whose content is expired, unavailable or never captured
- * reports that status instead of failing the request.
+ * Side-by-side diff of two agent runs and one model call (`step`, the n-th `llm`
+ * span by sequence): run-level metrics & economics delta, run-manifest, request
+ * parameters and final output JSON-path diff on `trace.view`, plus captured
+ * `llm_request` and `llm_response` diffs when the caller also holds
+ * `trace.view_content`. Both runs must be in the caller's tenant and
+ * organization (404 otherwise); each run's spans, artifacts and content are read
+ * in that run's own scope, and every content read is access-logged.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.trace.view'] },
@@ -47,8 +64,18 @@ export const querySchema = z.object({
 
 const errorSchema = z.object({ error: z.string() })
 
-const contentSideStatusSchema = z.enum(['ok', 'expired', 'unavailable', 'encryption_unavailable', 'not_captured', 'forbidden'])
+const contentSideStatusSchema = z.enum([
+  'ok',
+  'expired',
+  'unavailable',
+  'encryption_unavailable',
+  'not_captured',
+  'forbidden',
+])
 type ContentSideStatus = z.infer<typeof contentSideStatusSchema>
+
+const outputSourceSchema = z.enum(['artifact', 'inline', 'none'])
+type OutputSource = z.infer<typeof outputSourceSchema>
 
 const fieldDiffSchema = z.object({ key: z.string(), left: z.unknown(), right: z.unknown() })
 const textDiffSchema = z.object({
@@ -69,6 +96,28 @@ const jsonDiffSchema = z.object({
   ),
 })
 
+const guardrailSummarySchema = z.object({
+  pass: z.number(),
+  warn: z.number(),
+  block: z.number(),
+  total: z.number(),
+})
+
+const runMetricsSchema = z.object({
+  durationMs: z.number().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  cachedInputTokens: z.number().nullable(),
+  reasoningTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  cost: moneyInputSchema.nullable(),
+  llmSteps: z.number(),
+  toolCalls: z.number(),
+  guardrails: guardrailSummarySchema,
+})
+
+const runMetricsDeltaSchema = runMetricsSchema
+
 const stepSummarySchema = z.object({
   runId: z.string(),
   agentId: z.string(),
@@ -80,7 +129,28 @@ const stepSummarySchema = z.object({
   spanId: z.string().nullable(),
   spanName: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()).nullable(),
-  contentStatus: contentSideStatusSchema,
+  /** @deprecated earliest-removal=0.12.0 — read `content.request` and `content.response` instead. */
+  contentStatus: contentSideStatusSchema.describe(
+    'Deprecated (earliest-removal=0.12.0): alias of content.request; read content.request and content.response instead.',
+  ),
+  content: z.object({
+    request: contentSideStatusSchema,
+    response: contentSideStatusSchema,
+  }),
+  outputSource: outputSourceSchema,
+})
+
+const requestDiffSchema = z.object({
+  systemPrompt: textDiffSchema,
+  messages: jsonDiffSchema,
+  tools: jsonDiffSchema,
+})
+
+const responseDiffSchema = z.object({
+  text: textDiffSchema,
+  toolCalls: jsonDiffSchema,
+  object: jsonDiffSchema.optional(),
+  finishReason: fieldDiffSchema.nullable(),
 })
 
 export const responseSchema = z.object({
@@ -88,12 +158,27 @@ export const responseSchema = z.object({
   content: z.enum(['included', 'forbidden']),
   left: stepSummarySchema,
   right: stepSummarySchema,
+  metrics: z.object({
+    left: runMetricsSchema,
+    right: runMetricsSchema,
+    delta: runMetricsDeltaSchema,
+  }),
   diff: z.object({
     manifest: z.array(fieldDiffSchema),
     params: z.array(fieldDiffSchema),
-    systemPrompt: textDiffSchema.optional(),
-    messages: jsonDiffSchema.optional(),
-    tools: jsonDiffSchema.optional(),
+    output: jsonDiffSchema,
+    request: requestDiffSchema.optional(),
+    response: responseDiffSchema.optional(),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.systemPrompt` instead. */
+    systemPrompt: textDiffSchema
+      .optional()
+      .describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.systemPrompt.'),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.messages` instead. */
+    messages: jsonDiffSchema
+      .optional()
+      .describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.messages.'),
+    /** @deprecated earliest-removal=0.12.0 — read `diff.request.tools` instead. */
+    tools: jsonDiffSchema.optional().describe('Deprecated (earliest-removal=0.12.0): alias of diff.request.tools.'),
   }),
 })
 
@@ -105,60 +190,147 @@ type LoadedSide = {
   llmSpans: AgentSpan[]
   stepSpan: AgentSpan | null
   stepMetadata: LlmSpanMetadata | null
+  metrics: RunCompareMetrics
 }
 
 type ContentSide = { status: ContentSideStatus; payload: unknown }
+type ContentKind = 'llm_request' | 'llm_response'
+type ResolvedOutput = { value: unknown; source: OutputSource }
 
 async function loadRun(
   em: EntityManager,
   auth: Exclude<AuthContext, null> & { tenantId: string },
+  organizationId: string | null,
   runId: string,
 ): Promise<AgentRun | null> {
   return findOneWithDecryption(
     em,
     AgentRun,
-    { id: runId, tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined, deletedAt: null },
+    { id: runId, tenantId: auth.tenantId, organizationId: organizationId ?? undefined, deletedAt: null },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
 }
 
-async function loadSide(em: EntityManager, run: AgentRun, step: number): Promise<LoadedSide> {
-  const runScope = { tenantId: run.tenantId, organizationId: run.organizationId }
-  const spans = await findWithDecryption(
-    em,
-    AgentSpan,
-    { agentRunId: run.id, ...runScope },
-    { orderBy: { sequence: 'asc' } },
-    runScope,
+async function resolveRunCurrencies(
+  container: AwilixContainer,
+  run: AgentRun,
+  llmMetadata: ReadonlyArray<LlmSpanMetadata>,
+): Promise<ReadonlyMap<string, Currency>> {
+  const codes = collectRunCostCurrencyCodes(run, llmMetadata)
+  if (codes.length === 0) return new Map()
+  const resolved = await Promise.all(
+    codes.map(async (code): Promise<[string, Currency] | null> => {
+      try {
+        const currency = await resolveCurrency(container, {
+          code,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId,
+        })
+        return [code, currency]
+      } catch (error) {
+        if (error instanceof CurrencyNotResolvedError) {
+          if (error.cause) {
+            logger.warn('Currency lookup failed during run compare', { err: error.cause, code, runId: run.id })
+            getTelemetryRuntime()?.reportError(error.cause, {
+              module: 'agent_orchestrator',
+              code: 'agent_orchestrator.run_compare_currency_lookup_failed',
+              attributes: { currencyCode: code, runId: run.id },
+            })
+          }
+          return null
+        }
+        throw error
+      }
+    }),
   )
+  return new Map(resolved.filter((entry): entry is [string, Currency] => entry !== null))
+}
+
+function serializeRunMetrics(metrics: RunCompareMetrics) {
+  return {
+    ...metrics,
+    cost: metrics.cost ? serializeMoney(metrics.cost) : null,
+  }
+}
+
+async function loadSide(container: AwilixContainer, em: EntityManager, run: AgentRun, step: number): Promise<LoadedSide> {
+  const runScope = { tenantId: run.tenantId, organizationId: run.organizationId }
+  const [spans, toolCalls, guardrailChecks] = await Promise.all([
+    findWithDecryption(
+      em,
+      AgentSpan,
+      { agentRunId: run.id, ...runScope },
+      { orderBy: { sequence: 'asc' } },
+      runScope,
+    ),
+    findWithDecryption(
+      em,
+      AgentToolCall,
+      { agentRunId: run.id, ...runScope },
+      { fields: ['id'] },
+      runScope,
+    ),
+    findWithDecryption(
+      em,
+      AgentGuardrailCheck,
+      { agentRunId: run.id, ...runScope },
+      { fields: ['id', 'result'] },
+      runScope,
+    ),
+  ])
   const llmSpans = spans.filter((span) => span.kind === 'llm')
+  const llmMetadata = llmSpans.map((span) => readLlmSpanMetadata(span.attributes))
+  const currencies = await resolveRunCurrencies(container, run, llmMetadata)
   const stepSpan = llmSpans[step] ?? null
   return {
     run,
     manifest: findRunManifestView(spans),
     llmSpans,
     stepSpan,
-    stepMetadata: stepSpan ? readLlmSpanMetadata(stepSpan.attributes) : null,
+    stepMetadata: llmMetadata[step] ?? null,
+    metrics: summarizeRunMetrics({
+      run,
+      spans,
+      llmMetadata,
+      currencies,
+      toolCallCount: toolCalls.length,
+      guardrailChecks,
+    }),
   }
+}
+
+async function resolveFinalOutput(container: AwilixContainer, side: LoadedSide): Promise<ResolvedOutput> {
+  const artifactKey = side.run.outputArtifactKey
+  if (artifactKey) {
+    const scope = { tenantId: side.run.tenantId, organizationId: side.run.organizationId }
+    const result = await readArtifact(container, scope, ARTIFACT_REFS.runOutput, artifactKey)
+    if (result.status === 'ok') return { value: result.value, source: 'artifact' }
+  }
+  if (side.run.output !== null && side.run.output !== undefined) {
+    return { value: side.run.output, source: 'inline' }
+  }
+  return { value: null, source: 'none' }
 }
 
 async function readSideContent(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null>,
   side: LoadedSide,
+  kind: ContentKind,
   retentionDays: number,
 ): Promise<ContentSide> {
-  const key = side.stepMetadata?.contentRequestKey
+  const key = kind === 'llm_request' ? side.stepMetadata?.contentRequestKey : side.stepMetadata?.contentResponseKey
   if (!key) {
     const encryptionUnavailable = side.stepMetadata?.contentStatus === 'encryption_unavailable'
     return { status: encryptionUnavailable ? 'encryption_unavailable' : 'not_captured', payload: null }
   }
+  const ref = kind === 'llm_request' ? ARTIFACT_REFS.llmRequest : ARTIFACT_REFS.llmResponse
   const result = await readTraceContentArtifact(container, {
     scope: { tenantId: side.run.tenantId, organizationId: side.run.organizationId },
     runId: side.run.id,
-    kind: 'llm_request',
-    ref: ARTIFACT_REFS.llmRequest,
+    kind,
+    ref,
     key,
     retentionDays,
     actor: traceContentActorFromAuth(auth),
@@ -167,7 +339,12 @@ async function readSideContent(
   return { status: result.status, payload: null }
 }
 
-function toStepSummary(side: LoadedSide, step: number, contentStatus: ContentSideStatus) {
+function toStepSummary(
+  side: LoadedSide,
+  step: number,
+  content: { request: ContentSideStatus; response: ContentSideStatus },
+  outputSource: OutputSource,
+) {
   return {
     runId: side.run.id,
     agentId: side.run.agentId,
@@ -179,24 +356,34 @@ function toStepSummary(side: LoadedSide, step: number, contentStatus: ContentSid
     spanId: side.stepSpan?.id ?? null,
     spanName: side.stepSpan?.name ?? null,
     metadata: side.stepMetadata,
-    contentStatus,
+    contentStatus: content.request,
+    content,
+    outputSource,
   }
 }
 
-async function readBothSides(
+type BothSidesContent = {
+  leftRequest: ContentSide
+  rightRequest: ContentSide
+  leftResponse: ContentSide
+  rightResponse: ContentSide
+}
+
+async function readBothSidesContent(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null> & { tenantId: string },
   left: LoadedSide,
   right: LoadedSide,
-): Promise<[ContentSide, ContentSide]> {
+): Promise<BothSidesContent> {
   const { policy } = await readTraceCapturePolicy(container, auth.tenantId)
-  return Promise.all([
-    readSideContent(container, auth, left, policy.retentionDays),
-    readSideContent(container, auth, right, policy.retentionDays),
+  const [leftRequest, rightRequest, leftResponse, rightResponse] = await Promise.all([
+    readSideContent(container, auth, left, 'llm_request', policy.retentionDays),
+    readSideContent(container, auth, right, 'llm_request', policy.retentionDays),
+    readSideContent(container, auth, left, 'llm_response', policy.retentionDays),
+    readSideContent(container, auth, right, 'llm_response', policy.retentionDays),
   ])
+  return { leftRequest, rightRequest, leftResponse, rightResponse }
 }
-
-type ContentDiffPart = { systemPrompt?: TextDiff; messages?: JsonDiff; tools?: JsonDiff }
 
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
@@ -216,47 +403,86 @@ export async function GET(req: Request, ctx: RouteContext) {
   const { with: otherRunId, step } = parsedQuery.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const em = (container.resolve('em') as EntityManager).fork()
 
   const [leftRun, rightRun] = await Promise.all([
-    loadRun(em, scopedAuth, parsedId.data),
-    loadRun(em, scopedAuth, otherRunId),
+    loadRun(em, scopedAuth, organizationId, parsedId.data),
+    loadRun(em, scopedAuth, organizationId, otherRunId),
   ])
   if (!leftRun || !rightRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
-  const [left, right] = await Promise.all([loadSide(em, leftRun, step), loadSide(em, rightRun, step)])
+  const [left, right] = await Promise.all([loadSide(container, em, leftRun, step), loadSide(container, em, rightRun, step)])
 
-  const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId)
+  const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId)
   const forbidden: ContentSide = { status: 'forbidden', payload: null }
-  const [leftContent, rightContent] = canViewContent
-    ? await readBothSides(container, scopedAuth, left, right)
-    : [forbidden, forbidden]
-  const contentDiff: ContentDiffPart =
-    leftContent.status === 'ok' && rightContent.status === 'ok'
-      ? diffRequestContent(leftContent.payload, rightContent.payload)
-      : {}
+  const [contentSides, leftOutput, rightOutput] = await Promise.all([
+    canViewContent
+      ? readBothSidesContent(container, scopedAuth, left, right)
+      : Promise.resolve<BothSidesContent>({
+          leftRequest: forbidden,
+          rightRequest: forbidden,
+          leftResponse: forbidden,
+          rightResponse: forbidden,
+        }),
+    resolveFinalOutput(container, left),
+    resolveFinalOutput(container, right),
+  ])
+
+  const requestDiff: RequestContentDiff | undefined =
+    contentSides.leftRequest.status === 'ok' && contentSides.rightRequest.status === 'ok'
+      ? diffRequestContent(contentSides.leftRequest.payload, contentSides.rightRequest.payload)
+      : undefined
+  const responseDiff: ResponseContentDiff | undefined =
+    contentSides.leftResponse.status === 'ok' && contentSides.rightResponse.status === 'ok'
+      ? diffResponseContent(contentSides.leftResponse.payload, contentSides.rightResponse.payload)
+      : undefined
 
   return NextResponse.json({
     step,
     content: canViewContent ? 'included' : 'forbidden',
-    left: toStepSummary(left, step, leftContent.status),
-    right: toStepSummary(right, step, rightContent.status),
+    left: toStepSummary(
+      left,
+      step,
+      { request: contentSides.leftRequest.status, response: contentSides.leftResponse.status },
+      leftOutput.source,
+    ),
+    right: toStepSummary(
+      right,
+      step,
+      { request: contentSides.rightRequest.status, response: contentSides.rightResponse.status },
+      rightOutput.source,
+    ),
+    metrics: {
+      left: serializeRunMetrics(left.metrics),
+      right: serializeRunMetrics(right.metrics),
+      delta: serializeRunMetrics(diffRunMetrics(left.metrics, right.metrics)),
+    },
     diff: {
       manifest: diffManifests(left.manifest, right.manifest),
       params: diffRequestParams(left.stepMetadata, right.stepMetadata),
-      ...contentDiff,
+      output: diffFinalOutput(leftOutput.value, rightOutput.value),
+      ...(requestDiff
+        ? {
+            request: requestDiff,
+            systemPrompt: requestDiff.systemPrompt,
+            messages: requestDiff.messages,
+            tools: requestDiff.tools,
+          }
+        : {}),
+      ...(responseDiff ? { response: responseDiff } : {}),
     },
   })
 }
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Agent Orchestrator',
-  summary: 'Compare one model call of two agent runs',
+  summary: 'Compare two agent runs and one model call side by side',
   methods: {
     GET: {
-      summary: 'Diff the run manifest, request parameters and captured request content of two runs at one step',
+      summary: 'Diff run metrics, manifest, request parameters, final output and captured request/response content of two runs',
       description:
-        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. `diff.manifest` and `diff.params` (`gen_ai.request.*`) list only changed fields and need agent_orchestrator.trace.view. With agent_orchestrator.trace.view_content the captured request content of each side is read (and access-logged) and, when both sides are available, `diff.systemPrompt` (line diff), `diff.messages` and `diff.tools` (JSON-path diffs) are added; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and only metadata is diffed. Per-side `contentStatus` is `ok`, `expired`, `unavailable`, `encryption_unavailable` (content was not stored because tenant data encryption was unavailable), `not_captured` or `forbidden`. Both runs must belong to the caller organization (404 otherwise).',
+        '`step` selects the n-th `llm` span (0-based, by sequence) of each run. Under `agent_orchestrator.trace.view`, returns run-level `metrics` (`left`, `right`, `delta` covering duration, tokens, shared Money `cost` `{ amount, currencyCode }` or `null` when unavailable/incomparable, LLM steps, tool calls and guardrails), `diff.manifest`, `diff.params` (`gen_ai.request.*`) and `diff.output` (structural JSON-path diff of the final outputs, reading offloaded S3 output artifacts with fallback to inline `run.output`). With `agent_orchestrator.trace.view_content`, captured `llm_request` and `llm_response` artifacts of each side are read (and access-logged) and, when both sides are available, `diff.request` (`systemPrompt`, `messages`, `tools`) and `diff.response` (`text`, `toolCalls`, optional `object`, `finishReason`) are included; diffs are bounded and flag `truncated`. Without it `content` is `forbidden` and per-side `content.request`/`content.response` report `forbidden`. Each content side status is `ok`, `expired`, `unavailable`, `encryption_unavailable`, `not_captured` or `forbidden`. Deprecated bridge fields (`left.contentStatus`, `right.contentStatus`, and top-level `diff.systemPrompt`, `diff.messages`, `diff.tools`; earliest-removal=0.12.0) mirror `content.request` and `diff.request.*` for backward compatibility. Both runs must belong to the caller organization (404 otherwise).',
       query: querySchema,
       responses: [{ status: 200, description: 'Run comparison', schema: responseSchema }],
       errors: [

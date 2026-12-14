@@ -51,7 +51,7 @@ async function writeOverride(
   expect(response.ok(), 'The interaction-mode override should update').toBeTruthy()
 }
 
-async function useInteractionMode(
+async function overrideInteractionMode(
   request: APIRequestContext,
   token: string,
   unified: boolean,
@@ -106,6 +106,13 @@ async function signInTaskActor(page: Page, email: string, password: string): Pro
   expect(response.ok(), 'The task actor should sign in through the browser session').toBeTruthy()
 }
 
+function getTaskFixtureTokens() {
+  return withCredentialIsolatedRequest(async (request) => ({
+    setupToken: await getAuthToken(request, 'superadmin'),
+    adminToken: await getAuthToken(request, 'admin'),
+  }))
+}
+
 async function readTaskIds(request: APIRequestContext, token: string, endpoint: string, entityId: string): Promise<string[]> {
   const response = await apiRequest(request, 'GET', `${endpoint}?entityId=${entityId}`, { token })
   expect(response.status(), `${endpoint} should return the actor’s scoped task list`).toBe(200)
@@ -123,17 +130,14 @@ type NativeTask = {
 
 const test = base.extend<{ nativeTaskStatus: string; nativeTask: NativeTask }>({
   nativeTaskStatus: 'canceled',
-  nativeTask: async ({ page, request, baseURL, nativeTaskStatus }, use) => {
+  nativeTask: async ({ page, request, baseURL, nativeTaskStatus }, runTest) => {
     let token: string | null = null
     let personId: string | null = null
     let taskId: string | null = null
     let restoreMode: (() => Promise<void>) | null = null
     try {
-      await acknowledgeGlobalNotices(page)
-      const response = await page.request.post('/api/auth/login', { form: DEFAULT_CREDENTIALS.superadmin })
-      expect(response.ok(), 'The task fixture should sign in').toBeTruthy()
-      const body = await readJsonSafe<{ token?: string }>(response)
-      const sessionToken = expectId(body?.token, 'The task fixture should receive a token')
+      await signInTaskActor(page, DEFAULT_CREDENTIALS.admin.email, DEFAULT_CREDENTIALS.admin.password)
+      const { setupToken, adminToken: sessionToken } = await getTaskFixtureTokens()
       token = sessionToken
       const { tenantId, organizationId } = getTokenContext(sessionToken)
       if (!baseURL) throw new Error('[internal] The integration runner must provide a baseURL')
@@ -143,13 +147,13 @@ const test = base.extend<{ nativeTaskStatus: string; nativeTask: NativeTask }>({
         { name: 'om_selected_tenant', value: tenantId, url: baseURL, sameSite: 'Lax' },
         { name: 'om_selected_org', value: organizationId, url: baseURL, sameSite: 'Lax' },
       ])
-      restoreMode = await useInteractionMode(request, sessionToken, false)
+      restoreMode = await overrideInteractionMode(request, setupToken, false)
       personId = await createPersonFixture(request, sessionToken, {
         firstName: 'Native', lastName: `status ${nativeTaskStatus} ${Date.now()}`, displayName: `Native ${nativeTaskStatus} fixture`,
       })
       taskId = await createTask(request, sessionToken, personId, `Native ${nativeTaskStatus}`, null, nativeTaskStatus)
       const listPath = `${INTERACTIONS}?entityId=${personId}&interactionType=task&limit=100`
-      await use({
+      await runTest({
         token: sessionToken,
         personId,
         taskId,
@@ -215,10 +219,9 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
   for (const unified of [false, true]) {
     const mode = unified ? 'unified' : 'compatibility'
 
-    test(`keeps native tasks visible after navigation and reload in ${mode} mode`, async ({ page }, testInfo) => {
-      await login(page, 'superadmin')
-      const request = page.request
-      const token = await getAuthToken(request, 'superadmin')
+    test(`keeps native tasks visible after navigation and reload in ${mode} mode`, async ({ page, request }, testInfo) => {
+      await login(page, 'admin')
+      const { setupToken, adminToken: token } = await getTaskFixtureTokens()
       const stamp = `${Date.now()}-${testInfo.retry}`
       const personName = `Task navigation ${stamp}`
       const taskTitles = [`Native null ${stamp}`, `Native other ${stamp}`, `Unrelated task ${stamp}`]
@@ -227,7 +230,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
       let restoreMode: (() => Promise<void>) | null = null
 
       try {
-        restoreMode = await useInteractionMode(request, token, unified)
+        restoreMode = await overrideInteractionMode(request, setupToken, unified)
         personIds.push(await createPersonFixture(request, token, {
           firstName: 'Task', lastName: `navigation ${stamp}`, displayName: personName,
         }))
@@ -280,12 +283,9 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
   for (const unified of [false, true]) {
     const mode = unified ? 'unified' : 'compatibility'
 
-    test(`preserves legacy access and task scope at the dispatch boundary in ${mode} mode`, async ({ page, request }, testInfo) => {
+    test(`checks declared and legacy read grants and task scope at the dispatch boundary in ${mode} mode`, async ({ page, request }, testInfo) => {
       test.setTimeout(90_000)
-      const [setupToken, adminToken] = await withCredentialIsolatedRequest(async (loginRequest) => [
-        await getAuthToken(loginRequest, 'superadmin'),
-        await getAuthToken(loginRequest, 'admin'),
-      ])
+      const { setupToken, adminToken } = await getTaskFixtureTokens()
       const { tenantId, organizationId } = getTokenContext(adminToken)
       expect(tenantId).toBeTruthy()
       expect(organizationId).toBeTruthy()
@@ -315,7 +315,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
       }
 
       try {
-        restoreMode = await useInteractionMode(request, setupToken, unified)
+        restoreMode = await overrideInteractionMode(request, setupToken, unified)
         siblingOrganizationId = await createOrganizationFixture(request, setupToken, {
           name: `CRM-090 sibling ${stamp}`,
           tenantId,
@@ -337,9 +337,12 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
         const legacyTaskId = expectId(legacyTask?.todoId, 'The adapter task should have an id')
         taskIds.push(legacyTaskId)
 
+        const readerFeatures = ['customers.interactions.view', 'customers.people.view']
         const legacyFeatures = ['customers.view', 'customers.people.view']
+        const reader = await createActor('reader', organizationId, readerFeatures)
         const legacy = await createActor('legacy', organizationId, legacyFeatures)
-        const denied = await createActor('denied', organizationId, [])
+        const denied = await createActor('denied', organizationId, ['customers.people.view'])
+        const foreignReader = await createActor('foreign-reader', siblingOrganizationId, readerFeatures)
         const foreignLegacy = await createActor('foreign-legacy', siblingOrganizationId, legacyFeatures)
         const wildcard = await createActor('wildcard', organizationId, ['customers.*'])
         const foreignWildcard = await createActor('foreign-wildcard', siblingOrganizationId, ['customers.*'])
@@ -350,24 +353,37 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
           expect(response.status(), `${endpoint} should refuse a caller without its feature`).toBe(403)
         }
 
+        expect(await readTaskIds(request, legacy.token, LEGACY_TASKS, personId)).toContain(legacyTaskId)
         await expectDenied(MERGED_TASKS, legacy.token)
-        await expectDenied(MERGED_TASKS, denied.token)
+        await expectDenied(INTERACTIONS, legacy.token)
         await expectDenied(LEGACY_TASKS, denied.token)
-        await expectDenied(MERGED_TASKS, foreignLegacy.token)
-        const ownLegacyIds = await readTaskIds(request, legacy.token, LEGACY_TASKS, personId)
+        await expectDenied(MERGED_TASKS, denied.token)
+        const ownLegacyIds = await readTaskIds(request, reader.token, LEGACY_TASKS, personId)
         expect(ownLegacyIds).toContain(legacyTaskId)
         if (!unified) expect(ownLegacyIds).not.toContain(nativeTaskId)
+        expect(await readTaskIds(request, reader.token, MERGED_TASKS, personId)).toEqual(
+          expect.arrayContaining([nativeTaskId, legacyTaskId]),
+        )
         expect(await readTaskIds(request, wildcard.token, MERGED_TASKS, personId)).toEqual(
           expect.arrayContaining([nativeTaskId, legacyTaskId]),
         )
         const deniedWrite = await apiRequest(request, 'PUT', INTERACTIONS, {
-          token: legacy.token,
+          token: reader.token,
           data: { id: nativeTaskId, title: 'Forbidden update' },
         })
-        expect(deniedWrite.status(), 'Legacy read grants must not enable native task updates').toBe(403)
+        expect(deniedWrite.status(), 'Task read grants must not enable native task updates').toBe(403)
+        for (const [endpoint, id] of [[LEGACY_TASKS, legacyTaskId], [INTERACTIONS, nativeTaskId]]) {
+          const legacyWrite = await apiRequest(request, 'PUT', endpoint, {
+            token: legacy.token,
+            data: { id, title: 'Forbidden update' },
+          })
+          expect(legacyWrite.status(), endpoint).toBe(403)
+        }
 
         for (const [endpoint, token] of [
           [LEGACY_TASKS, foreignLegacy.token],
+          [LEGACY_TASKS, foreignReader.token],
+          [MERGED_TASKS, foreignReader.token],
           [LEGACY_TASKS, foreignWildcard.token],
           [MERGED_TASKS, foreignWildcard.token],
         ]) {
@@ -382,7 +398,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
         })
         expect([403, 404], 'A wildcard grant must not permit updates in a sibling organization').toContain(foreignWrite.status())
 
-        await signInTaskActor(page, legacy.email, password)
+        await signInTaskActor(page, reader.email, password)
         const browserReads: Array<{ endpoint: string; status: number }> = []
         const observeTaskRead = (response: Response) => {
           const url = new URL(response.url())
@@ -396,18 +412,14 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
         try {
           await page.goto(`/backend/customers/people-v2/${personId}?tab=tasks`)
           await expect(page.getByRole('heading', { name: personName, exact: true })).toBeVisible()
-          const tasksTab = page.getByRole('tab', { name: /^Tasks(?:\s+\d+)?$/ })
-          if (unified) {
-            await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveAttribute('aria-selected', 'true')
-            await expect(tasksTab).toHaveCount(0)
-          } else {
-            await expect(tasksTab).toHaveAttribute('aria-selected', 'true')
-            await expect.poll(() => browserReads).toContainEqual({ endpoint: LEGACY_TASKS, status: 200 })
-            await expect(page.getByRole('article').filter({ hasText: legacyTitle })).toBeVisible()
-          }
-          expect(browserReads.every(({ endpoint, status }) => endpoint === LEGACY_TASKS && status === 200)).toBe(true)
-          await expect(page.getByRole('article').filter({ hasText: nativeTitle })).toHaveCount(0)
-          await page.screenshot({ path: testInfo.outputPath(`${mode}-legacy-role-tasks.png`), fullPage: true })
+          await expect(page.getByRole('tab', { name: /^Tasks(?:\s+\d+)?$/ })).toHaveAttribute('aria-selected', 'true')
+          await expect.poll(() => browserReads).toContainEqual({
+            endpoint: unified ? INTERACTIONS : MERGED_TASKS,
+            status: 200,
+          })
+          await expect(page.getByRole('article').filter({ hasText: nativeTitle })).toBeVisible()
+          await expect(page.getByRole('article').filter({ hasText: legacyTitle })).toBeVisible()
+          await page.screenshot({ path: testInfo.outputPath(`${mode}-interaction-reader-tasks.png`), fullPage: true })
         } finally {
           page.off('response', observeTaskRead)
         }

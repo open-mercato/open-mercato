@@ -24,7 +24,7 @@ skip decryption entirely, see [Declining decryption per query](#declining-decryp
 
 - `TENANT_DATA_ENCRYPTION` – `yes|no` (default `yes`). Set to `no` to run unencrypted (hooks no-op, validation stays).
 - `TENANT_DATA_ENCRYPTION_DEBUG` – `yes` to log map evaluation, Vault calls, cache hits, and fallback selection.
-- `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`. A non-empty `VAULT_ADDR` alone selects Vault: with `VAULT_TOKEN` empty no tenant key can be written (the startup line reports the configuration error), so set the token or unset `VAULT_ADDR`.
+- `VAULT_ADDR` and either `VAULT_TOKEN` or `VAULT_TOKEN_FILE` configure HashiCorp Vault KMS. Use an HTTPS address such as `https://vault.example.com`. If you set `VAULT_ADDR` without either credential source, the startup summary reports a configuration error and Vault cannot supply tenant keys.
 - `VAULT_KV_PATH` – KV v2 mount for tenant keys (default `secret/data`).
 - Fallback key: set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. Without Vault it is the tenant key source; with Vault configured it is read-only (see [Vault with a fallback key](#vault-with-a-fallback-key)). `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
 - `OM_ENCRYPTION_UNAVAILABLE_POLICY` – `reject|plaintext` (default `reject`; a blank or unknown value counts as `reject` and logs one warning). Decides what a write does when encryption is on but no tenant key is available. See [When no key is available](#when-no-key-is-available).
@@ -68,7 +68,7 @@ A selected KMS driver (`OM_KMS_DRIVER`) ignores the policy: a driver outage alwa
 
 ### Startup message and `mercato init` check
 
-Every process prints one line at startup naming the KMS mode (`vault`, `vault+env-fallback`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy. In `vault+env-fallback` it marks the fallback key as read-only, and under `plaintext` it warns that encrypted fields are stored without encryption while Vault is unavailable. With `VAULT_ADDR` set and `VAULT_TOKEN` empty it reports a configuration error naming the variables, never their values.
+Every process prints one line at startup naming the KMS mode (`vault`, `vault+env-fallback`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy. In `vault+env-fallback` it marks the fallback key as read-only, and under `plaintext` it warns that encrypted fields are stored without encryption while Vault is unavailable. With `VAULT_ADDR` set and no Vault credential source it reports a configuration error naming the variables, never their values.
 
 In the `vault+env-fallback` mode the web server also checks, once at web server start, whether the token can `read` and `create` tenant keys, and logs the result. It is a boot-time snapshot and refuses nothing; if it reports Vault unreachable, run `vault token capabilities <VAULT_KV_PATH>/tenant_key_<any tenant id>` with the app's token yourself.
 
@@ -97,13 +97,17 @@ A failed check exits with code 78 and names the failed check and the fix under `
    - `vault secrets enable -path=secret kv-v2`
 2. Export envs for the backend:
    - `VAULT_ADDR=https://vault.example.com`
-   - `VAULT_TOKEN=<token>`
+   - `VAULT_TOKEN=<token>` or `VAULT_TOKEN_FILE=/run/secrets/vault-token`
    - `VAULT_KV_PATH=secret/data`
    - `TENANT_DATA_ENCRYPTION=yes`
 3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`, on the tenant's first encrypted write if setup did not create one. The token needs `read` and `create` on `<VAULT_KV_PATH>/tenant_key_*`.
 4. To pre-create a key manually (optional): `vault kv put secret/tenant_key_<tenantId> key=$(openssl rand -base64 32)`.
 
-A key is created only after Vault answers that it does not exist (404 with an empty error list), with check-and-set 0, so an existing key is never overwritten. A denied or expired token (401/403), a `VAULT_KV_PATH` with no KV v2 route behind it, rate limiting (429) and server errors count as Vault being unavailable: the runtime stops calling Vault for `VAULT_RECOVERY_COOLDOWN_MS` (30 s by default), logs the reason, creates nothing and applies the policy. If you repair the policy for the same token, requests can resume after the cooldown. If you replace an expired or revoked token, update `VAULT_TOKEN` and restart the affected processes. A key whose latest version was deleted or destroyed in Vault is never replaced: writes follow the policy, and the log says whether `vault kv undelete` can restore it or only a backup of the original key can.
+A non-empty `VAULT_TOKEN_FILE` takes precedence over `VAULT_TOKEN` in both default Vault mode and explicit `OM_KMS_DRIVER=open-mercato/vault` mode. Put one token in the file. Open Mercato trims surrounding whitespace and reads the file again before each authenticated Vault request. A missing, unreadable, empty or malformed file fails the request without trying the static token. Existing DEK caches and the Vault outage policy still apply.
+
+Give the app, workers, scheduler and init CLI read access to the file at the configured path. For Compose, mount the containing directory read-only into each service that uses KMS, including database setup. Mounting the directory lets the deployment rotate the token by atomically replacing the file at the same path. Your deployment supplies and rotates the token.
+
+A key is created only after Vault answers that it does not exist (404 with an empty error list), with check-and-set 0, so an existing key is never overwritten. A denied or expired token (401/403), a `VAULT_KV_PATH` with no KV v2 route behind it, rate limiting (429) and server errors count as Vault being unavailable: the runtime stops calling Vault for `VAULT_RECOVERY_COOLDOWN_MS` (30 s by default), logs the reason, creates nothing and applies the policy. If you repair the policy for the same token, requests can resume after the cooldown. For a static token, update `VAULT_TOKEN` and restart the affected processes. With a token file, replace the file and allow the breaker cooldown to elapse before retrying. A key whose latest version was deleted or destroyed in Vault is never replaced: writes follow the policy, and the log says whether `vault kv undelete` can restore it or only a backup of the original key can.
 
 ### Vault with a fallback key
 
@@ -373,7 +377,17 @@ The lookup pepper keys the hashes used for exact matches such as sign-in by emai
    ```
 
 4. Run the [CRM person phone backfill](#backfilling-crm-person-phone-lookup) for each tenant and organization with indexed contacts.
-5. Re-run the previews and check that they report zero rows to update. Verify email sign-in and remove `LOOKUP_HASH_OLD_PEPPER` from every instance.
+5. Re-run the previews and check that they report zero rows to update. Verify email sign-in and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
+6. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
+
+#### Search tokens during a pepper change
+
+Tenant search tokens use tenant DEKs when encryption is active. When encryption is disabled, tenant tokens can use the instance secret from `OM_SEARCH_TOKEN_INSTANCE_KEY`, then the lookup pepper, then the encryption fallback or legacy key. Null-tenant tokens prefer the explicit instance key, otherwise they use a system DEK in Vault or selected-driver mode, or the effective environment secret when available. Inventory which scopes depend on the old pepper or its fallback before switching.
+
+- To preserve affected indexes, pin the exact previously effective search secret in `OM_SEARCH_TOKEN_INSTANCE_KEY` before changing the lookup pepper. Apply it only where it preserves the existing token key. In particular, setting an instance key also overrides the system DEK for null-tenant tokens.
+- To rotate affected token keys, retain the previous environment-based token secret as `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY` for dual reads. Rebuild the affected scopes from readable source data. For compact token storage use the existing `yarn mercato query_index search-tokens:rekey --tenant <tenantId> --force` for each affected tenant and `yarn mercato query_index search-tokens:rekey --global --force` for affected null-tenant tokens. For legacy storage run `yarn mercato query_index reindex --tenant <tenantId> --force` for affected tenants and `yarn mercato query_index reindex --entity <module:entity> --force` without a tenant filter for affected tenant-global entities. Verify search results and check compact key versions with `yarn mercato query_index search-tokens:status` before retiring old read secrets.
+
+Pass any transition settings to all relevant processes, including workers and maintenance CLI invocations. In production Compose, forward the search instance keys and `LOOKUP_HASH_OLD_PEPPER` through your deployment overlay or secret injection. The shipped Compose preflight covers production full-app stacks, including the root compatibility file and standalone template. The flag is evaluated by the `encryption-preflight` service before its dependent app, MCP, and Documents collaboration services start. Direct web and worker starts, init CLI, database compatibility checks, and dev Compose do not enforce it. The preflight checks configuration only and cannot verify stored lookup hashes or search indexes.
 
 The command uses the existing data-encryption keys to read encrypted sources and updates their existing hash columns in batches. It verifies each stored digest against a mapped source and the configured peppers, including legacy unkeyed digests. A preview reads the same rows without writing hashes or provisioning keys. If a source cannot be decrypted or verified, or a concurrent edit changes a row, resolve the error and re-run the same scope. Keep the previous pepper configured until every scope is complete. Coordinate any changes to encryption maps separately from the rehash.
 
@@ -469,7 +483,7 @@ Malformed ciphertext makes the command exit non-zero. When `--deactivate-maps` i
 ## Debugging
 
 - Turn on `TENANT_DATA_ENCRYPTION_DEBUG=yes` to see KMS cache hits/misses, Vault calls, and which fields were encrypted.
-- Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, `VAULT_TOKEN`, and `VAULT_KV_PATH` without exposing the token value.
+- Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, the Vault credential source, and `VAULT_KV_PATH` without exposing the token value.
 - If Vault is unreachable, writes of encrypted fields for tenants whose key is not cached follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` ([When no key is available](#when-no-key-is-available)). A configured fallback secret only keeps values sealed with it readable; it is never used to write while Vault is configured.
 - An HTTP 503 with code `ENCRYPTION_UNAVAILABLE` means no usable tenant key was available for the request. Check the startup line for the KMS mode, then restore Vault or configure a key before retrying. Clearing an encrypted custom field still works without a key. Custom-field rejections are logged once per tenant, entity, and field until the tenant key recovers; the warning contains the field key and omits the submitted value.
 - Use **Configuration → System status** to confirm the active values of the encryption env vars in the running instance.

@@ -28,6 +28,14 @@ import {
   type PreparedKmsDriver,
 } from '../encryption/kms-driver'
 import {
+  OcrProviderError,
+  readOcrProviderManifest,
+  readSelectedOcrProvider,
+  setOcrProviderManifestLoader,
+  setOcrProviderRegistrations,
+  type OcrProviderManifest,
+} from '../ocr/provider'
+import {
   BACKUP_STORAGE_PROVIDER_ENV,
   BackupStorageDriverError,
   registerBackupStorageProviderManifest,
@@ -1052,6 +1060,56 @@ export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<Pre
   return prepareKmsDriver()
 }
 
+const OCR_PROVIDERS_GENERATED_FILE = 'ocr-providers.generated.ts'
+
+type NodeOcrManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
+
+async function readNodeOcrManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeOcrManifestOptions = {},
+): Promise<OcrProviderManifest> {
+  const manifestPath = path.join(generatedDir, OCR_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { ocrProviders: [] }
+
+  const outFile = path.join(generatedDir, `ocr-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+  } catch (error) {
+    throw new OcrProviderError(
+      'load_failed',
+      '[internal] The OCR provider manifest could not be loaded. Check src/providers/ocr.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated OCR provider manifest explicitly, including for CommonJS consumers. */
+export async function loadOcrProviderManifestFromAppRoot(appDir: string, options?: NodeOcrManifestOptions): Promise<unknown[]> {
+  const registrations = readOcrProviderManifest(await readNodeOcrManifest(appDir, options))
+  setOcrProviderRegistrations(registrations)
+  return registrations
+}
+
+/** Register the lazy OCR provider manifest loader for CLI/worker processes without throwing on invalid OCR env vars. */
+export async function prepareOcrProviderFromAppRoot(appRoot?: string): Promise<void> {
+  try {
+    const selection = readSelectedOcrProvider(process.env)
+    if (selection.kind === 'off') return
+  } catch {
+    // Defer invalid OM_DOCUMENT_OCR_PROVIDER errors to OCR call sites / readiness snapshots so unrelated CLI commands still boot.
+  }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  const manifestPath = path.join(resolved.generatedDir, OCR_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return
+  setOcrProviderManifestLoader(() => readNodeOcrManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+}
+
 /**
  * Dynamically load bootstrap data from a resolved app directory.
  *
@@ -1183,6 +1241,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
     await prepareKmsDriverFromAppRoot(resolved.appDir)
+    await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,
     })

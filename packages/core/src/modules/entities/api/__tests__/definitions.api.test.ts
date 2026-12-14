@@ -245,6 +245,22 @@ describe('entities/definitions API', () => {
     expect(notes?.defaultValue).toBeUndefined()
   })
 
+  it('exposes required address fields while preserving a configured validation message', async () => {
+    const entityId = 'customers:customer_address'
+    const common = { entityId, kind: 'text', tenantId: 'tenant-1', organizationId: 'org-1', updatedAt: new Date() }
+    const required = { rule: 'required', message: 'Specify the bay' }
+    mockEm.find.mockResolvedValueOnce([
+      { ...common, key: 'memo', configJson: { required: true } },
+      { ...common, key: 'bay', configJson: { required: true, validation: [required] } },
+    ]).mockResolvedValueOnce([])
+
+    const response = await GET(new Request(`http://x/api/entities/definitions?entityId=${entityId}`))
+    expect(await response.json()).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ key: 'memo', validation: [{ rule: 'required', message: expect.any(String) }] }),
+      expect.objectContaining({ key: 'bay', validation: [required] }),
+    ]) })
+  })
+
   it('exposes relation targets only for relation-kind fields', async () => {
     mockEm.find
       .mockResolvedValueOnce([
