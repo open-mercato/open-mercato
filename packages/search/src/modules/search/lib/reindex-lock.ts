@@ -19,6 +19,7 @@ const LOCK_ENTITY_TYPES: Record<ReindexLockType, string> = {
 
 // Heartbeat staleness threshold (30 seconds)
 const HEARTBEAT_STALE_MS = 30 * 1000
+export const FULLTEXT_REINDEX_HEARTBEAT_MS = HEARTBEAT_STALE_MS / 3
 // Keep the generation on the existing lock row. Legacy rows still use their original start timestamp.
 const FULLTEXT_GENERATION_PREFIX = 'reindexing:'
 

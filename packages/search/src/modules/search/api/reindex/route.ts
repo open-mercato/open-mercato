@@ -15,6 +15,7 @@ import { searchDebug, searchError } from '../../../../lib/debug'
 import {
   acquireReindexLock,
   clearReindexLock,
+  FULLTEXT_REINDEX_HEARTBEAT_MS,
   fulltextReindexGeneration,
   getActiveFulltextReindexLock,
   getReindexLockStatus,
@@ -191,6 +192,14 @@ async function runReindex(container: AwilixContainer, {
       const current = await getActiveFulltextReindexLock(transaction.getKysely(), tenantId, organizationId, { forUpdate: true })
       return current === generation ? write(transaction) : undefined
     })
+
+  let pendingHeartbeat: ReturnType<typeof updateReindexProgress> | null = null
+  const heartbeat = setInterval(() => {
+    if (pendingHeartbeat) return
+    pendingHeartbeat = updateReindexProgress(db, tenantId, 'fulltext', 0, organizationId, generation)
+      .finally(() => { pendingHeartbeat = null })
+  }, FULLTEXT_REINDEX_HEARTBEAT_MS)
+  heartbeat.unref()
 
   try {
     // Get all search strategies
@@ -566,6 +575,8 @@ async function runReindex(container: AwilixContainer, {
       { status: 500 }
     )
   } finally {
+    clearInterval(heartbeat)
+    await pendingHeartbeat
     // Only clear lock immediately if NOT using queue mode
     // When using queue mode, workers update heartbeat and stale detection handles cleanup
     if (!keepLockForQueuedWorkers) {

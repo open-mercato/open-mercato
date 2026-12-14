@@ -34,6 +34,7 @@ const mockGetReindexLockStatus = jest.fn().mockResolvedValue(null)
 const mockAcquireReindexLock = jest.fn().mockResolvedValue({ acquired: true })
 const mockClearReindexLock = jest.fn().mockResolvedValue(undefined)
 const mockSetReindexLockTotal = jest.fn()
+const mockUpdateReindexProgress = jest.fn().mockResolvedValue({ processedCount: 0, totalCount: null })
 const mockGetActiveFulltextReindexLock = jest.fn().mockResolvedValue('generation-1')
 const mockWithFulltextReindexTransaction = jest.fn()
 jest.mock('../../lib/reindex-lock', () => ({
@@ -43,7 +44,7 @@ jest.mock('../../lib/reindex-lock', () => ({
   acquireReindexLock: (...args: unknown[]) => mockAcquireReindexLock(...args),
   clearReindexLock: (...args: unknown[]) => mockClearReindexLock(...args),
   setReindexLockTotal: (...args: unknown[]) => mockSetReindexLockTotal(...args),
-  updateReindexProgress: jest.fn().mockResolvedValue({ processedCount: 0, totalCount: null }),
+  updateReindexProgress: (...args: unknown[]) => mockUpdateReindexProgress(...args),
   withFulltextReindexTransaction: (...args: unknown[]) => mockWithFulltextReindexTransaction(...args),
 }))
 
@@ -608,6 +609,36 @@ describe('POST /api/search/reindex', () => {
       generation: () => activeGeneration,
     }
   }
+
+  test('refreshes only the original fulltext generation while a producer waits on its first page', async () => {
+    jest.useFakeTimers()
+    const pageEntered = Promise.withResolvers<void>()
+    const releasePage = Promise.withResolvers<void>()
+    const query = jest.fn(async () => {
+      pageEntered.resolve()
+      await releasePage.promise
+      return { items: [{ id: 'slow-1' }], total: 1 }
+    })
+    const run = makeProducerRace({ query })
+    const response = run.start()
+    try {
+      await pageEntered.promise
+      const generation = run.generation()
+      await jest.advanceTimersByTimeAsync(31_000)
+      expect(mockUpdateReindexProgress).toHaveBeenCalledTimes(3)
+      expect(mockUpdateReindexProgress).toHaveBeenLastCalledWith(expect.anything(), 'tenant-123', 'fulltext', 0, 'org-456', generation)
+      releasePage.resolve()
+      await expect((await response).json()).resolves.toMatchObject({ result: { recordsIndexed: 1, jobsEnqueued: 1 } })
+      expect(run.queued).toEqual([expect.objectContaining({ reindexGeneration: generation })])
+      const heartbeatCalls = mockUpdateReindexProgress.mock.calls.length
+      await jest.advanceTimersByTimeAsync(31_000)
+      expect(mockUpdateReindexProgress).toHaveBeenCalledTimes(heartbeatCalls)
+    } finally {
+      releasePage.resolve()
+      await response
+      jest.useRealTimers()
+    }
+  })
 
   test('a cancelled producer resuming its first page cannot publish or settle the replacement generation', async () => {
     const pageEntered = Promise.withResolvers<void>()
