@@ -21,3 +21,9 @@
 - All Tasks rows done (1.1–2.5). Real-Postgres suites (schema, backfill, concurrent create) pass locally; the race suite passed 4 consecutive runs.
 - Delegation: one read-only reviewer subagent runs the `om-auto-review-pr` / `om-code-review` analysis of the diff while the main session runs the `validation.commands` gate; the main session posts the review and lands any fixes as review-fix Steps.
 - CI does not run on draft PRs here (the `test` job fails fast on drafts), so validation evidence is local until the PR is marked ready.
+
+## 2026-12-14T18:54:28Z — review and checkpoint 2
+- Review 6337424922 (independent reviewer subagent, posted as a comment on the own PR): blocker 0, major 0, minor 4, nit 5.
+- Fixed: 3.1-review-fix 4207275436 (cancel row lock, 5xx store context → 503, fork reasons, erase re-check), 3.2-review-fix 65b4758865 (cancel vs supersede on real Postgres, race test renamed, PLAN wording on redaction).
+- Decision: §9.2 body mapping and request limits go to CH1b, which owns the routes.
+- Decision: per the coordinator, the gate stayed package-scoped; monorepo `yarn test`/`typecheck`/`build:app` and Playwright are left to CI.

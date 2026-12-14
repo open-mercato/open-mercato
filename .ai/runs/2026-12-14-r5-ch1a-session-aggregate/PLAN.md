@@ -26,7 +26,7 @@
 | 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | done | 147ea935e3 |
 | 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | done | 50d0fba315 |
 | 3 | 3.1-review-fix | Review fixes: cancel row lock, 5xx store context answers 503, fork reasons, erase re-checks in-flight status | inline | done | 4207275436 |
-| 3 | 3.2-review-fix | Real-Postgres proof of cancel against a concurrent supersede | inline | done | pending |
+| 3 | 3.2-review-fix | Real-Postgres proof of cancel against a concurrent supersede | inline | done | 65b4758865 |
 
 ## Goal
 
