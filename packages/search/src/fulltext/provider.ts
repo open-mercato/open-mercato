@@ -1,4 +1,5 @@
 import { asFunction, type AwilixContainer } from 'awilix'
+import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import {
   FulltextProviderError,
@@ -79,6 +80,27 @@ export async function resolveFulltextProvider(
 export async function prepareFulltextProvider(): Promise<ActiveFulltextProvider | null> {
   const manifest = await readFulltextProviderManifest()
   return resolveFulltextProvider(manifest?.fulltextProviders ?? [])
+}
+
+let legacySelection: Promise<ActiveFulltextProvider | null> | undefined
+
+export function prepareLegacyFulltextProvider(): Promise<ActiveFulltextProvider | null> {
+  if (!process.env.FULLTEXT_DRIVER?.trim() && !process.env.MEILISEARCH_HOST?.trim()) {
+    return Promise.resolve(null)
+  }
+  if (!legacySelection) {
+    legacySelection = prepareFulltextProvider().catch((error: unknown) => {
+      legacySelection = undefined
+      throw error
+    })
+    registerDeferredShutdownHook('legacy-fulltext-provider', async () => {
+      const current = legacySelection
+      legacySelection = undefined
+      const active = await current
+      if (active) await active.definition.close?.(active.driver)
+    })
+  }
+  return legacySelection
 }
 
 function createHealthProbe(driver: FullTextSearchDriver): ActiveFulltextProvider['probe'] {

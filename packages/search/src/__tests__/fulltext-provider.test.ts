@@ -1,10 +1,13 @@
 import { z } from 'zod'
+import { runDeferredShutdownHooks } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { createContainer } from 'awilix'
 import {
   defineFulltextProvider,
   FulltextProviderError,
+  prepareLegacyFulltextProvider,
   registerFulltextProviderLifecycle,
   resolveFulltextProvider,
+  setFulltextProviderManifestLoader,
   type FulltextProviderRegistration,
 } from '../fulltext/provider'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
@@ -91,6 +94,25 @@ test('shares a health probe and disposes the selected driver with the container'
   expect(driver.isHealthy).toHaveBeenCalledTimes(1)
   await container.dispose()
   expect(close).toHaveBeenCalledWith(driver)
+})
+
+test('legacy DI shares one adapter and closes it at process shutdown', async () => {
+  const { registration, close, driver } = fixture()
+  const original = process.env.FULLTEXT_DRIVER
+  process.env.FULLTEXT_DRIVER = id
+  setFulltextProviderManifestLoader(async () => ({ fulltextProviders: [registration] }))
+  try {
+    const [first, second] = await Promise.all([prepareLegacyFulltextProvider(), prepareLegacyFulltextProvider()])
+    expect(first?.driver).toBe(driver)
+    expect(first).toBe(second)
+    expect(registration.load).toHaveBeenCalledTimes(1)
+    await runDeferredShutdownHooks()
+    expect(close).toHaveBeenCalledWith(driver)
+  } finally {
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: [] }))
+    if (original === undefined) delete process.env.FULLTEXT_DRIVER
+    else process.env.FULLTEXT_DRIVER = original
+  }
 })
 
 test('purges only IDs from the scoped cursor stream, including pages without matching IDs', async () => {

@@ -18,6 +18,7 @@ import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestSc
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
+import { FulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
@@ -65,6 +66,7 @@ type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number],
 // cached service is verified safe for cross-request reuse.
 function isBootstrapCacheEnabled(): boolean {
   if (isProcessContainerRootEnabled()) return false
+  if (process.env.FULLTEXT_DRIVER?.trim() || process.env.MEILISEARCH_HOST?.trim()) return false
   const raw = process.env.OM_BOOTSTRAP_CACHE
   if (raw === undefined) return false
   const normalized = raw.trim().toLowerCase()
@@ -724,7 +726,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
+        if (isCacheProviderError(error) || isKmsDriverError(error) || error instanceof FulltextProviderError) throw error
       }
     }
   }

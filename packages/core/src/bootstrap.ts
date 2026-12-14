@@ -31,7 +31,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
-import { prepareFulltextProvider, registerFulltextProviderLifecycle } from '@open-mercato/search/fulltext/provider'
+import { prepareFulltextProvider, prepareLegacyFulltextProvider, registerFulltextProviderLifecycle } from '@open-mercato/search/fulltext/provider'
 import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -522,8 +522,8 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // Register search module
-  const fulltextProvider = await prepareFulltextProvider()
-  if (fulltextProvider) registerFulltextProviderLifecycle(container, fulltextProvider)
+  const fulltextProvider = await prepareLegacyFulltextProvider()
+  if (fulltextProvider) container.register({ activeFulltextProvider: asValue(fulltextProvider) })
   try {
     // Get configs from global registry (registered during app bootstrap)
     const searchModuleConfigs = getSearchModuleConfigs()
