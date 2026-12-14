@@ -11,10 +11,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primi
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { JobLogsModal } from '../../../../components/JobLogsModal'
 import { ExecutionDetailsDialog } from '../../../../components/ExecutionDetailsDialog'
+import type { SchedulerExecutionHistoryRecord as ExecutionRun } from '../../../../lib/executionHistory'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -42,18 +43,11 @@ type ScheduleDetail = {
   sourceModule?: string
 }
 
-type ExecutionRun = {
-  id: string
-  startedAt: string
-  finishedAt?: string
-  status: 'running' | 'completed' | 'failed' | 'skipped'
-  triggerType: 'scheduled' | 'manual'
-  queueJobId?: string
-  queueName?: string
-  errorMessage?: string
-  errorStack?: string
-  durationMs?: number
-}
+const executionPageSize = 10
+
+type HistoryState =
+  | { status: 'loading' | 'error' | 'unsupported' }
+  | { status: 'loaded'; items: ExecutionRun[]; total: number }
 
 export default function ScheduleDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
@@ -67,7 +61,9 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
   const scheduleId = params?.id
 
   const [schedule, setSchedule] = React.useState<ScheduleDetail | null>(null)
-  const [runs, setRuns] = React.useState<ExecutionRun[]>([])
+  const [history, setHistory] = React.useState<HistoryState>({ status: 'loading' })
+  const [historyPage, setHistoryPage] = React.useState(1)
+  const [historyRefresh, setHistoryRefresh] = React.useState(0)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
@@ -80,7 +76,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
   const queueStrategy = process.env.NEXT_PUBLIC_QUEUE_STRATEGY || 'local'
   const isAsyncStrategy = queueStrategy === 'async'
 
-  const fetchScheduleAndRuns = React.useCallback(async () => {
+  const fetchSchedule = React.useCallback(async () => {
     if (!scheduleId) return
     try {
       // Fetch schedule details via list API with ID filter
@@ -95,23 +91,12 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
       }
       setSchedule(schedules[0] as ScheduleDetail)
 
-      // Fetch recent runs — only available with async strategy
-      if (isAsyncStrategy) {
-        try {
-          const { result: runsData } = await apiCallOrThrow(
-            `/api/scheduler/jobs/${scheduleId}/executions?pageSize=10`
-          )
-          setRuns((runsData as { items?: ExecutionRun[] }).items || [])
-        } catch {
-          setRuns([])
-        }
-      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t('scheduler.error.load_failed', 'Failed to load schedule'))
     } finally {
       setLoading(false)
     }
-  }, [scheduleId, isAsyncStrategy])
+  }, [scheduleId, t])
 
   React.useEffect(() => {
     if (!scheduleId) {
@@ -119,8 +104,41 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
       setError(t('scheduler.error.missing_schedule_id', 'No schedule selected.'))
       return
     }
-    fetchScheduleAndRuns()
-  }, [scheduleId, fetchScheduleAndRuns, t])
+    fetchSchedule()
+  }, [scheduleId, fetchSchedule, t])
+
+  React.useEffect(() => {
+    if (!scheduleId || schedule?.id !== scheduleId) return
+    const controller = new AbortController()
+    setHistory({ status: 'loading' })
+    const loadHistory = async () => {
+      try {
+        const { ok, status, result } = await apiCall<{ items?: ExecutionRun[]; total?: number; code?: string }>(
+          `/api/scheduler/jobs/${scheduleId}/executions?page=${historyPage}&pageSize=${executionPageSize}`,
+          { signal: controller.signal },
+        )
+        if (controller.signal.aborted) return
+        if (status === 400 && result?.code === 'history_unavailable_for_strategy') {
+          setHistory({ status: 'unsupported' })
+        } else if (ok && Array.isArray(result?.items) && typeof result.total === 'number') {
+          const lastPage = Math.max(1, Math.ceil(result.total / executionPageSize))
+          if (historyPage > lastPage) setHistoryPage(lastPage)
+          else setHistory({ status: 'loaded', items: result.items, total: result.total })
+        } else {
+          setHistory({ status: 'error' })
+        }
+      } catch {
+        if (!controller.signal.aborted) setHistory({ status: 'error' })
+      }
+    }
+    void loadHistory()
+    return () => controller.abort()
+  }, [scheduleId, schedule?.id, historyPage, historyRefresh])
+
+  const refreshHistory = () => {
+    setHistory({ status: 'loading' })
+    setHistoryRefresh((revision) => revision + 1)
+  }
 
   const handleTriggerNow = async () => {
     if (!scheduleId || !schedule) return
@@ -150,7 +168,9 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
         body: JSON.stringify({ id: scheduleId }),
       })
       flash(t('scheduler.success.triggered', 'Schedule triggered successfully'), 'success')
-      await fetchScheduleAndRuns()
+      setHistoryPage(1)
+      refreshHistory()
+      await fetchSchedule()
     } catch (err: unknown) {
       flash(err instanceof Error ? err.message : t('scheduler.error.trigger_failed', 'Failed to trigger schedule'), 'error')
     } finally {
@@ -168,7 +188,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
         body: JSON.stringify({ id: scheduleId, isEnabled: enabled }),
       })
       flash(enabled ? t('scheduler.success.enabled', 'Schedule enabled') : t('scheduler.success.disabled', 'Schedule disabled'), 'success')
-      await fetchScheduleAndRuns()
+      await fetchSchedule()
     } catch (err: unknown) {
       flash(err instanceof Error ? err.message : t('scheduler.error.update_failed', 'Failed to update schedule'), 'error')
     } finally {
@@ -202,21 +222,24 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
     {
       accessorKey: 'status',
       header: t('scheduler.execution.status', 'Status'),
-      cell: ({ row }) => (
-        <Badge variant={
-          row.original.status === 'completed' ? 'default' :
-          row.original.status === 'failed' ? 'destructive' :
-          row.original.status === 'skipped' ? 'secondary' : 'outline'
-        }>
-          {t(`scheduler.execution_status.${row.original.status}`, row.original.status)}
-        </Badge>
-      ),
+      cell: ({ row }) => {
+        const status = row.original.outcome ?? row.original.status
+        return (
+          <Badge variant={
+            status === 'completed' || status === 'dispatched' ? 'default' :
+            status === 'failed' || status === 'attention_required' ? 'destructive' :
+            status === 'skipped' ? 'secondary' : 'outline'
+          }>
+            {t(`scheduler.execution_status.${status}`, status)}
+          </Badge>
+        )
+      },
     },
     {
       accessorKey: 'durationMs',
       header: t('scheduler.execution.duration', 'Duration'),
-      cell: ({ row }) => 
-        row.original.durationMs 
+      cell: ({ row }) =>
+        row.original.durationMs != null
           ? `${(row.original.durationMs / 1000).toFixed(2)}s` 
           : '—',
     },
@@ -232,7 +255,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
         const canViewLogs = isAsyncStrategy && 
           row.original.queueJobId && 
           row.original.queueName
-        const hasDetails = row.original.errorMessage || row.original.finishedAt
+        const hasDetails = row.original.errorMessage || row.original.finishedAt || row.original.outcome
 
         return (
           <div className="flex items-center gap-2">
@@ -446,14 +469,36 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
               </div>
             </CardHeader>
             <CardContent>
-              {!isAsyncStrategy ? (
+              {history.status === 'loading' ? (
+                <LoadingMessage label={t('scheduler.details.executions_loading', 'Loading execution history…')} />
+              ) : history.status === 'error' ? (
+                <ErrorMessage
+                  label={t('scheduler.error.fetch_executions_failed', 'Failed to fetch execution history')}
+                  action={(
+                    <Button type="button" size="sm" variant="outline" onClick={refreshHistory}>
+                      {t('scheduler.details.executions_retry', 'Retry history')}
+                    </Button>
+                  )}
+                />
+              ) : history.status === 'unsupported' ? (
                 <p className="text-sm text-muted-foreground">
                   {t('scheduler.details.executions_async_only', 'Execution history and manual triggers require async queue strategy (QUEUE_STRATEGY=async).')}
                 </p>
-              ) : runs.length > 0 ? (
+              ) : history.status === 'loaded' && history.total > 0 ? (
                 <DataTable
                   columns={runsColumns}
-                  data={runs}
+                  data={history.items}
+                  pagination={{
+                    page: historyPage,
+                    pageSize: executionPageSize,
+                    total: history.total,
+                    totalPages: Math.ceil(history.total / executionPageSize),
+                    onPageChange: (page) => {
+                      if (page === historyPage) return
+                      setHistory({ status: 'loading' })
+                      setHistoryPage(page)
+                    },
+                  }}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">{t('scheduler.details.no_executions', 'No executions yet')}</p>

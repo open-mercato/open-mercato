@@ -178,5 +178,11 @@
   "scheduler.trigger_type.manual": "수동",
   "scheduler.trigger_type.scheduled": "예약됨",
   "scheduler.type.cron": "Cron 표현식",
-  "scheduler.type.interval": "간단한 간격"
+  "scheduler.type.interval": "간단한 간격",
+  "scheduler.details.executions_loading": "실행 기록을 불러오는 중…",
+  "scheduler.details.executions_retry": "기록 다시 불러오기",
+  "scheduler.execution_status.dispatched": "대기열에 추가됨",
+  "scheduler.execution_status.attention_required": "확인 필요",
+  "scheduler.execution.dispatched_message": "대상 작업을 대기열에 추가했습니다. 완료 여부는 대상 대기열에서 추적합니다.",
+  "scheduler.execution.reason": "이유"
 }

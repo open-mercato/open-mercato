@@ -178,5 +178,11 @@
   "scheduler.trigger_type.manual": "Manual",
   "scheduler.trigger_type.scheduled": "Scheduled",
   "scheduler.type.cron": "Cron Expression",
-  "scheduler.type.interval": "Simple Interval"
+  "scheduler.type.interval": "Simple Interval",
+  "scheduler.details.executions_loading": "Loading execution history…",
+  "scheduler.details.executions_retry": "Retry history",
+  "scheduler.execution_status.dispatched": "Dispatched",
+  "scheduler.execution_status.attention_required": "Needs attention",
+  "scheduler.execution.dispatched_message": "The target job was queued. Its completion is tracked by the target queue.",
+  "scheduler.execution.reason": "Reason"
 }

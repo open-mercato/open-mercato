@@ -178,5 +178,11 @@
   "scheduler.trigger_type.manual": "Manuell",
   "scheduler.trigger_type.scheduled": "Geplant",
   "scheduler.type.cron": "Cron-Ausdruck",
-  "scheduler.type.interval": "Einfaches Intervall"
+  "scheduler.type.interval": "Einfaches Intervall",
+  "scheduler.details.executions_loading": "Ausführungsverlauf wird geladen…",
+  "scheduler.details.executions_retry": "Verlauf erneut laden",
+  "scheduler.execution_status.dispatched": "In Warteschlange eingereiht",
+  "scheduler.execution_status.attention_required": "Erfordert Aufmerksamkeit",
+  "scheduler.execution.dispatched_message": "Der Auftrag wurde in die Zielwarteschlange eingereiht. Sein Abschluss wird dort verfolgt.",
+  "scheduler.execution.reason": "Grund"
 }

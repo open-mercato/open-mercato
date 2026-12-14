@@ -5,7 +5,7 @@ export const privacy: PrivacyModuleDeclaration = {
     id: 'scheduler.staff_attribution',
     subjectKinds: ['auth:user'],
     identifierKinds: ['user_id'],
-    tables: ['scheduled_jobs'],
+    tables: ['scheduled_jobs', 'scheduled_job_executions'],
     handler: 'schedulerActorPrivacyHandler',
     eraseMode: 'anonymize',
     erasePhase: 'dependant',

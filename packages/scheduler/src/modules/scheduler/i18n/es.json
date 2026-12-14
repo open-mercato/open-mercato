@@ -178,5 +178,11 @@
   "scheduler.trigger_type.manual": "Manual",
   "scheduler.trigger_type.scheduled": "Programado",
   "scheduler.type.cron": "Expresión Cron",
-  "scheduler.type.interval": "Intervalo simple"
+  "scheduler.type.interval": "Intervalo simple",
+  "scheduler.details.executions_loading": "Cargando el historial de ejecuciones…",
+  "scheduler.details.executions_retry": "Volver a cargar el historial",
+  "scheduler.execution_status.dispatched": "Enviado a la cola",
+  "scheduler.execution_status.attention_required": "Requiere atención",
+  "scheduler.execution.dispatched_message": "La tarea se añadió a la cola de destino. Su finalización se registra en esa cola.",
+  "scheduler.execution.reason": "Motivo"
 }

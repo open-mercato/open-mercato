@@ -1,12 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { Queue, QueueEvents, UnrecoverableError, Worker } from 'bullmq'
 import { NextRequest } from 'next/server'
-import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
-import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
-import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import type { TriggerScheduleResult } from '../../../commands/trigger'
-import '../../../commands/trigger'
-
 const userId = '33333333-3333-4333-8333-333333333333'
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -49,14 +41,23 @@ function request(id: string): NextRequest {
 }
 
 describe('GET /api/scheduler/jobs/[id]/executions', () => {
+  const originalQueueStrategy = process.env.QUEUE_STRATEGY
+
   beforeEach(() => {
     jest.clearAllMocks()
+    executeMock.mockReset()
+    process.env.QUEUE_STRATEGY = 'async'
     findOneMock.mockImplementation(async (_entity: unknown, where: { id: string }) => {
       if (!guidPattern.test(where.id)) {
         throw new Error(`invalid input syntax for type uuid: "${where.id}"`)
       }
       return null
     })
+  })
+
+  afterEach(() => {
+    if (originalQueueStrategy === undefined) delete process.env.QUEUE_STRATEGY
+    else process.env.QUEUE_STRATEGY = originalQueueStrategy
   })
 
   it('answers a translated 400 for a malformed schedule id without querying the database', async () => {
@@ -79,85 +80,37 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
     expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: scheduleId, deletedAt: null })
   })
 
-  const redisUrl = process.env.QUEUE_TEST_REDIS_URL
-  const itWithRedis = redisUrl ? it : it.skip
-  itWithRedis('preserves completed and failed manual triggers with PostgreSQL timing and BullMQ execution', async () => {
-    const previousEnv = process.env
-    process.env = {
-      ...previousEnv,
-      QUEUE_REDIS_URL: redisUrl,
-      REDIS_KEY_PREFIX: `scheduler-executions-${randomUUID()}`,
-      QUEUE_STRATEGY: 'async',
-      OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/postgres',
-    }
-    delete process.env.QUEUE_ROUTES
+  it('pages scoped durable history and keeps the total independent of the items returned', async () => {
+    const scheduleId = '44444444-4444-4444-8444-444444444444'
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '11' }])
+    const response = await GET(
+      new NextRequest(`${request(scheduleId).url}?page=3&pageSize=10`),
+      { params: { id: scheduleId } },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 11, page: 3, pageSize: 10 })
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining('order by started_at desc, sort_id desc limit ? offset ?'), [
+      scheduleId, 'organization', tenantId, organizationId,
+      scheduleId, 'organization', tenantId, organizationId, '30 days', 10, 20,
+    ])
+  })
 
-    const options = bullMQOptions({ connection: resolveQueueRedisConnection() })
-    const queueName = 'scheduler-execution'
-    const queue = new Queue(queueName, options)
-    const queueEvents = new QueueEvents(queueName, options)
-    const scheduleId = randomUUID()
-    const schedule = { id: scheduleId, scopeType: 'organization', tenantId, organizationId, targetType: 'queue' }
-    findOneMock.mockResolvedValue(schedule)
-    const result = { handled: true }
-    const failure = 'Scheduler test worker failed'
-    const handleExecution = jest.fn()
-      .mockResolvedValueOnce(result)
-      .mockRejectedValueOnce(new UnrecoverableError(failure))
-    const worker = new Worker(queueName, handleExecution, options)
+  it('returns a retryable failure when the history read fails', async () => {
+    const scheduleId = '44444444-4444-4444-8444-444444444444'
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockRejectedValueOnce(new Error('database connection closed'))
+    const response = await GET(request(scheduleId), { params: { id: scheduleId } })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 't:scheduler.error.fetch_executions_failed:Failed to fetch execution history' })
+  })
 
-    try {
-      await queueEvents.waitUntilReady()
-      const trigger = commandRegistry.get<{ id: string }, TriggerScheduleResult>('scheduler.jobs.trigger')
-      if (!trigger) throw new Error('[internal] Scheduler trigger command was not registered')
-      const context = {
-        auth: { sub: userId, tenantId, orgId: organizationId },
-        container: { resolve: () => ({ findOne: findOneMock }) },
-        organizationScope: null,
-        selectedOrganizationId: organizationId,
-        organizationIds: [organizationId],
-      } as CommandRuntimeContext
-
-      const successfulRun = await trigger.execute({ id: scheduleId }, context)
-      expect(successfulRun.outcome).toBe('enqueued')
-      const completedJob = await queue.getJob(successfulRun.queueJobId!)
-      await expect(completedJob?.waitUntilFinished(queueEvents, 5000)).resolves.toEqual(result)
-
-      const failedRun = await trigger.execute({ id: scheduleId }, context)
-      expect(failedRun.outcome).toBe('enqueued')
-      const failedJob = await queue.getJob(failedRun.queueJobId!)
-      await expect(failedJob?.waitUntilFinished(queueEvents, 5000)).rejects.toThrow(failure)
-
-      const response = await GET(request(scheduleId), { params: { id: scheduleId } })
-      expect(response.status).toBe(200)
-      expect((await response.json()).items).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          queueJobId: successfulRun.queueJobId,
-          status: 'completed',
-          triggerType: 'manual',
-          triggeredByUserId: userId,
-          result,
-        }),
-        expect.objectContaining({
-          queueJobId: failedRun.queueJobId,
-          status: 'failed',
-          triggerType: 'manual',
-          triggeredByUserId: userId,
-          errorMessage: failure,
-          errorStack: expect.stringContaining(failure),
-        }),
-      ]))
-      expect(executeMock).not.toHaveBeenCalled()
-    } finally {
-      try {
-        await Promise.allSettled([worker.close(), queueEvents.close()])
-        await queue.obliterate({ force: true })
-      } finally {
-        process.env = previousEnv
-        await queue.close()
-      }
-    }
-  }, 20_000)
+  it('does not read history for an out-of-scope schedule', async () => {
+    const scheduleId = '44444444-4444-4444-8444-444444444444'
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId: userId })
+    expect((await GET(request(scheduleId), { params: { id: scheduleId } })).status).toBe(404)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
 
   it('serves PostgreSQL occurrence history without BullMQ when scheduler-execution is externally routed', async () => {
     const prevStrategy = process.env.QUEUE_STRATEGY
@@ -176,23 +129,19 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
       tenantId,
       organizationId,
     })
-    executeMock.mockResolvedValueOnce([
-      {
-        id: occId,
-        scheduled_job_id: scheduleId,
-        scheduled_at: new Date('2026-12-12T10:00:00.000Z'),
-        claimed_at: new Date('2026-12-12T10:00:01.000Z'),
-        settled_at: new Date('2026-12-12T10:00:02.000Z'),
-        delivery_state: 'accepted',
-        execution_state: 'completed',
-        trigger_source: 'manual',
-        triggered_by_user_id: userId,
-        attention_reason: null,
-        queue_job_id: `occ-${occId}`,
-        attempt_count: 1,
-        created_at: new Date('2026-12-12T10:00:00.000Z'),
-      },
-    ])
+    executeMock.mockResolvedValueOnce([{ total: '1', items: [{
+      id: occId,
+      started_at: '2026-12-12T10:00:01.000Z',
+      finished_at: '2026-12-12T10:00:02.000Z',
+      outcome: null,
+      legacy_completed: true,
+      trigger_source: 'manual',
+      triggered_by_user_id: userId,
+      reason: null,
+      queue_job_id: `occ-${occId}`,
+      attempts_made: 1,
+      has_started: true,
+    }] }])
 
     try {
       const response = await GET(request(scheduleId), { params: { id: scheduleId } })
@@ -207,6 +156,8 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
             startedAt: '2026-12-12T10:00:01.000Z',
             finishedAt: '2026-12-12T10:00:02.000Z',
             status: 'completed',
+            outcome: null,
+            reasonCode: null,
             triggerType: 'manual',
             triggeredByUserId: userId,
             errorMessage: null,

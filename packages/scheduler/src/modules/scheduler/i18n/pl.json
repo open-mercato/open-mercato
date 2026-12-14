@@ -178,5 +178,11 @@
   "scheduler.trigger_type.manual": "Ręczne",
   "scheduler.trigger_type.scheduled": "Zaplanowane",
   "scheduler.type.cron": "Wyrażenie Cron",
-  "scheduler.type.interval": "Prosty interwał"
+  "scheduler.type.interval": "Prosty interwał",
+  "scheduler.details.executions_loading": "Wczytywanie historii wykonań…",
+  "scheduler.details.executions_retry": "Ponów odczyt historii",
+  "scheduler.execution_status.dispatched": "Przekazano do kolejki",
+  "scheduler.execution_status.attention_required": "Wymaga uwagi",
+  "scheduler.execution.dispatched_message": "Zadanie docelowe dodano do kolejki. Jego ukończenie jest śledzone w kolejce docelowej.",
+  "scheduler.execution.reason": "Powód"
 }
