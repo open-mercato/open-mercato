@@ -458,7 +458,7 @@ describe('AiPendingActionRepository', () => {
       baseInput({ idempotencyKey: 'idem-stale-confirmed', now: createdAt, ttlSeconds: 900 }),
       ctx,
     )
-    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
+    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne, executionResult: { recordId: first.id } })
 
     const afterExpiry = new Date(first.expiresAt.getTime() + 1)
     const { row: second, reused } = await repo.create(
@@ -476,7 +476,7 @@ describe('AiPendingActionRepository', () => {
     expect(stale!.idempotencyKey).toBe(`idem-stale-confirmed:superseded:${first.id}`)
   })
 
-  it('an executing row past its dedupe window is re-keyed and a fresh pending row is minted', async () => {
+  it('an executing row past its dedupe window keeps its idempotency key and is NOT re-keyed (unknown outcome)', async () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)
     const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
@@ -489,22 +489,57 @@ describe('AiPendingActionRepository', () => {
     await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
     await repo.setStatus(first.id, 'executing', ctx)
 
-    // a process dying mid-execution leaves this row stuck in `executing`
-    // forever — the dedupe window is what lets a later retry proceed
-    // instead of being told to "wait for the result" indefinitely.
+    // An unresolved `executing` row has an unknown outcome — it may still be
+    // running or may have already committed its side effect before a crash.
+    // Retaining its idempotency key prevents silent replay until reconciled.
     const afterExpiry = new Date(first.expiresAt.getTime() + 1)
     const { row: second, reused } = await repo.create(
       baseInput({ idempotencyKey: 'idem-stale-executing', now: afterExpiry }),
       ctx,
     )
 
-    expect(reused).toBe(false)
-    expect(second.id).not.toBe(first.id)
-    expect(second.status).toBe('pending')
-    expect(em.__store).toHaveLength(2)
-    const stale = em.__store.find((candidate) => candidate.id === first.id)
-    expect(stale!.status).toBe('executing')
-    expect(stale!.idempotencyKey).toBe(`idem-stale-executing:superseded:${first.id}`)
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(second.status).toBe('executing')
+    expect(em.__store).toHaveLength(1)
+    expect(em.__store[0].idempotencyKey).toBe('idem-stale-executing')
+  })
+
+  it('a raw-tool executing row also keeps its idempotency key past expiry so unknown outcomes are never replayed', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: null, userId: userOne }
+    const createdAt = new Date('2026-04-18T12:00:00.000Z')
+
+    const { row: first } = await repo.create(
+      baseInput({
+        agentId: 'ai_assistant.raw_tool',
+        channel: 'mcp',
+        idempotencyKey: 'idem-raw-tool-executing',
+        now: createdAt,
+        ttlSeconds: 900,
+      }),
+      ctx,
+    )
+    await repo.setStatus(first.id, 'confirmed', ctx, { resolvedByUserId: userOne })
+    await repo.setStatus(first.id, 'executing', ctx)
+
+    const afterExpiry = new Date(first.expiresAt.getTime() + 60_000)
+    const { row: second, reused } = await repo.create(
+      baseInput({
+        agentId: 'ai_assistant.raw_tool',
+        channel: 'mcp',
+        idempotencyKey: 'idem-raw-tool-executing',
+        now: afterExpiry,
+      }),
+      ctx,
+    )
+
+    expect(reused).toBe(true)
+    expect(second.id).toBe(first.id)
+    expect(second.status).toBe('executing')
+    expect(em.__store).toHaveLength(1)
+    expect(em.__store[0].idempotencyKey).toBe('idem-raw-tool-executing')
   })
 
   it('setStatus rejects illegal transitions (e.g. confirmed → pending) with AiPendingActionStateError', async () => {
@@ -749,12 +784,11 @@ describe('AiPendingActionRepository', () => {
   })
 
   it.each<[AiPendingActionStatus[]]>([
-    [['confirmed']],
-    [['confirmed', 'executing']],
+    [['confirmed', 'executing', 'confirmed']],
     [['confirmed', 'executing', 'failed']],
     [['cancelled']],
   ])(
-    'raw-tool rows reuse only pending rows: a repeat after %j mints a fresh pending row within the TTL',
+    'a repeat of a resolved raw tool after %j mints a fresh pending row within the TTL',
     async (transitions) => {
       const em = mockEm()
       const repo = new AiPendingActionRepository(em)
@@ -767,8 +801,11 @@ describe('AiPendingActionRepository', () => {
       })
 
       const { row: first } = await repo.create(rawInput, ctx)
-      for (const status of transitions) {
-        await repo.setStatus(first.id, status, ctx, { resolvedByUserId: userTwo })
+      for (const [index, status] of transitions.entries()) {
+        await repo.setStatus(first.id, status, ctx, {
+          resolvedByUserId: userTwo,
+          ...(status === 'confirmed' && transitions[index - 1] === 'executing' ? { executionResult: {} } : {}),
+        })
       }
 
       const { row: second, reused } = await repo.create(rawInput, ctx)
