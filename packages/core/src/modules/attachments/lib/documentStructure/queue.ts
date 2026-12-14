@@ -32,6 +32,7 @@ export const documentSectionSearchJobSchema = z
     organizationId: z.string().uuid().nullable(),
     extractionId: z.string().uuid().optional(),
     sectionIds: z.array(z.string().uuid()).min(1).max(DOCUMENT_SECTION_SEARCH_MAX_IDS).optional(),
+    propagateDeleteFailure: z.literal(true).optional(),
     partitionCode: z.string().trim().min(1).max(120).optional(),
     afterOrdinal: z.number().int().min(-1).optional(),
     afterExtractionId: z.string().uuid().optional(),
@@ -43,6 +44,13 @@ export const documentSectionSearchJobSchema = z
       ctx.addIssue({
         code: 'custom',
         message: '[internal] Exactly one of extractionId, sectionIds or partitionCode is required',
+      })
+    }
+    if (job.propagateDeleteFailure && (job.mode !== 'delete' || job.sectionIds === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['propagateDeleteFailure'],
+        message: '[internal] Delete failure propagation requires an explicit section ID list',
       })
     }
     if (job.afterOrdinal !== undefined && job.extractionId === undefined) {
@@ -157,6 +165,7 @@ export async function enqueueDocumentSectionSearch(
     organizationId: input.organizationId ?? null,
     ...(input.extractionId !== undefined ? { extractionId: input.extractionId } : {}),
     ...(input.sectionIds !== undefined ? { sectionIds: input.sectionIds } : {}),
+    ...(input.propagateDeleteFailure ? { propagateDeleteFailure: true } : {}),
     ...(input.partitionCode !== undefined ? { partitionCode: input.partitionCode } : {}),
     ...(input.afterOrdinal !== undefined ? { afterOrdinal: input.afterOrdinal } : {}),
     ...(input.afterExtractionId !== undefined ? { afterExtractionId: input.afterExtractionId } : {}),

@@ -15,6 +15,7 @@ import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 
 export interface CheckAuthRateLimitOptions {
@@ -45,7 +46,10 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
   try {
     if (failClosed && !readRateLimitEnabled()) return { error: null, compoundKey: null }
 
-    const isIntegrationTestMode = process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
+    const isIntegrationTestMode = process.env.NODE_ENV !== 'production'
+      && parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+      && process.env.OM_TEST_MODE === '1'
+      && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
     if (isIntegrationTestMode) {
       const rateLimitHeader = options.req.headers.get('x-om-test-rate-limit')
       if (rateLimitHeader !== 'on') {
@@ -96,8 +100,9 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     }
 
     return { error: null, compoundKey: null }
-  } catch {
+  } catch (error) {
     if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+    reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
     return { error: null, compoundKey: null }
   }
 }

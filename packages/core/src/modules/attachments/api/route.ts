@@ -6,6 +6,7 @@ import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } fr
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
+import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
 import { throwAttachmentAccessError } from '../lib/access-errors'
 import { createAttachmentAccessContext } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
@@ -49,7 +50,7 @@ import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
   detectAttachmentMimeType,
-  hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
   isActiveContentAttachment,
   sanitizeAttachmentDisplayName,
   sanitizeUploadedFileName,
@@ -372,6 +373,11 @@ async function uploadAttachment(req: Request) {
       : null
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
+  const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
+  const metadata = mergeAttachmentMetadata(null, {
+    assignments: entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner),
+    tags,
+  })
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -395,6 +401,10 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  await assertUploadOwnerAccess({
+    auth, container, em, scope: { tenantId, organizationId: orgId },
+    owners: [primaryOwner, ...assignmentsFromForm],
+  })
   if (getAttachmentStoragePolicy() === 'legacy') await ensureDefaultPartitions(em)
   // Optional per-field validations
   let partitionFromField: string | null = null
@@ -424,11 +434,6 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (hasDangerousExecutableExtension(file.name)) {
-    return NextResponse.json({
-      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
-    }, { status: 400 })
-  }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
     return NextResponse.json({
@@ -451,6 +456,11 @@ async function uploadAttachment(req: Request) {
     }
   }
   const buf = Buffer.from(await file.arrayBuffer())
+  if (hasDangerousExecutableUploadName(file.name, buf)) {
+    return NextResponse.json({
+      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
+    }, { status: 400 })
+  }
   const safeName = sanitizeUploadedFileName(file.name)
   const displayName = sanitizeAttachmentDisplayName(file.name)
   const fileMimeType = detectAttachmentMimeType(buf, safeName, (file as any).type)
@@ -602,11 +612,6 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-  let assignments = assignmentsFromForm.slice()
-  if (entityId !== LIBRARY_ENTITY_ID) {
-    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
-  }
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
   const attachmentId = randomUUID()
   assertAttachmentScopeInvariant({ tenantId: auth.tenantId, organizationId: orgId })
   const att = em.create(Attachment, {
@@ -631,12 +636,12 @@ async function uploadAttachment(req: Request) {
     await em.transactional(async (tx) => {
       await lockCustomerReferences(
         tx,
-        collectAttachmentCustomerReferences({ entityId, recordId, assignments }),
+        collectAttachmentCustomerReferences({ entityId, recordId, assignments: metadata.assignments ?? [] }),
         { tenantId: auth.tenantId!, organizationId: orgId },
       )
       await lockLiveAttachmentDealReferences(
         tx,
-        collectAttachmentDealIds({ entityId, recordId, assignments }),
+        collectAttachmentDealIds({ entityId, recordId, assignments: metadata.assignments ?? [] }),
         { tenantId: auth.tenantId!, organizationId: orgId },
       )
       await tx.persist(att).flush()
@@ -850,7 +855,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Attachment violates field constraints', schema: errorSchema },
+        { status: 403, description: 'Owner policy or field constraints deny the upload', schema: errorSchema },
       ],
     },
     DELETE: {

@@ -16067,7 +16067,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 238258
+          "maxBytes": 238514
         }
       ],
       "forbidden": [
@@ -18296,7 +18296,7 @@
             "umes.injection-table"
           ],
           "maxFiles": 6,
-          "maxBytes": 205184
+          "maxBytes": 205440
         }
       ],
       "installedVersionFallback": {
@@ -19661,7 +19661,7 @@
             "data.custom-fields"
           ],
           "maxFiles": 10,
-          "maxBytes": 216984
+          "maxBytes": 217240
         }
       ]
     },
@@ -19778,7 +19778,7 @@
             "umes.injection.datatable-bulk-action"
           ],
           "maxFiles": 10,
-          "maxBytes": 203709
+          "maxBytes": 203965
         }
       ]
     },
@@ -19901,7 +19901,7 @@
             "ui.form-edit"
           ],
           "maxFiles": 12,
-          "maxBytes": 241196
+          "maxBytes": 241452
         }
       ]
     },
@@ -20024,7 +20024,7 @@
             "events.crud-indexer-bridge"
           ],
           "maxFiles": 8,
-          "maxBytes": 237842
+          "maxBytes": 238098
         }
       ]
     },
@@ -20145,7 +20145,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 261767
+          "maxBytes": 262023
         }
       ],
       "sourceReferenceIds": [
@@ -20418,7 +20418,7 @@
             "runtime.bulk-operation-progress"
           ],
           "maxFiles": 10,
-          "maxBytes": 236027
+          "maxBytes": 236283
         }
       ]
     },
@@ -20532,7 +20532,7 @@
             "ai.agent-extension"
           ],
           "maxFiles": 6,
-          "maxBytes": 215357
+          "maxBytes": 215613
         }
       ]
     },
@@ -22099,7 +22099,7 @@
             "umes.component-replacement"
           ],
           "maxFiles": 9,
-          "maxBytes": 222367
+          "maxBytes": 222623
         }
       ],
       "sourceReferenceIds": [
@@ -22202,7 +22202,7 @@
             "example.crud-form-extensions.c1"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22311,7 +22311,7 @@
             "example.crud-form-extensions.c2"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22425,7 +22425,7 @@
             "example.crud-form-extensions.c3"
           ],
           "maxFiles": 4,
-          "maxBytes": 151552
+          "maxBytes": 151808
         }
       ]
     },
@@ -22541,7 +22541,7 @@
             "example.crud-form-extensions.c4"
           ],
           "maxFiles": 5,
-          "maxBytes": 153216
+          "maxBytes": 153472
         }
       ]
     },
@@ -22656,7 +22656,7 @@
             "example.crud-form-extensions.c5"
           ],
           "maxFiles": 4,
-          "maxBytes": 152714
+          "maxBytes": 152970
         }
       ]
     },
@@ -22775,7 +22775,7 @@
             "example.crud-form-extensions.c6"
           ],
           "maxFiles": 4,
-          "maxBytes": 152714
+          "maxBytes": 152970
         }
       ]
     },
@@ -22895,7 +22895,7 @@
             "example.crud-form-extensions.c7"
           ],
           "maxFiles": 5,
-          "maxBytes": 163840
+          "maxBytes": 164096
         }
       ]
     },
@@ -23010,7 +23010,7 @@
             "example.crud-form-extensions.c8"
           ],
           "maxFiles": 4,
-          "maxBytes": 155648
+          "maxBytes": 155904
         }
       ]
     },
@@ -23130,7 +23130,7 @@
             "example.crud-form-extensions.c9"
           ],
           "maxFiles": 5,
-          "maxBytes": 156307
+          "maxBytes": 156563
         }
       ]
     },
@@ -23242,7 +23242,7 @@
             "example.crud-form-extensions.c10"
           ],
           "maxFiles": 4,
-          "maxBytes": 159744
+          "maxBytes": 160000
         }
       ]
     },
@@ -23355,7 +23355,7 @@
             "example.crud-form-extensions.c11"
           ],
           "maxFiles": 5,
-          "maxBytes": 167936
+          "maxBytes": 168192
         }
       ]
     },
@@ -23472,7 +23472,7 @@
             "example.crud-form-extensions.c12"
           ],
           "maxFiles": 6,
-          "maxBytes": 159797
+          "maxBytes": 160053
         }
       ]
     },

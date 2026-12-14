@@ -1,10 +1,19 @@
+import type { FilterQuery } from '@mikro-orm/core'
 import { lockPortalCustomerReferences } from '../lib/customer-reference-lock'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import {
+  CustomerUser,
+  CustomerUserAcl,
+  CustomerUserEmailVerification,
+  CustomerUserInvitation,
+  CustomerUserPasswordReset,
+  CustomerUserRole,
+  CustomerUserSession,
+} from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -218,5 +227,95 @@ export class CustomerUserService {
       })
       if (changed !== 1) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
     })
+  }
+
+  async anonymize(
+    userId: string,
+    scope: { tenantId: string; organizationId?: string | null },
+    ownerTx?: EntityManager,
+  ): Promise<boolean> {
+    const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
+    if (scope.organizationId) baseWhere.organizationId = scope.organizationId
+    const now = new Date()
+
+    const mutate = async (tx: EntityManager) => {
+      const user = await findOneWithDecryption(
+        tx,
+        CustomerUser,
+        baseWhere,
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
+      )
+      if (!user) return false
+
+      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+      await tx.nativeDelete(CustomerUserSession, { user: user.id })
+      await tx.nativeDelete(CustomerUserEmailVerification, { user: user.id })
+      await tx.nativeDelete(CustomerUserPasswordReset, { user: user.id })
+      await tx.nativeDelete(CustomerUserRole, { user: user.id })
+      await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: scope.tenantId })
+      if (emailHashes.length > 0) {
+        const invWhere: FilterQuery<CustomerUserInvitation> = {
+          tenantId: scope.tenantId,
+          emailHash: { $in: emailHashes },
+          ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+        }
+        await tx.nativeDelete(CustomerUserInvitation, invWhere)
+      }
+
+      const placeholderEmail = `erased+${user.id}@erased.invalid`
+      user.email = placeholderEmail
+      user.emailHash = hashForLookup(placeholderEmail)
+      user.passwordHash = null
+      user.personEntityId = null
+      user.displayName = 'Anonymized user'
+      user.isActive = false
+      user.deletedAt = user.deletedAt ?? now
+      user.sessionsRevokedAt = now
+      user.anonymizedAt = now
+      user.failedLoginAttempts = 0
+      user.lockedUntil = null
+      await tx.flush()
+      return true
+    }
+    return ownerTx ? mutate(ownerTx) : this.em.fork().transactional(mutate)
+  }
+
+  async hardDelete(
+    userId: string,
+    scope: { tenantId: string; organizationId?: string | null },
+    ownerTx?: EntityManager,
+  ): Promise<boolean> {
+    const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
+    if (scope.organizationId) baseWhere.organizationId = scope.organizationId
+
+    const mutate = async (tx: EntityManager) => {
+      const user = await findOneWithDecryption(
+        tx,
+        CustomerUser,
+        baseWhere,
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
+      )
+      if (!user) return false
+
+      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+      await tx.nativeDelete(CustomerUserSession, { user: user.id })
+      await tx.nativeDelete(CustomerUserEmailVerification, { user: user.id })
+      await tx.nativeDelete(CustomerUserPasswordReset, { user: user.id })
+      await tx.nativeDelete(CustomerUserRole, { user: user.id })
+      await tx.nativeDelete(CustomerUserAcl, { user: user.id, tenantId: scope.tenantId })
+      if (emailHashes.length > 0) {
+        const invWhere: FilterQuery<CustomerUserInvitation> = {
+          tenantId: scope.tenantId,
+          emailHash: { $in: emailHashes },
+          ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+        }
+        await tx.nativeDelete(CustomerUserInvitation, invWhere)
+      }
+      await tx.nativeDelete(CustomerUser, baseWhere)
+      return true
+    }
+    return ownerTx ? mutate(ownerTx) : this.em.fork().transactional(mutate)
   }
 }

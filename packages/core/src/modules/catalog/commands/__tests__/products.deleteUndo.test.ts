@@ -214,6 +214,7 @@ function seedCatalog(store: Store, options: { templateSource?: string | null } =
     sku: 'SHIRT-S',
     barcode: '5901234123457',
     gtinType: 'ean13',
+    omnibusExempt: false,
     isDefault: true,
     isActive: true,
     taxRate: '23.0000',
@@ -227,6 +228,7 @@ function seedCatalog(store: Store, options: { templateSource?: string | null } =
     product,
     name: 'Large',
     sku: 'SHIRT-L',
+    omnibusExempt: true,
     isDefault: false,
     isActive: true,
     optionValues: { size: 'l' },
@@ -441,11 +443,13 @@ describe('catalog.products.delete undo', () => {
       sku: 'SHIRT-S',
       barcode: '5901234123457',
       gtinType: 'ean13',
+      omnibusExempt: false,
       isDefault: true,
       taxRate: '23.0000',
       optionValues: { size: 's' },
       defaultMediaId: 'media-1',
     })
+    expect(store.table(CatalogProductVariant).get('variant-2')?.omnibusExempt).toBe(true)
     expect(refId(small.product)).toBe(PRODUCT)
     expect(small.createdAt).toEqual(createdAt)
     expect(small.updatedAt).toEqual(updatedAt)

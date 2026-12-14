@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { buildEntityMergeHref } from '@open-mercato/core/modules/customers/components/merge/entityMerge'
 import { useEntityMergePermission } from '@open-mercato/core/modules/customers/components/merge/useEntityMergePermission'
 import * as React from 'react'
@@ -896,6 +897,7 @@ export default function CustomersPeoplePage() {
     <Page>
       <PageBody>
         <DataTableWithFieldDefinitions<PersonRow>
+          tourAnchor={{ anchor: 'customers.people.row' }}
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
@@ -906,7 +908,7 @@ export default function CustomersPeoplePage() {
             onRefresh: () => { setSearch(''); setPage(1); handleRefresh() },
           }}
           actions={canManagePeople ? (
-            <Button asChild>
+            <Button asChild {...tourAnchorProps('customers.people.create-button')}>
               <Link href="/backend/customers/people/create">
                 {t('customers.people.list.actions.new')}
               </Link>
