@@ -23,7 +23,7 @@ test.describe('TC-ELEVENLABS-003: ElevenLabs conversations', () => {
       await configureElevenLabs(request, token, { apiKey, region: 'default', testApiBaseUrl: fake.baseUrl })
       bindingId = (await createBinding(request, token, { key: `qa-conv-${stamp}`, remoteAgentId: agentId })).id
 
-      const unknown = await apiRequest(request, 'POST', '/api/elevenlabs/conversations', { token, data: { bindingKey: `qa-missing-${stamp}` } })
+      const unknown = await apiRequest(request, 'POST', '/api/elevenlabs/conversations/start', { token, data: { bindingKey: `qa-missing-${stamp}` } })
       expect(unknown.status(), 'an unknown binding is refused').toBe(404)
 
       const started = await startConversation(request, token, { bindingId, variables: { slot: '10:00' } })

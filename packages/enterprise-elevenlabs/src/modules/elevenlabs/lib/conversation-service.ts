@@ -121,7 +121,7 @@ export async function completeRun(container: ServiceResolver, runId: string | nu
     return
   }
   try {
-    await service.complete(runId, { status: 'ok', output: { outcome } })
+    await service.complete(runId, { status: 'ok', output: { outcome, summary: null, data: {} } })
   } catch (error) {
     reportFailure(error, 'elevenlabs.run_complete_failed', { runId, outcome })
   }
@@ -283,20 +283,13 @@ export async function reportClientEnded(container: ServiceResolver, conversation
   }
   if (result.changed) {
     await reportRunProgress(container, conversation.agentRunId, { status: 'ending', conversationId: conversation.id })
-    if (conversation.remoteConversationId) {
-      try {
-        await getConversationJobEnqueuer().enqueuePostCallFallback(
-          {
-            conversationId: conversation.id,
-            tenantId: conversation.tenantId,
-            organizationId: conversation.organizationId,
-            remoteConversationId: conversation.remoteConversationId,
-          },
-          ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS,
-        )
-      } catch (error) {
-        reportFailure(error, 'elevenlabs.post_call_fallback_enqueue_failed', { conversationId: conversation.id })
-      }
+    try {
+      await getConversationJobEnqueuer().enqueuePostCallFallback(
+        { tenantId: conversation.tenantId, organizationId: conversation.organizationId, conversationId: conversation.id },
+        ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS,
+      )
+    } catch (error) {
+      reportFailure(error, 'elevenlabs.post_call_fallback_enqueue_failed', { conversationId: conversation.id })
     }
   }
   return { ok: true, status: 'ending' }

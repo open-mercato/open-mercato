@@ -78,7 +78,7 @@ export function TestCallPanel({ bindingId, disabled = false }: Props) {
     conversationIdRef.current = null
     setPhase('starting')
 
-    const started = await post<StartResponse>('/api/elevenlabs/conversations', { bindingId, channel: 'browser' })
+    const started = await post<StartResponse>('/api/elevenlabs/conversations/start', { bindingId, channel: 'browser' })
     if (!started.ok || !started.result?.id) {
       setErrorText(describeApiError(started.result, t, 'elevenlabs.testCall.startFailed', 'The test call could not be started.'))
       setPhase('failed')

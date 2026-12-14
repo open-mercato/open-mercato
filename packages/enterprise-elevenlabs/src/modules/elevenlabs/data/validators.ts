@@ -122,7 +122,7 @@ export const bindingListQuerySchema = z.object({
  */
 export const voiceConversationResultSchema = z.object({
   outcome: z.string().trim().min(1).max(100),
-  summary: z.string().max(4000).optional(),
-  data: z.record(z.string(), z.unknown()).optional(),
+  summary: z.string().max(4000).nullable(),
+  data: z.record(z.string(), z.unknown()),
 })
 export type VoiceConversationResult = z.infer<typeof voiceConversationResultSchema>

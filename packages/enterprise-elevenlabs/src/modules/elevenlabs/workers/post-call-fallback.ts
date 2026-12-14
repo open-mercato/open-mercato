@@ -16,14 +16,14 @@ const payloadSchema = z.object({
   conversationId: z.uuid(),
   tenantId: z.uuid(),
   organizationId: z.uuid(),
-  remoteConversationId: z.string().min(1).max(200),
 })
 
 /**
  * PHASE 4 STUB. Enqueued 2 minutes after the browser reports the end of a call
  * (`POST /api/elevenlabs/conversations/{id}/client-ended`). Phase 4 replaces the body: when the
  * post-call webhook has not settled the conversation yet, fetch `GET /v1/convai/conversations/{id}`
- * and finalize it like the webhook worker. Keep the signature: `(container, payload)`.
+ * and finalize it like the webhook worker. At merge the default handler calls `runPostCallFallback`
+ * from `../lib/postCall/fallback` with the same `{ tenantId, organizationId, conversationId }` payload.
  */
 export async function runPostCallFallback(_container: ServiceResolver, payload: PostCallFallbackJob): Promise<void> {
   logger.info('post-call fallback is not implemented yet (Phase 4)', { conversationId: payload.conversationId })

@@ -502,7 +502,7 @@ conversation - never from request arguments.
 | `GET/POST/PUT/DELETE /api/elevenlabs/bindings` | view / manage | `makeCrudRoute`, optimistic locking |
 | `POST /api/elevenlabs/bindings/{id}/refresh` | manage | Re-fetch the snapshot; clears drift flag |
 | `POST /api/elevenlabs/bindings/{id}/provision-tools` | manage | Create/update webhook tools in ElevenLabs for `allowed_tools`, attach to the agent; returns diff |
-| `POST /api/elevenlabs/conversations` | `elevenlabs.conversations.start` (user or API key) | Start a conversation outside workflows: `{ bindingKey, channel, subject?, variables? }` → `{ id, status }`; creates the AO run |
+| `POST /api/elevenlabs/conversations/start` | `elevenlabs.conversations.start` (user or API key) | Start a conversation outside workflows: `{ bindingKey, channel, subject?, variables? }` → `{ id, status }`; creates the AO run |
 | `POST /api/elevenlabs/conversations/{id}/accept` | the conversation's invitee only (user, API key, or signed link) | `→ { conversationToken, remoteConversationId, dynamicVariables, expiresAt }`; second accept → 409 |
 | `POST /api/elevenlabs/conversations/{id}/decline` | invitee | → `declined`, completes the run |
 | `POST /api/elevenlabs/conversations/{id}/client-ended` | invitee | Fast path → `ending` |
@@ -671,7 +671,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 |---|---|
 | `PUT /api/integrations/elevenlabs/credentials`, health | credentials saved encrypted, health ok/fail |
 | `/api/elevenlabs/bindings` CRUD + refresh + provision-tools | binding lifecycle, optimistic lock 409, drift |
-| `POST /api/elevenlabs/conversations` → accept → tools → post-call | full browser flow, run `waiting_external` → `ok`, phone call + transcript recorded |
+| `POST /api/elevenlabs/conversations/start` → accept → tools → post-call | full browser flow, run `waiting_external` → `ok`, phone call + transcript recorded |
 | decline / ring timeout | `declined`, `missed`, run completed, workflow resumes |
 | `POST /api/elevenlabs/b/{key}/tools/{tool}` | wrong secret 401, rotated secret in grace window, conversation of another binding, ended conversation, tool not allow-listed, argument naming another subject rejected, duplicate call idempotent, `OM_MCP_MUTATION_MODE=approval` refuses writes |
 | `POST /api/elevenlabs/webhooks/post-call/{key}` | bad signature, duplicate delivery, unknown conversation, attaches to the existing AO run (no duplicate run row), late delivery after `external_timeout` records the call without changing the run |
@@ -824,7 +824,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (default 5) -> 429 `concurrency_limit`.
 - **Invitee**: `user` (default for a user caller), `api_key` (default for an API key caller), `link` (default for a
   workflow). A link stores only the sha256 of a 32-byte token; the token is returned once by
-  `POST /api/elevenlabs/conversations` and can be reissued (old token invalidated) with
+  `POST /api/elevenlabs/conversations/start` and can be reissued (old token invalidated) with
   `POST /api/elevenlabs/conversations/{id}/link`. Accept/decline/client-ended take it from `X-OM-Conversation-Link`
   or body `token`, never from the query string.
 - **Accept** mints the token with the server-side key (`GET /v1/convai/conversation/token`), stores the returned
@@ -833,7 +833,12 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   Decline completes the AO run with outcome `declined`; the ring-timeout job completes it with `missed`.
 - **Client-ended** moves `in_progress -> ending` and schedules `elevenlabs-post-call-fallback` (120 s). The worker is a
   Phase 4 stub: `runPostCallFallback(container: ServiceResolver, payload: PostCallFallbackJob)` with
-  `PostCallFallbackJob = { conversationId, tenantId, organizationId, remoteConversationId }`.
+  `PostCallFallbackJob = { tenantId, organizationId, conversationId }`; at merge the worker delegates to
+  `lib/postCall/fallback` (Phase 4). The start route lives at `/conversations/start` because Phase 4 owns `GET`
+  on `/api/elevenlabs/conversations` and `/conversations/{id}`.
+- **Run result**: `{ outcome, summary: string | null, data }`; decline / ring timeout settle the run `ok` with
+  outcome `declined` / `missed`. `subject.entityType` is stored as given in `subject_entity_type`; callers pass
+  `customers:person` or `customers:company` (the Phase 4 post-call ingest maps `customers:person` to the callee).
 - **Server-tool route** (public): route key (16-64 url-safe chars) -> binding -> tenant; constant-time compare against
   the current and, within 24 h of rotation, previous tool secret (401 otherwise, body not read before); conversation by
   (binding, `conversation_id`) in `in_progress` before `deadline_at`; idempotency key

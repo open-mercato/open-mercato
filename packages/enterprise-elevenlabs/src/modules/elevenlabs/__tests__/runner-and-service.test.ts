@@ -191,7 +191,7 @@ describe('conversation lifecycle', () => {
     expect(outcome).toEqual({ ok: false, code: 'missed' })
     expect(h.getConversationToken).not.toHaveBeenCalled()
     expect(h.commands[0].input).toMatchObject({ to: 'missed', outcome: 'missed' })
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed' } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, data: {} } })
     h.restore()
   })
 
@@ -208,7 +208,7 @@ describe('conversation lifecycle', () => {
     const h = harness()
     expect(await declineConversation(h.container, conversation())).toEqual({ ok: true })
     expect(h.commands[0].input).toMatchObject({ to: 'declined', from: ['requested'], outcome: 'declined' })
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'declined' } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'declined', summary: null, data: {} } })
     h.restore()
   })
 
@@ -217,7 +217,7 @@ describe('conversation lifecycle', () => {
     expect(await reportClientEnded(h.container, conversation('in_progress'))).toEqual({ ok: true, status: 'ending' })
     expect(h.commands[0].input).toMatchObject({ to: 'ending', from: ['in_progress'] })
     expect(h.enqueuer.enqueuePostCallFallback).toHaveBeenCalledWith(
-      { conversationId: CONVERSATION_ID, tenantId: TENANT, organizationId: ORG, remoteConversationId: 'conv_remote' },
+      { tenantId: TENANT, organizationId: ORG, conversationId: CONVERSATION_ID },
       120_000,
     )
     expect(h.runService.complete).not.toHaveBeenCalled()
@@ -231,7 +231,7 @@ describe('ring timeout worker', () => {
   it('marks a still-ringing conversation missed at its deadline', async () => {
     const h = harness({ conversation: conversation('requested', { deadlineAt: new Date(Date.now() - 10) }) })
     expect(await runRingTimeout(h.container, payload)).toBe('missed')
-    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed' } })
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'missed', summary: null, data: {} } })
     h.restore()
   })
 

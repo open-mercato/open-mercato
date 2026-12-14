@@ -44,7 +44,7 @@ export async function startConversation(
   token: string,
   data: Record<string, unknown>,
 ): Promise<{ response: APIResponse; body: StartedConversation | null }> {
-  const response = await apiRequest(request, 'POST', '/api/elevenlabs/conversations', { token, data })
+  const response = await apiRequest(request, 'POST', '/api/elevenlabs/conversations/start', { token, data })
   const body = response.status() === 201 ? await readJsonSafe<StartedConversation>(response) : null
   return { response, body }
 }

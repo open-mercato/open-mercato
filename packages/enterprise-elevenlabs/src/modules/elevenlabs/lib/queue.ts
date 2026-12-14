@@ -19,7 +19,6 @@ export type PostCallFallbackJob = {
   conversationId: string
   tenantId: string
   organizationId: string
-  remoteConversationId: string
 }
 
 const queues = new Map<string, Queue<Record<string, unknown>>>()

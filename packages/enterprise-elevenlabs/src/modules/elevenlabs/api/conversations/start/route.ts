@@ -8,12 +8,12 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AgentRunCtx, AgentRuntimeService } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/agentRuntime'
 import { invokerFromAuth } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/access/invokeDenial'
 import { agentRunErrorResponse } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/agentRunHttp'
-import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../../data/entities'
-import { CONVERSATION_RESOURCE_KIND } from '../../commands/conversations'
-import { reissueLink, type ServiceResolver } from '../../lib/conversation-service'
-import { ElevenLabsRunnerError, voiceConversationInputSchema } from '../../lib/runtime-runner'
-import { handleElevenLabsRouteError, jsonError, resolveElevenLabsRouteContext } from '../../lib/route-context'
-import { conversationStatusSchema, ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../openapi'
+import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../../../data/entities'
+import { CONVERSATION_RESOURCE_KIND } from '../../../commands/conversations'
+import { reissueLink, type ServiceResolver } from '../../../lib/conversation-service'
+import { ElevenLabsRunnerError, voiceConversationInputSchema } from '../../../lib/runtime-runner'
+import { handleElevenLabsRouteError, jsonError, resolveElevenLabsRouteContext } from '../../../lib/route-context'
+import { conversationStatusSchema, ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../../openapi'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['elevenlabs.conversations.start'] },
