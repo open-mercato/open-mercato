@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -6,9 +7,10 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('scheduler').child({ component: 'executions' })
 
@@ -35,10 +37,13 @@ export async function GET(
     return NextResponse.json({ error: translate('scheduler.error.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
+  const scheduleId = params.id
+  if (!scheduleIdSchema.safeParse(scheduleId).success) {
+    return NextResponse.json({ error: translate('scheduler.error.invalid_id', 'Invalid schedule id') }, { status: 400 })
+  }
+
   const container = await createRequestContainer()
   const em = container.resolve<EntityManager>('em')
-
-  const scheduleId = params.id
 
   try {
     // Load by id alone, then apply isolation to the loaded row. Folding the actor's
@@ -58,7 +63,7 @@ export async function GET(
     }
 
     // Check if using async strategy
-    const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+    const queueStrategy = resolveQueueStrategySetting()
     if (queueStrategy !== 'async') {
       return NextResponse.json({
         error: translate('scheduler.error.async_strategy_required', 'Execution history requires QUEUE_STRATEGY=async'),
@@ -67,84 +72,36 @@ export async function GET(
       }, { status: 400 })
     }
 
-    // Fetch jobs from BullMQ scheduler-execution queue
-    const { Queue } = await import('bullmq')
-    const queue = new Queue('scheduler-execution', {
-      connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
+    // Validate query params with Zod schema
+    const queryResult = executionsQuerySchema.safeParse({
+      pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
     })
+    const limit = queryResult.success ? queryResult.data.pageSize : 20
 
-    try {
-      // Validate query params with Zod schema
-      const queryResult = executionsQuerySchema.safeParse({
-        pageSize: req.nextUrl.searchParams.get('pageSize') ?? undefined,
-      })
-      const limit = queryResult.success ? queryResult.data.pageSize : 20
+    const jobsWithState = await listScheduleExecutions({ scheduleId, limit })
 
-      const [completed, failed, active, waiting, delayed] = await Promise.all([
-        queue.getCompleted(0, limit - 1),
-        queue.getFailed(0, limit - 1),
-        queue.getActive(0, limit - 1),
-        queue.getWaiting(0, limit - 1),
-        queue.getDelayed(0, limit - 1),
-      ])
-
-      // Combine all jobs and filter by scheduleId
-      const allJobs = [...completed, ...failed, ...active, ...waiting, ...delayed]
-      type BullJobData = { payload?: { scheduleId?: string; triggerType?: string; triggeredByUserId?: string }; scheduleId?: string; triggerType?: string; triggeredByUserId?: string }
-
-      const filteredJobs = allJobs
-        .filter(job => {
-          const data = job.data as BullJobData | undefined
-          return data?.payload?.scheduleId === scheduleId || data?.scheduleId === scheduleId
-        })
-        .slice(0, limit)
-
-      // Get state for each job (parallel)
-      const jobsWithState = await Promise.all(
-        filteredJobs.map(async (job) => {
-          const state = await job.getState()
-          const data = job.data as BullJobData | undefined
-          
-          return {
-            id: job.id,
-            scheduleId: data?.payload?.scheduleId || data?.scheduleId,
-            startedAt: job.processedOn ? new Date(job.processedOn).toISOString() : new Date(job.timestamp).toISOString(),
-            finishedAt: job.finishedOn ? new Date(job.finishedOn).toISOString() : null,
-            status: state === 'completed' ? 'completed' : state === 'failed' ? 'failed' : state === 'active' ? 'running' : 'waiting',
-            triggerType: data?.payload?.triggerType || data?.triggerType || 'scheduled',
-            triggeredByUserId: data?.payload?.triggeredByUserId || data?.triggeredByUserId || null,
-            errorMessage: job.failedReason || null,
-            errorStack: job.stacktrace ? job.stacktrace.join('\n') : null,
-            durationMs: (job.finishedOn && job.processedOn) ? (job.finishedOn - job.processedOn) : null,
-            queueJobId: job.id,
-            queueName: 'scheduler-execution',
-            attemptsMade: job.attemptsMade,
-            result: job.returnvalue,
-          }
-        })
-      )
-
-      // Sort by startedAt descending (most recent first)
-      jobsWithState.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime())
-
-      return NextResponse.json({
-        items: jobsWithState,
-        total: jobsWithState.length,
-        page: 1,
-        pageSize: limit,
-      })
-    } finally {
-      await queue.close()
-    }
+    return NextResponse.json({
+      items: jobsWithState,
+      total: jobsWithState.length,
+      page: 1,
+      pageSize: limit,
+    })
 
   } catch (error: unknown) {
     logger.error('Error fetching execution history', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.fetch_executions_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report execution history error to telemetry', { err: telemetryError })
+    }
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : translate('scheduler.error.fetch_executions_failed', 'Failed to fetch execution history') },
+      { error: translate('scheduler.error.fetch_executions_failed', 'Failed to fetch execution history') },
       { status: 500 }
     )
   }
 }
+
+const scheduleIdSchema = z.guid()
 
 // Query schemas
 const executionsQuerySchema = z.object({
@@ -201,7 +158,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Local strategy not supported', schema: errorResponseSchema },
+        { status: 400, description: 'Invalid schedule id or local strategy not supported', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: errorResponseSchema },
         { status: 404, description: 'Schedule not found', schema: errorResponseSchema },

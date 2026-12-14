@@ -3,10 +3,8 @@ import * as React from 'react'
 import { usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { AclEditor, type AclData } from '@open-mercato/core/modules/auth/components/AclEditor'
 import { WidgetVisibilityEditor, type WidgetVisibilityEditorHandle } from '@open-mercato/core/modules/dashboards/components/WidgetVisibilityEditor'
@@ -223,7 +221,10 @@ export default function EditRolePage({ params }: { params?: { id?: string } }) {
           loadingMessage={t('auth.roles.form.loading', 'Loading data...')}
           cancelHref="/backend/roles"
           successRedirect={`/backend/roles?flash=${encodeURIComponent(t('auth.roles.flash.updated', 'Role saved'))}&type=success`}
-          onSubmit={async (values) => {
+          requestLocalMutations
+          onSubmit={async (values, context) => {
+            const { mutation, mutationFor } = context ?? {}
+            if (!mutation || !mutationFor) throw new Error('[internal] Role form mutation clients are unavailable')
             const customFields = collectCustomFieldValues(values)
             const payload: Record<string, unknown> = { id }
             if (values.name !== undefined) payload.name = values.name
@@ -236,37 +237,22 @@ export default function EditRolePage({ params }: { params?: { id?: string } }) {
             if (Object.keys(customFields).length) {
               payload.customFields = customFields
             }
-            const roleOptimisticLockHeader = buildOptimisticLockHeader(initial?.updatedAt)
-            if (Object.keys(roleOptimisticLockHeader).length > 0) {
-              await withScopedApiRequestHeaders(roleOptimisticLockHeader, () => updateCrud('auth/roles', payload))
-            } else {
-              await updateCrud('auth/roles', payload)
-            }
-            // Optimistic lock the ACL save against the loaded RoleAcl version so a
-            // concurrent permission edit cannot silently overwrite (#2055). CrudForm
-            // surfaces the 409 as the unified conflict bar.
-            const aclLockHeader = buildOptimisticLockHeader(aclUpdatedAt)
-            const saveRoleAcl = () => updateCrud('auth/roles/acl', { roleId: id, tenantId: effectiveTenantId, ...aclData }, {
+            await mutation.write('/api/auth/roles', payload, { method: 'PUT' }, {
+              errorMessage: t('ui.forms.flash.saveError'),
+            })
+            await mutationFor(aclUpdatedAt).write('/api/auth/roles/acl', {
+              roleId: id, tenantId: effectiveTenantId, ...aclData,
+            }, { method: 'PUT' }, {
               errorMessage: t('auth.roles.form.errors.aclUpdate', 'Failed to update role access control'),
             })
-            if (Object.keys(aclLockHeader).length > 0) {
-              await withScopedApiRequestHeaders(aclLockHeader, saveRoleAcl)
-            } else {
-              await saveRoleAcl()
-            }
             await widgetEditorRef.current?.save()
             try { window.dispatchEvent(new Event('om:refresh-sidebar')) } catch {}
           }}
-          onDelete={async () => {
-            const roleOptimisticLockHeader = buildOptimisticLockHeader(initial?.updatedAt)
-            const deleteRole = () => deleteCrud('auth/roles', String(id), {
+          onDelete={async (context) => {
+            if (!context) throw new Error('[internal] Role form delete client is unavailable')
+            await context.mutation.request(`/api/auth/roles?id=${encodeURIComponent(id)}`, { method: 'DELETE' }, {
               errorMessage: t('auth.roles.form.errors.delete', 'Failed to delete role'),
             })
-            if (Object.keys(roleOptimisticLockHeader).length > 0) {
-              await withScopedApiRequestHeaders(roleOptimisticLockHeader, deleteRole)
-            } else {
-              await deleteRole()
-            }
           }}
           deleteRedirect={`/backend/roles?flash=${encodeURIComponent(t('auth.roles.flash.deleted', 'Role deleted'))}&type=success`}
         />

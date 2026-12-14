@@ -96,6 +96,14 @@ describe('customers deals bulk-update-owner route', () => {
       ids: [dealId],
       ownerUserId,
       scope: { organizationId, tenantId, userId },
+      accessSubject: {
+        kind: 'principal',
+        userId,
+        tenantId,
+        apiKeyId: null,
+        requiredFeatures: ['customers.deals.manage'],
+        effectiveOrganizationId: organizationId,
+      },
     })
     expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
   })

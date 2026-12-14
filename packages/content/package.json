@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/content",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -59,10 +59,21 @@
         "./src/*/*/*/*/*.tsx"
       ],
       "default": "./dist/*/*/*/*/*.js"
+    },
+    "./*/*/*/*/*/*.json": "./src/*/*/*/*/*/*.json",
+    "./*/*/*/*/*/*": {
+      "types": [
+        "./src/*/*/*/*/*/*.ts",
+        "./src/*/*/*/*/*/*.tsx"
+      ],
+      "default": "./dist/*/*/*/*/*/*.js"
     }
   },
   "peerDependencies": {
-    "@open-mercato/shared": "workspace:*"
+    "@mikro-orm/postgresql": "^7.0.14",
+    "@open-mercato/shared": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@open-mercato/shared": "workspace:*",

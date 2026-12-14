@@ -24,6 +24,7 @@
 | `search.ts` | `searchConfig` | Search indexing configuration |
 | `events.ts` | `eventsConfig` | Typed event declarations |
 | `extension-points.ts` | `extensionPoints` | Canonical serializable UI host declarations for generated UMES facts |
+| `form-sections.ts` | `crudFormExtensions`, `crudFormSections` | CrudForm section extension declarations and optional hand-written host facts and adapters |
 | `translations.ts` | `translatableFields` | Translatable field declarations per entity |
 | `notifications.ts` | `notificationTypes` | Notification type definitions |
 | `notifications.client.ts` | — | Client-side notification renderers |
@@ -31,6 +32,8 @@
 | `ai-tools.ts` | `aiTools` | MCP AI tool definitions |
 | `ai-agents.ts` | `aiAgents` | AI agent definitions (chat/object runtimes, tool allowlists, mutation policy) |
 | `api/interceptors.ts` | `interceptors` | API route interception hooks (before/after) |
+| `encryption.ts` | `defaultEncryptionMaps` | Field-level encryption maps per entity |
+| `privacy.ts` | `privacy` / default | GDPR privacy data classes (`dataClasses`) and reasoned `exemptTables` |
 | `data/entities.ts` | — | MikroORM entities |
 | `data/validators.ts` | — | Zod validation schemas |
 | `data/extensions.ts` | `extensions` | Entity extensions (module links) |
@@ -38,6 +41,17 @@
 | `widgets/injection-table.ts` | — | Widget-to-slot mappings |
 | `widgets/components.ts` | `componentOverrides` | Component replacement/wrapper/props override definitions |
 | `data/enrichers.ts` | `enrichers` | Response enrichers for data federation |
+
+## CrudForm section policies
+
+1. Find the published `crud-form:<hostId>` and its supported variant and operation. Add one `defineCrudFormExtension` for that host to the module-root `form-sections.ts` export `crudFormExtensions`. Import the builders from `@open-mercato/ui/backend/crud-form-extensions`.
+2. Use `add`, `hide`, `replace`, or `modify` for sections. Use `field.add`, `field.patch`, and `field.remove` on field-granular sections. Keep labels and validation messages as i18n keys. Leave a field's store omitted to inherit its section store or the default custom-field store.
+3. Run `yarn generate` with the same enabled modules on server and browser. Review the compiled summary and commit `form-sections.revisions.json`. Resolve competing contributions with an exact `overrides.forms.sections` selector in `modules.ts`, or mask the address with `null`.
+4. Verify the configured form, its guarded write, and the behavior when its overrides are masked. Use `crudFormSections` with `defineCrudFormSections` for hand-written capabilities, custom host adapters, and independent mutation surfaces. Conventional single-resource CRUD factories can publish a `derivedHosts` entry with `defineCrudRouteSectionHost`.
+
+The [Todo showcase](../../apps/mercato/src/modules/example/form-sections.ts) demonstrates the supported operations. See the [required leaf coverage reference](../../apps/mercato/src/modules/example/references/crud-form-extensions/required-coverage.md) for blocked forms and the [typed configuration example](../../apps/mercato/src/modules/example/references/module-overrides.reference.ts) for masking one section.
+
+See the [wrapper and advanced recipes](../../apps/docs/docs/framework/admin-ui/crud-form.mdx#server-verified-section-policies), the [framework spec](../specs/2026-10-22-crudform-section-overrides-framework.md), and the [non-production parity fixture](../qa/fixtures/crudform-section-policy/README.md).
 
 ## Module Rules
 
@@ -68,6 +82,7 @@
 - Run `yarn generate` after adding/modifying module files
 - Agents MUST automatically run `yarn mercato configs cache structural --all-tenants` after enabling/disabling modules in `src/modules.ts`, adding/removing backend or frontend pages, or changing sidebar/navigation injection — stale `nav:*` cache and stale Turbopack module-graph fingerprints can both hide structural changes until they are purged. The structural command purges `nav:*` Redis keys and bumps mtimes on `.mercato/generated/*.generated.{ts,checksum}` so Turbopack re-evaluates the import graph without a dev-server restart. If Turbopack still serves a stale compiled chunk after that, run `yarn dev:reset` to clear `.mercato/next/dev` plus legacy `.next` caches and restart `yarn dev`.
 - New integration providers MUST own their env-backed preconfiguration inside the provider package: implement preset reading/application in the provider module, apply it from `setup.ts`, expose a rerunnable provider CLI command when practical, and document the env variables. Do not add provider-specific preconfiguration logic to core modules.
+- Privacy registry (`privacy.ts`): every new database table MUST be declared in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason) so `privacy-table-coverage.test.ts` stays green and `privacy-coverage-baseline.json` never grows.
 - AI agents: put definitions in `<module>/ai-agents.ts` and run `yarn generate`. Every agent declares `moduleId`, `label`, `executionMode`, `requiredFeatures`, `allowedTools`, `mutationPolicy`, and `defaultModel` (optional). See `packages/ai-assistant/AGENTS.md` and `/framework/ai-assistant/agents`.
 - AI-driven mutations MUST go through `prepareMutation(...)` + pending-action approval; never write directly inside a mutation tool handler — the runtime fails closed if the approval contract is bypassed.
 - AI provider keys: at least one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY` must be set. Per-module model overrides use `OM_AI_<MODULE>_MODEL` (uppercased module id).
@@ -82,3 +97,16 @@ The codebase has two categories of generated files. Both are auto-written by too
 | **Versioned** | Next to source as `<name>.generated.ts` / `<name>.generated.tsx` / `<name>-generated.d.ts` — e.g. `apps/mercato/src/official-modules.generated.ts`, `packages/core/src/generated-shims/entities.ids.generated.ts`, `packages/ui/src/backend/fields/registry.generated.ts`, `packages/ui/src/backend/icons/lucideRegistry.generated.tsx`, `packages/ai-assistant/src/modules/ai_assistant/lib/ai-{tools,agents}-generated.d.ts` | Yes | Yes — they are NOT inside any `generated/` folder and NOT inside `.mercato`, so the find-and-delete pattern doesn't match them | Source-of-truth state that must travel with the repo: module-activation config (`official-modules.json` → `official-modules.generated.ts`), frozen entity-id maps that protect against typos at type-check time, and registry shapes that other typed code imports. |
 
 **Before moving a versioned generated file into a `generated/` folder:** read `.ai/specs/2026-05-19-official-modules-generated-location-decision.md` — `scripts/clean-generated.mjs` wipes every `generated/` folder, so a move requires coordinated changes to `.gitignore` and the clean script. Don't do it piecemeal.
+
+## Privacy authoring (`privacy.ts` & DI drivers)
+
+Every module that owns database tables or derived stores MUST ship a module-root `privacy.ts` exporting `privacy: PrivacyModuleDeclaration` (default + named export) and register any declared DI handlers in `di.ts`:
+
+1. **Declare every table or derived store.** Put tables holding personal data into `dataClasses` (`id: '<module>.<snake>'`, `subjectKinds`, `identifierKinds`, `tables`, `handler`, `eraseMode`, `erasePhase: 'dependant' | 'root' | 'post_erase'`, `eraseOrder`, `supportedEraseModes`, `capabilities`). Put configuration, catalog, statutory-ledger, or age-bounded operational tables into `exemptTables` with an explicit non-empty `reason`.
+2. **Keep writes owner-scoped and idempotent.** Implement `countSubject`, `exportSubject`, and `eraseSubject` (or `postErase` for `post_erase` cleanup drivers) on the module's DI `PrivacyHandler`. Always read with `findWithDecryption`, filter by `scope.tenantId` (and `scope.organizationId` when set), never write on `opts.dryRun === true`, return `organizationId: row.organizationId ?? null` on every ref, and never import peer modules' ORM entities (use optional DI via `allowUnregistered: true`).
+3. **Verify coverage and facts.** Run `yarn generate` and run `privacy-table-coverage.test.ts` (monorepo) or `src/__tests__/privacy-coverage.test.ts` (standalone app, zero baseline). The CLI generator publishes source-linked `privacy` metadata into module facts.
+4. **Enterprise caller boundary.** OSS and app modules keep their `privacy.ts` declarations and DI handlers inert when Enterprise `data_exit` is absent or disabled. See `apps/mercato/src/modules/example/privacy.ts` and `apps/mercato/src/modules/example/lib/privacy.ts` for a worked reference.
+
+## Audit payload redaction
+
+For module-owned audit payloads that require masking or viewer authorization, follow the [audit redaction provider guide](../../apps/docs/docs/framework/commands/overview.mdx#audit-payload-redaction-providers). Start with `packages/core/src/modules/messages/di.ts` and `packages/core/src/modules/messages/lib/auditRedaction.ts` for scoped registration and batch authorization. Wire the protected prefix and DI key in `packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts` so the absence of an optional module still suppresses its historical payloads. Cover list, export, custom history, and viewer-less lookups where applicable.

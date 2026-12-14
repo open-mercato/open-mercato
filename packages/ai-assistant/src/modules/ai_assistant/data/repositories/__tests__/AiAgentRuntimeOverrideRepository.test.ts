@@ -3,6 +3,8 @@ import {
   AiAgentRuntimeOverrideValidationError,
 } from '../AiAgentRuntimeOverrideRepository'
 import { AiAgentRuntimeOverride } from '../../entities'
+import { asValue, createContainer } from 'awilix'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 // ---------------------------------------------------------------------------
 // Registry mock — only exposes `get` and `list` consumed by the repository.
@@ -556,5 +558,62 @@ describe('AiAgentRuntimeOverrideRepository — loop override validation (Phase 1
       const updated = await repo.upsertDefault({ agentId: 'catalog.assistant', loopDisabled: true }, ctx)
       expect(updated.loopDisabled).toBe(true)
     })
+  })
+})
+
+
+describe('runtime override optimistic versions', () => {
+  it('uses the scoped command guard before changing or clearing a locked row', async () => {
+    const manager = mockEm()
+    const enforce = jest.fn().mockRejectedValue(new CrudHttpError(409, { code: 'record_lock_conflict' }))
+    const container = createContainer().register({ commandOptimisticLockGuardService: asValue({ enforce }) })
+    const request = new Request('http://localhost/api/ai_assistant/settings')
+    const repository = new AiAgentRuntimeOverrideRepository(manager, container, request)
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1', agentId: 'catalog.assistant' }
+    const initial = await repository.upsertDefault({ agentId: scope.agentId, modelId: 'original' }, scope)
+
+    await expect(repository.upsertDefault({ agentId: scope.agentId, modelId: 'changed' }, scope))
+      .rejects.toMatchObject({ status: 409, body: { code: 'record_lock_conflict' } })
+    await expect(repository.clearDefault(scope))
+      .rejects.toMatchObject({ status: 409, body: { code: 'record_lock_conflict' } })
+    expect(enforce).toHaveBeenCalledTimes(2)
+    expect(enforce).toHaveBeenCalledWith({
+      resourceKind: 'ai_assistant.agent_runtime_override',
+      resourceId: initial.id,
+      current: initial.updatedAt,
+      request,
+      expected: undefined,
+    })
+    expect((await repository.getExact(scope))?.modelId).toBe('original')
+  })
+
+  it('validates merged provider and model before persisting a partial update', async () => {
+    const manager = mockEm()
+    const repository = new AiAgentRuntimeOverrideRepository(manager)
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    await repository.upsertDefault({ providerId: 'openai', modelId: 'existing' }, scope)
+    await repository.upsertDefault({ providerId: 'anthropic', modelId: 'newer' }, scope)
+    const validateModelSelection = jest.fn(() => { throw new Error('[internal] selected model does not allow this URL') })
+
+    await expect(repository.upsertDefault({ baseURL: 'https://proxy.example.invalid' }, { ...scope, validateModelSelection }))
+      .rejects.toThrow('[internal] selected model does not allow this URL')
+    expect(validateModelSelection).toHaveBeenCalledWith({ providerId: 'anthropic', modelId: 'newer' })
+    expect((await repository.getExact(scope))?.baseUrl).toBeNull()
+  })
+
+  it('preserves a newer model when a stale editor saves or clears', async () => {
+    const manager = mockEm()
+    const repository = new AiAgentRuntimeOverrideRepository(manager)
+    const scope = { tenantId: 'version-tenant', organizationId: 'version-org' }
+    const first = await repository.upsertDefault({ providerId: 'openai', modelId: 'gpt-4o-mini' }, scope)
+    const expectedUpdatedAt = first.updatedAt.toISOString()
+    const second = await repository.upsertDefault({ modelId: 'gpt-4o' }, { ...scope, expectedUpdatedAt })
+    expect(second.updatedAt.toISOString()).not.toBe(expectedUpdatedAt)
+    await expect(repository.upsertDefault({ modelId: 'gpt-4o-mini', baseURL: 'https://proxy.example.invalid' }, { ...scope, expectedUpdatedAt }))
+      .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    await expect(repository.clearDefault({ ...scope, expectedUpdatedAt }))
+      .rejects.toMatchObject({ status: 409 })
+    expect((await repository.getExact(scope))?.modelId).toBe('gpt-4o')
+    expect((await repository.getExact(scope))?.baseUrl).toBeNull()
   })
 })

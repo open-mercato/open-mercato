@@ -10,13 +10,14 @@ const mockAcceptInvitation = jest.fn()
 const mockCreateSession = jest.fn()
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerTokenService') return { verifyEmailToken: mockVerifyEmailToken }
     if (token === 'customerInvitationService') return { acceptInvitation: mockAcceptInvitation }
     if (token === 'customerSessionService') return { createSession: mockCreateSession }
     if (token === 'customerUserService') return {}
     if (token === 'customerRbacService') return { getEffectiveFeatures: jest.fn(async () => []) }
-    if (token === 'em') return {}
+    if (token === 'em') return { transactional: (operation: (tx: object) => unknown) => operation({}) }
     return null
   }),
 }

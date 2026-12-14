@@ -9,10 +9,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   customerStuckThresholdUpsertSchema,
   type CustomerStuckThresholdUpsertInput,
@@ -102,26 +99,31 @@ export async function PUT(req: Request) {
     const { ctx, tenantId, organizationId, translate } = await resolveSettingsContext(req)
     const payload = await readJsonSafe(req, {})
     const scoped = withScopedPayload(payload, ctx, translate)
-    const input = customerStuckThresholdUpsertSchema.parse(scoped)
+    let input = customerStuckThresholdUpsertSchema.parse(scoped)
 
     // Mutation-guard contract for custom write routes. The resource is the customer
     // settings row scoped to the organization; we use the organizationId as the
     // resourceId because the (tenant, organization) pair uniquely identifies it.
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      // `resolveSettingsContext` throws 401 when auth is missing, so by the time we reach
-      // here `ctx.auth.sub` is guaranteed to be a string per `AuthContext`.
-      userId: ctx.auth!.sub,
-      resourceKind: 'customers.settings',
-      resourceId: organizationId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: 'customers.settings',
+        resourceId: organizationId,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = customerStuckThresholdUpsertSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -130,21 +132,7 @@ export async function PUT(req: Request) {
       { settingsId: string; stuckThresholdDays: number }
     >('customers.settings.save_stuck_threshold', { input, ctx })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        // `resolveSettingsContext` throws 401 when auth is missing, so by the time we reach
-      // here `ctx.auth.sub` is guaranteed to be a string per `AuthContext`.
-      userId: ctx.auth!.sub,
-        resourceKind: 'customers.settings',
-        resourceId: organizationId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({
       stuckThresholdDays: result?.stuckThresholdDays ?? input.stuckThresholdDays,

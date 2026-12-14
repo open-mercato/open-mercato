@@ -37,6 +37,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     if (options.indexDocFilter) return []
+    if (options.accessRestrictions?.length) return []
     if (Array.isArray(options.organizationIds)) {
       const organizationIds = options.organizationIds
         .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -65,6 +66,13 @@ export class FullTextSearchStrategy implements SearchStrategy {
     return this.driver.delete(recordId, tenantId)
   }
 
+  async deleteAndWait(_entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (!this.driver.deleteAndWait) {
+      throw new Error('[internal] Full-text driver cannot acknowledge deletion')
+    }
+    await this.driver.deleteAndWait(recordId, tenantId)
+  }
+
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
     if (!this.driver.bulkIndex) {
       // Fallback to sequential indexing
@@ -78,11 +86,48 @@ export class FullTextSearchStrategy implements SearchStrategy {
     return this.driver.bulkIndex(docs)
   }
 
+  /**
+   * Whether one entity's documents (optionally one organization's) can be removed without
+   * touching the rest of the tenant index: natively through `driver.purge`, or by enumerating
+   * them with `driver.listDocumentIds` and deleting them one by one.
+   */
+  canPurge(): boolean {
+    return typeof this.driver.purge === 'function' || typeof this.driver.listDocumentIds === 'function'
+  }
+
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
-    if (!this.driver.purge) {
+    if (this.driver.purge) {
+      return this.driver.purge(entityId, tenantId, organizationId)
+    }
+    if (!this.driver.listDocumentIds) {
       return
     }
-    return this.driver.purge(entityId, tenantId, organizationId)
+    const recordIds = await this.listAllDocumentIds(entityId, tenantId, organizationId ?? null)
+    for (const recordId of recordIds) {
+      await this.driver.delete(recordId, tenantId)
+    }
+  }
+
+  private async listAllDocumentIds(
+    entityId: EntityId,
+    tenantId: string,
+    organizationId: string | null,
+  ): Promise<string[]> {
+    const listDocumentIds = this.driver.listDocumentIds
+    if (!listDocumentIds) return []
+    const pageSize = 1000
+    const recordIds = new Set<string>()
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await listDocumentIds.call(this.driver, entityId, tenantId, {
+        offset,
+        limit: pageSize,
+        organizationId,
+      })
+      const knownCount = recordIds.size
+      for (const recordId of page) recordIds.add(recordId)
+      if (page.length < pageSize || recordIds.size === knownCount) break
+    }
+    return [...recordIds]
   }
 
   // Additional methods exposed for enrichment and admin purposes
@@ -93,6 +138,17 @@ export class FullTextSearchStrategy implements SearchStrategy {
       return
     }
     return this.driver.clearIndex(tenantId)
+  }
+
+  canClearOrganization(): boolean {
+    return typeof this.driver.clearOrganization === 'function'
+  }
+
+  async clearOrganization(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void> {
+    if (!this.driver.clearOrganization) {
+      throw new Error('[internal] Fulltext driver does not support organization-scoped clearing')
+    }
+    await this.driver.clearOrganization(tenantId, organizationId, entityId)
   }
 
   async recreateIndex(tenantId: string): Promise<void> {

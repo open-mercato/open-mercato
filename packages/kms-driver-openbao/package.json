@@ -1,0 +1,50 @@
+{
+  "name": "@open-mercato/kms-driver-openbao",
+  "version": "0.11.0",
+  "description": "Opt-in OpenBao Transit + KV v2 KMS driver for Open Mercato tenant data encryption",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "default": "./dist/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "kmsDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/openbao",
+      "edition": "oss"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "test": "jest --config jest.config.cjs",
+    "test:qa": "tsx scripts/qa-openbao.ts",
+    "test:qa:e2e": "tsx scripts/qa-openbao-e2e.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "testcontainers": "^12.0.3",
+    "tsx": "^4.23.0",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/kms-driver-openbao"
+  }
+}

@@ -12,6 +12,13 @@
 # OpenCode reads provider credentials from the matching provider environment
 # variables, for example OPENAI_API_KEY, ANTHROPIC_API_KEY, or OPENROUTER_API_KEY.
 
+OPENCODE_SERVER_PASSWORD="${OPENCODE_SERVER_PASSWORD:-${OPENCODE_PASSWORD:-}}"
+if [ -z "$(printf '%s' "$OPENCODE_SERVER_PASSWORD" | tr -d '[:space:]')" ]; then
+  echo "[OpenCode] Set OPENCODE_PASSWORD to a strong random value before starting this service." >&2
+  exit 1
+fi
+export OPENCODE_SERVER_PASSWORD
+
 # Escape a value for safe embedding inside a JSON string (backslashes first).
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -103,7 +110,7 @@ if [ -z "$MODEL" ]; then
       MODEL="openai/gpt-5-mini"
       ;;
     google)
-      MODEL="google/gemini-3-flash"
+      MODEL="google/gemini-3-flash-preview"
       ;;
     openrouter)
       MODEL="meta-llama/llama-3.3-70b-instruct"
@@ -214,10 +221,17 @@ fi
 # frontmatter still scopes writes to the shared sandbox root via permission globs,
 # and non-file agents keep "*": false so these stay disabled for them). Default
 # off => identical historical deny, so existing agents are unaffected (BC).
+# `patch` follows write/edit: OpenCode maps all three onto the `edit` permission.
 case "$(printf '%s' "${OM_OPENCODE_FILES_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
   1|true|yes|on|enabled) FILE_TOOL="true" ;;
   *) FILE_TOOL="false" ;;
 esac
+
+# Native web egress (webfetch/websearch/codesearch), directory listing and `task`
+# sub-sessions stay off for every agent: web access goes through the gated
+# agent_orchestrator MCP tools only. Chat turns sent without an `agent` run on
+# OpenCode's default `build` agent, so it is locked down on its own and never gets
+# file tools, even when the file plane above exposes them for file agents.
 
 # Generate config file
 cat > "$CONFIG_FILE" << EOF
@@ -232,11 +246,17 @@ cat > "$CONFIG_FILE" << EOF
     "write": $FILE_TOOL,
     "bash": false,
     "edit": $FILE_TOOL,
+    "patch": $FILE_TOOL,
     "read": $FILE_TOOL,
     "glob": false,
     "grep": false,
+    "list": false,
     "todoread": false,
-    "todowrite": false
+    "todowrite": false,
+    "webfetch": false,
+    "websearch": false,
+    "codesearch": false,
+    "task": false
   },
   "mcp": {
     "open-mercato": {
@@ -249,7 +269,21 @@ cat > "$CONFIG_FILE" << EOF
   "permission": {
    "bash": {
       "*": "deny"
-   }
+   },
+   "webfetch": "deny",
+   "websearch": "deny"
+  },
+  "agent": {
+    "build": {
+      "permission": {
+        "read": "deny",
+        "edit": "deny",
+        "external_directory": "deny",
+        "task": "deny",
+        "webfetch": "deny",
+        "websearch": "deny"
+      }
+    }
   },
   "server": {
     "port": 4096,

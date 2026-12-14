@@ -61,6 +61,7 @@ When changes affect app shell behavior, verify all relevant template files are r
 9. `apps/mercato/src/app/page.tsx` ↔ `packages/create-app/template/src/app/page.tsx`
 10. `apps/mercato/.env.example` ↔ `packages/create-app/template/.env.example` (env var names + their doc comments)
 11. `apps/mercato/src/i18n/*.json` ↔ `packages/create-app/template/src/i18n/*.json` — kept **byte-identical** by `yarn template:sync:fix` and enforced by `packages/create-app/src/lib/template-i18n-parity.test.ts`. The `scripts/i18n-check-*` gates all ignore `create-app/template/**`, so that test is the only thing that catches locale drift; a scaffold with a missing key silently renders the English default in every locale (#4738)
+12. `apps/mercato/src/providers/` ↔ `packages/create-app/template/src/providers/` — mirror app infrastructure provider registries and examples with `yarn template:sync:fix`.
 
 Telemetry / observability wiring (keep at parity when the `@open-mercato/telemetry` integration changes):
 
@@ -75,6 +76,8 @@ Telemetry / observability wiring (keep at parity when the `@open-mercato/telemet
 Known deferred drift: the monorepo's `starters/` directory (hybrid install/start scripts, compose files under `starters/docker/`, the MCP-as-dev.mjs-child runtime in `scripts/dev.mjs` + `scripts/dev-mcp.mjs`) is NOT mirrored into the template yet — generated apps keep compose files at their own root and the pre-starters dev runtime. Mirroring the starters layout into the template is a tracked follow-up of `.ai/specs/2026-07-17-hybrid-dev-runtime-and-starters.md`; sync `scripts/dev.mjs` + `scripts/dev-mcp.mjs` together when doing it (the former imports the latter).
 
 One starter file IS mirrored: `packages/starter/src/infra-preflight.mjs` -> `template/scripts/dev-infra-preflight.mjs` (byte-for-byte via `yarn template:sync`, guarded by a starter test). It must stay Node-stdlib-only with no sibling imports. The template's own `scripts/infra.mjs` (`yarn infra:up` / `infra:down`, called by `scripts/setup.mjs`) is template-only and has no monorepo source.
+
+Note: `src/app/theme.css` is **user-owned** in scaffolded apps — the template ships an inert (comments-only) copy mirrored with `apps/mercato/src/app/theme.css`, but upgrade tooling and `om-auto-upgrade-*` migrations must never rewrite a user's `theme.css`; brand overrides live there precisely so `globals.css` can stay framework-owned.
 
 ## Dev Runtime Expectations
 
@@ -135,6 +138,9 @@ yarn test:create-app
 # Run the standalone integration parity flow against Verdaccio
 yarn test:create-app:integration
 ```
+
+The reduced preset boot suite runs with `yarn test:create-app:integration --preset <empty|crm|wms>`.
+It provisions an isolated Verdaccio registry and database, builds and starts the scaffold and runs its browser smoke tests. Use `--full` to run every eligible integration spec. For the initialization check alone, run `yarn test:create-app:presets`.
 
 ### Manual Verdaccio Workflow
 
