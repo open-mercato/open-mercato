@@ -13,7 +13,7 @@ Mode: Spec-implementation run (phased brief). No spec: internal build mechanism,
 | 2 | 2.1 | Fall back to isolated per-entry builds when the shared build fails | inline | done | (this commit) |
 | 2 | 2.2 | Cover optional entries, cache reuse, invalidation and stale chunk pruning | inline | done | (this commit) |
 | 2 | 2.3 | Add OM_DYNAMIC_LOADER_SHARED_CHUNKS kill switch | inline | done | (this commit) |
-| 3 | 3.1 | Document the change (upgrade note, module-development note) | inline | todo | — |
+| 3 | 3.1 | Document the change (upgrade note, module-development note) | inline | done | (this commit) |
 
 ## Goal
 
