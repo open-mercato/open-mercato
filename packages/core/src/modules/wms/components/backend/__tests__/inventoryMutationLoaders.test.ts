@@ -7,6 +7,7 @@ import {
   BalanceLookupError,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
+  fetchCycleCountOnHand,
   loadLocationOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
@@ -116,6 +117,36 @@ describe('fetchBalanceOnHand', () => {
 
     expect(error).toBeInstanceOf(BalanceLookupError)
     expect(error.code).toBe('LOOKUP_FAILED')
+  })
+})
+
+describe('fetchCycleCountOnHand', () => {
+  const scope = { warehouseId: 'wh-1', locationId: 'loc-1', catalogVariantId: 'variant-1' }
+
+  it('uses the exact lot bucket without using a serial balance or losing decimal precision', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { lot_id: 'lot-a', serial_number: 'SERIAL-1', quantity_on_hand: '1' },
+          { lot_id: 'lot-a', serial_number: null, quantity_on_hand: '999999999999.9992' },
+        ],
+      },
+    } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand({ ...scope, lotId: 'lot-a' })).resolves.toBe('999999999999.9992')
+  })
+
+  it('requires an explicit lot before reviewing a lone lot-tracked balance', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: { items: [{ lot_id: 'lot-a', serial_number: null, quantity_on_hand: '5' }] },
+    } as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(fetchCycleCountOnHand(scope)).rejects.toMatchObject({
+      code: 'LOT_REQUIRED',
+      candidateLotIds: ['lot-a'],
+    })
   })
 })
 

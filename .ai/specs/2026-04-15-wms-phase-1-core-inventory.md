@@ -370,7 +370,9 @@ All list routes:
 #### Cycle count
 - `POST /api/wms/inventory/cycle-count`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "countedQuantity": "12", "reason": "cycle_count" }`
+- Optional `expectedOnHand` accepts a quantity as a number or numeric string. It must match the on-hand in the same tenant, organization, warehouse, location, variant, lot, and serial bucket. The command checks this inside the transaction after acquiring the balance lock or the bucket creation lock and before making any writes. A missing bucket has an on-hand of zero.
 - Response: `{ "ok": true, "adjustmentDelta": "1" }`
+- Errors: `409 stale_balance` when `expectedOnHand` differs from the locked on-hand. The balance and movement ledger stay unchanged.
 - Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked.
 
 ### Inventory Strategy Rules
@@ -493,12 +495,14 @@ UI patterns:
 - `CrudForm` for warehouse, zone, location, and inventory-profile maintenance
 - `DataTable` for balances, movements, and reservations
 - `StatusBadge` for lot, reservation, and availability states
+- The cycle count wizard holds the on-hand preview fixed during review and sends it as `expectedOnHand` when the operator commits. A stale refusal returns the operator to the counting step with the entered count intact. The operator must load and review the updated variance before committing again.
 - injected sales and catalog widgets must use existing extension points rather than fork host pages
 
 ## Migration & Compatibility
 
 - This phase adds new WMS tables and `/api/wms/**` routes only.
 - No existing `catalog` or `sales` route is removed or renamed.
+- Cycle-count callers that omit `expectedOnHand` continue to reconcile against the current on-hand. The optional precondition requires no data migration or client upgrade.
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
@@ -687,6 +691,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-14
+- The cycle count wizard now requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, and explicit re-review before posting.
 
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):

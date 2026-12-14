@@ -3,8 +3,11 @@
  */
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { raiseCrudError, readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CycleCountWizardDialog } from '../CycleCountWizardDialog'
+import { fetchCycleCountOnHand } from '../inventoryMutationLoaders'
 
 const UUID_WAREHOUSE = '11111111-1111-4111-8111-111111111111'
 const UUID_ZONE = '22222222-2222-4222-8222-222222222222'
@@ -92,7 +95,7 @@ jest.mock('../inventoryMutationLoaders', () => {
     resolveLotLabel: jest.fn(async () => null),
     resolveAssigneeLabel: jest.fn(async () => null),
     fetchCycleCountScopeEstimate: jest.fn(async () => ({ expectedSkus: 1, binCount: 1 })),
-    fetchBalanceOnHand: jest.fn(async () => 0),
+    fetchCycleCountOnHand: jest.fn(async () => '0'),
     buildCycleCountScopeQueue: jest.fn(async () => []),
   }
 })
@@ -112,7 +115,7 @@ const access = {
   canRelease: true,
 } as unknown as React.ComponentProps<typeof CycleCountWizardDialog>['access']
 
-async function advanceToReviewStep(): Promise<HTMLTextAreaElement> {
+async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaElement> {
   render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
 
   fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
@@ -139,18 +142,24 @@ async function advanceToReviewStep(): Promise<HTMLTextAreaElement> {
   await act(async () => {
     await Promise.resolve()
   })
+  fireEvent.change(screen.getByRole('spinbutton'), {
+    target: { value: countedQuantity },
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
 
   return (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
 }
 
-function postedPayload(): Record<string, unknown> {
-  const calls = (apiCall as jest.Mock).mock.calls.filter(
+function postedPayloads(): Array<Record<string, unknown>> {
+  return (apiCall as jest.Mock).mock.calls.filter(
     ([url]) => url === '/api/wms/inventory/cycle-count',
-  )
-  expect(calls).toHaveLength(1)
-  const init = calls[0][1] as { body: string }
-  return JSON.parse(init.body) as Record<string, unknown>
+  ).map(([, init]: [string, { body: string }]) => JSON.parse(init.body) as Record<string, unknown>)
+}
+
+function postedPayload(): Record<string, unknown> {
+  const payloads = postedPayloads()
+  expect(payloads).toHaveLength(1)
+  return payloads[0]
 }
 
 describe('CycleCountWizardDialog reason field (issue #11174)', () => {
@@ -214,5 +223,44 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
 
     const nextReasonField = (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
     expect(nextReasonField.value).toBe('')
+  })
+
+  it('keeps the reviewed balance fixed and requires a fresh review after a stale refusal', async () => {
+    const loadOnHand = jest.mocked(fetchCycleCountOnHand)
+    loadOnHand.mockResolvedValueOnce('10').mockResolvedValueOnce('10').mockResolvedValue('15')
+    try {
+      await advanceToReviewStep('7')
+      expect(screen.getByText('-3', { exact: true })).toBeTruthy()
+      expect(loadOnHand).toHaveBeenCalledTimes(2)
+      ;(apiCall as jest.Mock).mockResolvedValueOnce({
+        ok: false,
+        response: { status: 409, clone: jest.fn() },
+      })
+      jest.mocked(readJsonSafe).mockResolvedValueOnce({ error: 'stale_balance' })
+      jest.mocked(raiseCrudError).mockRejectedValueOnce(new Error('stale_balance'))
+
+      fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+      const reviewButton = await screen.findByRole('button', { name: 'Review variances' })
+      expect(postedPayload()).toMatchObject({ countedQuantity: 7, expectedOnHand: '10' })
+      expect(screen.queryByRole('button', { name: 'Commit & count next' })).toBeNull()
+      expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('7')
+      expect(flash).toHaveBeenCalledWith(
+        'Stock changed after review. Review the updated variance before posting.',
+        'error',
+      )
+      expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+
+      await waitFor(() => expect((reviewButton as HTMLButtonElement).disabled).toBe(false))
+      fireEvent.click(reviewButton)
+      const commitButton = await screen.findByRole('button', { name: 'Commit & count next' })
+      expect(screen.getByText('-8', { exact: true })).toBeTruthy()
+      expect(postedPayloads()).toHaveLength(1)
+
+      fireEvent.click(commitButton)
+      await waitFor(() => expect(postedPayloads()).toHaveLength(2))
+      expect(postedPayloads()[1]).toMatchObject({ countedQuantity: 7, expectedOnHand: '15' })
+    } finally {
+      loadOnHand.mockResolvedValue('0')
+    }
   })
 })

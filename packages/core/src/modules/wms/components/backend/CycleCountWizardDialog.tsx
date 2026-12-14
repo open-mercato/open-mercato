@@ -40,7 +40,7 @@ import {
   ScopeEstimateError,
   ScopeQueueError,
   buildCycleCountScopeQueue,
-  fetchBalanceOnHand,
+  fetchCycleCountOnHand,
   fetchCycleCountScopeEstimate,
   filterLocationsByCodeRange,
   formatCycleCountZoneLabel,
@@ -197,7 +197,7 @@ export function CycleCountWizardDialog({
   const [step, setStep] = React.useState<WizardStep>(1)
   const [form, setForm] = React.useState<CycleCountFormState>(EMPTY_FORM)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
-  const [systemOnHand, setSystemOnHand] = React.useState(0)
+  const [systemOnHand, setSystemOnHand] = React.useState('0')
   const [loadingBalance, setLoadingBalance] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [linesPosted, setLinesPosted] = React.useState(0)
@@ -283,7 +283,7 @@ export function CycleCountWizardDialog({
     [],
   )
 
-  const variance = computeCycleCountVariance(systemOnHand, form.countedQuantity)
+  const variance = computeCycleCountVariance(Number(systemOnHand), form.countedQuantity)
 
   const setupSchema = React.useMemo(
     () =>
@@ -324,7 +324,7 @@ export function CycleCountWizardDialog({
     setStep(1)
     setForm(EMPTY_FORM)
     setFieldErrors({})
-    setSystemOnHand(0)
+    setSystemOnHand('0')
     setLoadingBalance(false)
     setSubmitting(false)
     setAutoAdjust(true)
@@ -355,7 +355,7 @@ export function CycleCountWizardDialog({
 
     setStep(2)
     setFieldErrors({})
-    setSystemOnHand(0)
+    setSystemOnHand('0')
     setLoadingBalance(false)
     setBalanceError(null)
     setAutoAdjust(true)
@@ -621,12 +621,12 @@ export function CycleCountWizardDialog({
   }, [form.zoneId, open, registerOptionLabels, scopeStats])
 
   React.useEffect(() => {
-    if (!open || step < 2) return
+    if (!open || step !== 2) return
     const warehouseId = form.warehouseId.trim()
     const locationId = form.locationId.trim()
     const catalogVariantId = form.catalogVariantId.trim()
     if (!warehouseId || !locationId || !catalogVariantId) {
-      setSystemOnHand(0)
+      setSystemOnHand('0')
       setBalanceError(null)
       return
     }
@@ -634,7 +634,7 @@ export function CycleCountWizardDialog({
     let cancelled = false
     setLoadingBalance(true)
     setBalanceError(null)
-    void fetchBalanceOnHand({
+    void fetchCycleCountOnHand({
       warehouseId,
       locationId,
       catalogVariantId,
@@ -648,13 +648,13 @@ export function CycleCountWizardDialog({
       })
       .catch((error: unknown) => {
         if (cancelled) return
-        setSystemOnHand(0)
+        setSystemOnHand('0')
         if (error instanceof BalanceLookupError) {
           if (error.code === 'LOT_REQUIRED') {
             setBalanceError(
               t(
                 'wms.backend.inventory.cycleCount.errors.ambiguousLot',
-                'Multiple lots found at this location — select a lot to continue.',
+                'Select the lot to count at this location.',
               ),
             )
             void seedLotSuggestionsFromCandidates(error.candidateLotIds)
@@ -665,7 +665,7 @@ export function CycleCountWizardDialog({
           )
           return
         }
-        logger.error('fetchBalanceOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+        logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
         setBalanceError(
           t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         )
@@ -822,7 +822,7 @@ export function CycleCountWizardDialog({
 
     setLoadingBalance(true)
     try {
-      const onHand = await fetchBalanceOnHand({
+      const onHand = await fetchCycleCountOnHand({
         warehouseId: parsed.data.warehouseId,
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
@@ -834,14 +834,14 @@ export function CycleCountWizardDialog({
       if (error instanceof BalanceLookupError && error.code === 'LOT_REQUIRED') {
         const message = t(
           'wms.backend.inventory.cycleCount.errors.ambiguousLot',
-          'Multiple lots found at this location — select a lot to continue.',
+          'Select the lot to count at this location.',
         )
         setFieldErrors({ lotId: message })
         flash(message, 'error')
         void seedLotSuggestionsFromCandidates(error.candidateLotIds)
         return
       }
-      logger.error('fetchBalanceOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+      logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
       flash(
         t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         'error',
@@ -889,6 +889,7 @@ export function CycleCountWizardDialog({
     }
 
     setSubmitting(true)
+    let balanceIsCurrent = true
     try {
       const notes = [form.setupNotes.trim(), form.countNotes.trim()].filter(Boolean).join(' · ')
       const setupMetadata = {
@@ -906,6 +907,7 @@ export function CycleCountWizardDialog({
         locationId: form.locationId,
         catalogVariantId: form.catalogVariantId,
         countedQuantity: form.countedQuantity,
+        expectedOnHand: systemOnHand,
         autoAdjust,
         reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
@@ -932,6 +934,9 @@ export function CycleCountWizardDialog({
               call.response.clone(),
               null,
             )
+            if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
+              balanceIsCurrent = false
+            }
             if (errorBody?.error === 'insufficient_stock') {
               throw new Error(
                 t(
@@ -950,6 +955,7 @@ export function CycleCountWizardDialog({
         },
         context: mutationContext,
         mutationPayload: payload,
+        isCurrent: () => balanceIsCurrent,
       })
 
       const deltaLabel = formatSignedQuantity(variance)
@@ -964,6 +970,14 @@ export function CycleCountWizardDialog({
       setLinesPosted((n) => n + 1)
       resetToStep2()
     } catch (error) {
+      if (!balanceIsCurrent) {
+        setStep(2)
+        flash(
+          t('wms.backend.inventory.cycleCount.errors.staleBalance', 'Stock changed after review. Review the updated variance before posting.'),
+          'error',
+        )
+        return
+      }
       flashMutationError(error, t('wms.backend.inventory.cycleCount.errors.submit', 'Failed to post cycle count.'), t)
     } finally {
       setSubmitting(false)
@@ -979,6 +993,7 @@ export function CycleCountWizardDialog({
     referenceId,
     resetToStep2,
     runMutation,
+    systemOnHand,
     t,
     variance,
   ])

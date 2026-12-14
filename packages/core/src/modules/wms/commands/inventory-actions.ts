@@ -30,6 +30,7 @@ import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { decimalToString } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitWmsEvent } from '../events'
@@ -409,12 +410,17 @@ async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
+  expectedOnHand?: string,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
-  const existing = await findExactBalanceForUpdate(em, scope, input)
+  let existing = await findExactBalanceForUpdate(em, scope, input)
+  if (!existing) {
+    await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
+    existing = await findExactBalanceForUpdate(em, scope, input)
+  }
+  if (expectedOnHand !== undefined && expectedOnHand !== decimalToString(existing?.quantityOnHand ?? '0')) {
+    throw new CrudHttpError(409, { error: 'stale_balance' })
+  }
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
-  const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
-  if (createdConcurrently) return { balance: createdConcurrently, created: false }
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -1362,7 +1368,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
-      })
+      }, input.expectedOnHand)
       const currentOnHand = toNumber(balance.quantityOnHand)
       const delta = input.countedQuantity - currentOnHand
       if (delta === 0) {

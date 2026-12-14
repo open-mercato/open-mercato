@@ -1,5 +1,6 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -647,6 +648,7 @@ export async function fetchCycleCountScopeEstimate(input: {
 
 export type InventoryBalanceLookupRow = {
   lot_id?: string | null
+  serial_number?: string | null
   quantity_on_hand?: string | number | null
   quantity_available?: number | null
 }
@@ -1016,12 +1018,14 @@ export async function fetchLocationCapacitySnapshot(input: {
   return { capacityUnits, totalOnHand }
 }
 
-export async function fetchBalanceOnHand(input: {
+type BalanceOnHandScope = {
   warehouseId: string
   locationId: string
   catalogVariantId: string
   lotId?: string | null
-}): Promise<number> {
+}
+
+async function loadBalanceOnHandRows(input: BalanceOnHandScope): Promise<InventoryBalanceLookupRow[]> {
   const params = buildQuery({
     page: 1,
     pageSize: 20,
@@ -1036,8 +1040,34 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
-  if (!row) return 0
-  const onHand = Number(row.quantity_on_hand ?? 0)
+  return call.result?.items ?? []
+}
+
+export async function fetchBalanceOnHand(input: BalanceOnHandScope): Promise<number> {
+  const items = await loadBalanceOnHandRows(input)
+  const row = selectBalanceLookupRow(items, input.lotId)
+  const onHand = Number(row?.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0
+}
+
+export async function fetchCycleCountOnHand(input: BalanceOnHandScope): Promise<string> {
+  const items = await loadBalanceOnHandRows(input)
+  if (items.length === 0) return '0'
+
+  const lotId = normalizeBalanceLotId(input.lotId)
+  const exactRows = items.filter((row) => row.serial_number == null && normalizeBalanceLotId(row.lot_id) === lotId)
+  if (exactRows.length === 1) {
+    const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
+    if (onHand.success) return onHand.data
+  }
+
+  if (!lotId && exactRows.length === 0) {
+    const candidateLotIds = [...new Set(items.map((row) => normalizeBalanceLotId(row.lot_id)))].filter(
+      (id): id is string => id !== null,
+    )
+    if (candidateLotIds.length > 0) {
+      throw new BalanceLookupError('[internal] Select the lot to count.', 'LOT_REQUIRED', candidateLotIds)
+    }
+  }
+  throw new BalanceLookupError()
 }
