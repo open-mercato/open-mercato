@@ -43,6 +43,9 @@ test('local OpenSearch accepts managed mapping, scoped queries, PIT, purge, and 
       await driver.purge(entityId, tenantId, 'org-a')
       assert.equal((await driver.getIndexStats(tenantId)).numberOfDocuments, 1)
       assert.equal((await driver.getIndexStats(otherTenant)).numberOfDocuments, 1)
+      await driver.clearIndex(tenantId)
+      assert.equal((await driver.getIndexStats(tenantId)).numberOfDocuments, 0)
+      assert.equal((await driver.getIndexStats(otherTenant)).numberOfDocuments, 1)
       await driver.recreateIndex(tenantId)
       assert.equal((await driver.getIndexStats(tenantId)).numberOfDocuments, 0)
     } finally {

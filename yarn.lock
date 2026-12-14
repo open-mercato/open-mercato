@@ -12358,6 +12358,24 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-search-aws-opensearch@workspace:packages/enterprise-search-aws-opensearch":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-search-aws-opensearch@workspace:packages/enterprise-search-aws-opensearch"
+  dependencies:
+    "@aws-sdk/credential-provider-node": "npm:^3.972.97"
+    "@open-mercato/enterprise-search-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@opensearch-project/opensearch": "npm:^3.10.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/search": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-search-kit@workspace:*, @open-mercato/enterprise-search-kit@workspace:packages/enterprise-search-kit":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-search-kit@workspace:packages/enterprise-search-kit"
@@ -13513,6 +13531,19 @@ __metadata:
     react-is: ">=18.0.0"
   languageName: unknown
   linkType: soft
+
+"@opensearch-project/opensearch@npm:^3.10.0":
+  version: 3.10.0
+  resolution: "@opensearch-project/opensearch@npm:3.10.0"
+  dependencies:
+    aws4: "npm:^1.11.0"
+    debug: "npm:^4.3.1"
+    json11: "npm:^2.0.0"
+    ms: "npm:^2.1.3"
+    secure-json-parse: "npm:^2.4.0"
+  checksum: 10/4c135f50da189e97e67abb9d49614a808c966b2fde50da18cb46d1c5e145e540eeadb7f3026cf0a76264096e86b308c6345cde0af3afbce1d8fcc7d1fc629dc4
+  languageName: node
+  linkType: hard
 
 "@opentelemetry/api-logs@npm:0.219.0":
   version: 0.219.0
@@ -21772,6 +21803,13 @@ __metadata:
   dependencies:
     fast-glob: "npm:^3.3.3"
   checksum: 10/6c6fc8a8804918617b7791bc2838f713e6822072431347211081ecc80082ab3054769d48ebc0e62aabc2968078ec7bba5f76b9612f718c8013005cfcc751b74b
+  languageName: node
+  linkType: hard
+
+"aws4@npm:^1.11.0":
+  version: 1.13.2
+  resolution: "aws4@npm:1.13.2"
+  checksum: 10/290b9f84facbad013747725bfd8b4c42d0b3b04b5620d8418f0219832ef95a7dc597a4af7b1589ae7fce18bacde96f40911c3cda36199dd04d9f8e01f72fa50a
   languageName: node
   linkType: hard
 
@@ -31552,6 +31590,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"json11@npm:^2.0.0":
+  version: 2.0.2
+  resolution: "json11@npm:2.0.2"
+  bin:
+    json11: dist/cli.mjs
+  checksum: 10/300756428231f847a9b301e2f57baae4672dcde8f39e2ceb1a642d57adf96290d0026505a9de9f3aeee13e6e6ce7b02257115184f771fedc63d9d5aec8b57280
+  languageName: node
+  linkType: hard
+
 "json5@npm:^1.0.2":
   version: 1.0.2
   resolution: "json5@npm:1.0.2"
@@ -39302,6 +39349,13 @@ __metadata:
     extend-shallow: "npm:^2.0.1"
     kind-of: "npm:^6.0.0"
   checksum: 10/cedfda3a9238f66942d92531fe043dd134702a462cdc9e254cd6aa418c66ca0d229900e4da78ffd1a07051e7b239251c4dc4748e9d1c76bf41a37bff7a478556
+  languageName: node
+  linkType: hard
+
+"secure-json-parse@npm:^2.4.0":
+  version: 2.7.0
+  resolution: "secure-json-parse@npm:2.7.0"
+  checksum: 10/974386587060b6fc5b1ac06481b2f9dbbb0d63c860cc73dc7533f27835fdb67b0ef08762dbfef25625c15bc0a0c366899e00076cb0d556af06b71e22f1dede4c
   languageName: node
   linkType: hard
 

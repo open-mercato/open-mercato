@@ -280,8 +280,11 @@ export function createDriver(settings: Settings, transport: Transport): FullText
   async function purgeByScope(tenantId: string, entityId?: string, organizationId?: string | null) {
     if ((entityId !== undefined && !entityId.trim()) || (organizationId != null && !organizationId.trim())
       || (!entityId && !organizationId)) throw failure('invalid_settings')
-    const index = indexName(tenantId)
     const query = scopedQuery(entityId ? [entityId] : undefined, organizationId)
+    await deleteMatching(indexName(tenantId), query)
+  }
+
+  async function deleteMatching(index: string, query: object) {
     if (managed) {
       const result = await request<{ timed_out: boolean; failures: unknown[]; version_conflicts: number }>({
         method: 'POST', path: `/${index}/_delete_by_query`, body: { query },
@@ -311,7 +314,7 @@ export function createDriver(settings: Settings, transport: Transport): FullText
   }
 
   const driver: FullTextSearchDriver = {
-    id: 'open-mercato/aws-opensearch' as FullTextSearchDriver['id'],
+    id: 'open-mercato/aws-opensearch',
     async ensureReady() {
       // Tenant indexes are created lazily on the first write.
     },
@@ -341,7 +344,7 @@ export function createDriver(settings: Settings, transport: Transport): FullText
     ...(managed ? { deleteAndWait: (recordId: string, tenantId: string) => deleteDocument(recordId, tenantId, true) } : {}),
     purge: (entityId, tenantId, organizationId) => purgeByScope(tenantId, entityId, organizationId),
     clearOrganization: (tenantId, organizationId, entityId) => purgeByScope(tenantId, entityId, organizationId),
-    clearIndex: recreate,
+    clearIndex: (tenantId) => deleteMatching(indexName(tenantId), { match_all: {} }),
     recreateIndex: recreate,
     async getDocuments(ids, tenantId) {
       const index = indexName(tenantId)

@@ -169,7 +169,13 @@ async function runReindex(container: AwilixContainer, {
 
   const searchStrategies = (container.resolve('searchStrategies') as StrategyWithStats[] | undefined) ?? []
   const indexableStrategy = searchStrategies.find((strategy) => strategy.id === 'fulltext')
-  if (!indexableStrategy || !await indexableStrategy.isAvailable()) {
+  if (!indexableStrategy) {
+    return toJson(
+      { error: t('search.api.errors.noIndexableStrategy', 'No indexable search strategy is configured') },
+      { status: 503 },
+    )
+  }
+  if (!await indexableStrategy.isAvailable()) {
     return toJson(
       { error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') },
       { status: 503 },

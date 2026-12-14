@@ -18,7 +18,7 @@ export function getFulltextProvider(settings: Settings) {
     fields: settingsFields,
     capabilities: {
       supportsPurge: settings.mode === 'managed' || settings.allowServerlessScanPurge,
-      supportsClearIndex: true,
+      supportsClearIndex: settings.mode === 'managed' || settings.allowServerlessScanPurge,
       supportsRecreateIndex: true,
       supportsListDocumentIds: true,
       supportsListDocumentIdsPage: true,

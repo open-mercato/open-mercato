@@ -33,11 +33,11 @@
     "directory": "packages/enterprise-search-aws-opensearch"
   },
   "dependencies": {
-    "@open-mercato/shared": "workspace:*",
-    "zod": "^4.6.6",
+    "@aws-sdk/credential-provider-node": "^3.972.97",
     "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
     "@opensearch-project/opensearch": "^3.10.0",
-    "@aws-sdk/credential-provider-node": "^3.972.102"
+    "zod": "^4.6.6"
   },
   "private": true,
   "peerDependencies": {

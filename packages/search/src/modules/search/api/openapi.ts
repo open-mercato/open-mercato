@@ -182,6 +182,7 @@ export const reindexConflictResponseSchema = z.object({
 })
 
 const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
+  reason: z.literal('unsupported_operation').optional(),
   lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
@@ -477,7 +478,7 @@ export const reindexOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
+        { status: 409, description: 'Reindex already in progress or unsupported by the full-text provider', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],

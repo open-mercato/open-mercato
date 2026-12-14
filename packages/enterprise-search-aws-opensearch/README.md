@@ -41,7 +41,7 @@ The following setting names share the `OM_SEARCH_AWS_OPENSEARCH_` prefix.
 3. Keep the former provider's indexes through sign-off. To roll back, quiesce writes again, return all entry points to the former provider, and reconcile from PostgreSQL.
 4. Search ranks the bounded, host-filtered `search_text` projection. Managed stores custom fields under a single `flat_object` mapping. Serverless stores the text projection with fixed system and presentation fields.
 5. Process each reconciliation scan on one driver instance. The adapter signs cursors with a process-local key, binds them to the tenant/entity/organization, and refreshes the PIT for one minute on each request. Restart a scan after process replacement or PIT expiry. Pagination sorts the keyword copy of the exact document ID, which has doc values.
-6. Managed scoped purge issues delete-by-query. Serverless uses the scoped PIT snapshot and conditional bulk deletes, so a concurrent write can fail the purge with a conflict. Quiesce writes, let indexed changes become visible, and retry or reindex when needed. A timeout or partial failure can leave completed deletions in place. Tenant-wide clear and recreate replace that tenant's index.
+6. Managed scoped purge issues delete-by-query. Serverless uses the scoped PIT snapshot and conditional bulk deletes, so a concurrent write can fail the purge with a conflict. Quiesce writes, let indexed changes become visible, and retry or reindex when needed. A timeout or partial failure can leave completed deletions in place. Tenant-wide clear removes documents while keeping index settings. Recreate replaces the tenant index. Disabling serverless scan purge also disables tenant-wide clear.
 
 ## Preflight
 

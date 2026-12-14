@@ -164,7 +164,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
   }
 
   canClearOrganization(): boolean {
-    return typeof this.driver.clearOrganization === 'function'
+    return this.capabilities?.supportsPurge !== false && typeof this.driver.clearOrganization === 'function'
   }
 
   async clearOrganization(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void> {
