@@ -47,7 +47,7 @@ type FakeEntity = {
 
 // Mirrors the in-memory stand-in from the `local`-strategy boundary suite so
 // `CustomerTokenService` runs unmodified here too — only the queue strategy under test differs.
-function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string }>) {
+function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string; organizationId: string }>) {
   const passwordResets = new Map<string, FakeEntity>()
   const emailVerifications = new Map<string, FakeEntity>()
   let counter = 0
@@ -107,11 +107,19 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     getKysely() {
       return {
         selectFrom() {
+          const scope = new Map<string, string>()
           const lockQuery = {
             select: () => lockQuery,
-            where: () => lockQuery,
+            where(column: string, operator: string, value: string) {
+              if (operator === '=') scope.set(column, value)
+              return lockQuery
+            },
             forUpdate: () => lockQuery,
-            execute: async () => [],
+            async executeTakeFirst() {
+              const user = knownUsers.get(scope.get('id') ?? '')
+              if (!user || user.tenantId !== scope.get('tenant_id') || user.organizationId !== scope.get('organization_id')) return undefined
+              return { id: user.id }
+            },
           }
           return lockQuery
         },
@@ -172,7 +180,7 @@ const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockQueues: { passwordReset?: Queue<AuthLinkDeliveryJobPayload>; magicLink?: Queue<AuthLinkDeliveryJobPayload> } = {}
 
-const knownUsers = new Map<string, { id: string; tenantId: string }>([[knownUserId, { id: knownUserId, tenantId }]])
+const knownUsers = new Map<string, { id: string; tenantId: string; organizationId: string }>([[knownUserId, { id: knownUserId, tenantId, organizationId: orgId }]])
 const fakeEm = createFakeAuthLinkEntityManager(knownUsers)
 const tokenService = new CustomerTokenService(fakeEm as any)
 const createPasswordResetSpy = jest.spyOn(tokenService, 'createPasswordReset')

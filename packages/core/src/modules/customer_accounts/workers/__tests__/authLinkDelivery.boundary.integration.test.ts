@@ -42,10 +42,10 @@ type FakeEntity = {
 // A minimal in-memory stand-in for the two tables `CustomerTokenService` writes to and reads from
 // (via MikroORM's `EntityManager` and the raw Kysely "claim" update it runs). It implements only
 // the surface those methods call — `create`, `persist().flush()`, `findOne`, `transactional`,
-// `nativeDelete`, and `getKysely()` (the claim update plus a no-op user-row lock) —
+// `nativeDelete`, and `getKysely()` (the claim update plus a scoped user lookup) —
 // so `CustomerTokenService` itself runs unmodified: mint and single-use redemption are exercised as
 // real production code, not re-asserted against a mock.
-function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string }>) {
+function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string; organizationId: string }>) {
   const passwordResets = new Map<string, FakeEntity>()
   const emailVerifications = new Map<string, FakeEntity>()
   let counter = 0
@@ -105,11 +105,19 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     getKysely() {
       return {
         selectFrom() {
+          const scope = new Map<string, string>()
           const lockQuery = {
             select: () => lockQuery,
-            where: () => lockQuery,
+            where(column: string, operator: string, value: string) {
+              if (operator === '=') scope.set(column, value)
+              return lockQuery
+            },
             forUpdate: () => lockQuery,
-            execute: async () => [],
+            async executeTakeFirst() {
+              const user = knownUsers.get(scope.get('id') ?? '')
+              if (!user || user.tenantId !== scope.get('tenant_id') || user.organizationId !== scope.get('organization_id')) return undefined
+              return { id: user.id }
+            },
           }
           return lockQuery
         },
@@ -170,7 +178,7 @@ const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockQueues: { passwordReset?: Queue<AuthLinkDeliveryJobPayload>; magicLink?: Queue<AuthLinkDeliveryJobPayload> } = {}
 
-const knownUsers = new Map<string, { id: string; tenantId: string }>([[knownUserId, { id: knownUserId, tenantId }]])
+const knownUsers = new Map<string, { id: string; tenantId: string; organizationId: string }>([[knownUserId, { id: knownUserId, tenantId, organizationId: orgId }]])
 const fakeEm = createFakeAuthLinkEntityManager(knownUsers)
 const tokenService = new CustomerTokenService(fakeEm as any)
 const createPasswordResetSpy = jest.spyOn(tokenService, 'createPasswordReset')
