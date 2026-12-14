@@ -34,7 +34,13 @@ export async function ensureOrganizationBelongsToTenant(
 }
 
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
-  datePaths: ['before.entity.nextInteractionAt'],
+  datePaths: [
+    'before.entity.nextInteractionAt',
+    'relationshipTypes.before.createdAt',
+    'relationshipTypes.after.createdAt',
+    'before.relationshipTypes.createdAt',
+    'after.relationshipTypes.createdAt',
+  ],
 } as const
 
 export function resolveCreatorUserId(

@@ -50,7 +50,7 @@ jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: async () => {
 } }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => {
   const tenantId = currentTenant()
-  const em = { fork: () => em, findOne: runtimeFind, flush: runtimeFlush, clear: runtimeClear }
+  const em = { fork: () => em, findOne: runtimeFind, flush: runtimeFlush, clear: runtimeClear, getConnection: () => ({ execute: runtimeFlush }) }
   const service = new LocalSchedulerService(() => {
     expect(currentTenant()).toBe(tenantId)
     return em as never

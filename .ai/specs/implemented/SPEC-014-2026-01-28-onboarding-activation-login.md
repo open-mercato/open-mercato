@@ -34,6 +34,9 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
   - Redirects to `/login?tenant=<tenantId>` on completion or when already processed.
   - Uses a 15-minute processing lock to prevent duplicate provisioning.
   - Completes a `processing` request that already has tenant ids only after its provisioning lease is 60 seconds stale; `GET /api/onboarding/onboarding/status` follows the same rule.
+  - A verified redirect to the preparation page with a known workspace issues a one-hour, HTTP-only status cookie bound to the tenant and onboarding request.
+- `GET /api/onboarding/onboarding/status?tenantId=<uuid>`
+  - Requires the status cookie from the verify redirect and looks up the signed request within the existing tenant and organization checks. Missing, invalid, expired or cross-tenant credentials return 403 before any request lookup or retry.
 - `GET /api/directory/tenants/lookup?tenantId=<uuid>`
   - Public endpoint returning `{ id, name }` for login display.
 - `POST /api/auth/login`
@@ -69,6 +72,12 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 - Generate a module migration after adding `processing_started_at` and `processing` status to onboarding requests.
 - No data backfill required.
 
+## Migration & Backward Compatibility
+
+The status endpoint returns 403 when a client supplies only the tenant routing cookie. Custom clients must follow the verification redirect and retain the HTTP-only status cookie in the same browser or cookie-aware client before polling. Users with an open preparation page from before the upgrade can reopen their verification link or use their workspace-ready email. Operators should deploy the verify and status handlers together across all replicas. No configuration or data migration is needed. A transition period accepting the routing cookie alone would preserve the authorization gap.
+
+Regression coverage checks denial before lookup or side effects with synthetic fixtures, the verify-to-status cookie handoff, polling during an active provisioning lease, and ready-email retries.
+
 ## Success Metrics
 - No duplicate tenant creation from repeated activation link hits.
 - Login flow consistently identifies tenant context when provided.
@@ -91,3 +100,6 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 ### 2026-11-02
 - A duplicate verify or a status poll no longer completes a request while the original verify is still running `seedDefaults`; recovery waits until the provisioning lease is stale.
 - A verify that loses its lease stops before the next provisioning step and cannot complete or reset a newer run of the same request.
+
+### 2026-12-09
+- Require signed, request-bound authorization for preparation status polling after verification.

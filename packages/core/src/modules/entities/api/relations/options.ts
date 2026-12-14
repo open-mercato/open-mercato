@@ -22,9 +22,12 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
+
+const REQUIRED_FEATURES = ['entities.definitions.view']
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['entities.definitions.view'] },
+  GET: { requireAuth: true, requireFeatures: REQUIRED_FEATURES },
 }
 
 const ALLOWED_ROUTE_CONTEXT_FIELDS = new Set(['kind', 'entity_id', 'product_id'])
@@ -177,8 +180,15 @@ export async function GET(req: Request) {
   if (q) filters[labelField] = { $ilike: `%${escapeLikePattern(q)}%` }
   const fields = Array.from(new Set(['id', labelField, ...routeContextFields]))
   const pageSize = Math.min(ids.length || 50, 100)
+  const accessSubject = resolveRouteAccessSubject({
+    request: req,
+    auth: scopedAuth,
+    requiredFeatures: REQUIRED_FEATURES,
+    effectiveOrganizationId: scope.organizationId,
+  })
   const queryOptions: QueryOptions = {
     tenantId: scope.tenantId,
+    ...(accessSubject ? { accessSubject } : {}),
     ...(scope.organizationId
       ? { organizationId: scope.organizationId }
       : Array.isArray(organizationScope.filterIds) ? { organizationIds: organizationScope.filterIds } : {}),

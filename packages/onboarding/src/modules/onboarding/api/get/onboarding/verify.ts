@@ -19,8 +19,11 @@ import {
   runDeferredProvisioning,
 } from '@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning'
 import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
-import { UserConsent } from '@open-mercato/core/modules/auth/data/entities'
-import { computeConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
+import {
+  createConsentLogService,
+  type ConsentLogService,
+} from '@open-mercato/core/modules/auth/lib/consentLogService'
+import { tryResolveOptional } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { resolveConsentClientIp } from '@open-mercato/onboarding/modules/onboarding/lib/consentClientIp'
 import { runBestEffortProvisioningStep } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning'
 import {
@@ -155,7 +158,7 @@ async function handleGet(req: Request) {
   if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -179,12 +182,12 @@ async function handleGet(req: Request) {
   const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
   if (processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -201,13 +204,13 @@ async function handleGet(req: Request) {
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
       const recovered = await completeProvisionedRequest(current)
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   // From here on the request row is written only through lease-guarded native updates.
   // Detach it from the request EM so a flush issued by provisioning code sharing that EM
@@ -274,40 +277,64 @@ async function handleGet(req: Request) {
         throw new Error('[internal] Onboarding request changed')
       }
       const request = current
+      const consentTimestamp = new Date()
+      const clientIp = resolveConsentClientIp(req)
+      const consentLogService =
+        tryResolveOptional<ConsentLogService>(container, 'consentLogService')
+        ?? createConsentLogService(em)
+
+      if (request.termsAccepted !== false) {
+        activeLease.assertHeld()
+        const hasTermsSnapshot = Boolean(
+          request.termsDocumentId
+          || typeof request.termsDocumentVersion === 'number'
+          || request.termsDocumentContentHash,
+        )
+        await runBestEffortProvisioningStep('terms-consent', async () => {
+          await consentLogService.record({
+            userId: resolvedUserId,
+            tenantId: resolvedTenantId,
+            organizationId: resolvedOrganizationId,
+            consentType: 'terms',
+            action: 'granted',
+            occurredAt: consentTimestamp,
+            source: 'onboarding',
+            ipAddress: clientIp,
+            document: hasTermsSnapshot
+              ? {
+                  id: request.termsDocumentId ?? null,
+                  kind: 'terms',
+                  version:
+                    typeof request.termsDocumentVersion === 'number'
+                      ? request.termsDocumentVersion
+                      : null,
+                  contentHash: request.termsDocumentContentHash ?? null,
+                }
+              : null,
+            idempotencyKey: `onboarding:${request.id}:terms:granted`,
+          })
+        })
+      }
+
       if (request.marketingConsent) {
         activeLease.assertHeld()
-        const now = new Date()
-        const clientIp = resolveConsentClientIp(req)
-        const integrityHash = computeConsentIntegrityHash({
-          userId: resolvedUserId,
-          consentType: 'marketing_email',
-          isGranted: true,
-          grantedAt: now,
-          ipAddress: clientIp,
-          source: 'onboarding',
+        // Recording consents is best-effort via ConsentLogService (isolated forked EM transaction
+        // with DB-enforced idempotency): a failure here can neither abort provisioning nor poison
+        // the request EM's unit of work before markCompleted runs.
+        await runBestEffortProvisioningStep('marketing-consent', async () => {
+          await consentLogService.record({
+            userId: resolvedUserId,
+            tenantId: resolvedTenantId,
+            organizationId: resolvedOrganizationId,
+            consentType: 'marketing_email',
+            action: 'granted',
+            occurredAt: consentTimestamp,
+            source: 'onboarding',
+            ipAddress: clientIp,
+            document: null,
+            idempotencyKey: `onboarding:${request.id}:marketing_email:granted`,
+          })
         })
-        // Persist the marketing consent on an isolated EM fork wrapped in a
-        // transaction so it commits all-or-nothing AND a failure here can neither
-        // abort provisioning nor poison the request EM's unit of work before
-        // markCompleted runs. Recording the consent is best-effort: the workspace
-        // is already provisioned, and a lost consent record fails safe (treated as
-        // not granted) and is logged for follow-up rather than stranding the user.
-        await runBestEffortProvisioningStep('marketing-consent', () =>
-          em.fork().transactional(async (txEm) => {
-            txEm.create(UserConsent, {
-              userId: resolvedUserId,
-              tenantId: resolvedTenantId,
-              organizationId: resolvedOrganizationId,
-              consentType: 'marketing_email',
-              isGranted: true,
-              grantedAt: now,
-              source: 'onboarding',
-              ipAddress: clientIp,
-              integrityHash,
-              createdAt: now,
-            })
-          }),
-        )
       }
 
       // Call module seedDefaults hooks. Each hook is best-effort and runs on its
@@ -353,7 +380,7 @@ async function handleGet(req: Request) {
           organizationId: resolvedOrganizationId,
         })
       })
-      return redirectToPreparing(baseUrl, resolvedTenantId)
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
     })
   } catch (error) {
     const heldSince = lease ? await lease.release() : request.processingStartedAt ?? null

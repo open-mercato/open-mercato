@@ -122,6 +122,8 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
         case 'rbacService': return { userHasAllFeatures: async () => true }
         case 'commandBus': return commandBus
         case 'queryEngine': return queryEngine
+        case 'accessScopeQueryHook': return null
+        case 'accessScopeFieldHook': return null
         default: throw new Error(`[internal] unexpected resolve(${name})`)
       }
     })
@@ -266,6 +268,8 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
           case 'rbacService': return { userHasAllFeatures: async () => true }
           case 'commandBus': return commandBus
           case 'queryEngine': return queryEngine
+          case 'accessScopeQueryHook': return null
+          case 'accessScopeFieldHook': return null
           default: throw new Error(`[internal] unexpected resolve(${name})`)
         }
       })

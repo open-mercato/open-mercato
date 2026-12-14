@@ -23,9 +23,15 @@ import {
   resetLoggerExtension,
   resetLoggerRegistry,
 } from '@open-mercato/shared/lib/logger'
+import { recordCrudConflict } from '@open-mercato/shared/lib/crud/conflict-metrics'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { setActiveProvider, resetActiveProvider } from '../provider/registry'
 import { resetTelemetryEnvCache } from '../env'
 import { registerTelemetryLogger } from '../facade/logger-bridge'
+import * as redactModule from '../facade/redact'
 import { withSpan, captureTraceContext, continueTrace, reportError, counter, histogram } from '../index'
 
 const spanExporter = new InMemorySpanExporter()
@@ -461,5 +467,143 @@ describe('OtlpProvider (in-memory exporters)', () => {
 
     const bytes = histogramPoint('om.test.payload_size')
     expect(bytes?.buckets.boundaries).not.toEqual([...SECONDS_HISTOGRAM_BUCKETS])
+  })
+
+  it('exports om.crud.conflict counters through OtlpProvider with {conflict} unit and expected labels', async () => {
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => provider.recordMetric(point),
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(true)
+      expect(recordCrudConflict('record_lock', 'customers.deal', 'crud')).toBe(true)
+      expect(recordCrudConflict('optimistic_lock', 'feature_toggles.feature_toggle_override', 'command')).toBe(true)
+      expect(recordCrudConflict('unique_violation', undefined, 'crud')).toBe(true)
+      await metricReader.forceFlush()
+
+      const conflictMetric = metricExporter
+        .getMetrics()
+        .flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics))
+        .find((candidate) => candidate.descriptor.name === 'om.crud.conflict')
+
+      expect(conflictMetric).toBeDefined()
+      expect(conflictMetric?.descriptor.unit).toBe('{conflict}')
+      expect(conflictMetric?.dataPointType).toBe(DataPointType.SUM)
+      expect(conflictMetric?.isMonotonic).toBe(true)
+      expect(
+        conflictMetric?.dataPoints.map((dp) => ({ attributes: dp.attributes, value: dp.value })),
+      ).toEqual(
+        expect.arrayContaining([
+          {
+            attributes: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'sales.order' },
+            value: 1,
+          },
+          {
+            attributes: { kind: 'record_lock', path: 'crud', 'resource.kind': 'customers.deal' },
+            value: 1,
+          },
+          {
+            attributes: {
+              kind: 'optimistic_lock',
+              path: 'command',
+              'resource.kind': 'feature_toggles.feature_toggle_override',
+            },
+            value: 1,
+          },
+          {
+            attributes: { kind: 'unique_violation', path: 'crud' },
+            value: 1,
+          },
+        ]),
+      )
+    } finally {
+      resetTelemetryRuntime()
+    }
+  })
+
+  it('fast-paths empty/undefined metric labels and caches repeated clean label bags without caching secrets', async () => {
+    const redactSpy = jest.spyOn(redactModule, 'redactAttributes')
+    try {
+      // Undefined and empty labels must bypass redactAttributes completely.
+      provider.recordMetric({ kind: 'histogram', name: 'om.test.unlabeled_fast', value: 0.002, unit: 's' })
+      provider.recordMetric({ kind: 'histogram', name: 'om.test.unlabeled_fast', value: 0.004, labels: {}, unit: 's' })
+      expect(redactSpy).not.toHaveBeenCalled()
+
+      // Repeated clean low-cardinality labels redact once and reuse the cached object.
+      for (let i = 0; i < 50; i += 1) {
+        provider.recordMetric({
+          kind: 'counter',
+          name: 'om.test.cached_labels',
+          value: 1,
+          labels: { cache: 'service', outcome: 'hit' },
+          unit: '{lookup}',
+        })
+      }
+      expect(redactSpy).toHaveBeenCalledTimes(1)
+
+      // Number vs string values and delimiter-bearing values keep distinct cache keys.
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 1, labels: { code: 200 } })
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 2, labels: { code: '200' } })
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 3, labels: { a: '1;1:b=s1:x' } })
+      expect(redactSpy).toHaveBeenCalledTimes(4)
+
+      // Secret keys and inline PII values are always redacted and never stored in the label cache.
+      provider.recordMetric({
+        kind: 'counter',
+        name: 'om.test.redacted_labels',
+        value: 1,
+        labels: { authorization: 'Bearer raw-secret', note: 'user@example.com' },
+      })
+      provider.recordMetric({
+        kind: 'counter',
+        name: 'om.test.redacted_labels',
+        value: 1,
+        labels: { authorization: 'Bearer raw-secret', note: 'user@example.com' },
+      })
+      expect(redactSpy).toHaveBeenCalledTimes(6)
+
+      // Gauge and counter instruments with distinct names work through separate per-kind maps.
+      provider.recordMetric({ kind: 'gauge', name: 'om.test.gauge_fast', value: 42, unit: '1' })
+
+      await metricReader.forceFlush()
+      const exportedMetrics = metricExporter
+        .getMetrics()
+        .flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics))
+
+      const cachedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.cached_labels')
+      expect(cachedCounter?.dataPoints).toEqual([
+        expect.objectContaining({ attributes: { cache: 'service', outcome: 'hit' }, value: 50 }),
+      ])
+
+      const typedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.typed_labels')
+      expect(typedCounter?.dataPoints.map((dp) => ({ attributes: dp.attributes, value: dp.value }))).toEqual(
+        expect.arrayContaining([
+          { attributes: { code: 200 }, value: 1 },
+          { attributes: { code: '200' }, value: 2 },
+          { attributes: { a: '1;1:b=s1:x' }, value: 3 },
+        ]),
+      )
+
+      const redactedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.redacted_labels')
+      expect(redactedCounter?.dataPoints).toEqual([
+        expect.objectContaining({
+          attributes: { authorization: '[redacted]', note: '[redacted-email]' },
+          value: 2,
+        }),
+      ])
+
+      const unlabeledHist = exportedMetrics.find((m) => m.descriptor.name === 'om.test.unlabeled_fast')
+      expect((unlabeledHist?.dataPoints[0]?.value as Histogram | undefined)?.count).toBe(2)
+
+      const gaugeMetric = exportedMetrics.find((m) => m.descriptor.name === 'om.test.gauge_fast')
+      expect(gaugeMetric?.dataPoints[0]?.value).toBe(42)
+    } finally {
+      redactSpy.mockRestore()
+    }
   })
 })
