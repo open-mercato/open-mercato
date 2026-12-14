@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
+import { FlushMode } from '@mikro-orm/core'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { MoneyColumns, moneyFromColumns, moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -339,14 +340,22 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
       const second = await seedAccount()
       const key = `adjust:client:${randomUUID()}`
       await adjust(database().em.fork(), first.customerId, '10.00', key)
-      const callerTenantId = randomUUID()
+      const callerCustomerId = randomUUID()
 
       await database().em.fork().transactional(async (transaction) => {
-        transaction.create(CustomerGroup, { tenantId: callerTenantId, code: 'caller', name: 'Caller work', kind: 'b2b', priority: 0 })
+        transaction.setFlushMode(FlushMode.COMMIT)
+        transaction.create(CustomerCreditAccount, {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          customerId: callerCustomerId,
+          currencyCode: 'USD',
+          creditLimit: moneyToColumns(usd('1.00')),
+          isOnHold: false,
+        })
         await expectMismatch(adjust(transaction, second.customerId, '10.00', key))
       })
 
-      expect(await database().em.fork().count(CustomerGroup, { tenantId: callerTenantId })).toBe(1)
+      expect(await database().em.fork().count(CustomerCreditAccount, { customerId: callerCustomerId })).toBe(1)
       expect(await entriesFor({ idempotencyKey: key })).toHaveLength(1)
     }, CASE_TIMEOUT_MS)
 

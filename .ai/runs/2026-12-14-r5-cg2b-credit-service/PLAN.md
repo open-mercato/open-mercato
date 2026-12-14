@@ -22,7 +22,8 @@
 | 1 | 1.5 | Scoped DI keys customerCreditService and customerCreditServiceFactory | inline | done | 90f86aa19e |
 | 2 | 2.1 | Real-Postgres concurrency and Money suite | inline | done | 72cfc1c937 |
 | 2 | 2.2 | Spec changelog: CG2b implemented | inline | done | 2350d927c3 |
-| 2 | 2.3-review-fix | Review fixes: savepoint with its own identity map, strict reserve replay account, organization filter on child reads, settle lock note | inline | done | pending |
+| 2 | 2.3-review-fix | Review fixes: savepoint with its own identity map, strict reserve replay account, organization filter on child reads, settle lock note | inline | done | e8821affa3 |
+| 2 | 2.4-review-fix | Re-review fix: make the lost-race regression case fail without the isolated savepoint | inline | done | pending |
 
 ## Goal
 
@@ -114,6 +115,9 @@ Dated changelog entry with the logged differences: the factory result type with 
 
 #### Step 2.3-review-fix — Review fixes: savepoint with its own identity map, strict reserve replay account, organization filter on child reads, settle lock note
 Independent review findings: open the savepoint with `{ clear: true }` so a lost race cannot roll back the caller's unflushed inserts; a reserve key held by another account (also of the same organization and currency) answers `idempotency_key_mismatch`; `hasRelease` and `computeOpenAmount` also filter on `organizationId`; the spec changelog records the settle lock order. Tests: the savepoint option, the same-organization second-company key, and a real-Postgres lost race next to the caller's pending insert.
+
+#### Step 2.4-review-fix — Re-review fix: make the lost-race regression case fail without the isolated savepoint
+The re-review found the real-Postgres case non-discriminating (AUTO flush and commit order hid the leak). The case now runs the caller's transaction in `FlushMode.COMMIT` with a pending `CustomerCreditAccount` insert; it fails without `{ clear: true }` (row lost) and passes with it.
 
 ## Risks
 
