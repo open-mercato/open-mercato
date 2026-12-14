@@ -16,6 +16,12 @@ import {
   assertEnforcementAudienceAccess,
   resolveEnforcementAudienceAccess,
 } from './_access'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  formatUnsupportedAllowedMethodsMessage,
+  normalizeEnforcementAllowedMethods,
+  tryResolveMfaProviderRegistry,
+} from '../../lib/enforcement-allowed-methods'
 
 const enforcementPolicyResponseSchema = z.object({
   id: z.string().uuid(),
@@ -109,15 +115,30 @@ export async function POST(req: Request) {
   }
 
   try {
-    await assertEnforcementAudienceAccess(context, parsedBody.data.audience ?? EnforcementAudience.BACKOFFICE)
+    const effectiveAudience = parsedBody.data.audience ?? EnforcementAudience.BACKOFFICE
+    await assertEnforcementAudienceAccess(context, effectiveAudience)
     await assertActorOwnsEnforcementScope(
       context,
       parsedBody.data.scope,
       scopeIdFromPolicyInput(parsedBody.data),
     )
+    const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
+      effectiveAudience,
+      parsedBody.data.allowedMethods,
+      tryResolveMfaProviderRegistry(context.container),
+    )
+    if (unsupportedMethods.length > 0) {
+      return securityApiError(400, formatUnsupportedAllowedMethodsMessage(effectiveAudience, unsupportedMethods))
+    }
+    const normalizedInput = parsedBody.data.allowedMethods === undefined
+      ? parsedBody.data
+      : {
+          ...parsedBody.data,
+          allowedMethods: normalizeEnforcementAllowedMethods(parsedBody.data.allowedMethods),
+        }
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.create', {
-      input: parsedBody.data,
+      input: normalizedInput,
       ctx: context.commandContext,
     })
     return NextResponse.json(result, { status: 201 })

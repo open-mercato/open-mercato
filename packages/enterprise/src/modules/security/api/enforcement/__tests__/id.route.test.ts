@@ -32,6 +32,7 @@ function buildContext(options: {
   getPolicyById?: jest.Mock
   commandExecute?: jest.Mock
   grantedFeatures?: string[]
+  mfaProviderRegistry?: { listForAudience: jest.Mock }
 } = {}) {
   const execute = options.commandExecute ?? jest.fn(async () => ({ result: { ok: true } }))
   const grantedFeatures = options.grantedFeatures ?? ['security.admin.manage']
@@ -41,7 +42,13 @@ function buildContext(options: {
   }
   return {
     auth: { sub: 'admin-1', tenantId: tenantA, orgId: 'org-1' },
-    container: { resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : { execute })) },
+    container: {
+      resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return rbacService
+        if (name === 'mfaProviderRegistry' && options.mfaProviderRegistry) return options.mfaProviderRegistry
+        return { execute }
+      }),
+    },
     commandContext: {} as never,
     enforcementService: {
       getPolicyById:
@@ -249,5 +256,98 @@ describe('security enforcement [id] route', () => {
     expect(missingRes.status).toBe(403)
     expect(existingLookup).not.toHaveBeenCalled()
     expect(missingLookup).not.toHaveBeenCalled()
+  })
+
+  describe('allowedMethods audience validation on PUT (#11728)', () => {
+    test.each([
+      ['otp_email'],
+      ['unknown_method'],
+      ['passkey', 'otp_email'],
+    ])('update rejects unsupported allowedMethods %j against an existing portal policy with 400', async (...allowedMethods) => {
+      const commandExecute = jest.fn()
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({
+        commandExecute,
+        getPolicyById: ownedPolicy('portal'),
+        grantedFeatures: ['security.portal_mfa.manage'],
+      }))
+
+      // Notice audience is omitted from body — PUT must validate against the existing policy's audience.
+      const req = new Request(`https://example.test/api/security/enforcement/${policyId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ allowedMethods }),
+      })
+      const response = await PUT(req, params())
+
+      expect(response.status).toBe(400)
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      [['totp'], ['totp']],
+      [['passkey'], ['passkey']],
+      [['totp', 'passkey'], ['totp', 'passkey']],
+      [[], null],
+      [null, null],
+    ])('update accepts valid portal allowedMethods %j and normalizes to %j', async (allowedMethods, expected) => {
+      const commandExecute = jest.fn(async () => ({ result: { ok: true } }))
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({
+        commandExecute,
+        getPolicyById: ownedPolicy('portal'),
+        grantedFeatures: ['security.portal_mfa.manage'],
+      }))
+
+      const req = new Request(`https://example.test/api/security/enforcement/${policyId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ allowedMethods }),
+      })
+      const response = await PUT(req, params())
+
+      expect(response.status).toBe(200)
+      expect(commandExecute).toHaveBeenCalledWith('security.enforcement.update', expect.objectContaining({
+        input: expect.objectContaining({
+          id: policyId,
+          data: expect.objectContaining({ allowedMethods: expected }),
+        }),
+      }))
+    })
+
+    test('update accepts valid backoffice methods including otp_email', async () => {
+      const commandExecute = jest.fn(async () => ({ result: { ok: true } }))
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({
+        commandExecute,
+        getPolicyById: ownedPolicy('backoffice'),
+      }))
+
+      const req = new Request(`https://example.test/api/security/enforcement/${policyId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ allowedMethods: ['otp_email', 'totp'] }),
+      })
+      const response = await PUT(req, params())
+
+      expect(response.status).toBe(200)
+      expect(commandExecute).toHaveBeenCalledWith('security.enforcement.update', expect.objectContaining({
+        input: expect.objectContaining({
+          id: policyId,
+          data: expect.objectContaining({ allowedMethods: ['otp_email', 'totp'] }),
+        }),
+      }))
+    })
+
+    test('update rejects unknown methods against an existing backoffice policy with 400', async () => {
+      const commandExecute = jest.fn()
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({
+        commandExecute,
+        getPolicyById: ownedPolicy('backoffice'),
+      }))
+
+      const req = new Request(`https://example.test/api/security/enforcement/${policyId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ allowedMethods: ['nonexistent_provider'] }),
+      })
+      const response = await PUT(req, params())
+
+      expect(response.status).toBe(400)
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
   })
 })

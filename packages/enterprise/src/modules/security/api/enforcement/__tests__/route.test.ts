@@ -44,6 +44,7 @@ function buildContext(options: {
   listPolicies?: jest.Mock
   commandExecute?: jest.Mock
   grantedFeatures?: string[]
+  mfaProviderRegistry?: { listForAudience: jest.Mock }
 } = {}) {
   const execute = options.commandExecute ?? jest.fn(async () => ({ result: { id: 'policy-1' } }))
   const grantedFeatures = options.grantedFeatures ?? ['security.admin.manage']
@@ -53,7 +54,13 @@ function buildContext(options: {
   }
   return {
     auth: { sub: 'admin-1', tenantId: tenantA, orgId: 'org-1' },
-    container: { resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : { execute })) },
+    container: {
+      resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return rbacService
+        if (name === 'mfaProviderRegistry' && options.mfaProviderRegistry) return options.mfaProviderRegistry
+        return { execute }
+      }),
+    },
     commandContext: {} as never,
     enforcementService: { listPolicies: options.listPolicies ?? jest.fn(async () => []) } as never,
   } as never
@@ -252,6 +259,150 @@ describe('security enforcement list/create route', () => {
     expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
       input: expect.objectContaining({ audience: 'backoffice' }),
     }))
+  })
+
+  describe('allowedMethods audience validation (#11728)', () => {
+    test.each([
+      ['otp_email'],
+      ['unknown_method'],
+      ['totp', 'otp_email'],
+      ['totp', 'sms_otp'],
+    ])('create rejects unsupported portal allowedMethods %j with 400 before dispatching command', async (...allowedMethods) => {
+      const commandExecute = jest.fn()
+      mockedResolveEnforcementContext.mockResolvedValue(
+        buildContext({ commandExecute, grantedFeatures: ['security.portal_mfa.manage'] }),
+      )
+
+      const req = new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          audience: 'portal',
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods,
+        }),
+      })
+      const response = await POST(req)
+
+      expect(response.status).toBe(400)
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    test.each([
+      [['totp'], ['totp']],
+      [['passkey'], ['passkey']],
+      [['totp', 'passkey'], ['totp', 'passkey']],
+      [[], null],
+      [null, null],
+    ])('create accepts valid portal allowedMethods %j and normalizes to %j', async (allowedMethods, expected) => {
+      const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
+      mockedResolveEnforcementContext.mockResolvedValue(
+        buildContext({ commandExecute, grantedFeatures: ['security.portal_mfa.manage'] }),
+      )
+
+      const req = new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          audience: 'portal',
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods,
+        }),
+      })
+      const response = await POST(req)
+
+      expect(response.status).toBe(201)
+      expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
+        input: expect.objectContaining({
+          audience: 'portal',
+          allowedMethods: expected,
+        }),
+      }))
+    })
+
+    test('create accepts valid backoffice methods including otp_email', async () => {
+      const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({ commandExecute }))
+
+      const req = new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          audience: 'backoffice',
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods: ['totp', 'passkey', 'otp_email'],
+        }),
+      })
+      const response = await POST(req)
+
+      expect(response.status).toBe(201)
+      expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
+        input: expect.objectContaining({
+          audience: 'backoffice',
+          allowedMethods: ['totp', 'passkey', 'otp_email'],
+        }),
+      }))
+    })
+
+    test('create rejects unknown methods for backoffice audience with 400', async () => {
+      const commandExecute = jest.fn()
+      mockedResolveEnforcementContext.mockResolvedValue(buildContext({ commandExecute }))
+
+      const req = new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods: ['sms_otp'],
+        }),
+      })
+      const response = await POST(req)
+
+      expect(response.status).toBe(400)
+      expect(commandExecute).not.toHaveBeenCalled()
+    })
+
+    test('create validates against the DI-registered mfaProviderRegistry when available', async () => {
+      const commandExecute = jest.fn(async () => ({ result: { id: 'policy-1' } }))
+      const mfaProviderRegistry = {
+        listForAudience: jest.fn((audience: string) =>
+          audience === 'portal' ? [{ type: 'totp' }] : [{ type: 'totp' }, { type: 'custom_hw' }]),
+      }
+      mockedResolveEnforcementContext.mockResolvedValue(
+        buildContext({ commandExecute, mfaProviderRegistry }),
+      )
+
+      const rejected = await POST(new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          audience: 'portal',
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods: ['passkey'],
+        }),
+      }))
+      expect(rejected.status).toBe(400)
+      expect(commandExecute).not.toHaveBeenCalled()
+
+      const accepted = await POST(new Request('https://example.test/api/security/enforcement', {
+        method: 'POST',
+        body: JSON.stringify({
+          audience: 'backoffice',
+          scope: 'tenant',
+          tenantId: tenantA,
+          isEnforced: true,
+          allowedMethods: ['custom_hw'],
+        }),
+      }))
+      expect(accepted.status).toBe(201)
+      expect(mfaProviderRegistry.listForAudience).toHaveBeenCalledWith('portal')
+      expect(mfaProviderRegistry.listForAudience).toHaveBeenCalledWith('backoffice')
+    })
   })
 })
 

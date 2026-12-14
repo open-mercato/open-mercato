@@ -11,7 +11,11 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  checkAuthRateLimit,
+  consumeAuthCompoundRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -165,11 +169,19 @@ async function handleLoginRequest(req: Request) {
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — two layers, both checked before validation and DB work
+  // Rate limit — when a trusted client IP is available, enforce both layers before validation
+  // and DB work. Without a trusted IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), keep the higher
+  // per-identifier ceiling pre-auth to bound hashing CPU, and defer the tight compound bucket to
+  // failed attempts so anonymous wrong guesses cannot lock out valid credentials (#10695).
   const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
-  const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
+  const {
+    error: rateLimitError,
+    compoundKey: rateLimitCompoundKey,
+    compoundDeferred: isCompoundRateLimitDeferred,
+  } = await checkAuthRateLimit({
     req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
+    deferCompoundWithoutTrustedIp: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -203,6 +215,14 @@ async function handleLoginRequest(req: Request) {
   const ok = await auth.verifyPassword(user, parsed.data.password)
   const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
   if (!user || !proof || !ok || user.isConfirmed === false || !tenantActive) {
+    if (isCompoundRateLimitDeferred && rateLimitCompoundKey) {
+      const deferredRateLimitError = await consumeAuthCompoundRateLimit({
+        compoundKey: rateLimitCompoundKey,
+        compoundConfig,
+        requireShared,
+      })
+      if (deferredRateLimitError) return deferredRateLimitError
+    }
     // The 401 body stays identical for every branch so the response never reveals
     // which one fired. `reason` goes to the audit stream instead, where separating a
     // deactivated account from a mistyped password is the whole point — otherwise
@@ -244,6 +264,14 @@ async function handleLoginRequest(req: Request) {
     createdSession = await auth.createSession(user, sessionExpiresAt, proof)
   } catch (error) {
     if (!isAuthSessionRejectedError(error)) throw error
+    if (isCompoundRateLimitDeferred && rateLimitCompoundKey) {
+      const deferredRateLimitError = await consumeAuthCompoundRateLimit({
+        compoundKey: rateLimitCompoundKey,
+        compoundConfig,
+        requireShared,
+      })
+      if (deferredRateLimitError) return deferredRateLimitError
+    }
     logger.warn('Staff sign-in failed', { reason: 'account_deactivated' })
     void emitAuthEvent('auth.login.failed', { email: parsed.data.email, reason: 'account_deactivated' }).catch(() => undefined)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
