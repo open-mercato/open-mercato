@@ -77,9 +77,9 @@ PR: #12513
 
 ### Phase 2: Extract OSS Local Package, Align OSS S3, Wire storageProviderService & Harden Consumers
 
-- [ ] 2.1 Extract @open-mercato/storage-provider-local, add src/providers/storage.ts, and wire dev Docker packaging
-- [ ] 2.2 Keep deprecated core LocalStorageDriver bridge, add resolveForAttachmentRecord, and register storageProviderService in DI
-- [ ] 2.3 Align @open-mercato/storage-s3 with storage-host and Marketplace credential enhancer
+- [x] 2.1 Extract @open-mercato/storage-provider-local, add src/providers/storage.ts, and wire dev Docker packaging — 17929a3a75
+- [x] 2.2 Keep deprecated core LocalStorageDriver bridge, add resolveForAttachmentRecord, and register storageProviderService in DI — b0bed05139
+- [x] 2.3 Align @open-mercato/storage-s3 with storage-host and Marketplace credential enhancer — df49647abd
 - [ ] 2.4 Update attachment routes, workers, CLI, and downstream consumers to resolveForAttachmentRecord and unified error codes
 
 ### Phase 3: Provider-Agnostic HTTP API, Dynamic Partition API/UI & OSS Integration Tests

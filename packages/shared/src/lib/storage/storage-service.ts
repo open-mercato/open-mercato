@@ -595,9 +595,26 @@ function createScopedStorageClient(input: {
   const { driver, env, quota } = input
   const pathPrefix = normalizeStoragePathPrefix(input.pathPrefix)
 
-  const resolvePartitionCodeForOp = (namespace?: string): string => {
+  const extractNamespaceFromKey = (normalizedKey: string): string | undefined => {
+    const segments = normalizedKey.split('/')
+    const expectedOrg = `org_${scope.organizationId}`
+    const orgIdx = segments.indexOf(expectedOrg)
+    if (orgIdx >= 1) {
+      const candidate = segments[orgIdx - 1]
+      if (STORAGE_NAMESPACE_PATTERN.test(candidate) && candidate !== 'public') {
+        return candidate
+      }
+    }
+    return undefined
+  }
+
+  const resolvePartitionCodeForOp = (namespace?: string, normalizedKey?: string): string => {
     if (input.partitionCode) return input.partitionCode
     if (namespace) return validateStorageNamespace(namespace)
+    if (normalizedKey) {
+      const derived = extractNamespaceFromKey(normalizedKey)
+      if (derived) return derived
+    }
     if (input.defaultNamespace) return validateStorageNamespace(input.defaultNamespace)
     return 'storage'
   }
@@ -808,13 +825,13 @@ function createScopedStorageClient(input: {
 
     async getObject(req) {
       const normalizedKey = assertKeyInStorageScope(req.key, scope, { namespace: req.namespace })
-      const partitionCode = resolvePartitionCodeForOp(req.namespace)
+      const partitionCode = resolvePartitionCodeForOp(req.namespace, normalizedKey)
       return driver.read(partitionCode, normalizedKey)
     },
 
     async getStream(req) {
       const normalizedKey = assertKeyInStorageScope(req.key, scope, { namespace: req.namespace })
-      const partitionCode = resolvePartitionCodeForOp(req.namespace)
+      const partitionCode = resolvePartitionCodeForOp(req.namespace, normalizedKey)
       if (typeof driver.readStream === 'function') {
         return driver.readStream(partitionCode, normalizedKey)
       }
@@ -825,19 +842,19 @@ function createScopedStorageClient(input: {
 
     async toLocalPath(req) {
       const normalizedKey = assertKeyInStorageScope(req.key, scope, { namespace: req.namespace })
-      const partitionCode = resolvePartitionCodeForOp(req.namespace)
+      const partitionCode = resolvePartitionCodeForOp(req.namespace, normalizedKey)
       return driver.toLocalPath(partitionCode, normalizedKey)
     },
 
     async deleteObject(req) {
       const normalizedKey = assertKeyInStorageScope(req.key, scope, { namespace: req.namespace })
-      const partitionCode = resolvePartitionCodeForOp(req.namespace)
+      const partitionCode = resolvePartitionCodeForOp(req.namespace, normalizedKey)
       await driver.deleteStrict(partitionCode, normalizedKey)
     },
 
     async deletePendingUpload(req) {
       const normalizedKey = assertKeyInStorageScope(req.key, scope, { namespace: req.namespace })
-      const partitionCode = resolvePartitionCodeForOp(req.namespace)
+      const partitionCode = resolvePartitionCodeForOp(req.namespace, normalizedKey)
       if (typeof driver.deletePendingUpload === 'function') {
         await driver.deletePendingUpload(partitionCode, normalizedKey)
       } else {
