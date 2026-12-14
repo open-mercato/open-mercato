@@ -20,7 +20,10 @@ describe('CustomerTokenService – atomic token consumption', () => {
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       forUpdate: jest.fn().mockReturnThis(),
-      execute: jest.fn(async () => { calls.push('lock-user'); return [] }),
+      executeTakeFirst: jest.fn(async (): Promise<{ id: string } | undefined> => {
+        calls.push('lock-user')
+        return { id: 'user-2' }
+      }),
     }
     builder.executeTakeFirst.mockImplementation(async () => {
       calls.push('consume-token')
@@ -124,7 +127,7 @@ describe('CustomerTokenService – atomic token consumption', () => {
       token: 'hashed-xyz',
       usedAt: null,
       expiresAt: new Date(Date.now() + 60000),
-      user: { id: 'user-2', tenantId: 'tenant-2' },
+      user: { id: 'user-2', tenantId: 'tenant-2', organizationId: 'org-2' },
     }
 
     it('performs atomic UPDATE SET used_at WHERE used_at IS NULL', async () => {
@@ -148,8 +151,18 @@ describe('CustomerTokenService – atomic token consumption', () => {
 
       expect(db.selectFrom).toHaveBeenCalledWith('customer_users')
       expect(lockQuery.where).toHaveBeenCalledWith('id', '=', 'user-2')
+      expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', 'tenant-2')
+      expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', 'org-2')
       expect(lockQuery.forUpdate).toHaveBeenCalled()
       expect(calls).toEqual(['lock-user', 'consume-token'])
+    })
+
+    it('does not consume the link if the owner no longer matches the scope', async () => {
+      const { em, db, lockQuery } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      lockQuery.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      await expect(new CustomerTokenService(em).verifyPasswordResetToken('xyz', 'tenant-2')).resolves.toBeNull()
+      expect(db.updateTable).not.toHaveBeenCalled()
     })
 
     it('locks nothing when the link belongs to another tenant', async () => {

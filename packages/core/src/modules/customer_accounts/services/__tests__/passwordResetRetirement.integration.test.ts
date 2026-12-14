@@ -312,6 +312,19 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     expect(await linkIsActive(sameTenantLink)).toBe(true)
   })
 
+  it.each(['tenantId', 'organizationId'] as const)('preserves the password and link on a stale %s', async (field) => {
+    const user = await createCustomer()
+    const link = await issueResetLink(user)
+    const stale = Object.assign(new CustomerUser(), user, { [field]: randomUUID() })
+    const em = orm.em.fork()
+
+    await expect(em.transactional((tx) => new CustomerUserService(tx).updatePassword(stale, NEW_PASSWORD, tx)))
+      .rejects.toThrow('password owner not found')
+
+    expect(await linkIsActive(link)).toBe(true)
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+  })
+
   it('keeps outstanding links when a password change is rejected or rolled back', async () => {
     const user = await createCustomer()
     const link = await issueResetLink(user)

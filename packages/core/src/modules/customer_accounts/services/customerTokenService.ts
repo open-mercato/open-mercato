@@ -8,6 +8,7 @@ import {
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import { EMAIL_VERIFICATION_TTL_MS } from '../lib/pendingSignup'
+import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
 
 function getKysely(em: EntityManager): Kysely<any> {
   return (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
@@ -130,17 +131,11 @@ export class CustomerTokenService {
     if (record.usedAt) return null
     if (record.expiresAt.getTime() < Date.now()) return null
 
-    const user = record.user as CustomerUser
-    if (tenantId && user?.tenantId !== tenantId) return null
+    const user = record.user
+    if (!user || (tenantId && user.tenantId !== tenantId)) return null
+    if (!await lockCustomerForPasswordChange(em, user)) return null
 
-    const resolvedUserId = typeof user === 'string' ? user : user.id
     const db = getKysely(em)
-    await db
-      .selectFrom('customer_users' as any)
-      .select('id' as any)
-      .where('id' as any, '=', resolvedUserId)
-      .forUpdate()
-      .execute()
     const updateResult = await db
       .updateTable('customer_user_password_resets' as any)
       .set({ used_at: new Date() } as any)
@@ -151,7 +146,6 @@ export class CustomerTokenService {
     const consumed = Number(updateResult?.numUpdatedRows ?? 0)
     if (consumed === 0) return null
 
-    const resolvedTenantId = typeof user === 'string' ? '' : user.tenantId
-    return { userId: resolvedUserId, tenantId: resolvedTenantId }
+    return { userId: user.id, tenantId: user.tenantId }
   }
 }

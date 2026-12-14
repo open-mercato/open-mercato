@@ -16,6 +16,7 @@ import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
 
 const MAX_FAILED_ATTEMPTS = 5
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
@@ -185,17 +186,15 @@ export class CustomerUserService {
   async updatePassword(user: CustomerUser, newPassword: string, em?: EntityManager): Promise<void> {
     const passwordHash = await getPasswordHasher().hash(newPassword)
     const target = em ?? this.em
-    await target.getKysely<CustomerUserLockoutDatabase>()
-      .selectFrom('customer_users')
-      .select('id')
-      .where('id', '=', user.id)
-      .forUpdate()
-      .execute()
-    await target.nativeUpdate(CustomerUser, {
+    if (!await lockCustomerForPasswordChange(target, user)) {
+      throw new Error('[internal] Customer password owner not found')
+    }
+    const updated = await target.nativeUpdate(CustomerUser, {
       id: user.id,
       tenantId: user.tenantId,
       organizationId: user.organizationId,
     }, { passwordHash })
+    if (updated !== 1) throw new Error('[internal] Customer password update failed')
     await target.nativeDelete(CustomerUserPasswordReset, { user: user.id, usedAt: null })
     user.passwordHash = passwordHash
   }

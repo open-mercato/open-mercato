@@ -98,7 +98,7 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       forUpdate: jest.fn().mockReturnThis(),
-      execute: jest.fn(async () => { calls.push('lock'); return [] }),
+      executeTakeFirst: jest.fn(async () => { calls.push('lock'); return { id: 'u1' } }),
     }
     const kysely = { selectFrom: jest.fn(() => lockQuery) }
     const tx = {
@@ -120,6 +120,8 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
     expect(calls).toEqual(['lock', 'update', 'delete'])
     expect(kysely.selectFrom).toHaveBeenCalledWith('customer_users')
     expect(lockQuery.where).toHaveBeenCalledWith('id', '=', 'u1')
+    expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', scope.tenantId)
+    expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', scope.organizationId)
     expect(lockQuery.forUpdate).toHaveBeenCalled()
     expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'u1', usedAt: null })
     expect(tx.nativeUpdate).toHaveBeenCalledWith(
@@ -129,6 +131,19 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
     )
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     await expect(svc.verifyPassword(user, 'Secret#2')).resolves.toBe(true)
+  })
+
+  it('preserves links and the in-memory hash when the password write misses', async () => {
+    useHasher('bcrypt')
+    const { svc } = makeService()
+    const { tx } = makeTransaction()
+    tx.nativeUpdate.mockResolvedValueOnce(0)
+    const user = Object.assign(new CustomerUser(), { id: 'u1', ...scope, passwordHash: 'old' })
+
+    await expect(svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)).rejects.toThrow('password update failed')
+
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(user.passwordHash).toBe('old')
   })
 
   it('writes nothing when the new password cannot be hashed', async () => {
