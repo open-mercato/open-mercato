@@ -11,7 +11,10 @@ import type {
 import type { AttachmentAccessRequirement } from '../lib/access-types'
 
 @Entity({ tableName: 'attachment_partitions' })
-@Unique({ name: 'attachment_partitions_code_unique', properties: ['code'] })
+@Index({
+  name: 'attachment_partitions_scope_code_unique',
+  expression: 'create unique index "attachment_partitions_scope_code_unique" on "attachment_partitions" ("code", "tenant_id", "organization_id") nulls not distinct',
+})
 export class AttachmentPartition {
   [OptionalProps]?: 'createdAt' | 'updatedAt' | 'extractDocumentStructure' | 'indexDocumentSections'
 
@@ -116,6 +119,27 @@ export class Attachment {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'attachment_privacy_cleanups' })
+export class AttachmentPrivacyCleanup {
+  @PrimaryKey({ name: 'id', type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null
+
+  @Property({ name: 'partition_code', type: 'text' })
+  partitionCode!: string
+
+  @Property({ name: 'storage_path', type: 'text', nullable: true })
+  storagePath!: string | null
+
+  @Property({ name: 'indexed_section_ids', type: 'jsonb' })
+  indexedSectionIds!: string[]
 }
 
 @Entity({ tableName: 'attachment_quota_reservations' })

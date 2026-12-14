@@ -361,10 +361,10 @@ describe('generateModuleRegistry with module subsets', () => {
             id: "orders",
             info: I0_orders.metadata,
             frontendRoutes: [
-              { pattern: "/", requireAuth: ((((MRuntime3_orders_index as any).metadata) as any))?.requireAuth, requireRoles: ((((MRuntime3_orders_index as any).metadata) as any))?.requireRoles, requireFeatures: ((((MRuntime3_orders_index as any).metadata) as any))?.requireFeatures, requireCustomerAuth: ((((MRuntime3_orders_index as any).metadata) as any))?.requireCustomerAuth, requireCustomerFeatures: ((((MRuntime3_orders_index as any).metadata) as any))?.requireCustomerFeatures, nav: ((((MRuntime3_orders_index as any).metadata) as any))?.nav, title: ((((MRuntime3_orders_index as any).metadata) as any))?.pageTitle ?? ((((MRuntime3_orders_index as any).metadata) as any))?.title, titleKey: ((((MRuntime3_orders_index as any).metadata) as any))?.pageTitleKey ?? ((((MRuntime3_orders_index as any).metadata) as any))?.titleKey, group: ((((MRuntime3_orders_index as any).metadata) as any))?.pageGroup ?? ((((MRuntime3_orders_index as any).metadata) as any))?.group, groupKey: ((((MRuntime3_orders_index as any).metadata) as any))?.pageGroupKey ?? ((((MRuntime3_orders_index as any).metadata) as any))?.groupKey, icon: ((((MRuntime3_orders_index as any).metadata) as any))?.icon, order: ((((MRuntime3_orders_index as any).metadata) as any))?.pageOrder ?? ((((MRuntime3_orders_index as any).metadata) as any))?.order, priority: ((((MRuntime3_orders_index as any).metadata) as any))?.pagePriority ?? ((((MRuntime3_orders_index as any).metadata) as any))?.priority, navHidden: ((((MRuntime3_orders_index as any).metadata) as any))?.navHidden, pageParent: ((((MRuntime3_orders_index as any).metadata) as any))?.pageParent, visible: ((((MRuntime3_orders_index as any).metadata) as any))?.visible, enabled: ((((MRuntime3_orders_index as any).metadata) as any))?.enabled, breadcrumb: ((((MRuntime3_orders_index as any).metadata) as any))?.breadcrumb, pageContext: ((((MRuntime3_orders_index as any).metadata) as any))?.pageContext, placement: ((((MRuntime3_orders_index as any).metadata) as any))?.placement, Component: async (props: any) => { const mod = await import("@open-mercato/core/modules/orders/frontend/page"); const Component = (mod.default ?? mod) as any; return createElement(Component, props) } }
+              { pattern: "/", requireAuth: ((((MRuntime3_orders_index as any).metadata) as any))?.requireAuth, requireRoles: ((((MRuntime3_orders_index as any).metadata) as any))?.requireRoles, requireFeatures: ((((MRuntime3_orders_index as any).metadata) as any))?.requireFeatures, requireAnyFeatures: ((((MRuntime3_orders_index as any).metadata) as any))?.requireAnyFeatures, requireCustomerAuth: ((((MRuntime3_orders_index as any).metadata) as any))?.requireCustomerAuth, requireCustomerFeatures: ((((MRuntime3_orders_index as any).metadata) as any))?.requireCustomerFeatures, nav: ((((MRuntime3_orders_index as any).metadata) as any))?.nav, title: ((((MRuntime3_orders_index as any).metadata) as any))?.pageTitle ?? ((((MRuntime3_orders_index as any).metadata) as any))?.title, titleKey: ((((MRuntime3_orders_index as any).metadata) as any))?.pageTitleKey ?? ((((MRuntime3_orders_index as any).metadata) as any))?.titleKey, group: ((((MRuntime3_orders_index as any).metadata) as any))?.pageGroup ?? ((((MRuntime3_orders_index as any).metadata) as any))?.group, groupKey: ((((MRuntime3_orders_index as any).metadata) as any))?.pageGroupKey ?? ((((MRuntime3_orders_index as any).metadata) as any))?.groupKey, icon: ((((MRuntime3_orders_index as any).metadata) as any))?.icon, order: ((((MRuntime3_orders_index as any).metadata) as any))?.pageOrder ?? ((((MRuntime3_orders_index as any).metadata) as any))?.order, priority: ((((MRuntime3_orders_index as any).metadata) as any))?.pagePriority ?? ((((MRuntime3_orders_index as any).metadata) as any))?.priority, navHidden: ((((MRuntime3_orders_index as any).metadata) as any))?.navHidden, pageParent: ((((MRuntime3_orders_index as any).metadata) as any))?.pageParent, visible: ((((MRuntime3_orders_index as any).metadata) as any))?.visible, enabled: ((((MRuntime3_orders_index as any).metadata) as any))?.enabled, breadcrumb: ((((MRuntime3_orders_index as any).metadata) as any))?.breadcrumb, pageContext: ((((MRuntime3_orders_index as any).metadata) as any))?.pageContext, placement: ((((MRuntime3_orders_index as any).metadata) as any))?.placement, Component: async (props: any) => { const mod = await import("@open-mercato/core/modules/orders/frontend/page"); const Component = (mod.default ?? mod) as any; return createElement(Component, props) } }
             ],
             backendRoutes: [
-              { pattern: "/backend/orders", requireAuth: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireAuth, requireRoles: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireRoles, requireFeatures: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireFeatures, requireCustomerAuth: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireCustomerAuth, requireCustomerFeatures: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireCustomerFeatures, nav: ((((BMRuntime7_orders_index as any).metadata) as any))?.nav, title: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageTitle ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.title, titleKey: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageTitleKey ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.titleKey, group: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageGroup ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.group, groupKey: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageGroupKey ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.groupKey, icon: ((((BMRuntime7_orders_index as any).metadata) as any))?.icon, order: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageOrder ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.order, priority: ((((BMRuntime7_orders_index as any).metadata) as any))?.pagePriority ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.priority, navHidden: ((((BMRuntime7_orders_index as any).metadata) as any))?.navHidden, pageParent: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageParent, visible: ((((BMRuntime7_orders_index as any).metadata) as any))?.visible, enabled: ((((BMRuntime7_orders_index as any).metadata) as any))?.enabled, breadcrumb: ((((BMRuntime7_orders_index as any).metadata) as any))?.breadcrumb, pageContext: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageContext, placement: ((((BMRuntime7_orders_index as any).metadata) as any))?.placement, Component: async (props: any) => { const mod = await import("@open-mercato/core/modules/orders/backend/page"); const Component = (mod.default ?? mod) as any; return createElement(Component, props) } }
+              { pattern: "/backend/orders", requireAuth: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireAuth, requireRoles: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireRoles, requireFeatures: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireFeatures, requireAnyFeatures: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireAnyFeatures, requireCustomerAuth: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireCustomerAuth, requireCustomerFeatures: ((((BMRuntime7_orders_index as any).metadata) as any))?.requireCustomerFeatures, nav: ((((BMRuntime7_orders_index as any).metadata) as any))?.nav, title: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageTitle ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.title, titleKey: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageTitleKey ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.titleKey, group: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageGroup ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.group, groupKey: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageGroupKey ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.groupKey, icon: ((((BMRuntime7_orders_index as any).metadata) as any))?.icon, order: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageOrder ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.order, priority: ((((BMRuntime7_orders_index as any).metadata) as any))?.pagePriority ?? ((((BMRuntime7_orders_index as any).metadata) as any))?.priority, navHidden: ((((BMRuntime7_orders_index as any).metadata) as any))?.navHidden, pageParent: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageParent, visible: ((((BMRuntime7_orders_index as any).metadata) as any))?.visible, enabled: ((((BMRuntime7_orders_index as any).metadata) as any))?.enabled, breadcrumb: ((((BMRuntime7_orders_index as any).metadata) as any))?.breadcrumb, pageContext: ((((BMRuntime7_orders_index as any).metadata) as any))?.pageContext, placement: ((((BMRuntime7_orders_index as any).metadata) as any))?.placement, Component: async (props: any) => { const mod = await import("@open-mercato/core/modules/orders/backend/page"); const Component = (mod.default ?? mod) as any; return createElement(Component, props) } }
             ],
             apis: [
               { path: "/orders/orders", metadata: undefined, handlers: { GET: async (req: Request, ctx?: any) => { const mod = await import("@open-mercato/core/modules/orders/api/orders/route"); return (mod as any).GET(req, ctx) } } }
@@ -426,7 +426,7 @@ describe('generateModuleRegistry with module subsets', () => {
             methods: [
               "GET"
             ],
-            load: async () => import("@open-mercato/core/modules/orders/api/orders/route")
+            load: async (): ReturnType<ApiRouteManifestEntry['load']> => import("@open-mercato/core/modules/orders/api/orders/route")
           }
         ];
 
@@ -1117,6 +1117,10 @@ export function GET() {
       JSON.stringify({ customers: { people: { list: { title: 'People' } } } }),
     )
     touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'i18n', 'pl.json'),
+      JSON.stringify({ 'customers.credentials.token.label': 'Token dostępu' }),
+    )
+    touchFile(
       path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'translations.ts'),
       'export const translatableFields = {}\n',
     )
@@ -1143,6 +1147,11 @@ export function GET() {
 
     expect(output).toContain('@open-mercato/core/modules/customers/i18n/en.json')
     expect(output).toMatch(/['"]en['"]:/)
+
+    const appResult = await generateModuleRegistryApp({ resolver, quiet: true, outputGroups: ['i18n'] })
+    expect(appResult.errors).toEqual([])
+    const shard = fs.readFileSync(path.join(resolver.getOutputDir(), 'modules.i18n.pl.generated.ts'), 'utf8')
+    expect(shard).toContain('@open-mercato/core/modules/customers/i18n/pl.json')
   })
 })
 
@@ -1251,6 +1260,75 @@ export default async function handle(): Promise<void> {}
     const second = await generateModuleRegistryCli({ resolver, quiet: true })
     expect(second.filesUnchanged).toContain(manifestPath)
     expect(second.filesWritten).not.toContain(manifestPath)
+  })
+
+  it('keeps lightweight dev supervisor enabled when a module declares a bootstrapRegistration generator plugin', async () => {
+    scaffoldModule(tmpDir, 'custom_runtime', 'pkg', ['generators.ts'])
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'custom_runtime', 'generators.ts'),
+      `export const generatorPlugins = [{
+        id: 'custom.runtime',
+        bootstrapRegistration: { entriesExportName: 'entries', registrationImports: [], buildCall: () => '' },
+      }]`,
+    )
+    const resolver = createMockResolver(tmpDir, [{ id: 'custom_runtime', from: '@open-mercato/core' }])
+    const result = await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(result.errors).toEqual([])
+    const manifestPath = path.join(tmpDir, 'output', 'generated', 'dev-supervisor.generated.json')
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).requiresFullBootstrap).toBe(false)
+  })
+
+  it('recognizes scheduler start command through command-preserving .map() wrappers and rejects unsafe transforms', async () => {
+    scaffoldModule(tmpDir, 'scheduler', 'pkg', ['cli.ts'])
+    const cliPath = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'scheduler', 'cli.ts')
+    const manifestPath = path.join(tmpDir, 'output', 'generated', 'dev-supervisor.generated.json')
+    const resolver = createMockResolver(tmpDir, [{ id: 'scheduler', from: '@open-mercato/core' }])
+
+    touchFile(
+      cliPath,
+      [
+        `const listCommand = { command: 'list', async run() {} }`,
+        `const startCommand = { command: 'start', async run() {} }`,
+        `export default [listCommand, startCommand].map((command) => ({`,
+        `  ...command,`,
+        `  async run(rest: string[]) { return command.run(rest) },`,
+        `}))`,
+      ].join('\n'),
+    )
+    await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+      schedulerStartStatus: 'ok',
+      requiresFullBootstrap: false,
+    })
+
+    touchFile(
+      cliPath,
+      [
+        `const startCommand = { command: 'start', async run() {} }`,
+        `var cli_default = [startCommand].map((command) => ({ ...command, async run(rest: string[]) { return command.run(rest) } }))`,
+        `export { cli_default as default }`,
+      ].join('\n'),
+    )
+    await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+      schedulerStartStatus: 'ok',
+      requiresFullBootstrap: false,
+    })
+
+    for (const unsafeSource of [
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(async (command) => ({ ...command }))\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(function* (command) { return command })\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, command: 'other' }))\n`,
+      `const key = 'command'\nconst startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, [key]: 'other' }))\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].filter((command) => command.command !== 'start')\n`,
+    ]) {
+      touchFile(cliPath, unsafeSource)
+      await generateModuleRegistryCli({ resolver, quiet: true })
+      expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+        schedulerStartStatus: 'missing-command',
+        requiresFullBootstrap: true,
+      })
+    }
   })
 
   it('falls back to full bootstrap for worker overrides and computed scheduler commands', async () => {
@@ -1922,6 +2000,8 @@ describe('all generated files are valid with varying subsets', () => {
       'ai-agents.generated.ts',
       'events.generated.ts',
       'analytics.generated.ts',
+      'tour-anchors.generated.ts',
+      'guided-tours.generated.ts',
       'translations-fields.generated.ts',
       'frontend-middleware.generated.ts',
       'backend-middleware.generated.ts',
@@ -1976,6 +2056,53 @@ describe('all generated files are valid with varying subsets', () => {
     const aiTools = readGenerated(tmpDir, 'ai-tools.generated.ts')!
     expect(aiTools).toContain('export const aiToolConfigEntries')
     expect(aiTools).not.toContain('no_ai')
+  })
+
+  it('tour-anchors and guided-tours registries are empty when no module provides them', async () => {
+    scaffoldModule(tmpDir, 'no_tours', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'no_tours', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('AUTO-GENERATED')
+    expect(anchors).toContain('export const tourAnchorEntries: TourAnchorsEntry[] = []')
+    expect(anchors).not.toContain('no_tours')
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('AUTO-GENERATED')
+    expect(tours).toContain('export const guidedTourEntries: GuidedToursEntry[] = []')
+    expect(tours).not.toContain('no_tours')
+  })
+
+  it('discovers tour-anchors.ts and guided-tours.ts with named-export-then-default fallback', async () => {
+    scaffoldModule(tmpDir, 'touring', 'pkg', ['tour-anchors.ts', 'guided-tours.ts'])
+    scaffoldModule(tmpDir, 'other_mod', 'pkg', ['setup.ts'])
+    const resolver = createMockResolver(tmpDir, [
+      { id: 'touring', from: '@open-mercato/core' },
+      { id: 'other_mod', from: '@open-mercato/core' },
+    ])
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const anchors = readGenerated(tmpDir, 'tour-anchors.generated.ts')!
+    expect(anchors).toContain('import { type TourAnchorDefinition } from "@open-mercato/shared/lib/guided-tours/registry"')
+    expect(anchors).toContain('@open-mercato/core/modules/touring/tour-anchors')
+    expect(anchors).toMatch(/moduleId: "touring"/)
+    expect(anchors).toMatch(/"tourAnchors",\s*"default"/)
+    expect(anchors).toContain(') as TourAnchorDefinition[])')
+    expect(anchors).not.toContain('other_mod')
+    expect(anchors).not.toContain('touring/guided-tours')
+
+    const tours = readGenerated(tmpDir, 'guided-tours.generated.ts')!
+    expect(tours).toContain('import { type ResolvedGuidedTourDefinition } from "@open-mercato/shared/lib/guided-tours/tour-definition"')
+    expect(tours).toContain('@open-mercato/core/modules/touring/guided-tours')
+    expect(tours).toMatch(/"guidedTours",\s*"default"/)
+    expect(tours).toContain(') as ResolvedGuidedTourDefinition[])')
+    expect(tours).not.toContain('other_mod')
+
+    const modules = readGenerated(tmpDir, 'modules.generated.ts')!
+    expect(modules).not.toContain('touring/tour-anchors')
+    expect(modules).not.toContain('touring/guided-tours')
   })
 
   it('ai-agents.generated.ts is empty when no module provides ai-agents.ts', async () => {
@@ -2092,7 +2219,7 @@ describe('all generated files are valid with varying subsets', () => {
     await generateModuleRegistry({ resolver: disabledResolver, quiet: true })
     expect(fs.existsSync(outputPath)).toBe(false)
     expect(fs.existsSync(checksumPath)).toBe(false)
-    expect(fs.existsSync(manifestPath)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toEqual(['database-declarations.generated.ts'])
   })
 
   it('notifications.generated.ts uses typed fallback for legacy "types" export', async () => {

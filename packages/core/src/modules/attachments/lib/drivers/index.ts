@@ -1,4 +1,4 @@
-export type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult, DownloadUrlOptions } from './types'
+export type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileStreamPayload, StoredFile, ReadFileResult, ReadFileStreamResult, DownloadUrlOptions } from './types'
 export { LocalStorageDriver } from './localDriver'
 export { LegacyPublicStorageDriver } from './legacyPublicDriver'
 export { StorageDriverFactory, registerExternalStorageDriver, registerExternalCredentialEnhancer } from './driverFactory'

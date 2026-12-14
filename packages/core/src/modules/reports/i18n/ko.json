@@ -523,7 +523,7 @@
   "reports.detail.filters.enumPlaceholder": "열거형 값",
   "reports.detail.filters.fkPlaceholder": "외래 키 ID",
   "reports.detail.filters.from": "시작",
-  "reports.detail.filters.inListPlaceholder": "value1, value2, …",
+  "reports.detail.filters.inListPlaceholder": "값1, 값2, …",
   "reports.detail.filters.none": "필터 없음",
   "reports.detail.filters.notApplied": "값을 지정할 때까지 적용되지 않음",
   "reports.detail.filters.op.between": "범위",

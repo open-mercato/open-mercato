@@ -21,11 +21,8 @@ const mockMkdir = jest.fn().mockResolvedValue(undefined)
 const mockMkdtemp = jest.fn().mockResolvedValue('/tmp/s3-tmp-secure')
 const mockWriteFile = jest.fn().mockResolvedValue(undefined)
 const mockRm = jest.fn().mockResolvedValue(undefined)
-const mockStreamDestroy = jest.fn()
-const mockCreateReadStream = jest.fn((filePath: string) => ({ _stream: filePath, destroy: mockStreamDestroy }))
 
 jest.mock('fs', () => ({
-  createReadStream: (filePath: string) => mockCreateReadStream(filePath),
   promises: {
     mkdir: (...a: unknown[]) => mockMkdir(...a),
     mkdtemp: (...a: unknown[]) => mockMkdtemp(...a),
@@ -124,37 +121,6 @@ describe('S3StorageDriver', () => {
         })
       }).toThrow(/private or reserved IP range/i)
       expect(S3Client).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('storeFromPath()', () => {
-    it('streams the local file with its reserved size and refuses an existing key', async () => {
-      mockSend.mockResolvedValueOnce({})
-      const driver = new S3StorageDriver(BASE_CONFIG)
-      const result = await driver.storeFromPath({
-        partitionCode: 'docs',
-        orgId: 'org-1',
-        tenantId: 'tenant-2',
-        fileName: 'export.csv',
-        sourcePath: '/tmp/om-reports-export.part',
-        size: 62_400_000,
-      })
-
-      expect(result.storagePath).toMatch(/^docs\/org_org-1\/tenant_tenant-2\/.*export\.csv$/)
-      const cmd = mockSend.mock.calls[0][0]
-      expect(cmd).toMatchObject({ _type: 'PutObject', Bucket: 'test-bucket', Key: result.storagePath, ContentLength: 62_400_000, IfNoneMatch: '*' })
-      expect(cmd.Body).toEqual(expect.objectContaining({ _stream: '/tmp/om-reports-export.part' }))
-      expect(mockStreamDestroy).toHaveBeenCalled()
-    })
-
-    it('closes the stream when the upload fails', async () => {
-      mockStreamDestroy.mockClear()
-      mockSend.mockRejectedValueOnce(new Error('network'))
-      const driver = new S3StorageDriver(BASE_CONFIG)
-      await expect(driver.storeFromPath({
-        partitionCode: 'docs', orgId: 'org-1', tenantId: 'tenant-2', fileName: 'export.csv', sourcePath: '/tmp/x.part', size: 1,
-      })).rejects.toThrow('network')
-      expect(mockStreamDestroy).toHaveBeenCalled()
     })
   })
 
@@ -295,36 +261,6 @@ describe('S3StorageDriver', () => {
       ).rejects.toThrow('[internal] S3 key is not scoped to the active tenant')
 
       expect(mockSend).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('readStream()', () => {
-    it('returns the object body as a stream with its length, without buffering', async () => {
-      const body = Readable.from([Buffer.from('streamed bytes')])
-      mockSend.mockResolvedValueOnce({ Body: body, ContentType: 'text/csv', ContentLength: 14 })
-      const driver = new S3StorageDriver(BASE_CONFIG)
-
-      const result = await driver.readStream('', 'docs/org_o/tenant_t/export.csv')
-
-      expect(result.stream).toBe(body)
-      expect(result).toMatchObject({ size: 14, contentType: 'text/csv' })
-      const cmd = mockSend.mock.calls[0][0]
-      expect(cmd).toMatchObject({ _type: 'GetObject', Bucket: 'test-bucket', Key: 'docs/org_o/tenant_t/export.csv' })
-    })
-
-    it('rejects cross-tenant keys before calling S3', async () => {
-      const driver = new S3StorageDriver({ ...BASE_CONFIG, organizationId: 'org-owned', tenantId: 'tenant-owned' })
-
-      await expect(driver.readStream('', 'docs/org_org-victim/tenant_tenant-owned/secret.txt'))
-        .rejects.toThrow('[internal] S3 key is not scoped to the active tenant')
-      expect(mockSend).not.toHaveBeenCalled()
-    })
-
-    it('rejects a body that is not a Node stream', async () => {
-      mockSend.mockResolvedValueOnce({ Body: undefined })
-      const driver = new S3StorageDriver(BASE_CONFIG)
-
-      await expect(driver.readStream('', 'docs/org_o/tenant_t/missing.csv')).rejects.toThrow('not a readable stream')
     })
   })
 

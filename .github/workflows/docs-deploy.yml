@@ -1,0 +1,53 @@
+name: Docs Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/docs/**
+      - .github/workflows/docs-deploy.yml
+      - package.json
+      - yarn.lock
+      - .yarnrc.yml
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-docs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install docs dependencies
+        run: yarn workspaces focus open-mercato-docs
+
+      - name: Build docs
+        working-directory: apps/docs
+        run: yarn build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      # wrangler is a devDependency of apps/docs; packageManager: yarn makes the
+      # action run that locked version instead of installing one with npm.
+      - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/docs
+          packageManager: yarn
+          command: deploy

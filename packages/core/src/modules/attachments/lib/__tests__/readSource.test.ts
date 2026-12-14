@@ -34,10 +34,9 @@ describe('attachment stream reads', () => {
     await fs.rm(dir, { recursive: true, force: true })
   })
 
-  it('local driver streams the stored file with its size', async () => {
-    const result = await new LocalStorageDriver().readStream('private', storagePath)
-    expect(result.size).toBe(content.length)
-    await expect(collect(result.stream)).resolves.toEqual(content)
+  it('local driver streams the stored file', async () => {
+    const stream = await new LocalStorageDriver().readStream('private', storagePath)
+    await expect(collect(stream)).resolves.toEqual(content)
   })
 
   it('local driver rejects a missing file before streaming', async () => {

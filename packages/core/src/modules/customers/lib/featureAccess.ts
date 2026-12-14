@@ -13,27 +13,11 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
  */
 export type FeatureAlternatives = ReadonlyArray<readonly string[]>
 
-/** Deal metadata reads (deal statuses, currency, pipelines, pipeline stages) are also open to deal viewers. */
+/** Deal metadata reads (pipelines, pipeline stages) are also open to deal viewers. */
 export const DEAL_METADATA_READ_FEATURES: readonly string[] = ['customers.deals.view']
 
 /** Who may list pipelines and pipeline stages: `customers.pipelines.view`, or `customers.deals.view` (a deal picks its pipeline and stage). */
 export const PIPELINE_READ_FEATURE_ALTERNATIVES: FeatureAlternatives = [['customers.pipelines.view'], DEAL_METADATA_READ_FEATURES]
-
-const DICTIONARY_READ_FEATURES: readonly string[] = ['customers.people.view']
-
-/** Dictionary route kinds a deal reads (status, legacy pipeline stage). */
-export const DEAL_DICTIONARY_ROUTE_KINDS: ReadonlySet<string> = new Set(['deal-statuses', 'pipeline-stages'])
-
-/**
- * Who may read a customer dictionary kind: `customers.people.view` for every
- * kind, and `customers.deals.view` as well for the deal kinds. Other kinds keep
- * `customers.people.view` only.
- */
-export function resolveDictionaryReadFeatureAlternatives(kind: string | undefined): FeatureAlternatives {
-  return kind && DEAL_DICTIONARY_ROUTE_KINDS.has(kind)
-    ? [DICTIONARY_READ_FEATURES, DEAL_METADATA_READ_FEATURES]
-    : [DICTIONARY_READ_FEATURES]
-}
 
 /**
  * Returns the first feature set the caller holds, or `null` when none matches.

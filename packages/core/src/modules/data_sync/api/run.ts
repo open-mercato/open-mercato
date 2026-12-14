@@ -1,21 +1,21 @@
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { resolveProgressService } from '../lib/resolve-progress-service'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { SyncRunService } from '../lib/sync-run-service'
-import { runSyncSchema } from '../data/validators'
+import { runSyncRequestSchema } from '../data/validators'
 import { startDataSyncRun } from '../lib/start-run'
 import { getDataSyncAdapter } from '../lib/adapter-registry'
-import { normalizeRunParameters } from '../lib/run-parameters'
+import { normalizeRunParameters, type RunParameterError } from '../lib/run-parameters'
 import { resolveStartCursor } from '../lib/start-cursor'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('data_sync').child({ component: 'run' })
@@ -29,24 +29,36 @@ export const openApi = {
   summary: 'Start a data sync run',
 }
 
+function invalidRunParametersResponse(parameters: RunParameterError[]) {
+  return NextResponse.json({ error: 'Invalid run parameters', details: { parameters } }, { status: 422 })
+}
+
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.flatten() }, { status: 422 })
+}
+
 export async function POST(req: Request) {
   try {
     const auth = await getAuthFromRequest(req)
     if (!auth?.tenantId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    let organizationId: string | null
+    try {
+      organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+    } catch (scopeError) {
+      if (isCrudHttpError(scopeError)) return NextResponse.json(scopeError.body, { status: scopeError.status })
+      throw scopeError
+    }
     if (!organizationId) {
       return organizationScopeRequiredResponse()
     }
 
     const payload = await readJsonSafe(req)
-    const parsed = runSyncSchema.safeParse(payload)
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 422 })
-    }
+    const parsed = runSyncRequestSchema.safeParse(payload)
+    if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
-    const container = await createRequestContainer()
     const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
     const progressService = resolveProgressService(container)
     const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
@@ -79,18 +91,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unsupported entity type for this integration' }, { status: 422 })
     }
 
-    const normalizedParameters = normalizeRunParameters(
+    let normalizedParameters = normalizeRunParameters(
       adapter.runParameters,
       parsed.data.direction,
       parsed.data.parameters,
       parsed.data.entityType,
     )
-    if (!normalizedParameters.ok) {
-      return NextResponse.json(
-        { error: 'Invalid run parameters', details: { parameters: normalizedParameters.errors } },
-        { status: 422 },
-      )
-    }
+    if (!normalizedParameters.ok) return invalidRunParametersResponse(normalizedParameters.errors)
 
     const integrationEnabled = await integrationStateService.isEnabled(parsed.data.integrationId, scope)
     if (!integrationEnabled) {
@@ -107,19 +114,38 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'A sync run is already in progress for this integration and entity direction' }, { status: 409 })
     }
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: scope.organizationId,
-      userId: auth.sub,
-      resourceKind: 'data_sync.run',
-      resourceId: parsed.data.integrationId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: parsed.data,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: scope.organizationId,
+        userId: auth.sub,
+      },
+      input: {
+        resourceKind: 'data_sync.run',
+        resourceId: parsed.data.integrationId,
+        operation: 'create',
+        mutationPayload: parsed.data,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = runSyncRequestSchema.safeParse({
+        ...guardResult.modifiedPayload,
+        integrationId: parsed.data.integrationId,
+        entityType: parsed.data.entityType,
+        direction: parsed.data.direction,
+      })
+      if (!updated.success) return invalidPayloadResponse(updated.error)
+      parsed.data = updated.data
+      normalizedParameters = normalizeRunParameters(
+        adapter.runParameters, parsed.data.direction, parsed.data.parameters, parsed.data.entityType,
+      )
+      if (!normalizedParameters.ok) return invalidRunParametersResponse(normalizedParameters.errors)
     }
 
     const cursor = parsed.data.fullSync
@@ -153,19 +179,7 @@ export async function POST(req: Request) {
       },
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: scope.organizationId,
-        userId: auth.sub,
-        resourceKind: 'data_sync.run',
-        resourceId: run.id,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(run.id)
 
     return NextResponse.json({ id: run.id, progressJobId: progressJob?.id ?? null }, { status: 201 })
   } catch (error) {

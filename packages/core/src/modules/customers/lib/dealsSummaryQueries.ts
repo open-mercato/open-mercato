@@ -1,6 +1,5 @@
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
-import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
-import { fetchStuckDealIds } from './stuckDeals'
+import { buildDealTimingSql } from './stuckDeals'
 
 type DateWindow = {
   start: Date
@@ -8,6 +7,7 @@ type DateWindow = {
 }
 
 export type OpenPipelineRow = {
+  organization_id: string
   stage: string | null
   currency: string | null
   total: string | number | null
@@ -16,6 +16,7 @@ export type OpenPipelineRow = {
 }
 
 export type WindowSumRow = {
+  organization_id: string
   currency: string | null
   current_total: string | number | null
   current_count: string | number
@@ -37,6 +38,7 @@ export type WinRateMonthRow = {
 }
 
 export type MonthlyCurrencyRow = {
+  organization_id: string
   period: string
   currency: string | null
   count: string | number
@@ -53,8 +55,7 @@ export type DealsSummaryQueryRows = {
   inflowSeriesRows: MonthlyCurrencyRow[]
   /** Deals won per trailing month and currency (won value trend). */
   wonSeriesRows: MonthlyCurrencyRow[]
-  overdueRows: Array<{ id: string }>
-  openStuckIds: string[]
+  attentionCount: string | number
 }
 
 export type DealsSummaryQueryInput = {
@@ -90,12 +91,14 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
 
   const connection = input.em.getConnection()
   const organizationPlaceholders = input.organizationIds.map(() => '?').join(',')
-  const scopeWhere = `tenant_id = ? AND organization_id IN (${organizationPlaceholders}) AND deleted_at IS NULL`
+  const scopeWhere = `customer_deals.tenant_id = ? AND customer_deals.organization_id IN (${organizationPlaceholders})
+    AND customer_deals.deleted_at IS NULL`
   const scopeValues: Array<string | number | null> = [input.tenantId, ...input.organizationIds]
   const openDealsPredicate = buildOpenDealPredicate(['open', 'in_progress'])
 
   const openRows = await connection.execute<OpenPipelineRow[]>(
     `SELECT
+        organization_id,
         pipeline_stage AS stage,
         UPPER(COALESCE(value_currency, '')) AS currency,
         COALESCE(SUM(value_amount), 0) AS total,
@@ -103,12 +106,13 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
         owner_user_id
       FROM customer_deals
       WHERE ${scopeWhere} AND ${openDealsPredicate.clause}
-      GROUP BY pipeline_stage, UPPER(COALESCE(value_currency, '')), owner_user_id`,
+      GROUP BY organization_id, pipeline_stage, UPPER(COALESCE(value_currency, '')), owner_user_id`,
     [...scopeValues, ...openDealsPredicate.values],
   )
 
   const inflowRows = await connection.execute<WindowSumRow[]>(
     `SELECT
+        organization_id,
         UPPER(COALESCE(value_currency, '')) AS currency,
         COALESCE(SUM(value_amount) FILTER (WHERE created_at >= ? AND created_at < ?), 0) AS current_total,
         COUNT(*) FILTER (WHERE created_at >= ? AND created_at < ?) AS current_count,
@@ -116,7 +120,7 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
         COUNT(*) FILTER (WHERE created_at >= ? AND created_at < ?) AS previous_count
       FROM customer_deals
       WHERE ${scopeWhere} AND ${openDealsPredicate.clause}
-      GROUP BY UPPER(COALESCE(value_currency, ''))`,
+      GROUP BY organization_id, UPPER(COALESCE(value_currency, ''))`,
     [
       input.currentQuarter.start.toISOString(),
       input.currentQuarter.end.toISOString(),
@@ -133,6 +137,7 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
 
   const wonRows = await connection.execute<WindowSumRow[]>(
     `SELECT
+        organization_id,
         UPPER(COALESCE(value_currency, '')) AS currency,
         COALESCE(SUM(value_amount) FILTER (WHERE updated_at >= ? AND updated_at < ?), 0) AS current_total,
         COUNT(*) FILTER (WHERE updated_at >= ? AND updated_at < ?) AS current_count,
@@ -140,7 +145,7 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
         COUNT(*) FILTER (WHERE updated_at >= ? AND updated_at < ?) AS previous_count
       FROM customer_deals
       WHERE ${scopeWhere} AND (status = 'win' OR closure_outcome = 'won')
-      GROUP BY UPPER(COALESCE(value_currency, ''))`,
+      GROUP BY organization_id, UPPER(COALESCE(value_currency, ''))`,
     [
       input.currentQuarter.start.toISOString(),
       input.currentQuarter.end.toISOString(),
@@ -191,10 +196,11 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
         to_char(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
         UPPER(COALESCE(value_currency, '')) AS currency,
         COUNT(*) AS count,
-        COALESCE(SUM(value_amount), 0) AS total
+        COALESCE(SUM(value_amount), 0) AS total,
+        organization_id
       FROM customer_deals
       WHERE ${scopeWhere} AND created_at >= ?
-      GROUP BY 1, 2`,
+      GROUP BY 1, 2, organization_id`,
     [...scopeValues, input.seriesStart.toISOString()],
   )
 
@@ -203,36 +209,21 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
         to_char(date_trunc('month', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
         UPPER(COALESCE(value_currency, '')) AS currency,
         COUNT(*) AS count,
-        COALESCE(SUM(value_amount), 0) AS total
+        COALESCE(SUM(value_amount), 0) AS total,
+        organization_id
       FROM customer_deals
       WHERE ${scopeWhere} AND (status = 'win' OR closure_outcome = 'won') AND updated_at >= ?
-      GROUP BY 1, 2`,
+      GROUP BY 1, 2, organization_id`,
     [...scopeValues, input.seriesStart.toISOString()],
   )
 
-  const overdueDealsPredicate = buildOpenDealPredicate(['open'])
-  const overdueRows = await connection.execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals
-      WHERE ${scopeWhere} AND ${overdueDealsPredicate.clause} AND expected_close_at IS NOT NULL AND expected_close_at < CURRENT_DATE`,
-    [...scopeValues, ...overdueDealsPredicate.values],
+  const timing = buildDealTimingSql({ mode: 'attention' })
+  const [attentionRow] = await connection.execute<Array<{ count: string | number }>>(
+    `SELECT COUNT(*) AS count FROM customer_deals
+      ${timing.joins}
+      WHERE ${scopeWhere} AND customer_deals.closure_outcome IS NULL AND (${timing.predicate})`,
+    [...timing.joinValues, ...scopeValues, ...timing.predicateValues],
   )
-
-  const stuckIdLists = await Promise.all(
-    input.organizationIds.map((organizationId) =>
-      fetchStuckDealIds(input.em as unknown as PgEntityManager, organizationId, input.tenantId),
-    ),
-  )
-  const stuckIdValues = Array.from(new Set(stuckIdLists.flat()))
-  let openStuckIds: string[] = []
-  if (stuckIdValues.length > 0) {
-    const stuckPlaceholders = stuckIdValues.map(() => '?').join(',')
-    const openStuckRows: Array<{ id: string }> = await connection.execute<Array<{ id: string }>>(
-      `SELECT id FROM customer_deals
-        WHERE ${scopeWhere} AND ${openDealsPredicate.clause} AND id IN (${stuckPlaceholders})`,
-      [...scopeValues, ...openDealsPredicate.values, ...stuckIdValues],
-    )
-    openStuckIds = openStuckRows.map((row) => row.id)
-  }
 
   return {
     openRows,
@@ -242,7 +233,6 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
     seriesRows,
     inflowSeriesRows,
     wonSeriesRows,
-    overdueRows,
-    openStuckIds,
+    attentionCount: attentionRow?.count ?? 0,
   }
 }

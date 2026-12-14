@@ -49,7 +49,7 @@ describe('attachment upload sources', () => {
     await expect(resolveUploadSource({ sourcePath: dir })).rejects.toThrow('regular file')
   })
 
-  it('the local driver copies a file source without loading it and keeps the source', async () => {
+  it('the local driver streams a file source without loading it and keeps the source', async () => {
     const driver = new LocalStorageDriver()
     const source = await resolveUploadSource({ sourcePath })
     const stored = await storeUploadSource(driver, { ...base, storagePath: 'org_org-1/tenant_tenant-1/a.csv' }, source)
@@ -68,7 +68,7 @@ describe('attachment upload sources', () => {
     await expect(fs.stat(path.join(mockRoot, 'private', 'x/changed.csv'))).rejects.toThrow()
   })
 
-  it('a driver without storeFromPath gets the file read once through store', async () => {
+  it('a driver without storeStream gets the file read once through store', async () => {
     const store = jest.fn(async () => ({ storagePath: 'kept' }))
     const driver = { key: 'custom', store, read: jest.fn(), delete: jest.fn(), toLocalPath: jest.fn() } as unknown as StorageDriver
     const source = await resolveUploadSource({ sourcePath })
@@ -77,11 +77,11 @@ describe('attachment upload sources', () => {
   })
 
   it('a buffer source goes through store even when the driver can stream', async () => {
-    const storeFromPath = jest.fn()
+    const storeStream = jest.fn()
     const store = jest.fn(async () => ({ storagePath: 'buf' }))
-    const driver = { key: 'custom', store, storeFromPath, read: jest.fn(), delete: jest.fn(), toLocalPath: jest.fn() } as unknown as StorageDriver
+    const driver = { key: 'custom', store, storeStream, read: jest.fn(), delete: jest.fn(), toLocalPath: jest.fn() } as unknown as StorageDriver
     await storeUploadSource(driver, base, await resolveUploadSource({ buffer: content }))
     expect(store).toHaveBeenCalledTimes(1)
-    expect(storeFromPath).not.toHaveBeenCalled()
+    expect(storeStream).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import type { Readable } from 'stream'
+import type { Readable } from 'node:stream'
 
 export type StoreFilePayload = {
   partitionCode: string
@@ -9,17 +9,12 @@ export type StoreFilePayload = {
   storagePath?: string
 }
 
-export type PrepareFilePayload = Omit<StoreFilePayload, 'buffer' | 'storagePath'>
-
-/**
- * Store a file that already sits on local disk without loading it into memory
- * (a large system-generated file, such as a report export). `size` is the byte
- * count the quota was reserved for; drivers must store exactly that many bytes.
- */
-export type StoreFileFromPathPayload = Omit<StoreFilePayload, 'buffer'> & {
-  sourcePath: string
-  size: number
+export type StoreFileStreamPayload = Omit<StoreFilePayload, 'buffer'> & {
+  stream: Readable
+  contentType?: string
 }
+
+export type PrepareFilePayload = Omit<StoreFilePayload, 'buffer' | 'storagePath'>
 
 export type StoredFile = {
   storagePath: string
@@ -32,9 +27,8 @@ export type ReadFileResult = {
 }
 
 /**
- * A stored file opened for streaming. The file is already open when the
- * promise resolves, so a missing file rejects before any byte is sent.
- * `size` is the stored byte count when the backend reports it.
+ * A stored file opened for streaming (`readStoredFileStream` in `../readSource`).
+ * `size` and `contentType` are set when the source reports them.
  */
 export type ReadFileStreamResult = {
   stream: Readable
@@ -53,19 +47,11 @@ export interface StorageDriver {
   readonly key: string
   prepareStoragePath?(payload: PrepareFilePayload): string
   store(payload: StoreFilePayload): Promise<StoredFile>
-  /**
-   * Optional streaming counterpart of `store`. Drivers without it still work:
-   * callers fall back to reading the file and calling `store`
-   * (`storeUploadSource` in `../uploadSource`).
-   */
-  storeFromPath?(payload: StoreFileFromPathPayload): Promise<StoredFile>
   read(partitionCode: string, storagePath: string): Promise<ReadFileResult>
-  /**
-   * Optional streaming counterpart of `read`, for large files. Drivers without
-   * it still work: callers fall back to `read` (`readStoredFileStream` in
-   * `../readSource`).
-   */
-  readStream?(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult>
+  /** Optional streaming read for large objects; callers fall back to `read` when absent. */
+  readStream?(partitionCode: string, storagePath: string): Promise<Readable>
+  /** Optional streaming write for large objects; callers fall back to buffering + `store` when absent. */
+  storeStream?(payload: StoreFileStreamPayload): Promise<StoredFile>
   /**
    * Optional short-lived URL the browser can download the file from directly
    * (an S3 pre-signed GET). The backend then sends the file with its

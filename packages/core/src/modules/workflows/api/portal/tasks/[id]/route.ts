@@ -10,7 +10,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import type { z } from 'zod'
+import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
@@ -22,6 +22,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserTask } from '../../../../data/entities'
 import { serializeUserTask } from '../../../tasks/serialize'
 import { loadTaskDecisionContext } from '../../../../lib/task-decision-context'
+import { evaluateTaskCompletionGuards } from '../../../../lib/task-completion-guards'
 import {
   decidePortalTaskAccess,
   PORTAL_TASK_REFUSAL,
@@ -63,6 +64,10 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     const resolved = await resolvePortalTaskPrincipal({ auth, em, isPortalAdmin: acl.isPortalAdmin })
     if (!resolved.ok) return NextResponse.json(resolved.body, { status: resolved.status })
 
+    if (!z.guid().safeParse(params.id).success) {
+      return NextResponse.json(PORTAL_TASK_REFUSAL.body, { status: PORTAL_TASK_REFUSAL.status })
+    }
+
     // Scoped at the lookup, so a foreign-tenant id resolves to nothing before the
     // predicate ever runs.
     const task = await em.findOne(UserTask, {
@@ -82,7 +87,16 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     // Re-resolved from the instance's pinned definition, exactly as the
     // backoffice detail does — the portal must offer the SAME named outcomes the
     // author wrote, or a portal completion silently takes the default route.
-    const { decisions, formKey } = await loadTaskDecisionContext(em, task)
+    const { decisions, formKey } = await loadTaskDecisionContext(em, task, { tenantId: task.tenantId, organizationId: task.organizationId })
+
+    // Host completion guards close the form for the assignee too, evaluated in
+    // `preview` mode so reading the page never changes the task.
+    const completionBlock = decision.actable
+      ? await evaluateTaskCompletionGuards(em, container, task, {
+          mode: 'preview',
+          userId: auth.sub,
+        })
+      : null
 
     const body: z.infer<typeof portalTaskDetailResponseSchema> = {
       ok: true,
@@ -92,7 +106,14 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       // What the UI needs to decide whether to render the completion form at
       // all. A portal admin reading a member's task gets `false` — they see the
       // work, they never finish it.
-      canComplete: decision.actable,
+      canComplete: decision.actable && !completionBlock,
+      completionGuard: completionBlock
+        ? {
+            guardId: completionBlock.guardId,
+            code: completionBlock.code,
+            messageKey: completionBlock.messageKey,
+          }
+        : null,
     }
 
     return NextResponse.json(body)

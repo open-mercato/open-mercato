@@ -1,4 +1,4 @@
-import { Readable } from 'stream'
+import { Readable } from 'node:stream'
 import type { ReadFileStreamResult, StorageDriver } from './drivers/types'
 
 /**
@@ -11,7 +11,7 @@ export async function readStoredFileStream(
   partitionCode: string,
   storagePath: string,
 ): Promise<ReadFileStreamResult> {
-  if (driver.readStream) return driver.readStream(partitionCode, storagePath)
+  if (driver.readStream) return { stream: await driver.readStream(partitionCode, storagePath) }
   const { buffer, contentType } = await driver.read(partitionCode, storagePath)
   return { stream: Readable.from([buffer]), size: buffer.length, contentType }
 }

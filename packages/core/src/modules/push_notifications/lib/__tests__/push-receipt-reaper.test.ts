@@ -28,6 +28,17 @@ const IN_WINDOW = new Date(NOW.getTime() - 20 * 60 * 1000)
 const TOO_FRESH = new Date(NOW.getTime() - 5 * 60 * 1000)
 const CURRENT_TOKEN = 'ExponentPushToken[aaaaaaaaaaaa0001]'
 const ROTATED_TOKEN = 'ExponentPushToken[bbbbbbbbbbbb0002]'
+const TOKEN_VERSION = new Date(IN_WINDOW.getTime() - 10_000)
+
+function providerResponse(externalMessageId = 'ticket-1', token = CURRENT_TOKEN) {
+  return {
+    externalMessageId,
+    sentTokenGeneration: {
+      hash: createHash('sha256').update(token).digest('hex'),
+      updatedAt: TOKEN_VERSION.toISOString(),
+    },
+  }
+}
 
 function makeRow(overrides: Partial<PushNotificationDelivery> = {}): PushNotificationDelivery {
   return {
@@ -42,7 +53,7 @@ function makeRow(overrides: Partial<PushNotificationDelivery> = {}): PushNotific
     lastError: null,
     sentAt: IN_WINDOW,
     tokenSnapshot: CURRENT_TOKEN.slice(-8),
-    providerResponse: { externalMessageId: 'ticket-1' },
+    providerResponse: providerResponse(),
     ...overrides,
   } as PushNotificationDelivery
 }
@@ -64,6 +75,7 @@ function makeDevice(overrides: Partial<DeviceRow> = {}): DeviceRow {
     organizationId: 'org-1',
     userId: 'user-1',
     pushToken: CURRENT_TOKEN,
+    pushTokenUpdatedAt: TOKEN_VERSION,
     deletedAt: null,
     ...overrides,
   }
@@ -166,7 +178,7 @@ describe('checkPushReceipts', () => {
           organizationId: 'org-1',
           expectedPushToken: {
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
-            updatedAt: null,
+            updatedAt: TOKEN_VERSION,
           },
         },
       }),
@@ -177,10 +189,9 @@ describe('checkPushReceipts', () => {
   })
 
   it('hands the command the observed token version so a rotation during the sweep is caught', async () => {
-    const observedAt = new Date('2026-07-01T11:59:00.000Z')
     const row = makeRow({ id: 'versioned-1', userDeviceId: 'dev-versioned' })
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
-      makeDevice({ id: 'dev-versioned', pushTokenUpdatedAt: observedAt }),
+      makeDevice({ id: 'dev-versioned' }),
     ])
     const { resolve, commandBus } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
@@ -195,7 +206,7 @@ describe('checkPushReceipts', () => {
           id: 'dev-versioned',
           expectedPushToken: {
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
-            updatedAt: observedAt,
+            updatedAt: TOKEN_VERSION,
           },
         }),
       }),
@@ -218,6 +229,27 @@ describe('checkPushReceipts', () => {
     expect((row.providerResponse as Record<string, unknown>).receiptChecked).toBe(true)
     expect((row.providerResponse as Record<string, unknown>).unregistered).toBe(true)
     expect(row.lastError).toBe('device_unregistered')
+  })
+
+  it.each([
+    { name: 're-registered with the same token before sentAt', device: { pushTokenUpdatedAt: new Date(IN_WINDOW.getTime() - 1) }, response: providerResponse() },
+    { name: 'rotated to a token with the same suffix', device: { pushToken: `ExponentPushToken[rotated${CURRENT_TOKEN.slice(-8)}` }, response: providerResponse() },
+    { name: 'has a legacy receipt without a recorded generation', device: {}, response: { externalMessageId: 'ticket-1' } },
+  ])('keeps the device when it $name', async ({ device, response }) => {
+    const row = makeRow({ providerResponse: response })
+    const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
+      makeDevice(device),
+    ])
+    const { resolve, commandBus } = makeResolve({
+      checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
+    })
+
+    expect(await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)).toEqual({
+      checked: 1,
+      unregistered: 0,
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(row.providerResponse).toMatchObject({ receiptChecked: true, unregistered: true })
   })
 
   it('does not dispatch a deactivation for a device that is already soft-deleted', async () => {
@@ -252,8 +284,8 @@ describe('checkPushReceipts', () => {
   })
 
   it('deactivates a device once when several of its tickets report DeviceNotRegistered for its current token', async () => {
-    const first = makeRow({ id: 'dup-1', userDeviceId: 'dev-dup', providerResponse: { externalMessageId: 'ticket-1' } })
-    const second = makeRow({ id: 'dup-2', userDeviceId: 'dev-dup', providerResponse: { externalMessageId: 'ticket-2' } })
+    const first = makeRow({ id: 'dup-1', userDeviceId: 'dev-dup', providerResponse: providerResponse() })
+    const second = makeRow({ id: 'dup-2', userDeviceId: 'dev-dup', providerResponse: providerResponse('ticket-2') })
     const em = makeEm([first, second], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-dup' }),
     ])
@@ -275,7 +307,7 @@ describe('checkPushReceipts', () => {
           organizationId: 'org-1',
           expectedPushToken: {
             hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'),
-            updatedAt: null,
+            updatedAt: TOKEN_VERSION,
           },
         },
       }),
@@ -287,13 +319,13 @@ describe('checkPushReceipts', () => {
       id: 'mix-stale',
       userDeviceId: 'dev-mix',
       tokenSnapshot: ROTATED_TOKEN.slice(-8),
-      providerResponse: { externalMessageId: 'ticket-1' },
+      providerResponse: providerResponse('ticket-1', ROTATED_TOKEN),
     })
     const current = makeRow({
       id: 'mix-current',
       userDeviceId: 'dev-mix',
       tokenSnapshot: CURRENT_TOKEN.slice(-8),
-      providerResponse: { externalMessageId: 'ticket-2' },
+      providerResponse: providerResponse('ticket-2'),
     })
     const em = makeEm([stale, current], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-mix' }),
@@ -379,7 +411,7 @@ describe('checkPushReceipts', () => {
         providerResponse: { externalMessageId: `old-${i}`, receiptChecked: true },
       }),
     )
-    const fresh = makeRow({ id: 'unchecked-1', sentAt: IN_WINDOW, providerResponse: { externalMessageId: 'ticket-1' } })
+    const fresh = makeRow({ id: 'unchecked-1', sentAt: IN_WINDOW, providerResponse: providerResponse() })
     const em = makeEm([...backlog, fresh], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
     const checkReceipts = jest.fn(async (ids: string[]) => ids.map((ticketId) => ({ ticketId, unregistered: false })))
     const { resolve } = makeResolve({ checkReceipts })

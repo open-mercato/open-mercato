@@ -16,8 +16,11 @@ import type {
   FormSubmissionRevision,
   FormVersion,
 } from '../data/entities'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
-export function mapSubmissionError(error: unknown): NextResponse {
+export async function mapSubmissionError(error: unknown): Promise<NextResponse> {
+  if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
   if (isSubmissionServiceError(error)) {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },
@@ -43,7 +46,8 @@ export async function portalSubjectForbiddenResponse(): Promise<NextResponse> {
   )
 }
 
-export function mapDistributionError(error: unknown): NextResponse {
+export async function mapDistributionError(error: unknown): Promise<NextResponse> {
+  if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
   if (isDistributionServiceError(error)) {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },

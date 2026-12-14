@@ -40,8 +40,10 @@ export type PageMetadata = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: readonly string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: readonly string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: readonly string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)
@@ -114,8 +116,10 @@ export type ModuleRoute = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)
@@ -192,6 +196,7 @@ export type ApiRouteManifestEntry = {
 }
 
 export type ModuleCli = {
+  databaseAccess?: 'tenant-or-maintenance' | 'maintenance'
   command: string
   run: (argv: string[]) => Promise<void> | void
   // Usage text printed by the `mercato` dispatcher when the command is invoked with --help/-h.
@@ -250,6 +255,8 @@ export type ModuleInfo = {
   copyright?: string
   // Optional hard dependencies: module IDs or canonical package/repository locators
   requires?: string[]
+  /** Module ids that add capabilities when enabled and are safe to omit. */
+  optionalRequires?: string[]
   // Whether this module can be ejected into the app's src/modules/ for customization
   ejectable?: boolean
 }
@@ -302,6 +309,12 @@ export type Module = {
   runtime?: import('./runtime').ModuleRuntime
   // Optional: default encryption maps owned by the module (from encryption.ts)
   defaultEncryptionMaps?: import('./encryption').ModuleEncryptionMap[]
+  // Optional: inert data-exit declaration (from data-exit.ts), executed only by the enterprise data_exit module
+  dataExit?: import('./data-exit').DataExitModuleDeclaration
+  // Optional: inert privacy data-class declaration (from privacy.ts), executed only by enterprise privacy / data_exit runners
+  privacy?: import('./privacy').PrivacyModuleDeclaration
+  // Optional: server-only upgrade actions owned by the module (from upgrades.ts)
+  upgradeActions?: import('./upgrade-actions').UpgradeActionDefinition[]
   // Optional: integration marketplace declarations discovered from integration.ts
   integrations?: IntegrationDefinition[]
   bundles?: IntegrationBundle[]
@@ -561,6 +574,7 @@ export function getDefaultEncryptionMaps(modules: Module[]): import('./encryptio
           fields: entry.fields.map((field) => ({
             field: field.field,
             hashField: field.hashField ?? null,
+            ...(field.requireKeyedHash ? { requireKeyedHash: true } : {}),
           })),
         },
       })

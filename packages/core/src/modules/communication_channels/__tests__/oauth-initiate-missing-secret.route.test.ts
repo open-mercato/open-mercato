@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { POST as initiateOAuth } from '../api/post/oauth/[provider]/initiate/route'
+import { openApi, POST as initiateOAuth } from '../api/post/oauth/[provider]/initiate/route'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -102,6 +102,16 @@ describe('communication_channels oauth initiate — missing state secret in prod
     else delete process.env.NODE_ENV
   })
 
+  test('starts OAuth when the client and dedicated state key are configured', async () => {
+    process.env.OM_HUB_OAUTH_STATE_KEY = crypto.randomUUID()
+
+    const response = await initiateOAuth(makeRequest(), { params: { provider: PROVIDER } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ authorizeUrl: 'https://example.test/authorize' })
+    expect(response.headers.get('set-cookie')).toContain('om_cc_oauth_state=')
+  })
+
   test('returns a JSON 500 instead of a bodyless crash', async () => {
     const response = await initiateOAuth(makeRequest(), { params: { provider: PROVIDER } })
     const body = await response.json()
@@ -126,5 +136,15 @@ describe('communication_channels oauth initiate — missing state secret in prod
       expect.objectContaining({ code: 'missing_secret' }),
       expect.objectContaining({ module: 'communication_channels', code: 'communication_channels.missing_secret' }),
     )
+  })
+
+  test('documents the conflict response for missing OAuth client credentials', async () => {
+    mockResolveOAuthClientCredentials.mockResolvedValue(null)
+
+    const response = await initiateOAuth(makeRequest(), { params: { provider: PROVIDER } })
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ code: 'oauth_client_not_configured' })
+    expect(openApi.methods.POST.responses).toContainEqual(expect.objectContaining({ status: response.status }))
   })
 })

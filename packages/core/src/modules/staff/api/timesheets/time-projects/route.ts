@@ -19,6 +19,7 @@ import { StaffTimeProject, StaffTimeProjectMember, StaffTeamMember } from '../..
 import { staffTimeProjectCreateSchema, staffTimeProjectUpdateSchema } from '../../../data/validators'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveTimesheetStaffUserId } from '../../../lib/time-tracking/principal'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { buildSqlInClause } from '../../../lib/time-tracking/sqlInClause'
 import { sanitizeSearchTerm, parseBooleanFlag } from '../../helpers'
@@ -105,18 +106,6 @@ const IMPOSSIBLE_PROJECT_ID = '00000000-0000-0000-0000-000000000000'
 
 const DENIED_ACCESS: ProjectAccess = { canManageAll: false, projectIds: [], staffMemberId: null }
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
-}
-
 type ContainerLike = { resolve: (name: string) => unknown }
 
 /**
@@ -127,37 +116,6 @@ type ContainerLike = { resolve: (name: string) => unknown }
  * route received.
  */
 const accessByRequest = new WeakMap<Request, Promise<ProjectAccess>>()
-
-async function resolveGrantedFeatures(
-  container: ContainerLike,
-  userId: string,
-  scope: { tenantId: string; organizationId: string },
-): Promise<string[]> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return []
-    return (await rbac.getGrantedFeatures(userId, scope)) ?? []
-  } catch {
-    // Fail closed: an unreadable grant set is no grant set, so the caller falls
-    // back to their project memberships instead of being treated as a manager.
-    return []
-  }
-}
-
-async function resolveUnrestricted(
-  container: ContainerLike,
-  userId: string,
-  scope: { tenantId: string; organizationId: string },
-): Promise<boolean> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return (await rbac.userHasAllFeatures(userId, [MANAGE_PROJECTS_FEATURE], scope)) === true
-  } catch {
-    // Fail closed, exactly as the grant lookup does.
-    return false
-  }
-}
 
 async function resolveAssignmentGraceDays(
   container: ContainerLike,
@@ -370,6 +328,14 @@ const crud = makeCrudRoute({
       createdAt: F.created_at,
       updatedAt: F.updated_at,
       startDate: F.start_date,
+      projectType: F.project_type,
+    },
+    cacheScope: async (_query, ctx) => {
+      // The membership set and its assignment window are not in the request, so the
+      // resolved project ids partition the list cache (#7529).
+      const access = await resolveListProjectAccess(ctx)
+      if (access.canManageAll) return 'projects:all'
+      return `projects:${[...access.projectIds].sort((left, right) => left.localeCompare(right)).join(',') || 'none'}`
     },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
@@ -383,14 +349,15 @@ const crud = makeCrudRoute({
       if (parseBooleanFlag(query.mine) && ctx.auth) {
         const tenantId = ctx.auth.tenantId ?? null
         const organizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-        if (!tenantId || !organizationId) {
+        const staffUserId = resolveTimesheetStaffUserId(ctx.auth)
+        if (!tenantId || !organizationId || !staffUserId) {
           filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
           return filters
         }
         const em = ctx.container.resolve('em') as EntityManager
         const assigned = await resolveCallerAssignedProjectIds(
           em,
-          ctx.auth.sub,
+          staffUserId,
           tenantId,
           organizationId,
         )

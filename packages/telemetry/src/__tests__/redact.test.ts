@@ -19,6 +19,36 @@ describe('redactPii', () => {
     expect(redactPii(hostile)).toBe(hostile)
   })
 
+  it('masks bare JWTs in free text while preserving normal dotted identifiers', () => {
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8-'
+    const emptyPayloadJwt = 'eyJhbGciOiJub25lIn0.e30.signature123'
+    expect(redactPii(`invalid token ${jwt} for orders.line.updated`)).toBe(
+      'invalid token [redacted] for orders.line.updated',
+    )
+    expect(redactPii(`token=${emptyPayloadJwt}.`)).toBe('token=[redacted].')
+  })
+
+  it('masks omk_ API keys in free text while keeping safe 12-char prefixes', () => {
+    const apiKey = `omk_a1b2c3d4.${'0123456789abcdef'.repeat(3)}`
+    const upperApiKey = `OMK_A1B2C3D4.${'0123456789ABCDEF'.repeat(3)}`
+    expect(redactPii(`rejected key "${apiKey}" (prefix omk_a1b2c3d4)`)).toBe(
+      'rejected key "[redacted]" (prefix omk_a1b2c3d4)',
+    )
+    expect(redactPii(`upper ${upperApiKey}`)).toBe('upper [redacted]')
+  })
+
+  it('processes long hostile JWT-like and omk_-like inputs in linear time', () => {
+    const hostileJwt1 = `eyJ${'a'.repeat(100_000)}`
+    const hostileJwt2 = 'eyJaaaa.'.repeat(20_000)
+    const hostileOmk = `omk_${'a'.repeat(100_000)}`
+
+    const start = Date.now()
+    expect(redactPii(hostileJwt1)).toBe(hostileJwt1)
+    expect(redactPii(hostileJwt2)).toBe(hostileJwt2)
+    expect(redactPii(hostileOmk)).toBe(hostileOmk)
+    expect(Date.now() - start).toBeLessThan(1_000)
+  })
+
   it('masks an Authorization header dump (scheme + token) in one pass', () => {
     expect(redactPii('request failed: Authorization: Bearer eyJhbGci.abc-123_x')).toBe(
       'request failed: Authorization: [redacted]',
@@ -44,6 +74,28 @@ describe('redactPii', () => {
   it('is a no-op for text with no PII', () => {
     expect(redactPii('connection refused')).toBe('connection refused')
   })
+
+  it('preserves short and safe metric identifier tokens while catching exact minimum-length PII patterns', () => {
+    expect(redactPii('')).toBe('')
+    expect(redactPii('hit')).toBe('hit')
+    expect(redactPii('miss')).toBe('miss')
+    expect(redactPii('a@b.c')).toBe('a@b.c')
+    expect(redactPii('service')).toBe('service')
+    expect(redactPii('coalesced')).toBe('coalesced')
+    expect(redactPii('sales.order')).toBe('sales.order')
+    expect(redactPii('om.encryption.dek_cache')).toBe('om.encryption.dek_cache')
+    expect(redactPii('feature_toggles.feature_toggle_override')).toBe('feature_toggles.feature_toggle_override')
+
+    // Exact minimum lengths for every pattern
+    expect(redactPii('a@b.cd')).toBe('[redacted-email]')
+    expect(redactPii('Basic x')).toBe('Basic [redacted]')
+    expect(redactPii('Bearer\tsecret-tab')).toBe('Bearer [redacted]')
+    expect(redactPii('Basic\nsecret-nl')).toBe('Basic [redacted]')
+    expect(redactPii('cookie:x')).toBe('cookie:[redacted]')
+    expect(redactPii('cookie=x')).toBe('cookie=[redacted]')
+    expect(redactPii('eyJaaaa.aaa.aaaaaaaa')).toBe('[redacted]')
+    expect(redactPii(`Omk_a1b2c3d4.${'0123456789abcdef'.repeat(3)}`)).toBe('[redacted]')
+  })
 })
 
 describe('redactAttributes', () => {
@@ -56,6 +108,12 @@ describe('redactAttributes', () => {
         'x-api-key': 'key_123',
         access_token: 'at_123',
         token: 'generic-token',
+        session_token: 'sess_123',
+        'x-csrf-token': 'csrf_123',
+        csrf_token: 'csrf_456',
+        reset_token: 'rst_123',
+        signing_key: 'sig_123',
+        encryption_key: 'enc_123',
       }),
     ).toEqual({
       authorization: '[redacted]',
@@ -64,21 +122,31 @@ describe('redactAttributes', () => {
       'x-api-key': '[redacted]',
       access_token: '[redacted]',
       token: '[redacted]',
+      session_token: '[redacted]',
+      'x-csrf-token': '[redacted]',
+      csrf_token: '[redacted]',
+      reset_token: '[redacted]',
+      signing_key: '[redacted]',
+      encryption_key: '[redacted]',
     })
   })
 
-  it('keeps opaque ids and benign fields, and does not clobber token_count', () => {
+  it('keeps opaque ids and benign fields, and does not clobber token_count, idempotency_key, or cache_key', () => {
     expect(
       redactAttributes({
         'om.tenant_id': '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
         'http.route': '/api/orders',
         token_count: 42,
+        idempotency_key: 'idem-abc-123',
+        cache_key: 'catalog:products:page-1',
         'http.response.status_code': 500,
       }),
     ).toEqual({
       'om.tenant_id': '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
       'http.route': '/api/orders',
       token_count: 42,
+      idempotency_key: 'idem-abc-123',
+      cache_key: 'catalog:products:page-1',
       'http.response.status_code': 500,
     })
   })
@@ -107,6 +175,28 @@ describe('URL redaction', () => {
     expect(redactUrl(`/records/${uuid}`)).toBe(`/records/${uuid}`)
     expect(redactUrl(`/reset/${'A_-b'.repeat(8)}`)).toBe('/reset/[redacted]')
     expect(redactUrl(`/reset/${'a'.repeat(31)}`)).toBe(`/reset/${'a'.repeat(31)}`)
+  })
+
+  it.each([
+    [`/quote/${uuid}`, '/quote/[redacted]'],
+    [`/api/sales/quotes/public/${uuid}/`, '/api/sales/quotes/public/[redacted]/'],
+    [`api/sales/quotes/public/${uuid}`, 'api/sales/quotes/public/[redacted]'],
+    [`https://example.com/%71uote/${uuid.replace(/-/g, '%2D')}?page=2#section`,
+      'https://example.com/%71uote/[redacted]?page=[redacted]#[redacted]'],
+  ])('redacts quote credentials in URL paths', (url, expected) => {
+    expect(redactUrl(url)).toBe(expected)
+    expect(redactUrl(expected)).toBe(expected)
+  })
+
+  it.each([
+    `/api/sales/quotes/${uuid}`,
+    `/api/sales/quotes/publications/${uuid}`,
+    `/quotes/${uuid}`,
+    `/records/quote/${uuid}`,
+    `/api/sales/quotes/public/[token]`,
+    '/quote/:token',
+  ])('preserves record UUIDs and route templates in %s', (path) => {
+    expect(redactUrl(path)).toBe(path)
   })
 
   it('handles absolute, relative, encoded and malformed URLs without retaining values', () => {

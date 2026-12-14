@@ -24,7 +24,7 @@ describe('storeExportFile', () => {
       const [call] = createScoped.mock.calls[0] as unknown as [Record<string, unknown>]
       expect(call.sourcePath).toBe((body as { filePath: string }).filePath)
       expect(call.buffer).toBeUndefined()
-      expect(call).toMatchObject({ skipContentExtraction: true, partitionCode: expect.any(String), maxBytes: expect.any(Number) })
+      expect(call).toMatchObject({ skipTextExtraction: true, partitionCode: expect.any(String), maxBytes: expect.any(Number) })
     } finally {
       await fs.rm(dir, { recursive: true, force: true })
     }

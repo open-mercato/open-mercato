@@ -1,4 +1,5 @@
-import { promises as fs } from 'fs'
+import { createReadStream, promises as fs } from 'fs'
+import { Transform } from 'stream'
 import type { StorageDriver, StoreFilePayload, StoredFile } from './drivers/types'
 
 /** Bytes the MIME and active-content sniffers read (`security.ts`). */
@@ -47,8 +48,9 @@ export async function resolveUploadSource(input: AttachmentUploadSourceInput): P
 
 /**
  * Store a resolved source with the driver. A file source is streamed when the
- * driver implements `storeFromPath`; a driver without it gets the file read
- * once into memory (the behaviour before `storeFromPath` existed).
+ * driver implements `storeStream`; a driver without it gets the file read once
+ * into memory. Either way the stored byte count must match the size the quota
+ * was reserved for, or the stored copy is removed and the upload fails.
  */
 export async function storeUploadSource(
   driver: StorageDriver,
@@ -57,8 +59,21 @@ export async function storeUploadSource(
 ): Promise<StoredFile> {
   if (source.buffer) return driver.store({ ...payload, buffer: source.buffer })
   if (!source.sourcePath) throw new UploadSourceError('Resolved upload source has no content')
-  if (typeof driver.storeFromPath === 'function') {
-    return driver.storeFromPath({ ...payload, sourcePath: source.sourcePath, size: source.size })
+  if (typeof driver.storeStream === 'function') {
+    let streamedBytes = 0
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        streamedBytes += chunk.length
+        callback(null, chunk)
+      },
+    })
+    const stream = createReadStream(source.sourcePath).pipe(counter)
+    const stored = await driver.storeStream({ ...payload, stream })
+    if (streamedBytes !== source.size) {
+      await driver.delete(payload.partitionCode, stored.storagePath)
+      throw new UploadSourceError('The source file changed during upload')
+    }
+    return stored
   }
   const buffer = await fs.readFile(source.sourcePath)
   if (buffer.length !== source.size) throw new UploadSourceError('The source file changed during upload')

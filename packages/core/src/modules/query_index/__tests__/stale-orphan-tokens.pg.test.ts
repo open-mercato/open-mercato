@@ -15,7 +15,10 @@
  *   OM_QUERY_INDEX_PG_URL=postgres://postgres:postgres@127.0.0.1:54372/om \
  *     yarn workspace @open-mercato/core jest stale-orphan-tokens.pg
  */
+import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect, sql } from 'kysely'
+import { createQueryIndexPrivacyHandler } from '../lib/privacy'
 import { purgeOrphans } from '../lib/stale'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
@@ -37,12 +40,24 @@ const BASE = { entityType: ENTITY, partitionIndex: null, partitionCount: null, s
 maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
   jest.setTimeout(60_000)
   let db: Kysely<any>
+  let adminPool: { query: (sqlText: string) => Promise<unknown>; end: () => Promise<void> } | undefined
+  let schemaName: string | undefined
 
   beforeAll(async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }) })
-    await sql`create table if not exists entity_indexes (
+    schemaName = `om_test_orphans_${randomUUID().replace(/-/g, '')}`
+    adminPool = new Pool({ connectionString: PG_URL })
+    await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
+    db = new Kysely<any>({
+      dialect: new PostgresDialect({
+        pool: new Pool({ connectionString: scopedUrl.toString() }),
+      }),
+    })
+    await sql`create table entity_indexes (
       id uuid primary key default gen_random_uuid(),
       entity_type text not null,
       entity_id text not null,
@@ -53,7 +68,7 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
       updated_at timestamptz not null default now(),
       deleted_at timestamptz
     )`.execute(db)
-    await sql`create table if not exists search_tokens (
+    await sql`create table search_tokens (
       id uuid primary key default gen_random_uuid(),
       entity_type text not null,
       entity_id text not null,
@@ -67,9 +82,11 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
   })
 
   afterAll(async () => {
-    await sql`drop table if exists search_tokens`.execute(db)
-    await sql`drop table if exists entity_indexes`.execute(db)
-    await db.destroy()
+    await db?.destroy()
+    if (adminPool && schemaName) {
+      await adminPool.query(`drop schema if exists "${schemaName}" cascade`)
+      await adminPool.end()
+    }
   })
 
   beforeEach(async () => {
@@ -124,6 +141,39 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
     `.execute(db)
     return rows.rows.map((row) => row.entity_id)
   }
+
+  it('erases scoped orphan tokens with only the Query Index privacy driver', async () => {
+    const recordId = randomUUID()
+    const scope = { tenantId: TENANT, organizationId: ORG_A }
+    const ref = { entityType: ENTITY, recordId, organizationId: ORG_A }
+    await addToken(recordId, scope)
+    await addToken(recordId, { ...scope, organizationId: ORG_B })
+    await addToken(recordId, { ...scope, tenantId: OTHER_TENANT })
+    await addToken(recordId, scope, { entityType: OTHER_ENTITY })
+    expect(await projectionIds()).toEqual([])
+
+    const handler = createQueryIndexPrivacyHandler({ getKysely: () => db } as EntityManager)
+    const result = await handler.postErase({
+      scope,
+      mode: 'hard_delete',
+      subjects: [],
+      touchedRefs: [ref],
+      deletedRefs: [ref],
+      anonymizedRefs: [],
+      filesToDelete: [],
+    }, { dryRun: false })
+
+    expect(result).toMatchObject({ deleted: 1, pending: null })
+    const { rows } = await sql<{ entity_type: string; tenant_id: string; organization_id: string }>`
+      select entity_type, tenant_id, organization_id from search_tokens where entity_id = ${recordId}
+    `.execute(db)
+    expect(rows).toHaveLength(3)
+    expect(rows).toEqual(expect.arrayContaining([
+      { entity_type: ENTITY, tenant_id: TENANT, organization_id: ORG_B },
+      { entity_type: ENTITY, tenant_id: OTHER_TENANT, organization_id: ORG_A },
+      { entity_type: OTHER_ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+    ]))
+  })
 
   it('removes tokens whose projection the same run just purged', async () => {
     const scope = { tenantId: TENANT, organizationId: ORG_A }
@@ -277,7 +327,7 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
   it('purges projections when search_tokens does not exist', async () => {
     const scope = { tenantId: TENANT, organizationId: ORG_A }
     await addProjection('gone', scope)
-    await sql`drop table search_tokens`.execute(db)
+    await sql`drop table ${sql.id(schemaName!, 'search_tokens')}`.execute(db)
 
     try {
       await expect(purgeOrphans(db, { ...BASE, ...scope })).resolves.toBeUndefined()

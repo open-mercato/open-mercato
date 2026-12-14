@@ -76,7 +76,7 @@ export async function storeExportFile(
       ...(isExportTempFile(input.body) ? { sourcePath: input.body.filePath } : { buffer: input.body }),
       maxBytes: resolveExportFileMaxBytes(),
       // An export is data: no text extraction into the attachment row or search.
-      skipContentExtraction: true,
+      skipTextExtraction: true,
     })
     return { attachmentId: created.id, fileSize: created.fileSize }
   } catch (err) {

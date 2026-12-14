@@ -62,8 +62,9 @@ function makeHarness(options: {
       order.push('delete')
     }),
     toLocalPath: jest.fn(async () => ({ filePath: '/tmp/upload.csv', cleanup: async () => undefined })),
-    storeFromPath: jest.fn(async () => {
-      order.push('storeFromPath')
+    storeStream: jest.fn(async (payload: { stream: AsyncIterable<unknown> }) => {
+      order.push('storeStream')
+      for await (const _chunk of payload.stream) { /* drain like a real driver */ }
       return { storagePath: options.storedPath ?? 'tenant/org/upload.pdf' }
     }),
   }
@@ -135,9 +136,10 @@ describe('ScopedAttachmentUploadService', () => {
       code: 'privateAttachments',
       $or: [
         { tenantId: null, organizationId: null },
+        { tenantId, organizationId: null },
         { tenantId, organizationId },
       ],
-    })
+    }, expect.anything())
   })
 
   it('extracts text on an OCR partition unless the caller skips it for a generated file', async () => {
@@ -148,7 +150,7 @@ describe('ScopedAttachmentUploadService', () => {
     expect(extracting.attachment.content).toBe('extracted text')
 
     const skipping = makeHarness({ requiresOcr: true })
-    await skipping.service.upload({ ...csv, skipContentExtraction: true })
+    await skipping.service.upload({ ...csv, skipTextExtraction: true })
     expect(skipping.driver.toLocalPath).not.toHaveBeenCalled()
     expect(skipping.attachment.content ?? null).toBeNull()
   })
@@ -161,9 +163,9 @@ describe('ScopedAttachmentUploadService', () => {
       const { service, order, attachment, driver, quota } = makeHarness()
       const { buffer: _buffer, ...fileInput } = input
       await service.upload({ ...fileInput, fileName: 'export.csv', declaredMimeType: 'text/csv', sourcePath, maxBytes: 1024 })
-      expect(order).toEqual(['reserve', 'begin', 'storeFromPath', 'stored', 'persist', 'complete'])
+      expect(order).toEqual(['reserve', 'begin', 'storeStream', 'stored', 'persist', 'complete'])
       expect(driver.store).not.toHaveBeenCalled()
-      expect(driver.storeFromPath).toHaveBeenCalledWith(expect.objectContaining({ sourcePath, size: 20, storagePath: 'tenant/org/upload.pdf' }))
+      expect(driver.storeStream).toHaveBeenCalledWith(expect.objectContaining({ storagePath: 'tenant/org/upload.pdf' }))
       expect(quota.reserve).toHaveBeenCalledWith(expect.objectContaining({ bytes: 20 }))
       expect(attachment).toMatchObject({ fileSize: 20, mimeType: 'text/csv' })
       // The source stays with the caller.

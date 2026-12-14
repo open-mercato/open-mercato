@@ -9,14 +9,15 @@ const ContentSecurityPolicyContext = React.createContext<string | undefined>(und
 
 export function ContentSecurityPolicyProvider({ nonce, children }: { nonce?: string; children: React.ReactNode }) {
   const [documentNonce] = React.useState(nonce)
-  if (typeof window !== 'undefined' && documentNonce) {
+  React.useInsertionEffect(() => {
+    if (!documentNonce) return
     const runtime = globalThis as typeof globalThis & { __webpack_nonce__?: string }
     runtime.__webpack_nonce__ = documentNonce
     __webpack_nonce__ = documentNonce
     // A strict CSP forbids eval: keep zod from compiling schemas with `new Function`. Its feature
     // probe is caught, but the browser still reports it as a CSP violation on every page.
     z.config({ jitless: true })
-  }
+  }, [documentNonce])
   return <ContentSecurityPolicyContext.Provider value={documentNonce}>{children}</ContentSecurityPolicyContext.Provider>
 }
 

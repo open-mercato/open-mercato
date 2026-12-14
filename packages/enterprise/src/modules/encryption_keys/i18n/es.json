@@ -1,0 +1,8 @@
+{
+  "encryption_keys.cli.discarded": "Se descartó el punto de control {checkpointId} (sobres de claves preparados eliminados: {count}).",
+  "encryption_keys.cli.noBinding": "ninguna",
+  "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, ámbitos={scopes}, época={baseEpoch}→{targetEpoch}{run}",
+  "encryption_keys.cli.rewrapRun": ", ejecución={checkpointId}",
+  "encryption_keys.cli.status": "Ejecución {checkpointId}: tipo={kind}, estado={status}, {sourceProfile} → {targetProfile}, época={baseEpoch}→{targetEpoch}, vinculación={bindingStatus}@{bindingEpoch}",
+  "encryption_keys.title": "Custodia de claves KMS en la nube Enterprise"
+}

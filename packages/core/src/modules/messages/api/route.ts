@@ -31,6 +31,7 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMessageActionData } from '../lib/actions'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
+import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
 import { getMessageType } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { attachOperationMetadataHeader } from '../lib/operationMetadata'
@@ -43,6 +44,7 @@ import {
 } from '../lib/routeHelpers'
 import { applyMessageParticipantScope } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
@@ -177,6 +179,7 @@ export async function GET(req: Request) {
 
   const em = ctx.container.resolve('em') as EntityManager
   const db = getDb(em) as any
+  const attachmentsAvailable = await isAttachmentsModuleAvailable(em)
 
   const searchIds = input.search
     ? await findMessageIdsBySearchTokens({
@@ -184,6 +187,7 @@ export async function GET(req: Request) {
         query: input.search,
         tenantId: scope.tenantId ?? null,
         organizationId: scope.organizationId,
+        keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
       })
     : undefined
 
@@ -276,7 +280,9 @@ export async function GET(req: Request) {
       q = input.hasObjects ? q.where(existsFn) : q.where(notExistsFn)
     }
 
-    if (input.hasAttachments !== undefined) {
+    if (input.hasAttachments === true && !attachmentsAvailable) {
+      q = q.where('m.id', '=', NO_MATCH_ID)
+    } else if (input.hasAttachments !== undefined && attachmentsAvailable) {
       const existsFn = (eb: any) => eb.exists(
         eb.selectFrom('attachments')
           .select(sql<number>`1`.as('one'))
@@ -357,7 +363,7 @@ export async function GET(req: Request) {
     return acc
   }, {} as Record<string, MessageObject[]>)
 
-  const attachmentCounts: AttachmentCountRow[] = messageIds.length > 0
+  const attachmentCounts: AttachmentCountRow[] = attachmentsAvailable && messageIds.length > 0
     ? await (getDb(em) as any)
         .selectFrom('attachments')
         .select(['record_id', sql<string>`count(*)`.as('count')])
@@ -671,7 +677,7 @@ export async function POST(req: Request) {
       )
     }
     const delegatedResponse = Response.json(
-      { id: delegated.messageId, threadId: delegated.threadId },
+      { id: delegated.messageId, threadId: delegated.threadId, deliveryEnqueueStatus: delegated.deliveryEnqueueStatus },
       { status: 201 },
     )
     await runMessageMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {

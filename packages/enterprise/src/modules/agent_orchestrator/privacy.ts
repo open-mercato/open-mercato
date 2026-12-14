@@ -1,0 +1,69 @@
+import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [
+    {
+      id: 'agent_orchestrator.runs',
+      subjectKinds: ['customers:person'],
+      tables: [
+        'process_instances',
+        'agent_runs',
+        'agent_spans',
+        'agent_tool_calls',
+        'agent_context_bundles',
+        'agent_guardrail_checks',
+        'agent_proposals',
+        'agent_corrections',
+        'agent_run_sessions',
+        'agent_run_artifacts',
+        'agent_eval_cases',
+        'agent_eval_case_runs',
+        'agent_eval_results',
+      ],
+      handler: 'agentOrchestratorPrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'dependant',
+      eraseOrder: 40,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase', 'retention'],
+      identifierKinds: ['person_id'],
+    },
+    {
+      id: 'agent_orchestrator.delegations',
+      subjectKinds: ['auth:user'],
+      tables: ['agent_delegation_grants'],
+      handler: 'agentDelegationsPrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'dependant',
+      eraseOrder: 50,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
+      identifierKinds: ['user_id'],
+    },
+  ],
+  exemptTables: {
+    agent_principals: {
+      reason: 'Agent service accounts, not natural persons; user_id identifies a protected non-human principal.',
+    },
+    agent_settings: {
+      reason: 'Agent UI configuration metadata (icons and tags); no personal data.',
+    },
+    agent_guardrail_sets: {
+      reason: 'Versioned guardrail rule definitions; no personal data.',
+    },
+    agent_eval_assertions: {
+      reason: 'Evaluation assertion rule definitions; no personal data.',
+    },
+    process_definitions: {
+      reason: 'Workflow process definition templates; created_by is a staff reference with no subject personal data.',
+    },
+    agent_eval_suite_runs: {
+      reason: 'Aggregate evaluation suite statistics; triggered_by is a staff reference with no per-person content.',
+    },
+    agent_metric_rollups: {
+      reason: 'Aggregated agent performance metrics with no per-person content.',
+    },
+  },
+}
+
+export default privacy
