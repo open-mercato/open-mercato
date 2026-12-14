@@ -1,5 +1,7 @@
 # Agent Invocation Access & Identity Binding
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Owner:** Patryk Lewczuk · **Created:** 2026-10-21
 > **Module:** `agent_orchestrator` (`packages/enterprise/src/modules/agent_orchestrator/`) · **Touches (additive):** `@open-mercato/shared` (command runtime context), `audit_logs` (index only), `ai_assistant` (optional dispatcher seam), `cli` generator (file-agent frontmatter)
 > **Extends:** [`next/2026-06-19-agent-identity-and-on-behalf-of.md`](./next/2026-06-19-agent-identity-and-on-behalf-of.md) (implemented P1–P4 per `next/IMPLEMENTATION-TRACE.md`). This spec does NOT redesign principals, grants, tokens or the no-bypass invariant; it closes the gaps between "the identity machinery exists" and "every entry point uses it".
