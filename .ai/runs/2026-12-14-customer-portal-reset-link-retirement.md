@@ -55,6 +55,8 @@ Decision change (review finding, 2026-12-14): the brief asked to delete links be
 
 ## Progress
 
+PR: #12569
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Retire links in the services
