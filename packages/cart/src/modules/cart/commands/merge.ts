@@ -31,6 +31,7 @@ import type { CartVisibilityResult } from '../lib/visibility'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { CartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { resolveCustomerSessionUserId } from '../lib/customerSession'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
@@ -424,6 +425,17 @@ function assertMergeScope(sessionCart: Cart, guestCart: Cart, storeId: string): 
   }
 }
 
+/**
+ * §8.4 (D-R5-21): a `sourceToken` that names an identified basket of another buyer is the same
+ * `404` as an unknown token, so nothing is merged into, adopted from or summed out of it. A
+ * guest source (`customerUserId` null) stays token-only.
+ */
+function assertSourceCartOwnedByRequester(guestCart: Cart, requesterCustomerUserId: string | null): void {
+  if (guestCart.customerUserId && guestCart.customerUserId !== requesterCustomerUserId) {
+    throw notFound('[internal] source cart not found')
+  }
+}
+
 function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
   assertCartNotLocked(sessionCart)
   if (
@@ -464,6 +476,8 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     // token, a cross-tenant token and a genuinely absent source cart all collapse to the
     // same 404 — never a distinguishable reason.
     if (!guestCart) throw notFound('[internal] source cart not found')
+    const requesterCustomerUserId = await resolveCustomerSessionUserId(ctx.request)
+    assertSourceCartOwnedByRequester(guestCart, requesterCustomerUserId)
     if (guestCart.id === sessionCart.id) throw badRequest('[internal] cannot merge a cart into itself')
     assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
     assertMergeableCartStates(sessionCart, guestCart)
@@ -610,6 +624,9 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
           if (guestCart.tokenHash !== hashCartToken(input.sourceToken)) {
             throw notFound('[internal] source cart not found')
           }
+          // §8.4: a guest source identified to another buyer after the pre-check is refused
+          // here, before any activity stamp, adoption or line move.
+          assertSourceCartOwnedByRequester(guestCart, requesterCustomerUserId)
           assertCartCurrencyUnchanged(sessionCart, expectedCurrencyCode)
           assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
           await recordBasketMutationActivity(em, sessionCart, now)
