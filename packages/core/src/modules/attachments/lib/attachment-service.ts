@@ -1,3 +1,4 @@
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
@@ -14,7 +15,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment, AttachmentPartition, AttachmentPrivacyCleanup } from '../data/entities'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
 import type { StorageDriverFactory } from './drivers'
 import { assertAttachmentStoragePartitionExists, isAttachmentStorageConfigurationError } from './drivers/storageValidation'
@@ -35,6 +36,7 @@ import {
   buildAttachmentContentDisposition,
   canRenderInlineAttachment,
   hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
 } from './security'
 import {
   isMultipartRequestWithinUploadLimit,
@@ -42,6 +44,7 @@ import {
   resolveAttachmentMultipartMaxBytes,
 } from './upload-limits'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './documentStructure/purge'
+import { deletePurgedDocumentSectionSearch, type DocumentSectionSearchEventBus } from './documentStructure/sectionSearchSync'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
@@ -261,6 +264,12 @@ export type AttachmentReadByIdsEntry = {
   openStream: () => Promise<Readable>
 }
 
+export type AttachmentDeleteByIdsResult = {
+  deleted: number
+  skippedShared: string[]
+  failedIds: string[]
+}
+
 export interface AttachmentService {
   validateUpload(input: {
     contentLength?: string | null
@@ -312,6 +321,11 @@ export interface AttachmentService {
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
   ): Promise<AttachmentReadByIdsEntry[]>
+  deleteByIds?(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+    opts?: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] },
+  ): Promise<AttachmentDeleteByIdsResult>
 }
 
 async function readRequestBodyWithinLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -384,6 +398,7 @@ export class DefaultAttachmentService implements AttachmentService {
     private readonly resolveScopedUploadService?: (() => ScopedAttachmentUploadService | null) | null,
     private readonly resolveAccessContext?: (() => AttachmentAccessContext) | null,
     private readonly resolveDataEngine?: (() => DataEngine | null) | null,
+    private readonly resolveSectionSearchEventBus?: () => DocumentSectionSearchEventBus | null,
   ) {}
 
   private async emitReleasedSideEffects(attachment: Attachment): Promise<void> {
@@ -414,7 +429,7 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
     }
     if (input.fileName && hasDangerousExecutableExtension(input.fileName)) {
-      throw new CrudHttpError(400, { error: 'Executable file types are not allowed as attachments.' })
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback })
     }
     if (typeof input.fileSize === 'number' && input.fileSize > resolveAttachmentMaxBytes(null)) {
       throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
@@ -438,7 +453,10 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment> {
     assertAttachmentScopeInvariant(input)
-    this.validateUpload({ fileName: input.fileName, fileSize: input.buffer.length })
+    if (hasDangerousExecutableUploadName(input.fileName, input.buffer)) {
+      throw new CrudHttpError(400, { error: SCOPED_UPLOAD_ERROR_MESSAGES.dangerous_executable.fallback })
+    }
+    this.validateUpload({ fileSize: input.buffer.length })
 
     // Delegate to the platform's scoped upload service rather than repeating its
     // work. It owns the fenced quota lease (reserve → storing → stored →
@@ -942,5 +960,143 @@ export class DefaultAttachmentService implements AttachmentService {
         return Readable.from(stored.buffer)
       },
     }))
+  }
+
+  async deleteByIds(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+    opts: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] } = {},
+  ): Promise<AttachmentDeleteByIdsResult> {
+    if (!scope.tenantId || ids.length === 0) {
+      return { deleted: 0, skippedShared: [], failedIds: [] }
+    }
+    const uniqueIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+    if (uniqueIds.length === 0) {
+      return { deleted: 0, skippedShared: [], failedIds: [] }
+    }
+
+    const touchedSet = new Set(
+      (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
+    )
+    const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
+    const scopeWhere = {
+      tenantId: scope.tenantId,
+      ...(scope.organizationId
+        ? { $or: [{ organizationId: scope.organizationId }, { organizationId: null }] }
+        : {}),
+    }
+    const where: FilterQuery<Attachment> = { ...scopeWhere, id: { $in: uniqueIds } }
+
+    const rows = await findWithDecryption(
+      this.em,
+      Attachment,
+      where,
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      decryptScope,
+    )
+
+    const skippedShared: string[] = []
+    const failedIds: string[] = []
+    let deleted = 0
+
+    const hasUntouchedAssignment = (attachment: Attachment) =>
+      touchedSet.size > 0 &&
+      (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
+        const isOwner = assignment.type === attachment.entityId && assignment.id === attachment.recordId
+        return !isOwner && !touchedSet.has(`${assignment.type}\0${assignment.id}`)
+      })
+
+    if (opts.dryRun) {
+      for (const row of rows) {
+        if (hasUntouchedAssignment(row)) skippedShared.push(row.id)
+        else deleted += 1
+      }
+      return { deleted, skippedShared, failedIds }
+    }
+
+    const rowsById = new Map(rows.map((row) => [row.id, row]))
+    for (const id of uniqueIds) {
+      try {
+        const row = rowsById.get(id)
+        if (row) {
+          const retained = await this.em.fork().transactional(async (tx) => {
+            const referenceIds = await lockAttachmentStorageReferences(tx, row)
+            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            if (!removal.removed) return false
+            const locked = await findOneWithDecryption<Attachment>(
+              tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,
+            )
+            if (!locked) return false
+            if (locked.partitionCode !== row.partitionCode || locked.storagePath !== row.storagePath) {
+              throw new Error('[internal] Attachment storage changed during privacy cleanup')
+            }
+            if (hasUntouchedAssignment(locked)) return true
+            const organizationId = locked.organizationId ?? scope.organizationId ?? null
+            const purge = organizationId ? await purgeDocumentStructure(
+              tx,
+              { attachmentId: id, tenantId: scope.tenantId, organizationId },
+              { flush: false },
+            ) : null
+            tx.persist(tx.create(AttachmentPrivacyCleanup, {
+              id,
+              tenantId: scope.tenantId,
+              organizationId,
+              partitionCode: locked.partitionCode,
+              storagePath: removal.releaseStorage ? locked.storagePath : null,
+              indexedSectionIds: purge?.indexedSectionIds ?? [],
+            }))
+            tx.remove(locked)
+            await tx.flush()
+            return false
+          })
+          if (retained) {
+            skippedShared.push(id)
+            continue
+          }
+        }
+
+        const cleaned = await this.em.fork().transactional(async (tx) => {
+          const cleanup = await findOneWithDecryption<AttachmentPrivacyCleanup>(
+            tx, AttachmentPrivacyCleanup, { ...scopeWhere, id },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, decryptScope,
+          )
+          if (!cleanup) return false
+          const { partitionCode, storagePath, indexedSectionIds, tenantId, organizationId } = cleanup
+          if (indexedSectionIds.length > 0) {
+            const eventBus = this.resolveSectionSearchEventBus?.()
+            if (!eventBus || !organizationId) {
+              throw new Error('[internal] Durable section search cleanup requires a scoped event bus')
+            }
+            await deletePurgedDocumentSectionSearch(eventBus, { tenantId, organizationId }, indexedSectionIds)
+          }
+          await clearAttachmentThumbnailCache(partitionCode, id, { throwOnFailure: true })
+          if (storagePath && (await lockAttachmentStorageReferences(tx, { partitionCode, storagePath })).length === 0) {
+            const driver = await this.storageDriverFactory.resolveForPartition(
+              partitionCode, organizationId ? { tenantId, organizationId } : undefined,
+            )
+            if (driver.deleteStrict) await driver.deleteStrict(partitionCode, storagePath)
+            else await driver.delete(partitionCode, storagePath)
+          }
+          tx.remove(cleanup)
+          await tx.flush()
+          return true
+        })
+        if (cleaned) deleted += 1
+      } catch (error) {
+        logger.warn('Failed to purge attachment during privacy post-erase', {
+          err: error,
+          attachmentId: id,
+          tenantId: scope.tenantId,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.privacy_delete_failed',
+          attributes: { attachmentId: id },
+        })
+        failedIds.push(id)
+      }
+    }
+
+    return { deleted, skippedShared, failedIds }
   }
 }

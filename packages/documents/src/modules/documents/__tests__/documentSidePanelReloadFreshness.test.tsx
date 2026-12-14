@@ -1,11 +1,13 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const apiCallMock = jest.fn()
 const panelApiCallMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
+const scopedHeadersMock = jest.fn((_headers: unknown, operation: () => unknown) => operation())
 const translate = (key: string) => key
 
 jest.mock('next/dynamic', () => ({
@@ -16,9 +18,8 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translat
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
-  withScopedApiRequestHeaders: (_headers: unknown, operation: () => unknown) => operation(),
+  withScopedApiRequestHeaders: (headers: unknown, operation: () => unknown) => scopedHeadersMock(headers, operation),
 }))
-jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({ buildOptimisticLockHeader: () => ({}) }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
     runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
@@ -26,9 +27,6 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   }),
 }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn(() => false) }))
-jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
-  useConfirmDialog: () => ({ confirm: jest.fn(async () => false), ConfirmDialogElement: null }),
-}))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/SectionHeader', () => ({
   SectionHeader: ({ title, action }: { title: string; action?: React.ReactNode }) => <div><h2>{title}</h2>{action}</div>,
@@ -135,6 +133,48 @@ describe('document side-panel reload freshness', () => {
     })
     expect(screen.queryByText('Stale company')).toBeNull()
     expect(screen.getByText('Fresh company')).toBeTruthy()
+  })
+
+  it('keeps the record link on cancel and deletes it with its current version on confirm', async () => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: {
+        configurable: true,
+        value(this: HTMLDialogElement) { this.setAttribute('open', '') },
+      },
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) { this.removeAttribute('open') },
+      },
+    })
+    panelApiCallMock
+      .mockResolvedValueOnce(relatedRecordsResponse('Fresh company'))
+      .mockResolvedValueOnce({ ok: true, status: 200, result: { items: [] } })
+
+    render(<RelatedRecordsPanel documentId={DOCUMENT_ID} canEdit editor={null} />)
+    const unlink = await screen.findByRole('button', { name: 'documents.relatedRecords.actions.unlink' })
+    fireEvent.click(unlink)
+    const confirmation = await screen.findByRole('alertdialog', { name: 'documents.relatedRecords.confirmUnlink' })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'ui.dialogs.confirm.cancelText' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    expect(screen.getByText('Fresh company')).toBeTruthy()
+    fireEvent.click(unlink)
+    const reopened = await screen.findByRole('alertdialog', { name: 'documents.relatedRecords.confirmUnlink' })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'documents.relatedRecords.actions.unlink' }))
+
+    await waitFor(() => expect(screen.queryByText('Fresh company')).toBeNull())
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      `/api/documents/${DOCUMENT_ID}/links/fresh-company-link`,
+      { method: 'DELETE' },
+      { errorMessage: 'documents.relatedRecords.error.unlink' },
+    )
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT },
+      expect.any(Function),
+    )
   })
 
   it('lists the documents that reference this one from the paged list envelope', async () => {

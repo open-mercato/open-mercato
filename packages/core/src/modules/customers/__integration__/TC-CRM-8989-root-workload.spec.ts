@@ -10,12 +10,16 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 
-test('TC-CRM-8989: cold concurrent and warm callers reuse bootstrap while isolating owned services', async ({}, testInfo) => {
-  const [{ bootstrapFromAppRoot }, runtime] = await Promise.all([
-    importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
-    importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container'),
-  ])
+test.beforeAll(async () => {
+  test.setTimeout(60_000)
+  const { installNextSubpathResolveHook } = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook')>('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook')
+  installNextSubpathResolveHook()
+  const { bootstrapFromAppRoot } = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader')
   await bootstrapFromAppRoot(resolveAppRoot())
+})
+
+test('TC-CRM-8989: cold concurrent and warm callers reuse bootstrap while isolating owned services', async ({}, testInfo) => {
+  const runtime = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container')
   runtime.invalidateProcessContainer()
   const before = runtime.getProcessContainerStats()
   const containers: AppContainer[] = []
@@ -81,13 +85,12 @@ test('TC-CRM-8989: cold concurrent and warm callers reuse bootstrap while isolat
 })
 
 test('TC-CRM-8989: real concurrent worker callers keep auth, entity managers and event delivery isolated', async () => {
-  const [{ bootstrapFromAppRoot }, runtime, requestScope, { createPerJobWorkerHandler }] = await Promise.all([
-    importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
+  const [runtime, requestScope, { createPerJobWorkerHandler }] = await Promise.all([
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container'),
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/request-scope')>('@open-mercato/shared/lib/di/request-scope'),
     importFromAppRuntime<typeof import('@open-mercato/cli/lib/worker-job-handler')>('@open-mercato/cli/lib/worker-job-handler'),
   ])
-  await bootstrapFromAppRoot(resolveAppRoot())
+  runtime.invalidateProcessContainer()
   const containers: AppContainer[] = []
   const before = runtime.getProcessContainerStats()
   const jobEms = new Set<EntityManager>()

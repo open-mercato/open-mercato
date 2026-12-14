@@ -5,6 +5,7 @@ import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } fr
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
+import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
 import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
@@ -48,7 +49,7 @@ import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
   detectAttachmentMimeType,
-  hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
   isActiveContentAttachment,
   sanitizeAttachmentDisplayName,
   sanitizeUploadedFileName,
@@ -387,6 +388,11 @@ async function uploadAttachment(req: Request) {
       : null
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
+  const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
+  const metadata = mergeAttachmentMetadata(null, {
+    assignments: entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner),
+    tags,
+  })
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -410,6 +416,10 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  await assertUploadOwnerAccess({
+    auth, container, em, scope: { tenantId, organizationId: orgId },
+    owners: [primaryOwner, ...assignmentsFromForm],
+  })
   if (getAttachmentStoragePolicy() === 'legacy') await ensureDefaultPartitions(em)
   // Optional per-field validations
   let partitionFromField: string | null = null
@@ -439,11 +449,6 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (hasDangerousExecutableExtension(file.name)) {
-    return NextResponse.json({
-      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
-    }, { status: 400 })
-  }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
     return NextResponse.json({
@@ -466,6 +471,11 @@ async function uploadAttachment(req: Request) {
     }
   }
   const buf = Buffer.from(await file.arrayBuffer())
+  if (hasDangerousExecutableUploadName(file.name, buf)) {
+    return NextResponse.json({
+      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
+    }, { status: 400 })
+  }
   const safeName = sanitizeUploadedFileName(file.name)
   const displayName = sanitizeAttachmentDisplayName(file.name)
   const fileMimeType = detectAttachmentMimeType(buf, safeName, (file as any).type)
@@ -507,10 +517,6 @@ async function uploadAttachment(req: Request) {
   if (requestedPublicOverride) {
     return NextResponse.json({ error: t('attachments.errors.publicPartitionBlocked', 'Public storage partitions cannot be selected explicitly for this upload.') }, { status: 403 })
   }
-  const assignments = entityId === LIBRARY_ENTITY_ID
-    ? assignmentsFromForm
-    : upsertAssignment(assignmentsFromForm, { type: entityId, id: recordId })
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
   const attachmentId = randomUUID()
   assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
   // Creating an attachment adds owner links. Apply the same manage policy as reassignment
@@ -867,7 +873,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Owner policy or partition denies the upload', schema: errorSchema },
+        { status: 403, description: 'Owner policy, partition, or field constraints deny the upload', schema: errorSchema },
         { status: 404, description: 'Attachment owner is unavailable', schema: errorSchema },
         { status: 504, description: 'Owner authorization timed out', schema: errorSchema },
       ],

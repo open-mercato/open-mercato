@@ -37,6 +37,14 @@ import {
   type CustomFieldsetDto,
 } from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
+import {
+  applyRecordAccessToRowActionsNode,
+  collectAccessHiddenColumnIds,
+  disableGuardedRowActionItems,
+  resolveRowFieldAccessLevel,
+  rowDeniesEdit,
+} from './access/dataTableAccess'
+import { RecordAccessMaskedValue } from './access/RecordAccessMaskedValue'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
 import { useAppEvent } from './injection/useAppEvent'
@@ -53,6 +61,7 @@ import { Popover, PopoverTrigger, PopoverContent } from '../primitives/popover'
 import { parseISO } from 'date-fns/parseISO'
 import { formatDisplayDateTime } from '../primitives/date-format'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { tourAnchorProps, type TourAnchorParams } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT, useLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from './FlashMessages'
@@ -232,8 +241,32 @@ function getDataTableRecordId(row: unknown): string | undefined {
   return undefined
 }
 
-function resolveDataTableRowId<T>(row: T, index: number): string {
-  return getDataTableRecordId(row) ?? String(index)
+function resolveDataTableRowId<T>(row: T, index: number, parent?: { id: string }): string {
+  return getDataTableRecordId(row) ?? (parent ? `${parent.id}.${index}` : String(index))
+}
+
+function createExpandableRowIdResolver<T>(
+  data: T[],
+  getSubRows?: (row: T) => T[] | undefined,
+): (row: T, index: number, parent?: { id: string }) => string {
+  const explicitIds = new Set<string>()
+  function collectIds(rows: T[]) {
+    for (const row of rows) {
+      const id = getDataTableRecordId(row)
+      if (id !== undefined) explicitIds.add(id)
+      const children = getSubRows?.(row)
+      if (children?.length) collectIds(children)
+    }
+  }
+  collectIds(data)
+
+  return (row, index, parent) => {
+    const id = getDataTableRecordId(row)
+    if (id !== undefined) return id
+    let positionalId = resolveDataTableRowId(row, index, parent)
+    while (explicitIds.has(positionalId)) positionalId += ':'
+    return positionalId
+  }
 }
 
 type PageRowSelection<T> = {
@@ -412,6 +445,13 @@ export type DataTableProps<T extends RowData> = {
   disableRowClick?: boolean
   bulkActions?: BulkAction<T>[]
   selectionScopeKey?: string
+  /**
+   * Returns the accessible name for each row's bulk-selection checkbox. When
+   * provided, the result is used as the checkbox `aria-label` so screen-reader
+   * users can tell rows apart (e.g. "Select: Anna Nowak"). Without it, the
+   * checkbox falls back to the generic "Select row" label.
+   */
+  rowSelectionLabel?: (row: T) => string
 
   // Auto FilterBar options (rendered as toolbar when provided and no custom toolbar passed)
   searchValue?: string
@@ -447,6 +487,7 @@ export type DataTableProps<T extends RowData> = {
    */
   showSaveViewButton?: boolean
   embedded?: boolean
+  tourAnchor?: { anchor: string; params?: (row: T) => TourAnchorParams }
   onCustomFieldFilterFieldsetChange?: (fieldset: string | null, entityId?: string) => void
   customFieldFilterKeyExtras?: Array<string | number | boolean | null | undefined>
   injectionSpotId?: string
@@ -1497,6 +1538,7 @@ function DataTableImpl<T extends RowData>({
   disableRowClick = false,
   bulkActions: bulkActionsProp,
   selectionScopeKey,
+  rowSelectionLabel,
   searchValue,
   onSearchChange,
   searchPlaceholder,
@@ -1519,6 +1561,7 @@ function DataTableImpl<T extends RowData>({
   injectionContext,
   replacementHandle,
   extensionTableId: extensionTableIdProp,
+  tourAnchor,
   stickyFirstColumn = false,
   stickyActionsColumn = false,
   actionsColumnAlign = 'right',
@@ -1981,7 +2024,7 @@ function DataTableImpl<T extends RowData>({
       onSelect: () => action.onSelect(row, { navigate: (href: string) => router.push(href) }),
       placement: action.placement,
     }))
-    const baseNode = rowActions ? rowActions(row) : null
+    const baseNode = applyRecordAccessToRowActionsNode(rowActions ? rowActions(row) : null, row)
     if (!injectedItems.length) return baseNode
     if (React.isValidElement(baseNode)) {
       const baseItems = (baseNode.props as { items?: RowActionItem[] }).items
@@ -1999,10 +2042,10 @@ function DataTableImpl<T extends RowData>({
             (entry) => entry.id ?? '',
           )
         }
-        return <RowActions items={merged} />
+        return <RowActions items={rowDeniesEdit(row) ? disableGuardedRowActionItems(merged) : merged} />
       }
     }
-    return <RowActions items={injectedItems} />
+    return <RowActions items={rowDeniesEdit(row) ? disableGuardedRowActionItems(injectedItems) : injectedItems} />
   }, [injectedRowActions, rowActions, router, t])
 
   // Locale-aware for the same reason the detail fields are: with no env override a table cell and
@@ -2102,6 +2145,10 @@ function DataTableImpl<T extends RowData>({
   // Opt-in expansion: enabled only when the host passes any expansion prop, so
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
+  const resolveRowId = React.useMemo(
+    () => expansionEnabled ? createExpandableRowIdResolver(clientFilteredData, getSubRows) : resolveDataTableRowId,
+    [clientFilteredData, expansionEnabled, getSubRows],
+  )
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
@@ -2111,6 +2158,16 @@ function DataTableImpl<T extends RowData>({
     }
     setInternalExpanded((prev) => (typeof updater === 'function' ? updater(prev) : updater))
   }, [onExpandedChange])
+  const accessHiddenColumnIds = React.useMemo(
+    () => collectAccessHiddenColumnIds(clientFilteredData, mergedColumns as Array<{ id?: unknown; accessorKey?: unknown }>),
+    [clientFilteredData, mergedColumns],
+  )
+  const effectiveColumnVisibility = React.useMemo<VisibilityState>(() => {
+    if (!accessHiddenColumnIds.length) return columnVisibility
+    const next: VisibilityState = { ...columnVisibility }
+    for (const columnId of accessHiddenColumnIds) next[columnId] = false
+    return next
+  }, [accessHiddenColumnIds, columnVisibility])
   const table = useLegacyTable<T>({
     data: clientFilteredData,
     columns: mergedColumns,
@@ -2119,6 +2176,7 @@ function DataTableImpl<T extends RowData>({
     ...(expansionEnabled ? {
       getSubRows: getSubRows as ((row: T) => T[] | undefined) | undefined,
       getExpandedRowModel: getExpandedRowModel(),
+      autoResetExpanded: false,
       getRowCanExpand: (row) => {
         if (typeof expandable === 'function') return expandable(row.original as T)
         if (expandable === true) return true
@@ -2129,8 +2187,8 @@ function DataTableImpl<T extends RowData>({
     manualSorting: manualSorting === true,
     sortDescFirst: false,
     enableMultiSort: false,
-    getRowId: resolveDataTableRowId,
-    state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
+    getRowId: resolveRowId,
+    state: { sorting, columnVisibility: effectiveColumnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {
       const next = typeof updater === 'function' ? updater(sorting) : updater
@@ -2154,6 +2212,29 @@ function DataTableImpl<T extends RowData>({
     },
   })
   React.useEffect(() => { if (sortingProp) setSorting(sortingProp) }, [sortingProp])
+  const expansionRows = expansionEnabled ? table.getCoreRowModel().flatRows : undefined
+  const previousExpansionRows = React.useRef(expansionRows)
+  React.useLayoutEffect(() => {
+    const previous = previousExpansionRows.current
+    previousExpansionRows.current = expansionRows
+    // Explicit expand-all stays expand-all. Individual positional keys cannot
+    // identify the same record after a refetch, even if the new row has an ID.
+    if (!previous || !expansionRows || previous === expansionRows || expandedState === true) return
+    if (Object.keys(expandedState).length === 0) return
+    const positionalIds = new Set<string>()
+    for (const rows of [previous, expansionRows]) {
+      for (const row of rows) {
+        if (getDataTableRecordId(row.original) === undefined && expandedState[row.id]) positionalIds.add(row.id)
+      }
+    }
+    if (positionalIds.size === 0) return
+    handleExpandedChange((current) => {
+      if (current === true) return current
+      const retained = { ...current }
+      for (const id of positionalIds) delete retained[id]
+      return retained
+    })
+  }, [expandedState, expansionRows, handleExpandedChange])
   const allRows = table.getRowModel().rows
   const selectionInScope = hasInjectedBulkActions && selection?.page === pagination?.page &&
     (selection?.scopeKey === undefined || selectionScopeKey === undefined || selection.scopeKey === selectionScopeKey)
@@ -2251,7 +2332,9 @@ function DataTableImpl<T extends RowData>({
     for (const [key, value] of Object.entries(columnVisibility)) {
       if (typeof value === 'boolean') visibility[key] = value
     }
+    const accessHiddenColumnIdSet = new Set(accessHiddenColumnIds)
     for (const column of table.getAllLeafColumns()) {
+      if (accessHiddenColumnIdSet.has(column.id)) continue
       visibility[column.id] = column.getIsVisible()
     }
     // When the host page wires an advanced-filter tree, persist that as the
@@ -2281,7 +2364,7 @@ function DataTableImpl<T extends RowData>({
       searchValue,
     }
     return sanitizePerspectiveSettings(candidate) ?? {}
-  }, [table, columnOrder, columnVisibility, columnSizing, sorting, filterValues, searchValue, advancedFilter])
+  }, [table, columnOrder, columnVisibility, accessHiddenColumnIds, columnSizing, sorting, filterValues, searchValue, advancedFilter])
 
   const applyPerspectiveSettings = React.useCallback((
     settings: PerspectiveSettings,
@@ -2937,6 +3020,7 @@ function DataTableImpl<T extends RowData>({
   const handleColumnChooserToggle = React.useCallback((key: string) => {
     const column = table.getColumn(key)
     if (!column) return
+    if (accessHiddenColumnIds.includes(key)) return
     const nextVisible = !column.getIsVisible()
     if (nextVisible) {
       setColumnOrder((prev) => (prev.includes(key) ? prev : [...prev, key]))
@@ -2948,7 +3032,7 @@ function DataTableImpl<T extends RowData>({
       return next
     })
     column.toggleVisibility(nextVisible)
-  }, [table])
+  }, [table, accessHiddenColumnIds])
 
   const handleColumnChooserReorder = React.useCallback((newOrder: string[]) => {
     setColumnOrder(newOrder)
@@ -3148,7 +3232,26 @@ function DataTableImpl<T extends RowData>({
   }, [])
 
   const paginationNode = React.useMemo(() => {
-    if (!pagination || pagination.total === 0) return null
+    if (!pagination) return null
+    if (error) {
+      if (pagination.page <= 1) return null
+      return (
+        <nav aria-label={t('ui.dataTable.pagination.navAriaLabel', 'Table pagination')} className="border-t px-4 py-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              pagination.onPageChange(pagination.page - 1)
+              scrollTableIntoView()
+            }}
+          >
+            {t('ui.pagination.previous.ariaLabel', 'Previous page')}
+          </Button>
+        </nav>
+      )
+    }
+    if (pagination.total === 0) return null
 
     const { page, totalPages, onPageChange, durationMs, cacheStatus } = pagination
     const totalIsCapped = pagination.totalIsCapped === true
@@ -3233,7 +3336,7 @@ function DataTableImpl<T extends RowData>({
         />
       </div>
     )
-  }, [pagination, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
+  }, [pagination, error, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
 
   // Auto filters: fetch custom field defs when requested
   const resolvedEntityIds = React.useMemo(() => {
@@ -3436,7 +3539,7 @@ function DataTableImpl<T extends RowData>({
 
   const visibleColumnKeys = React.useMemo(
     () => table.getAllLeafColumns().filter((c) => c.getIsVisible()).map((c) => c.id),
-    [table, columnVisibility, columns],
+    [table, effectiveColumnVisibility, columns],
   )
 
   const trackedBulkProgressJobIdsRef = React.useRef(new Set<string>())
@@ -4268,6 +4371,7 @@ function DataTableImpl<T extends RowData>({
               <TableRow>
                 <TableCell colSpan={mergedColumns.length + (rowActions || injectedRowActions.length > 0 ? 1 : 0) + (hasInjectedBulkActions ? 1 : 0)} className="p-0">
                   <div
+                    role={typeof error === 'string' ? 'alert' : undefined}
                     className={cn('sticky left-0 flex min-h-24 items-center justify-center px-4 text-center text-destructive', scrollViewportWidth ? '' : 'w-fit')}
                     style={scrollViewportWidth ? { width: scrollViewportWidth } : undefined}
                   >
@@ -4296,6 +4400,14 @@ function DataTableImpl<T extends RowData>({
                   <TableRow 
                     key={row.id} 
                     data-state={row.getIsSelected() && 'selected'}
+                    {...(tourAnchor
+                      ? tourAnchorProps(
+                          tourAnchor.anchor,
+                          tourAnchor.params
+                            ? tourAnchor.params(row.original as T)
+                            : { id: resolveDataTableRowId(row.original as T, row.index) },
+                        )
+                      : {})}
                     className={cn('group/row', isClickable && 'cursor-pointer hover:bg-muted/50 transition-colors')}
                     onClick={isClickable ? (e) => {
                       // Don't trigger row click if clicking on actions cell
@@ -4319,7 +4431,7 @@ function DataTableImpl<T extends RowData>({
                         <Checkbox
                           checked={row.getIsSelected()}
                           onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
-                          aria-label={t('ui.dataTable.bulkAction.selectRow', 'Select row')}
+                          aria-label={rowSelectionLabel ? rowSelectionLabel(row.original as T) : t('ui.dataTable.bulkAction.selectRow', 'Select row')}
                           onClick={(event) => event.stopPropagation()}
                         />
                       </TableCell>
@@ -4369,7 +4481,17 @@ function DataTableImpl<T extends RowData>({
                       // max-width so the cell truncates at the dragged column width.
                       const sizedWidth = enableColumnResize && columnId ? columnSizing[columnId] : undefined
                       const effectiveMaxWidth = typeof sizedWidth === 'number' ? `${sizedWidth}px` : maxWidth
-                      const wrappedContent = shouldTruncate ? (
+                      const cellAccessLevel = resolveRowFieldAccessLevel(row.original, accessorKey ? [accessorKey, columnId] : [columnId])
+                      const cellAccessRestricted = cellAccessLevel === 'hidden' || cellAccessLevel === 'masked'
+                      const wrappedContent = cellAccessRestricted ? (
+                        <RecordAccessMaskedValue
+                          entityId={resolvedEntityIds[0]}
+                          recordId={getDataTableRecordId(row.original)}
+                          field={accessorKey || columnId}
+                          level={cellAccessLevel}
+                          value={cellValue}
+                        />
+                      ) : shouldTruncate ? (
                         <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
                           {content}
                         </TruncatedCell>

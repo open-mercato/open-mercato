@@ -11,14 +11,17 @@ import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/p
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
+import { CustomerEntity, CustomerAddress, CustomerInteraction, CustomerPersonProfile } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY } from '@open-mercato/shared/lib/access/types'
+import { createRecordAccessFixtureHooks, isRecordAccessFixtureEnabled } from './lib/testing/recordAccessFixture'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
 import {
@@ -140,8 +143,46 @@ export function register(container: AppContainer) {
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),
         container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+        container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       ),
     ),
+    customerPersonLookupService: asScopedService((container) => {
+      const em = container.resolve<EntityManager>('em')
+      return {
+        async getProfileIds(
+          scope: { tenantId: string; organizationId?: string },
+          personEntityIds: readonly string[],
+        ): Promise<ReadonlyMap<string, string>> {
+          if (!scope.tenantId || personEntityIds.length === 0) return new Map()
+          const profiles = await em.find(
+            CustomerPersonProfile,
+            {
+              tenantId: scope.tenantId,
+              ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+              entity: { $in: [...personEntityIds] },
+            },
+            { fields: ['id', 'entity'] as const },
+          )
+          return new Map(profiles.map((profile) => [profile.entity.id, profile.id]))
+        },
+        async getProfileId(
+          scope: { tenantId: string; organizationId?: string },
+          personEntityId: string,
+        ): Promise<string | null> {
+          if (!scope.tenantId || !personEntityId) return null
+          const profile = await em.findOne(
+            CustomerPersonProfile,
+            {
+              tenantId: scope.tenantId,
+              ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+              entity: personEntityId,
+            },
+            { fields: ['id'] as const },
+          )
+          return profile?.id ?? null
+        },
+      }
+    }),
     [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
       createCustomerCompanyReferenceResolver(
         container.resolve<EntityManager>('em'),
@@ -161,10 +202,22 @@ export function register(container: AppContainer) {
       ),
     ),
   })
+  if (isRecordAccessFixtureEnabled()) registerRecordAccessFixture(container)
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already
   // resolves the hand-wired readers above from the global store, so this
   // module no longer needs its own DI binding.
+}
+
+function registerRecordAccessFixture(container: AppContainer) {
+  container.register({
+    [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).queryHook,
+    ),
+    [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: asScopedService((scope) =>
+      createRecordAccessFixtureHooks(() => scope.resolve<EntityManager>('em')).fieldHook,
+    ),
+  })
 }
 
 defineProcessDiRegistrar(register)
