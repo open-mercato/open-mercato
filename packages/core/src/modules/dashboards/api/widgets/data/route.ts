@@ -9,6 +9,7 @@ import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featur
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
@@ -104,9 +105,14 @@ export async function POST(req: Request) {
 
   try {
     const cache = container.resolve<CacheStrategy>('cache')
+    const cachePartitionKey = buildWidgetDataCachePartitionKey({
+      actorUserId: auth.sub,
+      userFeatures,
+      isSuperAdmin: auth.isSuperAdmin,
+    })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds },
+      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),
