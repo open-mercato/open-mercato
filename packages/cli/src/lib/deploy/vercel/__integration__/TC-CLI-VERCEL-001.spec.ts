@@ -27,6 +27,22 @@ test.describe('standalone Vercel preview', () => {
       const command = attempt === 0 ? args : [cli, 'deploy', 'vercel', '--allow-protection-bypass']
       const { stdout } = await exec(process.execPath, command, { cwd, env: process.env, maxBuffer: 8 * 1024 * 1024 })
       expect(stdout).toMatch(/^Vercel Preview: https:\/\/[a-z\d-]+\.vercel\.app\/?$/m)
+      if (attempt === 0) {
+        const deploymentUrl = stdout.match(/^Vercel Preview: (https:\/\/[a-z\d-]+\.vercel\.app\/?)$/m)![1]
+        const listArgs = ['api', `/v6/deployments?projectId=${projectLink.projectId}&teamId=${projectLink.orgId}&limit=1`, '--scope', process.env.OM_VERCEL_TEST_TEAM!]
+        const latestDeploymentId = async () => {
+          const response = await exec('vercel', listArgs, { cwd })
+          const { deployments } = JSON.parse(response.stdout)
+          expect(`https://${deployments[0].url}`).toBe(new URL(deploymentUrl).origin)
+          return deployments[0].uid
+        }
+        const before = await latestDeploymentId()
+        const verified = await exec(process.execPath, [cli, 'deploy', 'vercel', '--verify', deploymentUrl, '--allow-protection-bypass'], {
+          cwd, env: { PATH: process.env.PATH, HOME: process.env.HOME, CI: '1', VERCEL_TOKEN: process.env.VERCEL_TOKEN },
+        })
+        expect(verified.stdout).toContain(deploymentUrl)
+        expect(await latestDeploymentId()).toBe(before)
+      }
       const confirmed = JSON.parse(await readFile(resolve(cwd, '.vercel/mercato-preview.json'), 'utf8'))
       expect(confirmed.endpointId).toBe(process.env.OM_VERCEL_TEST_NEON_ENDPOINT)
       expect(JSON.parse(await readFile(linkPath, 'utf8'))).toMatchObject({

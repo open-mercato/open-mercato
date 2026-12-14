@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { copyPreviewSource, runVercelPreview } from '../live'
+import { copyPreviewSource, runVercelPreview, verifyLinkedVercelPreview } from '../live'
 
 const serverProject = { id: 'prj_123', name: 'shop', accountId: 'team_456' }
 const team = { id: 'team_456', slug: 'commerce' }
@@ -85,7 +85,10 @@ function setup(fresh = false, exists = true) {
       expect(args).not.toContain('--prod')
       return JSON.stringify({ status: 'ok', deployment })
     }
-    if (verb === 'curl') return JSON.stringify({ status: 'ok' })
+    if (verb === 'curl') {
+      await writeFile(args[args.indexOf('--output') + 1], JSON.stringify({ status: 'ok' }))
+      return '200'
+    }
     throw new Error(`Unexpected command ${verb} ${sub}`)
   })
   const deps = { run, release, fetch, stageSource }
@@ -252,6 +255,47 @@ it('uses protection bypass only on opt-in and verifies semantic health', async (
   await expect(runVercelPreview({ ...opts, allowProtectionBypass: true }, deps)).resolves.toMatchObject({ url })
   deps.fetch.mockResolvedValueOnce(Response.json({ status: 'degraded' }))
   await expect(runVercelPreview(opts, deps)).rejects.toThrow('did not pass /api/healthz')
+})
+
+const linked = { projectId: serverProject.id, orgId: team.id }
+const verifiedDeployment = {
+  id: 'dpl_preview', url: new URL(url).hostname, projectId: linked.projectId, ownerId: linked.orgId,
+  readyState: 'READY', target: null,
+}
+
+it('recovers a failed deployment health check without repeating staging, release or deployment', async () => {
+  const { deps, opts } = setup()
+  deps.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow(`mercato deploy vercel --verify ${url}`)
+  const before = deps.run.mock.calls.length
+  deps.run.mockResolvedValueOnce(JSON.stringify(verifiedDeployment))
+  deps.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  await expect(verifyLinkedVercelPreview(cwd, linked, url, true, deps)).resolves.toBe(url)
+  const recovery = deps.run.mock.calls.slice(before).map(([, args]) => args)
+  expect(recovery.map(args => args[0])).toEqual(['api', 'curl'])
+  expect(recovery[0]).toEqual(['api', `/v13/deployments/${verifiedDeployment.url}?teamId=${team.id}`, '--scope', team.id])
+  expect(deps.run.mock.calls.filter(([, args]) => args[0] === 'deploy')).toHaveLength(1)
+  expect(deps.release).toHaveBeenCalledTimes(1)
+  expect(deps.stageSource).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { url: 'an-alias.vercel.app' }, { projectId: 'prj_other' }, { ownerId: 'team_other' },
+  { target: 'production' }, { target: 'staging' }, { target: undefined }, { readyState: 'BUILDING' },
+  { environment: 'development' }, { customEnvironmentId: 'env_staging' }, { customEnvironment: { slug: 'staging' } },
+])('rejects mismatched or ineligible deployment metadata before health verification: %j', async (changes) => {
+  const { deps } = setup()
+  deps.run.mockResolvedValueOnce(JSON.stringify({ ...verifiedDeployment, ...changes }))
+  await expect(verifyLinkedVercelPreview(cwd, linked, url, true, deps)).rejects.toThrow()
+  expect(deps.run).toHaveBeenCalledTimes(1)
+  expect(deps.fetch).not.toHaveBeenCalled()
+})
+
+it.each(['https://external.test', `${url}/admin`, `${url}?token=test`, 'http://shop-123.vercel.app', 'https://user@shop-123.vercel.app'])('rejects an invalid deployment URL before provider requests', async (invalid) => {
+  const { deps } = setup()
+  await expect(verifyLinkedVercelPreview(cwd, linked, invalid, true, deps)).rejects.toThrow('immutable HTTPS')
+  expect(deps.run).not.toHaveBeenCalled()
+  expect(deps.fetch).not.toHaveBeenCalled()
 })
 
 it.each([false, true])('stages local edits, ignores local secrets and preserves nested source directories (git=%s)', async (git) => {

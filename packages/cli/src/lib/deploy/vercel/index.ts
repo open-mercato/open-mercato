@@ -4,10 +4,11 @@ import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 
-const help = `Usage: mercato deploy vercel [--dry-run] [--scope <team>] [--project <name>] [--environment preview]
+const help = `Usage: mercato deploy vercel [--dry-run | --verify <deployment-url>] [--scope <team>] [--project <name>] [--environment preview]
 
 Deploy a standalone app to a Vercel Preview. A new Vercel project requires a separately approved first Production deployment of an empty static placeholder.
   --dry-run                      Inspect the plan without contacting Vercel or changing files.
+  --verify <deployment-url>      Check an existing immutable Preview URL from its linked app.
   --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
   --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
   --environment, --env <target>  Deployment target (preview).
@@ -54,6 +55,7 @@ function parseOptions(args: string[]) {
       options: {
         help: { type: 'boolean', short: 'h' },
         'dry-run': { type: 'boolean' },
+        verify: { type: 'string' },
         scope: { type: 'string' },
         project: { type: 'string' },
         'existing-neon-endpoint': { type: 'string' },
@@ -80,12 +82,23 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     throw new Error('Use a Vercel project name or ID and a team slug or ID.')
   }
 
+  if (options.verify !== undefined && (options['dry-run'] || options['existing-neon-endpoint'] !== undefined || options.scope || options.project)) {
+    throw new Error('--verify uses the local project link. Omit --dry-run, --existing-neon-endpoint, --scope and --project.')
+  }
+
   const manifest = manifestSchema.safeParse(await readJsonFile(join(cwd, 'package.json')))
   if (!manifest.success || !manifest.data.dependencies.next || !manifest.data.dependencies['@open-mercato/core']
     || manifest.data.dependencies['@open-mercato/core'].startsWith('workspace:')) {
     throw new Error('Run this command from a standalone Open Mercato Next.js app with build and generate scripts.')
   }
   const link = await readProjectLink(cwd)
+  if (options.verify !== undefined) {
+    if (!link) throw new Error('--verify requires a linked standalone app with .vercel/project.json.')
+    const { verifyLinkedVercelPreview } = await import('./live')
+    const url = await verifyLinkedVercelPreview(cwd, link, options.verify, options['allow-protection-bypass'] === true)
+    console.log(`Vercel Preview: ${url}`)
+    return
+  }
   if (link && options.scope?.startsWith('team_') && options.scope !== link.orgId) {
     throw new Error('The requested team ID differs from the local .vercel/project.json link.')
   }

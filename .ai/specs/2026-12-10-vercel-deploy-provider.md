@@ -25,6 +25,8 @@ A pilot of published scaffold 0.10.1 ran in Vercel Functions with Neon. The stan
 
 For the live preview milestone, use a fresh standalone scaffold and synthetic data. Deploy twice and verify stable project and database IDs. Check health, log in as two tenant admins through `POST /api/auth/login`, create a company through `POST /api/customers/companies`, and verify filtered list and direct detail reads as both tenants. Tenant A sees its record and tenant B receives an empty filtered list and a denied detail lookup. Inject a failed release before promotion and verify the prior deployment stays live.
 
+For verification recovery, retry a transient health response within a fixed budget. Accept only a ready immutable Preview owned by the linked project and team. On a protected Preview, exercise the opt-in authenticated probe. Verify that a separate `--verify` invocation reaches the same deployment without release credentials, migrations, an upload, or a new deployment ID.
+
 ## Changelog
 
 - 2026-12-10 — Opened the incremental implementation plan with CLI selection and dry-run as the first reviewable slice.
@@ -32,3 +34,4 @@ For the live preview milestone, use a fresh standalone scaffold and synthetic da
 - 2026-12-10 — Added the live Preview command, source staging and build profile, encrypted secrets, Neon endpoint confirmation, serialized release and protected health verification. A successful release records non-secret IDs for a subsequent linked deployment. Production promotion and worker, storage, cache and real-time support remain separate milestones.
 - 2026-12-10 — Verified the release failure gate on a linked Preview and rehearsed switching a protected test alias back to the prior deployment against the same schema. The same record remained readable only by its owning tenant on both deployments. Added durable interrupted-init detection for published scaffolds, retry key verification, and release progress reporting. Production traffic and rollback across a migrated schema require separate validation.
 - 2026-12-10 — A fresh project provisioned Neon and completed standalone initialization. Vercel CLI 68.9.0 then returned `first_deployment_production` before uploading the app. A Preview release requires prior deployment history. Check it before writing Preview secrets or initializing Neon, and keep approval of a first Production deployment outside the Preview command.
+- 2026-12-14 — Added bounded Preview health retries and a verification-only command for existing deployments.

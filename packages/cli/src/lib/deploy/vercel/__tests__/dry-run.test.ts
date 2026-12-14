@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runVercelDeploy } from '..'
+import * as live from '../live'
 
 describe('mercato deploy vercel', () => {
   let cwd: string
@@ -35,6 +36,32 @@ describe('mercato deploy vercel', () => {
     await expect(runVercelDeploy([], cwd)).rejects.toThrow('Provide --scope and --project')
     expect(await readdir(cwd)).toEqual(['package.json'])
   })
+
+  it('routes --verify through the linked project without invoking the deployment path', async () => {
+    await createScaffold()
+    const url = 'https://shop-123.vercel.app'
+    const link = { projectId: 'prj_123', orgId: 'team_456' }
+    const verify = jest.spyOn(live, 'verifyLinkedVercelPreview').mockResolvedValue(url)
+    const deploy = jest.spyOn(live, 'runVercelPreview')
+    try {
+      await expect(runVercelDeploy(['--verify', url], cwd)).rejects.toThrow('requires a linked standalone app')
+      await mkdir(join(cwd, '.vercel'))
+      await writeFile(join(cwd, '.vercel/project.json'), JSON.stringify(link))
+      await runVercelDeploy(['--verify', url, '--allow-protection-bypass'], cwd)
+      expect(verify).toHaveBeenCalledWith(cwd, link, url, true)
+      expect(deploy).not.toHaveBeenCalled()
+      expect(output).toHaveBeenCalledWith(`Vercel Preview: ${url}`)
+    } finally {
+      verify.mockRestore()
+      deploy.mockRestore()
+    }
+  })
+
+  it.each(['--dry-run', '--scope=commerce', '--project=shop', '--existing-neon-endpoint=ep-shop-test'])(
+    'rejects --verify combined with %s before reading the app', async argument => {
+      await expect(runVercelDeploy(['--verify=https://shop-123.vercel.app', argument], cwd)).rejects.toThrow('--verify uses the local project link')
+    },
+  )
 
   it('plans an unlinked standalone app without creating link or state files', async () => {
     await createScaffold()

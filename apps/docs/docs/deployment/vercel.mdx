@@ -54,6 +54,16 @@ If the initializer starts and exits before the provider records success, the pro
 
 On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)
 
+## Verify an existing Preview
+
+From the linked standalone app, pass the immutable deployment URL printed by the CLI. This checks `/api/healthz` on that deployment. It requires Vercel access to the linked project and can run without database or bootstrap credentials.
+
+```bash
+yarn mercato deploy vercel --verify https://<deployment-host>.vercel.app
+```
+
+If Vercel Deployment Protection requires authentication, repeat the command with `--allow-protection-bypass` to authorize Vercel CLI to use or create a protection bypass. Verification makes up to four health-check attempts, with delays of one, two, and four seconds. A temporary HTTP 503 can recover during that window. Success requires HTTP 200 and a JSON `status` of `ok`. You can repeat verification after resolving a persistent failure without submitting another build or running database migrations.
+
 ## Rehearse a Preview rollback
 
 Keep the previous verified deployment URL when releasing an update. Both versions must be able to read the current database schema. Switching the deployment that receives requests leaves Neon data and migrations in place.

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { resolveInitSuperadminCredentials } from '../../init-secrets'
+import { verifyPreviewHealth } from './health'
 import { prepareVercelBuildProfile } from './build-profile'
 import { runVercelPreviewRelease } from './release'
 
@@ -19,13 +20,13 @@ type Options = {
   allowProtectionBypass?: boolean
 }
 
-type Run = (command: string, args: string[], cwd: string, input?: string) => Promise<string>
+type Run = (command: string, args: string[], cwd: string, input?: string, signal?: AbortSignal) => Promise<string>
 
-const run: Run = (command, args, cwd, input) => new Promise((resolve, reject) => {
+const run: Run = (command, args, cwd, input, signal) => new Promise((resolve, reject) => {
   const env = Object.fromEntries(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR', 'XDG_CONFIG_HOME',
     'COREPACK_HOME', ...(command === 'vercel' ? ['VERCEL_TOKEN'] : [])]
     .flatMap((key) => process.env[key] ? [[key, process.env[key]]] : []))
-  const child = spawn(command, args, { cwd, env: { ...env, CI: '1', ...(command === 'corepack' ? { NODE_ENV: 'production' } : {}) }, stdio: 'pipe' })
+  const child = spawn(command, args, { cwd, signal, killSignal: 'SIGKILL', env: { ...env, CI: '1', ...(command === 'corepack' ? { NODE_ENV: 'production' } : {}) }, stdio: 'pipe' })
   const chunks: Buffer[] = []
   let size = 0
   child.stdout.on('data', (chunk: Buffer) => {
@@ -36,7 +37,9 @@ const run: Run = (command, args, cwd, input) => new Promise((resolve, reject) =>
   child.stderr.resume()
   child.stdin.on('error', () => {})
   child.stdin.end(input)
-  child.once('error', () => reject(new Error(`Could not start ${command}. Install it and check PATH.`)))
+  child.once('error', () => reject(new Error(signal?.aborted
+    ? `${command} ${args[0]} timed out.`
+    : `Could not start ${command}. Install it and check PATH.`)))
   child.once('close', (code) => {
     if (code === 0 && size <= 32 * 1024 * 1024) resolve(Buffer.concat(chunks).toString())
     else reject(new Error(`${command} ${args[0]} failed. Check the command, credentials and provider dashboard.`))
@@ -199,6 +202,36 @@ function endpoint(dsn: string | undefined) {
   }
 }
 
+function previewUrl(input: string): URL {
+  if (!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app\/?$/.test(input)) {
+    throw new Error('Expected the immutable HTTPS Vercel Preview URL without a path, query or fragment.')
+  }
+  return new URL(input)
+}
+
+const previewLookupSchema = z.object({
+  id: z.string().regex(/^dpl_[\w-]+$/), url: z.string(), ownerId: z.string(), projectId: z.string(),
+  readyState: z.literal('READY'), target: z.literal('preview').nullable(),
+  environment: z.literal('preview').optional(), customEnvironmentId: z.null().optional(), customEnvironment: z.null().optional(),
+})
+
+export async function verifyLinkedVercelPreview(
+  cwd: string, link: ProjectLink, input: string, allowProtectionBypass: boolean,
+  dependencies = { run, fetch: globalThis.fetch },
+): Promise<string> {
+  const url = previewUrl(input)
+  if (!/^team_[\w-]+$/.test(link.orgId) || !/^prj_[\w-]+$/.test(link.projectId)) {
+    throw new Error('Expected a Vercel team and project ID in .vercel/project.json.')
+  }
+  const path = `/v13/deployments/${url.hostname}?teamId=${link.orgId}`
+  const deployment = json(previewLookupSchema, await dependencies.run('vercel', ['api', path, '--scope', link.orgId], cwd), 'ready Preview deployment')
+  if (deployment.ownerId !== link.orgId || deployment.projectId !== link.projectId || deployment.url !== url.hostname) {
+    throw new Error('Supply the immutable Preview deployment URL belonging to the linked team and project.')
+  }
+  await verifyPreviewHealth({ url, scope: link.orgId, cwd, allowProtectionBypass }, dependencies)
+  return url.origin
+}
+
 export async function runVercelPreview(options: Options, dependencies = {
   run, stageSource, release: runVercelPreviewRelease, fetch: globalThis.fetch,
 }) {
@@ -337,21 +370,15 @@ export async function runVercelPreview(options: Options, dependencies = {
     console.log('Building and deploying the verified source to Vercel Preview…')
     const response = await dependencies.run('vercel', ['deploy', '--scope', scope, '--environment', 'preview', '--project', project.id, '--yes', '--json', '--build-env', 'OM_TYPES_VERIFIED=1'], app)
     const deployed = json(z.union([z.object({ deployment: deploymentSchema }).transform(value => value.deployment), deploymentSchema]), response, 'deployment')
-    const url = new URL(deployed.url)
-    if (url.protocol !== 'https:' || !url.hostname.endsWith('.vercel.app') || url.username || url.password || url.port || url.search || url.hash || url.pathname !== '/') {
-      throw new Error('Vercel returned an unexpected preview URL.')
+    const url = previewUrl(deployed.url)
+    console.log(`Checking the deployed Preview health endpoint at ${url.origin}…`)
+    try {
+      await verifyPreviewHealth({ url, scope, cwd: app, allowProtectionBypass: options.allowProtectionBypass === true }, dependencies)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Preview health verification failed.'
+      const bypass = options.allowProtectionBypass ? ' --allow-protection-bypass' : ''
+      throw new Error(`${message}\nVerify this deployment again: mercato deploy vercel --verify ${url.origin}${bypass}`)
     }
-    console.log('Checking the deployed Preview health endpoint…')
-    const health = await dependencies.fetch(new URL('/api/healthz', url), { redirect: 'manual', signal: AbortSignal.timeout(30_000) })
-    let body
-    if ([401, 403, 302, 307].includes(health.status)) {
-      if (!options.allowProtectionBypass) throw new Error(`Preview deployed at ${url.origin}. Verification is protected. Re-run with --allow-protection-bypass to allow vercel curl to obtain a protection bypass, or verify manually.`)
-      const text = await dependencies.run('vercel', ['curl', '/api/healthz', '--scope', scope, '--deployment', url.origin, '--', '--fail', '--silent', '--max-time', '30'], app)
-      body = json(z.object({ status: z.literal('ok') }), text, 'protected healthcheck')
-    } else if (health.ok) {
-      body = await health.json()
-    }
-    if (body?.status !== 'ok') throw new Error(`The deployed preview at ${url.origin} did not pass /api/healthz.`)
     await saveVerifiedEndpoint(cwd, selected, expected)
     return { url: url.origin, projectId: project.id, orgId: team.id }
   } finally {
