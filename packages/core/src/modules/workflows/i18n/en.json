@@ -1181,6 +1181,7 @@
   "workflows.instances.detail.type": "Instance Type",
   "workflows.instances.duration": "Duration",
   "workflows.instances.elapsed": "Elapsed",
+  "workflows.instances.errors.alreadyResumed": "This run was already resumed by another request.",
   "workflows.instances.errors.compensatedNotAdvanceable": "This run was compensated and cannot be advanced.",
   "workflows.instances.errors.stepNotManuallyAdvanceable": "This workflow step cannot be advanced manually.",
   "workflows.instances.fields.cancelledAt": "Cancelled At",
