@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SignInAttempt } from '../../../data/entities'
 import { profileSignInDtoSchema, profileSignInQuerySchema } from '../../../data/sign-in-query-validators'
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
   if (context instanceof NextResponse) return context
   const userId = userIdSchema.safeParse(context.auth.sub)
   if (!userId.success) return securityApiError(403, 'Forbidden')
-  const parsed = profileSignInQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams))
+  const parsed = profileSignInQuerySchema.safeParse(buildQueryParams(new URL(request.url).searchParams))
   if (!parsed.success) return securityApiError(400, 'Invalid query parameters')
 
   const { em, tenantId, config } = context

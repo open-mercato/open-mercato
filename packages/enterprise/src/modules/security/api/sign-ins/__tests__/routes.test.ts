@@ -144,6 +144,15 @@ test('personal history is scoped to the authenticated user without exposing admi
   })
 })
 
+test('rejects repeated sign-in filters before querying either list', async () => {
+  const admin = await getList(request('sign-ins?result=failure&result=success'))
+  const profile = await getProfile(request('profile/sign-ins?days=7&days=14'))
+  expect(admin.status).toBe(400)
+  expect(profile.status).toBe(400)
+  expect(mockFindAndCount).not.toHaveBeenCalled()
+  expect(mockFind).not.toHaveBeenCalled()
+})
+
 test('personal history rejects filters targeting other users and dates outside retention', async () => {
   expect(profileSignInQuerySchema.safeParse({ userId, ip: '203.0.113.9' }).success).toBe(false)
   const response = await getProfile(request('profile/sign-ins?days=91'))

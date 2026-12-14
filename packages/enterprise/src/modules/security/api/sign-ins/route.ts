@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SignInAttempt } from '../../data/entities'
 import { adminSignInDtoSchema, adminSignInQuerySchema } from '../../data/sign-in-query-validators'
@@ -18,7 +19,7 @@ export const metadata = signInAdminMetadata
 export async function GET(request: Request) {
   const context = await resolveAdminSignInContext(request)
   if (context instanceof NextResponse) return context
-  const parsed = adminSignInQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams))
+  const parsed = adminSignInQuerySchema.safeParse(buildQueryParams(new URL(request.url).searchParams))
   if (!parsed.success) return securityApiError(400, 'Invalid query parameters')
   const { em, tenantId, organizationIds } = context
   const { page, pageSize, sort } = parsed.data

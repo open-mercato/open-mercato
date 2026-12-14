@@ -65,9 +65,9 @@ describe('data exit secrets guard', () => {
   })
 
   it('omits denied columns and keeps the rest', () => {
-    expect(partitionColumns(['id', 'password_hash', 'email', 'email_hash'], new Set(['email_lookup']))).toEqual({
+    expect(partitionColumns(['id', 'password_hash', 'email', 'email_hash', 'ip_hash'], new Set(['email_lookup']))).toEqual({
       exported: ['id', 'email'],
-      omitted: ['password_hash', 'email_hash'],
+      omitted: ['password_hash', 'email_hash', 'ip_hash'],
     })
     expect(partitionColumns(['email_lookup'], new Set(['email_lookup'])).omitted).toEqual(['email_lookup'])
     expect(partitionColumns(['id', 'oauth_refresh_token', 'smtp_password', 'api_secret', 'input_tokens'])).toEqual({

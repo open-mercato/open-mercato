@@ -62,6 +62,7 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'undo_token',
   'delivery_claim_token',
   'email_hash',
+  'ip_hash',
   'external_email_hash',
   'recipient_hash',
   'primary_phone_digits_hash',
