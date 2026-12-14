@@ -17,6 +17,7 @@ export function matchingOrganizationEventScope(
   source: OrganizationEventSource,
   event: OrganizationEventSource,
 ) {
+  if (hasDatabaseInferredTenant(source)) return organizationEventScope(null)
   const matches = source.tenantId === event.tenantId && source.organizationId === event.organizationId
   return organizationEventScope(matches ? source : null)
 }

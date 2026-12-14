@@ -123,6 +123,7 @@ describe('handler', () => {
 
   it.each([
     ['matching parent', scope, scope],
+    ['database-inferred parent tenant', { ...scope, databaseTenantInferred: true }, noScope],
     ['missing parent scope', {}, noScope],
     ['different parent tenant', { ...scope, tenantId: 'tenant-2' }, noScope],
     ['different parent organization', { ...scope, organizationId: 'org-2' }, noScope],

@@ -135,6 +135,23 @@ describe('query_index delete_one coverage refresh throttling', () => {
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('checks missing-row parent provenance when databaseTenantInferred is %s', async (databaseTenantInferred) => {
+    const { ctx, emitEvent } = createContext()
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const parent = { ...ctx, ...scope, databaseTenantInferred }
+    await handleDeleteOne({
+      entityType: 'example:todo',
+      recordId: 'missing-1',
+      suppressCoverage: true,
+      ...scope,
+    }, parent)
+    expect(emitEvent).toHaveBeenCalledWith(
+      'search.delete_record',
+      expect.objectContaining({ recordId: 'missing-1', ...scope }),
+      databaseTenantInferred ? { tenantId: null, organizationId: null } : scope,
+    )
+  })
+
   it.each([false, true])('requires strict search acknowledgement in consistency mode %s', async (alwaysConsistent) => {
     mockIsReadProjectionAlwaysConsistent.mockReturnValue(alwaysConsistent)
     const { ctx, emitEvent } = alwaysConsistent ? createAlwaysConsistentContext() : createContext()
