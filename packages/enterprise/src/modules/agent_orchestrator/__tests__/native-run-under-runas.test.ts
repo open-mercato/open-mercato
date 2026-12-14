@@ -853,6 +853,7 @@ describe('ambient run correlation for tool writes', () => {
     expect(actionLog).toHaveBeenCalledTimes(1)
     const logged = actionLog.mock.calls[0][0]
     expect(logged.context).toEqual({
+      operationId: expect.any(String),
       correlation: { agentRunId: runId, correlationId: 'corr-1', agentId: AGENT_ID, agentVersion: expect.stringMatching(/^sha256:[0-9a-f]{16}$/) },
     })
     expect(getAmbientAuditCorrelation()).toBeNull()

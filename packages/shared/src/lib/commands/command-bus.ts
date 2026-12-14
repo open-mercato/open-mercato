@@ -815,8 +815,8 @@ export class CommandBus {
       const allInterceptors = getAllCommandInterceptorInstances()
       let interceptorMetadata = new Map<string, Record<string, unknown>>()
       let effectiveOptions: CommandExecutionOptions<TInput> = ambient
-        ? { ...options, operationId, ctx: { ...ambient.context, operationId } }
-        : { ...options, operationId, ctx: { ...options.ctx, operationId } }
+        ? { ...options, operationId, ctx: ambient.context }
+        : { ...options, operationId, ctx: options.ctx }
       let userFeatures: string[] = []
       const runBeforeExecuteInterceptors = async (baseOptions: CommandExecutionOptions<TInput>) => {
         const resolvedUserFeatures = allInterceptors.length
@@ -1143,7 +1143,7 @@ export class CommandBus {
         try {
           await withAtomicFlush(txEm, [async () => {
             const txCtx = bindReplayTransactionContext(effectiveOptions.ctx, txEm)
-            coreResult = await executeCore({ ...effectiveOptions, ctx: { ...txCtx, operationId } })
+            coreResult = await executeCore({ ...effectiveOptions, ctx: txCtx })
           }], { transaction: true, label: commandId })
         } catch (err) {
           this.drainPendingSideEffects(effectiveOptions.ctx.container)
