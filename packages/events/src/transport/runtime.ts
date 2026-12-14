@@ -1,9 +1,4 @@
 import { z } from 'zod'
-import {
-  POSTGRES_EVENT_TRANSPORT_ID,
-  POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME,
-  createPostgresEventTransport,
-} from '@open-mercato/event-transport-provider-postgres'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -50,8 +45,8 @@ export type BrowserEventTransportStateListener = (
   diagnostics: BrowserEventTransportDiagnostics,
 ) => void
 
-export const DEFAULT_POSTGRES_EVENT_TRANSPORT_ID = POSTGRES_EVENT_TRANSPORT_ID
-export const DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME = POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME
+export const DEFAULT_POSTGRES_EVENT_TRANSPORT_ID = 'open-mercato/postgres'
+export const DEFAULT_POSTGRES_EVENT_TRANSPORT_PACKAGE_NAME = '@open-mercato/event-transport-provider-postgres'
 
 export function isDefaultPostgresEventTransportSelector(selector: string | undefined): boolean {
   const trimmed = selector?.trim()
@@ -608,6 +603,7 @@ export async function resolvePostgresEventTransport(
       host.postgresRuntime = runtime
       return runtime
     }
+    const { createPostgresEventTransport } = await import('@open-mercato/event-transport-provider-postgres')
     const fallback = createPostgresEventTransport(undefined, env)
     host.postgresRuntime = fallback
     return fallback

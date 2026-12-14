@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises'
 import type { ConnectionOptions, Msg, NatsConnection, Status, Subscription } from '@nats-io/transport-node'
 import { verifyEventTransportConformance } from '@open-mercato/events/transport'
 import pkg from '../../package.json'
@@ -57,6 +58,7 @@ function createFakeNatsBroker() {
   let failConnect = false
   let outboundLength = 0
   const statusQueues: Array<AsyncQueue<Status>> = []
+  const connections: NatsConnection[] = []
   const connectOptionsLog: ConnectionOptions[] = []
 
   const connector: NatsConnectorLike = {
@@ -130,6 +132,7 @@ function createFakeNatsBroker() {
         },
       } as unknown as NatsConnection
 
+      connections.push(nc)
       return nc
     },
   }
@@ -139,6 +142,7 @@ function createFakeNatsBroker() {
     subscribeCalls,
     publishedFrames,
     connectOptionsLog,
+    connections,
     setFailConnect(value: boolean) {
       failConnect = value
     },
@@ -244,6 +248,53 @@ describe('@open-mercato/event-transport-provider-nats', () => {
     expect(parsed.servers).toEqual(['tls://nats-1.internal:4222', 'tls://nats-2.internal:4222'])
     expect(parsed.subject).toBe('om.events.browser.eu-west')
     expect(parsed.tls.enabled).toBe(true)
+  })
+
+  it('loads TLS and credentials asynchronously on first publish and after broker closure', async () => {
+    const broker = createFakeNatsBroker()
+    const files = ['/ca', '/cert', '/key', '/creds']
+    const read = jest.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('fixture'))
+    const transport = createNatsEventTransport({
+      servers: 'tls://nats.internal:4222',
+      namespace: 'prod',
+      tls: { enabled: true, caFile: '/ca', certFile: '/cert', keyFile: '/key' },
+      credsFile: '/creds',
+    }, {}, broker.connector)
+    try {
+      await transport.publish('first')
+      await broker.connections[0].close()
+      await transport.publish('second')
+      expect(read.mock.calls.map(([path]) => path)).toEqual([...files, ...files])
+      expect(broker.connectOptionsLog).toHaveLength(2)
+      for (const options of broker.connectOptionsLog) {
+        expect(options.authenticator).toEqual(expect.any(Function))
+        expect(options.tls).toMatchObject({
+          ca: Buffer.from('fixture'), cert: Buffer.from('fixture'), key: Buffer.from('fixture'),
+        })
+      }
+    } finally {
+      read.mockRestore()
+      await transport.close()
+    }
+  })
+
+  it('bounds a stalled credentials read and allows a fresh connection attempt', async () => {
+    const broker = createFakeNatsBroker()
+    const stalled = Promise.withResolvers<Buffer>()
+    const read = jest.spyOn(fs, 'readFile').mockReturnValueOnce(stalled.promise).mockResolvedValue(Buffer.from('fixture'))
+    const transport = createNatsEventTransport({
+      servers: 'tls://nats.internal:4222', namespace: 'prod', credsFile: '/creds', connectTimeoutMs: 250,
+    }, {}, broker.connector)
+    try {
+      await expect(transport.publish('first')).rejects.toMatchObject({ code: 'timeout' })
+      stalled.resolve(Buffer.from('late'))
+      await transport.publish('second')
+      expect(broker.connections).toHaveLength(1)
+      expect(broker.publishedFrames.map(({ payload }) => payload)).toEqual(['second'])
+    } finally {
+      read.mockRestore()
+      await transport.close()
+    }
   })
 
   it('subscribes without queue groups, delivers across replicas, and transitions state on disconnect/reconnect', async () => {

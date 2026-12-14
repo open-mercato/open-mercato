@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import {
   connect,
   credsAuthenticator,
@@ -115,10 +115,11 @@ function readOutboundBytes(nc: NatsConnection): number {
   return typeof length === 'number' && Number.isFinite(length) ? length : 0
 }
 
-function buildNatsConnectionOptions(
+async function buildNatsConnectionOptions(
   settings: ResolvedNatsEventTransportSettings,
   clientName: string,
-): ConnectionOptions {
+  signal: AbortSignal,
+): Promise<ConnectionOptions> {
   const opts: ConnectionOptions = {
     name: clientName,
     servers: settings.servers,
@@ -136,9 +137,9 @@ function buildNatsConnectionOptions(
       rejectUnauthorized: settings.tls.rejectUnauthorized,
     }
     try {
-      if (settings.tls.caFile) tlsOptions.ca = readFileSync(settings.tls.caFile)
-      if (settings.tls.certFile) tlsOptions.cert = readFileSync(settings.tls.certFile)
-      if (settings.tls.keyFile) tlsOptions.key = readFileSync(settings.tls.keyFile)
+      if (settings.tls.caFile) tlsOptions.ca = await readFile(settings.tls.caFile, { signal })
+      if (settings.tls.certFile) tlsOptions.cert = await readFile(settings.tls.certFile, { signal })
+      if (settings.tls.keyFile) tlsOptions.key = await readFile(settings.tls.keyFile, { signal })
     } catch {
       throw new EventTransportError(
         'invalid_configuration',
@@ -161,7 +162,7 @@ function buildNatsConnectionOptions(
     opts.authenticator = nkeyAuthenticator(textEncoder.encode(settings.nkeySeed))
   } else if (settings.credsFile) {
     try {
-      opts.authenticator = credsAuthenticator(readFileSync(settings.credsFile))
+      opts.authenticator = credsAuthenticator(await readFile(settings.credsFile, { signal }))
     } catch {
       throw new EventTransportError(
         'invalid_configuration',
@@ -266,10 +267,12 @@ export function createNatsEventTransport(
       return connection
     }
     if (!connectPromise) {
-      connectPromise = (async () => {
-        const opts = buildNatsConnectionOptions(settings, clientName)
+      const deadline = buildCombinedSignal(shutdown.signal, settings.connectTimeoutMs)
+      connectPromise = withSignalTimeout(async () => {
+        const opts = await buildNatsConnectionOptions(settings, clientName, deadline.signal)
+        deadline.signal.throwIfAborted()
         const nc = await connector.connect(opts)
-        if (closed) {
+        if (deadline.signal.aborted) {
           await nc.close().catch(() => undefined)
           throw new EventTransportError('unavailable', undefined, {
             providerId: NATS_EVENT_TRANSPORT_ID,
@@ -280,7 +283,8 @@ export function createNatsEventTransport(
         connectionConnected = true
         watchConnectionStatus(nc)
         return nc
-      })().finally(() => {
+      }, deadline.signal).finally(() => {
+        deadline.cleanup()
         connectPromise = null
       })
     }
