@@ -82,6 +82,8 @@ export type RunStepInstanceInput = {
   exitedAt?: string | Date | null
   executionTimeMs?: number | null
   retryCount?: number | null
+  /** Present while an INVOKE_AGENT attempt waits for an external agent runtime. */
+  deferredAgent?: { state: 'invoking' | 'pending'; runId: string | null } | null
 }
 
 export type StepRunState = {

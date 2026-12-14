@@ -7,6 +7,7 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, EXAMPLE_TODO_SOURCE } from './lib/interactionCompatibility'
@@ -52,9 +53,39 @@ type LoadedCustomerEntity = {
 // Caching
 // =============================================================================
 
-const entityIdCache = new Map<string, LoadedCustomerEntity | null>()
-const profileEntityCache = new WeakMap<Record<string, unknown>, Partial<Record<CustomerProfileKind, LoadedCustomerEntity | null>>>()
+const MAX_CONTEXT_ENTITY_CACHE_ENTRIES = 64
+
+// Per-indexing-context WeakMap caches so decrypted customer PII is never
+// retained across indexing runs, tenants, or process lifetime and is GC'd
+// once the SearchBuildContext completes. Null lookups are never cached.
+const entityIdCache = new WeakMap<SearchBuildContext, Map<string, LoadedCustomerEntity>>()
+const profileEntityCache = new WeakMap<SearchBuildContext, Partial<Record<CustomerProfileKind, LoadedCustomerEntity>>>()
 const todoCache = new WeakMap<Record<string, unknown>, unknown>()
+
+function buildEntityCacheKey(ctx: SearchContext, entityId: string): string {
+  return `${ctx.tenantId}:${ctx.organizationId ?? ''}:${entityId}`
+}
+
+function getContextEntityCache(ctx: SearchBuildContext): Map<string, LoadedCustomerEntity> {
+  let cache = entityIdCache.get(ctx)
+  if (!cache) {
+    cache = new Map<string, LoadedCustomerEntity>()
+    entityIdCache.set(ctx, cache)
+  }
+  return cache
+}
+
+function setContextEntityCache(ctx: SearchContext, entityId: string, loaded: LoadedCustomerEntity): void {
+  const cache = getContextEntityCache(ctx)
+  const key = buildEntityCacheKey(ctx, entityId)
+  if (cache.has(key)) {
+    cache.delete(key)
+  } else if (cache.size >= MAX_CONTEXT_ENTITY_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, loaded)
+}
 
 // =============================================================================
 // Query Configuration
@@ -151,11 +182,11 @@ function normalizeCustomerEntity(row: Record<string, unknown>): Record<string, u
   return normalized
 }
 
-function getProfileCache(record: Record<string, unknown>): Partial<Record<CustomerProfileKind, LoadedCustomerEntity | null>> {
-  let cache = profileEntityCache.get(record)
+function getProfileCache(ctx: SearchBuildContext): Partial<Record<CustomerProfileKind, LoadedCustomerEntity>> {
+  let cache = profileEntityCache.get(ctx)
   if (!cache) {
     cache = {}
-    profileEntityCache.set(record, cache)
+    profileEntityCache.set(ctx, cache)
   }
   return cache
 }
@@ -185,6 +216,10 @@ type CustomerEntityQueryOptions = {
   profileId?: string | null
 }
 
+function searchAccessSubject(ctx: SearchContext) {
+  return systemAccessSubject(ctx.tenantId ?? null, 'customers-search')
+}
+
 async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntityQueryOptions): Promise<LoadedCustomerEntity | null> {
   if (!ctx.queryEngine) return null
   const filters: Record<string, unknown> = {}
@@ -204,6 +239,7 @@ async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntity
     const result = await ctx.queryEngine.query('customers:customer_entity', {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId ?? undefined,
+      accessSubject: searchAccessSubject(ctx),
       filters,
       includeCustomFields: true,
       ...(shouldJoinProfileSource ? { customFieldSources: CUSTOMER_CUSTOM_FIELD_SOURCES } : {}),
@@ -228,13 +264,12 @@ async function loadCustomerEntityBundle(ctx: SearchContext, opts: CustomerEntity
 }
 
 async function loadCustomerEntityForProfile(ctx: SearchContext, kind: CustomerProfileKind): Promise<LoadedCustomerEntity | null> {
-  const cache = getProfileCache(ctx.record)
+  const cache = getProfileCache(ctx)
   if (cache[kind] !== undefined) return cache[kind] ?? null
   const entityIdHint = resolveCustomerEntityId(ctx.record)
   const profileIdRaw = ctx.record.id ?? null
   const profileId = profileIdRaw != null ? String(profileIdRaw) : null
   if (!entityIdHint && !profileId) {
-    cache[kind] = null
     return null
   }
   const loaded = await loadCustomerEntityBundle(ctx, {
@@ -242,12 +277,16 @@ async function loadCustomerEntityForProfile(ctx: SearchContext, kind: CustomerPr
     profileKind: kind,
     profileId,
   })
-  cache[kind] = loaded ?? null
+  if (loaded) {
+    cache[kind] = loaded
+  }
   const resolvedId = loaded?.entity?.id ?? entityIdHint
   if (resolvedId && typeof resolvedId === 'string') {
     ctx.record.entity_id ??= resolvedId
     ctx.record.entityId ??= resolvedId
-    entityIdCache.set(resolvedId, loaded ?? null)
+    if (loaded) {
+      setContextEntityCache(ctx, resolvedId, loaded)
+    }
   }
   if (loaded?.entity) {
     if (!ctx.record.entity) ctx.record.entity = loaded.entity
@@ -259,16 +298,21 @@ async function loadCustomerEntityForProfile(ctx: SearchContext, kind: CustomerPr
 async function loadCustomerEntityById(ctx: SearchContext, entityId: string | null | undefined): Promise<LoadedCustomerEntity | null> {
   const resolvedId = typeof entityId === 'string' && entityId.length ? entityId : null
   if (!resolvedId) return null
-  if (entityIdCache.has(resolvedId)) {
-    return entityIdCache.get(resolvedId) ?? null
+  const cache = entityIdCache.get(ctx)
+  const cacheKey = buildEntityCacheKey(ctx, resolvedId)
+  const cached = cache?.get(cacheKey)
+  if (cached) {
+    return cached
   }
   const loaded = await loadCustomerEntityBundle(ctx, { entityId: resolvedId })
-  entityIdCache.set(resolvedId, loaded ?? null)
+  if (loaded) {
+    setContextEntityCache(ctx, resolvedId, loaded)
+  }
   return loaded ?? null
 }
 
 async function getCustomerEntity(ctx: SearchContext, entityId?: string | null): Promise<Record<string, unknown> | null> {
-  const profileCache = profileEntityCache.get(ctx.record)
+  const profileCache = profileEntityCache.get(ctx)
   if (profileCache) {
     const cached = Object.values(profileCache).find((entry) => {
       if (!entry?.entity) return false
@@ -280,7 +324,7 @@ async function getCustomerEntity(ctx: SearchContext, entityId?: string | null): 
   const inline = getInlineCustomerEntity(ctx.record)
   if (inline && (!entityId || inline.id === entityId)) {
     if (inline.id && typeof inline.id === 'string') {
-      entityIdCache.set(inline.id, { entity: inline, customFields: {} })
+      setContextEntityCache(ctx, inline.id, { entity: inline, customFields: {} })
     }
     return inline
   }
@@ -335,6 +379,7 @@ async function loadRecord(ctx: SearchContext, entityId: string, recordId?: strin
   const res = await ctx.queryEngine.query(entityId, {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId ?? undefined,
+    accessSubject: searchAccessSubject(ctx),
     filters: { id: recordId },
     includeCustomFields: true,
     page: { page: 1, pageSize: 1 },
@@ -757,6 +802,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['primary_email', 'primary_phone', 'personal_email'],
         excluded: ['date_of_birth', 'government_id', 'ssn', 'tax_id'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_people',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.people.view'],
     },
@@ -841,6 +910,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['tax_id', 'registration_number'],
         excluded: ['bank_account', 'billing_info', 'credit_info'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_companies',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.companies.view'],
     },
@@ -859,8 +952,6 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         if (parent?.display_name) lines.push(`Customer: ${parent.display_name}`)
         lines.push(`Note: ${ctx.record.body ?? ''}`)
-        if (ctx.record.appearance_icon) lines.push(`Icon: ${ctx.record.appearance_icon}`)
-        if (ctx.record.appearance_color) lines.push(`Color: ${ctx.record.appearance_color}`)
 
         const presenter: SearchResultPresenter | undefined = parent?.display_name
           ? {
@@ -920,6 +1011,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['body'],
         hashOnly: [],
         excluded: [],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -1010,6 +1103,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['title', 'description', 'pipeline_stage', 'status', 'source'],
         hashOnly: [],
         excluded: ['value_amount', 'value_currency'],
+        enumFields: ['status', 'pipeline_stage', 'source', 'value_currency'],
+        longTextFields: ['description', 'loss_notes'],
       },
       aclFeatures: ['customers.deals.view'],
     },
@@ -1094,6 +1189,9 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['subject', 'body', 'activity_type'],
         hashOnly: [],
         excluded: [],
+        enumFields: ['activity_type'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -1163,6 +1261,30 @@ export const searchConfig: SearchModuleConfig = {
         searchable: [],
         hashOnly: [],
         excluded: [],
+      },
+      aclFeatures: ['customers.activities.view'],
+    },
+
+    // =========================================================================
+    // Policy-Only Entities (excluded from global Cmd+K / fulltext / vector)
+    // =========================================================================
+    {
+      entityId: 'customers:customer_entity',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      aclFeatures: ['customers.people.view'],
+    },
+    {
+      entityId: 'customers:customer_interaction',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['interaction_type', 'body_format', 'channel_provider_key', 'status', 'source', 'visibility'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },

@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   RequestCostUnavailableError,
   expectWithinBudget,
@@ -26,13 +26,18 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
  */
 // Measured warm with the OSS modules. `statements` excludes encryption-policy reads;
 // `encryptionPolicyReads` is the highest count seen, because it varies by one between runs.
+// Without the CRUD response cache, repeated reads still query the database. CI measured
+// 21 list statements and 43 lookup statements in that mode on both the first run and retry.
+const crudCacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true;
 const BUDGETS = {
   // The one schema probe is the per-request `search_tokens` table check in
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
-  list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
-  lookup: { statements: 36, encryptionPolicyReads: 26, containers: 3 },
+  list: { statements: crudCacheEnabled ? 20 : 21, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
+  lookup: { statements: crudCacheEnabled ? 36 : 43, encryptionPolicyReads: 26, containers: 3 },
   create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
-  update: { statements: 60, encryptionPolicyReads: 27, containers: 3 },
+  // Raised 60 -> 64 (72 with enterprise hooks): compact_v2 writes require 2 shadow-locked
+  // transactions (START / pg_advisory_xact_lock / COMMIT) after folding unchanged compare to 1 query.
+  update: { statements: 64, encryptionPolicyReads: 27, containers: 3 },
 } satisfies Record<string, RequestBudget>;
 
 async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {
@@ -74,6 +79,18 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
       await deleteEntityIfExists(request, token, COMPANIES_PATH, id);
     }
   }
+
+  test.beforeAll(async ({ request }) => {
+    const fixtureToken = await getAuthToken(request, 'admin');
+    const name = `QA Budget Profile Warmup ${Date.now()}`;
+    const response = await apiRequest(request, 'POST', COMPANIES_PATH, {
+      token: fixtureToken,
+      data: { displayName: name, legalName: name },
+    });
+    expect(response.ok(), 'Could not warm the company profile search-token dictionary').toBeTruthy();
+    const id = expectId(await readCreatedId(response), 'Expected the profile warm-up company ID');
+    await deleteEntityIfExists(request, fixtureToken, COMPANIES_PATH, id);
+  });
 
   test.beforeEach(async ({ request }) => {
     token = await getAuthToken(request, 'admin');

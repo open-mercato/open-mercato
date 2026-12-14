@@ -897,6 +897,28 @@ describe('Action Executor', () => {
         expect(JSON.parse(options.body)).toEqual({ entityId: 'wo-001', priority: 'HIGH' })
       })
 
+      it('preserves quotes in a JSON string and serializes bare placeholders as typed values', async () => {
+        mockFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+        const displayName = 'Marta "MJ" Nowak'
+        const options = { weekdays: ['Monday'], retries: 2 }
+        const { context } = createOpenMercatoContext({
+          data: { displayName, options, enabled: true },
+        })
+        await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"displayName":"{{data.displayName}}","options":{{data.options}},"enabled":{{data.enabled}}}',
+          },
+        }, context)
+
+        const requestBody = mockFetch.mock.calls[0]?.[1]?.body
+        expect(typeof requestBody).toBe('string')
+        expect(JSON.parse(String(requestBody))).toEqual({ displayName, options, enabled: true })
+      })
+
       it('should mark the action as failed on non-2xx responses', async () => {
         mockFetch.mockResolvedValue({
           ok: false,

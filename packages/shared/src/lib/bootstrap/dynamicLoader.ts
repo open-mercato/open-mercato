@@ -14,15 +14,66 @@ import {
   type CacheProviderRegistration,
 } from '../cache/providers'
 import {
+  RateLimitProviderError,
+  prepareRateLimitProviderSelection,
+  readRateLimitProviderManifest,
+  readSelectedRateLimitProviderId,
+  setRateLimitProviderRegistrations,
+  type RateLimitProviderRegistration,
+} from '../ratelimit/provider'
+import { readRateLimitEnabled } from '../ratelimit/config'
+import {
+  getKmsDatabaseBindingChecker,
   KmsDriverError,
   prepareKmsDriver,
   readKmsDriverManifest,
+  readKmsMaintenanceProfiles,
   readSelectedKmsDriverId,
   setKmsDriverManifestLoader,
   setKmsDriverRegistrations,
+  setKmsMaintenanceProfiles,
   type KmsDriverManifest,
+  type KmsMaintenanceProfile,
   type PreparedKmsDriver,
 } from '../encryption/kms-driver'
+import {
+  OcrProviderError,
+  readOcrProviderManifest,
+  readSelectedOcrProvider,
+  setOcrProviderManifestLoader,
+  setOcrProviderRegistrations,
+  type OcrProviderManifest,
+} from '../ocr/provider'
+import {
+  BACKUP_STORAGE_PROVIDER_ENV,
+  BackupStorageDriverError,
+  registerBackupStorageProviderManifest,
+  validateBackupStorageProviderRegistrations,
+  type BackupStorageProviderManifest,
+  type BackupStorageProviderRegistration,
+} from '../backups/storage-driver'
+import {
+  isSearchTokenProviderError,
+  prepareSearchTokenProvider,
+  SearchTokenProviderError,
+  setSearchTokenProviderManifestLoader,
+  setSearchTokenProviderRegistrations,
+  validateSearchTokenProviderRegistrations,
+  type SearchTokenProviderManifest,
+  type SearchTokenProviderRegistration,
+  type SearchTokenProviderWithPostgresSupport,
+} from '../search/tokenProvider'
+import {
+  isRateLimitAdmissionProviderError,
+  prepareRateLimitAdmissionProvider,
+  RateLimitAdmissionProviderError,
+  readSelectedRateLimitAdmissionProviderId,
+  setRateLimitAdmissionProviderManifestLoader,
+  setRateLimitAdmissionProviderRegistrations,
+  validateRateLimitAdmissionProviderRegistrations,
+  type RateLimitAdmissionProviderManifest,
+  type RateLimitAdmissionProviderRegistration,
+} from '../ratelimit/admission'
 import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
@@ -841,6 +892,45 @@ export async function loadCacheProviderManifestFromAppRoot(
   return registrations
 }
 
+const RATE_LIMIT_PROVIDERS_GENERATED_FILE = 'rate-limit-providers.generated.ts'
+
+export async function loadRateLimitProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: {
+    generatedDir?: string
+    format?: 'esm' | 'cjs'
+  } = {},
+): Promise<RateLimitProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, RATE_LIMIT_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    setRateLimitProviderRegistrations([])
+    return []
+  }
+
+  const outFile = path.join(generatedDir, `rate-limit-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  let loaded: Record<string, unknown>
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile)
+    } else {
+      loaded = await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    }
+  } catch (error) {
+    throw new RateLimitProviderError(
+      'load_failed',
+      'The rate-limit provider manifest could not be loaded. Check src/providers/rate-limit.ts.',
+      { cause: error },
+    )
+  }
+
+  const registrations = readRateLimitProviderManifest(loaded)
+  setRateLimitProviderRegistrations(registrations)
+  return registrations
+}
+
 const KMS_DRIVERS_GENERATED_FILE = 'kms-drivers.generated.ts'
 
 type NodeKmsManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
@@ -872,21 +962,282 @@ async function readNodeKmsManifest(
 
 /** Load and register the generated manifest explicitly, including for CommonJS consumers. */
 export async function loadKmsDriverManifestFromAppRoot(appDir: string, options?: NodeKmsManifestOptions): Promise<unknown[]> {
-  const registrations = readKmsDriverManifest(await readNodeKmsManifest(appDir, options))
+  const manifest = await readNodeKmsManifest(appDir, options)
+  const registrations = readKmsDriverManifest(manifest)
+  const maintenanceProfiles = readKmsMaintenanceProfiles(manifest)
   setKmsDriverRegistrations(registrations)
+  setKmsMaintenanceProfiles(maintenanceProfiles)
   return registrations
+}
+
+/** Load and register both drivers and optional maintenance profiles for maintenance CLIs. */
+export async function loadKmsMaintenanceManifestFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<{ kmsDrivers: unknown[]; kmsMaintenanceProfiles: Record<string, KmsMaintenanceProfile> }> {
+  const resolved = resolveAppRootOrThrow(appRoot)
+  const manifest = await readNodeKmsManifest(resolved.appDir, {
+    generatedDir: options?.generatedDir ?? resolved.generatedDir,
+    format: options?.format,
+  })
+  const kmsDrivers = readKmsDriverManifest(manifest)
+  const kmsMaintenanceProfiles = readKmsMaintenanceProfiles(manifest)
+  setKmsDriverRegistrations(kmsDrivers)
+  setKmsMaintenanceProfiles(kmsMaintenanceProfiles)
+  return { kmsDrivers, kmsMaintenanceProfiles }
+}
+
+const BACKUP_STORAGE_PROVIDERS_GENERATED_FILE = 'backup-storage-providers.generated.ts'
+
+async function readNodeBackupStorageProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<BackupStorageProviderManifest> {
+  const manifestPath = path.join(generatedDir, BACKUP_STORAGE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { backupStorageProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `backup-storage-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as BackupStorageProviderManifest
+  } catch (error) {
+    throw new BackupStorageDriverError(
+      'incompatible_driver',
+      '[internal] The backup storage provider manifest could not be loaded. Check src/providers/backup-storage.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated backup storage provider manifest from an app checkout. */
+export async function loadBackupStorageProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly BackupStorageProviderRegistration[]> {
+  const loaded = await readNodeBackupStorageProviderManifest(appDir, options)
+  const list = Array.isArray(loaded?.backupStorageProviders) ? loaded.backupStorageProviders : []
+  const validated = validateBackupStorageProviderRegistrations(list)
+  registerBackupStorageProviderManifest(validated)
+  return validated
+}
+
+const SEARCH_TOKEN_PROVIDERS_GENERATED_FILE = 'search-token-providers.generated.ts'
+
+async function readNodeSearchTokenProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<SearchTokenProviderManifest> {
+  const manifestPath = path.join(generatedDir, SEARCH_TOKEN_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { searchTokenProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `search-token-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as SearchTokenProviderManifest
+  } catch (error) {
+    if (isSearchTokenProviderError(error)) throw error
+    throw new SearchTokenProviderError(
+      'load_failed',
+      '[internal] The search-token provider manifest could not be loaded. Check src/providers/search-token.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated search-token provider manifest from an app checkout. */
+export async function loadSearchTokenProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly SearchTokenProviderRegistration[]> {
+  const loaded = await readNodeSearchTokenProviderManifest(appDir, options)
+  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.searchTokenProviders)) {
+    throw new SearchTokenProviderError(
+      'invalid_registration',
+      '[internal] The app search-token provider manifest must export a searchTokenProviders array.',
+    )
+  }
+  const validated = validateSearchTokenProviderRegistrations(loaded.searchTokenProviders)
+  setSearchTokenProviderRegistrations(validated)
+  return validated
+}
+
+/** Early search-token provider preparation for CLI/worker entrypoints booting from an app root. */
+export async function prepareSearchTokenProviderFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<SearchTokenProviderWithPostgresSupport> {
+  const resolved = resolveAppRootOrThrow(appRoot)
+  setSearchTokenProviderManifestLoader(() =>
+    readNodeSearchTokenProviderManifest(resolved.appDir, {
+      generatedDir: options?.generatedDir ?? resolved.generatedDir,
+      format: options?.format,
+    }),
+  )
+  return prepareSearchTokenProvider()
+}
+
+const RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE = 'rate-limit-admission-providers.generated.ts'
+
+async function readNodeRateLimitAdmissionProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<RateLimitAdmissionProviderManifest> {
+  const manifestPath = path.join(generatedDir, RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { rateLimitAdmissionProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `rate-limit-admission-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as RateLimitAdmissionProviderManifest
+  } catch (error) {
+    if (isRateLimitAdmissionProviderError(error)) throw error
+    throw new RateLimitAdmissionProviderError(
+      'load_failed',
+      '[internal] The rate-limit admission provider manifest could not be loaded. Check src/providers/rate-limit-admission.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated rate-limit admission provider manifest from an app checkout. */
+export async function loadRateLimitAdmissionProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly RateLimitAdmissionProviderRegistration[]> {
+  const loaded = await readNodeRateLimitAdmissionProviderManifest(appDir, options)
+  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.rateLimitAdmissionProviders)) {
+    throw new RateLimitAdmissionProviderError(
+      'invalid_registration',
+      '[internal] The app rate-limit admission provider manifest must export a rateLimitAdmissionProviders array.',
+    )
+  }
+  const validated = validateRateLimitAdmissionProviderRegistrations(loaded.rateLimitAdmissionProviders)
+  setRateLimitAdmissionProviderRegistrations(validated)
+  return validated
+}
+
+/** Early rate-limit admission provider preparation for Node entrypoints booting from an app root. */
+export async function prepareRateLimitAdmissionProviderFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<Awaited<ReturnType<typeof prepareRateLimitAdmissionProvider>>> {
+  if (!readSelectedRateLimitAdmissionProviderId(process.env)) {
+    return { kind: 'disabled' }
+  }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  setRateLimitAdmissionProviderManifestLoader(() =>
+    readNodeRateLimitAdmissionProviderManifest(resolved.appDir, {
+      generatedDir: options?.generatedDir ?? resolved.generatedDir,
+      format: options?.format,
+    }),
+  )
+  return prepareRateLimitAdmissionProvider()
 }
 
 /**
  * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
  * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
- * registrations only when `OM_KMS_DRIVER` is set, then starts the selected driver.
+ * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
+ * starts the selected driver.
  */
 export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<PreparedKmsDriver> {
-  if (!readSelectedKmsDriverId(process.env)) return { kind: 'legacy' }
+  const selectedId = readSelectedKmsDriverId(process.env)
+  if (!selectedId) {
+    if (!getKmsDatabaseBindingChecker()) return { kind: 'legacy' }
+    return prepareKmsDriver()
+  }
   const resolved = resolveAppRootOrThrow(appRoot)
   setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
   return prepareKmsDriver()
+}
+
+const OCR_PROVIDERS_GENERATED_FILE = 'ocr-providers.generated.ts'
+
+type NodeOcrManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
+
+async function readNodeOcrManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeOcrManifestOptions = {},
+): Promise<OcrProviderManifest> {
+  const manifestPath = path.join(generatedDir, OCR_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { ocrProviders: [] }
+
+  const outFile = path.join(generatedDir, `ocr-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+  } catch (error) {
+    throw new OcrProviderError(
+      'load_failed',
+      '[internal] The OCR provider manifest could not be loaded. Check src/providers/ocr.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated OCR provider manifest explicitly, including for CommonJS consumers. */
+export async function loadOcrProviderManifestFromAppRoot(appDir: string, options?: NodeOcrManifestOptions): Promise<unknown[]> {
+  const registrations = readOcrProviderManifest(await readNodeOcrManifest(appDir, options))
+  setOcrProviderRegistrations(registrations)
+  return registrations
+}
+
+/** Register the lazy OCR provider manifest loader for CLI/worker processes without throwing on invalid OCR env vars. */
+export async function prepareOcrProviderFromAppRoot(appRoot?: string): Promise<void> {
+  try {
+    const selection = readSelectedOcrProvider(process.env)
+    if (selection.kind === 'off') return
+  } catch {
+    // Defer invalid OM_DOCUMENT_OCR_PROVIDER errors to OCR call sites / readiness snapshots so unrelated CLI commands still boot.
+  }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  const manifestPath = path.join(resolved.generatedDir, OCR_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return
+  setOcrProviderManifestLoader(() => readNodeOcrManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
 }
 
 /**
@@ -1019,7 +1370,20 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     if (readSelectedCacheProviderId(process.env)) {
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
+    if (readRateLimitEnabled(process.env) && readSelectedRateLimitProviderId(process.env)) {
+      await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+      await prepareRateLimitProviderSelection()
+    }
     await prepareKmsDriverFromAppRoot(resolved.appDir)
+    await prepareOcrProviderFromAppRoot(resolved.appDir)
+    await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
+      generatedDir: resolved.generatedDir,
+    })
+    if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
+      await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
+        generatedDir: resolved.generatedDir,
+      })
+    }
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),

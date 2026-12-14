@@ -5,12 +5,19 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import { DataExitRun } from '../data/entities'
+import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
+import { isErasureRunKind } from './constants'
+import { DataExitError } from './tableJsonExporter'
 import {
   resolveTargetTenantId,
   type DataExitAccessContext,
 } from './access'
+
+export { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 
 export const DATA_EXIT_RESOURCE_KIND = 'data_exit.run'
 
@@ -54,6 +61,20 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   estimate_failed: 'The dry run failed. Try again later.',
   part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
+  unknown_identifier_kind: 'No enabled module supports this identifier kind.',
+  subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
+  erasure_forbidden: 'You do not have permission to run GDPR subject erasure for this scope.',
+  erasure_policy_unavailable: 'The erasure approval policy is unavailable. Try again later.',
+  plan_stale: 'The erasure preview expired or the underlying data changed. Run a fresh preview and try again.',
+  already_in_progress: 'An active erasure run already covers one or more of the selected subjects.',
+  blocked: 'This erasure request is blocked by retention rules or protected records.',
+  confirmation_mismatch: 'The confirmation phrase does not match.',
+  self_approval_forbidden: 'You cannot approve or reject your own erasure request.',
+  approval_expired: 'The 72-hour approval window for this erasure request has expired.',
+  not_pending_approval: 'This erasure run is no longer awaiting approval.',
+  not_retryable: 'Only incomplete or failed erasure runs can be retried.',
+  certificate_incomplete: 'The erasure certificate is only available after the run completes.',
+  certificate_expired: 'The erasure certificate has expired and its payload was purged.',
 }
 
 export async function apiError(code: string, status: number, extra: Record<string, unknown> = {}) {
@@ -174,23 +195,125 @@ export async function authorizeScope(
   return { ok: true, scope }
 }
 
+export async function authorizeSubjectScope(
+  ctx: DataExitRequestContext,
+  request: { tenantId?: string | null; organizationId?: string | null },
+): Promise<{ ok: true; scope: AuthorizedScope } | { ok: false; response: NextResponse }> {
+  const tenantId = resolveTargetTenantId(request.tenantId ?? null, ctx.access)
+  if (!tenantId) {
+    return {
+      ok: false,
+      response: await apiError(request.tenantId ? 'subject_forbidden' : 'tenant_required', request.tenantId ? 403 : 400),
+    }
+  }
+  if (tenantId !== ctx.auth.tenantId && !(await tenantExists(ctx.em, tenantId))) {
+    return { ok: false, response: await apiError('tenant_not_found', 404) }
+  }
+  const organizationId = request.organizationId ?? null
+  const scope = { tenantId, organizationId }
+  if (organizationId) {
+    const organizations = await listTenantOrganizations(ctx, tenantId)
+    if (!organizations.some((organization) => organization.id === organizationId && !organization.archived)) {
+      return { ok: false, response: await apiError('organization_not_found', 404) }
+    }
+  }
+  if (!(await hasScopeFeatures(ctx, scope, ['data_exit.subject_export']))) {
+    return { ok: false, response: await apiError('subject_forbidden', 403) }
+  }
+  return { ok: true, scope }
+}
+
+export async function authorizeSubjectIntentScope(
+  ctx: DataExitRequestContext,
+  request: {
+    tenantId?: string | null
+    organizationId?: string | null
+    intent?: 'export' | 'anonymize' | 'hard_delete'
+  },
+): Promise<{ ok: true; scope: AuthorizedScope } | { ok: false; response: NextResponse }> {
+  const intent = request.intent ?? 'export'
+  if (intent === 'export') return authorizeSubjectScope(ctx, request)
+  return authorizeErasureScope(ctx, {
+    tenantId: request.tenantId,
+    organizationId: request.organizationId,
+    mode: intent,
+    hardDeletePolicy: 'strict',
+  })
+}
+
+export async function authorizeErasureScope(
+  ctx: DataExitRequestContext,
+  request: {
+    tenantId?: string | null
+    organizationId?: string | null
+    mode: PrivacyEraseMode
+    hardDeletePolicy?: PrivacyHardDeletePolicy
+    requireApproval?: boolean
+  },
+): Promise<{ ok: true; scope: AuthorizedScope } | { ok: false; response: NextResponse }> {
+  const tenantId = resolveTargetTenantId(request.tenantId ?? null, ctx.access)
+  if (!tenantId) {
+    return {
+      ok: false,
+      response: await apiError(request.tenantId ? 'erasure_forbidden' : 'tenant_required', request.tenantId ? 403 : 400),
+    }
+  }
+  if (tenantId !== ctx.auth.tenantId && !(await tenantExists(ctx.em, tenantId))) {
+    return { ok: false, response: await apiError('tenant_not_found', 404) }
+  }
+  const organizationId = request.organizationId ?? null
+  const scope = { tenantId, organizationId }
+  if (organizationId) {
+    const organizations = await listTenantOrganizations(ctx, tenantId)
+    if (!organizations.some((organization) => organization.id === organizationId && !organization.archived)) {
+      return { ok: false, response: await apiError('organization_not_found', 404) }
+    }
+  }
+  const required = requiredFeaturesForErasureMode(request.mode, request.hardDeletePolicy ?? 'strict')
+  if (request.requireApproval) required.push('data_exit.subject_erasure_approve')
+  if (!(await hasScopeFeatures(ctx, scope, required))) {
+    return { ok: false, response: await apiError('erasure_forbidden', 403) }
+  }
+  return { ok: true, scope }
+}
+
 export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: string): Promise<DataExitRun | null> {
   if (!ctx.access.isSuperAdmin && !ctx.access.tenantId) return null
-  const run = await ctx.em.findOne(DataExitRun, {
-    id: runId,
-    deletedAt: null,
-    ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
-  })
+  const run = await findOneWithDecryption(
+    ctx.em,
+    DataExitRun,
+    {
+      id: runId,
+      deletedAt: null,
+      ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
+    },
+    undefined,
+    { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },
+  )
   if (!run) return null
   const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
-  return await hasScopeFeatures(ctx, scope, ['data_exit.view']) ? run : null
+  const required = requiredFeaturesForRun(run)
+  return (await hasScopeFeatures(ctx, scope, required)) ? run : null
 }
 
 export async function authorizeRunAction(
   ctx: DataExitRequestContext,
   run: DataExitRun,
-  action: 'cancel' | 'resume' = 'cancel',
+  action: 'cancel' | 'resume' | 'retry' = 'cancel',
 ): Promise<boolean> {
+  if (isErasureRunKind(run.kind)) {
+    if (action === 'resume') return false
+    const mode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+    const required = requiredFeaturesForErasureMode(mode, run.erasurePolicy ?? 'strict')
+    return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, required)
+  }
+  if (run.kind === 'subject') {
+    return hasScopeFeatures(
+      ctx,
+      { tenantId: run.tenantId, organizationId: run.organizationId ?? null },
+      ['data_exit.subject_export'],
+    )
+  }
   const features = [run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant']
   if (action === 'resume' && run.mode === 'plain') features.push('data_exit.export_plain')
   return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, features)

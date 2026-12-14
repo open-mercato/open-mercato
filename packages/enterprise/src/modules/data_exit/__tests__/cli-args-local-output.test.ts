@@ -25,23 +25,44 @@ describe('parseExportArgs', () => {
       tenantId: TENANT,
       organizationId: null,
       mode: 'encrypted',
+      profile: 'standard',
       includeFiles: true,
       partSizeBytes: DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
       moduleIds: null,
       out: '/tmp/x',
       store: false,
+      archivePassword: null,
     })
   })
 
   it('parses every flag', () => {
-    const args = parseExportArgs(['--tenant', TENANT, '--mode', 'plain', '--no-files', '--part-size', '128MB', '--modules', 'sales, catalog'])
-    expect(args).toMatchObject({ mode: 'plain', includeFiles: false, partSizeBytes: 128 * 1024 ** 2, moduleIds: ['sales', 'catalog'] })
+    const args = parseExportArgs([
+      '--tenant',
+      TENANT,
+      '--mode',
+      'plain',
+      '--no-files',
+      '--part-size',
+      '128MB',
+      '--modules',
+      'sales, catalog',
+      '--archive-password',
+      'Cli-Secret-2026!',
+    ])
+    expect(args).toMatchObject({
+      mode: 'plain',
+      includeFiles: false,
+      partSizeBytes: 128 * 1024 ** 2,
+      moduleIds: ['sales', 'catalog'],
+      archivePassword: 'Cli-Secret-2026!',
+    })
   })
 
   it('rejects invalid input', () => {
     expect(() => parseExportArgs(['--tenant', 'nope'])).toThrow()
     expect(() => parseExportArgs(['--tenant', TENANT, '--mode', 'raw'])).toThrow()
     expect(() => parseExportArgs(['--tenant', TENANT, '--part-size', '1MB'])).toThrow()
+    expect(() => parseExportArgs(['--tenant', TENANT, '--archive-password', 'short'])).toThrow()
     expect(() => parseExportArgs(['--tenant', TENANT, '--unknown'])).toThrow()
   })
 })
