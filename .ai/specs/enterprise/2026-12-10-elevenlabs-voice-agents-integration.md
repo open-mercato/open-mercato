@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-10
 **Status**: Draft - ready for pre-implementation review
-**Scope**: Enterprise (`@open-mercato/elevenlabs-integration` + `agent_orchestrator` changes); records every
+**Scope**: Enterprise (`@open-mercato/enterprise-elevenlabs` + `agent_orchestrator` changes); records every
 conversation in the OSS `phone_calls` hub
 **Related**:
 - [`../2026-06-09-phone-calls-core-hub-and-tillio-provider.md`](../2026-06-09-phone-calls-core-hub-and-tillio-provider.md) - `phone_calls` hub; its Phase 8 (transcripts, `web` direction, detail page) is Part B.
@@ -20,7 +20,7 @@ conversation in the OSS `phone_calls` hub
 ## TLDR
 
 **Key points:**
-- New enterprise provider package `@open-mercato/elevenlabs-integration` (module id `elevenlabs`) that connects
+- New enterprise provider package `@open-mercato/enterprise-elevenlabs` (module id `elevenlabs`) that connects
   ElevenLabs Agents - hosted, real-time voice agents - to Open Mercato. It can be switched on and off per tenant
   in the Integration Marketplace; credentials live encrypted in the database.
 - `agent_orchestrator` (AO) learns to run an agent on an **external, hosted runtime**: a runner registry, a run
@@ -39,7 +39,7 @@ conversation in the OSS `phone_calls` hub
   - `AiToolDefinition.external` opt-in and the `external-runtime` channel in `executeTool` (`shared`, `ai-assistant`);
   - the `pending` outcome, the `deferrable` flag and the `workflowDeferredAgentCompletion` service (`workflows`);
   - `phone_calls` Phase 8: transcript versions, `web` direction, detail page and routes.
-- **Part C - `@open-mercato/elevenlabs-integration`** (enterprise package).
+- **Part C - `@open-mercato/enterprise-elevenlabs`** (enterprise package).
 
 **Motivating use case:** voice booking. A visit is cancelled, a workflow picks a waitlisted customer and starts
 the voice agent through `INVOKE_AGENT`; the customer talks to the agent in the browser, the agent checks
@@ -60,7 +60,7 @@ availability and books the slot through OM tools, and OM shows the booking, the 
 | D4 | Mutations during a call | Allowed for allow-listed tools through a conversation-scoped token; every call audited. |
 | D5 | Tool exposure | Only tools that opt in through `defineAiTool({ external: { expose: true } })`. |
 | D6 | Channels | Phase 1 `browser`. `phone_outbound` (Twilio native or SIP trunk) is a later phase behind the same channel interface. Inbound phone, batch calling and WhatsApp are out of scope. |
-| D7 | Package name | `@open-mercato/elevenlabs-integration`, module id `elevenlabs`, integration id `elevenlabs`. |
+| D7 | Package name | `packages/enterprise-elevenlabs`, `@open-mercato/enterprise-elevenlabs` (repo rule for separate enterprise packages; changed from `@open-mercato/elevenlabs-integration` on 2026-12-14), module id `elevenlabs`, integration id `elevenlabs`. |
 
 ---
 
@@ -209,7 +209,7 @@ tables belong to the package.
 ```text
                     ┌──────────────────────────── Open Mercato ────────────────────────────────┐
                     │                                                                          │
-                    │  @open-mercato/elevenlabs-integration          agent_orchestrator (AO)   │
+                    │  @open-mercato/enterprise-elevenlabs           agent_orchestrator (AO)   │
  Admin UI ─────────►│  ├ integration + credentials (Marketplace)     ├ runner registry  [new]  │
                     │  ├ agent bindings + config mirror              ├ waiting_external [new]  │
                     │  ├ ElevenLabsRuntimeRunner ───registers──────► ├ external run svc [new]  │
@@ -734,3 +734,5 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   call id in the webhook request (idempotency key from conversation, tool and args); overrides off by default but
   `enable_auth` off by default too (provisioning and health check enforce it); remote tool timeout 5-300 s, no
   retry; tools and the post-call webhook (with its HMAC secret) can be provisioned through the API.
+- 2026-12-14 - D7 renamed from `@open-mercato/elevenlabs-integration` to `@open-mercato/enterprise-elevenlabs` (`packages/enterprise-elevenlabs`) to follow the
+  repo rule for separate enterprise packages.
