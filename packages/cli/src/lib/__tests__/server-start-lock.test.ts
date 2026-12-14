@@ -147,6 +147,37 @@ describe('server start lock', () => {
     expect(fs.readdirSync(tempDir)).toEqual([])
   })
 
+  it('rejects directory-like overrides and surrounding whitespace before creating files', () => {
+    process.env.OM_SERVER_START_LOCK_PATH = path.parse(tempDir).root
+    expect(() => getServerStartLockPath(tempDir)).toThrow('OM_SERVER_START_LOCK_PATH must be an absolute file path')
+
+    const invalidPaths = [
+      `${tempDir}${path.sep}`,
+      `${tempDir}${path.sep}.`,
+      `${tempDir}${path.sep}missing${path.sep}`,
+      `${path.join(tempDir, 'server-start.lock')} `,
+    ]
+
+    for (const lockPath of invalidPaths) {
+      process.env.OM_SERVER_START_LOCK_PATH = lockPath
+      expect(() => acquireServerStartLock(tempDir)).toThrow('OM_SERVER_START_LOCK_PATH must be an absolute file path')
+      expect(fs.readdirSync(tempDir)).toEqual([])
+    }
+  })
+
+  it('rejects an existing directory and a link to it as lock targets', () => {
+    const directory = path.join(tempDir, 'directory')
+    const link = path.join(tempDir, 'link')
+    fs.mkdirSync(directory)
+    fs.symlinkSync(directory, link, 'junction')
+
+    for (const lockPath of [directory, link]) {
+      process.env.OM_SERVER_START_LOCK_PATH = lockPath
+      expect(() => acquireServerStartLock(tempDir)).toThrow('OM_SERVER_START_LOCK_PATH must point to a regular file')
+      expect(fs.readdirSync(tempDir).sort()).toEqual(['directory', 'link'])
+    }
+  })
+
   it('replaces a stale lock file', () => {
     const lockPath = getServerStartLockPath(tempDir)
     fs.mkdirSync(path.dirname(lockPath), { recursive: true })

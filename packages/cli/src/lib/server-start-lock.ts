@@ -186,8 +186,19 @@ function removeStaleGeneration(lockPath: string, staleRaw: string, ownRaw: strin
 export function getServerStartLockPath(appDir: string): string {
   const lockPath = process.env.OM_SERVER_START_LOCK_PATH
   if (!lockPath) return path.join(appDir, '.mercato', 'server-start.lock')
-  if (!path.isAbsolute(lockPath)) {
+  const fileName = path.basename(lockPath)
+  if (
+    lockPath !== lockPath.trim()
+    || !path.isAbsolute(lockPath)
+    || path.normalize(lockPath).endsWith(path.sep)
+    || fileName === '.'
+    || fileName === '..'
+  ) {
     throw new Error('[server] OM_SERVER_START_LOCK_PATH must be an absolute file path.')
+  }
+  const existingTarget = fs.lstatSync(lockPath, { throwIfNoEntry: false })
+  if (existingTarget && !existingTarget.isFile()) {
+    throw new Error('[server] OM_SERVER_START_LOCK_PATH must point to a regular file.')
   }
   return lockPath
 }
