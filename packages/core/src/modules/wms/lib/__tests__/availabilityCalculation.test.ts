@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { computeAvailability } from '../availabilityCalculation'
+import { computeAvailability, loadBalanceAggregates } from '../availabilityCalculation'
 import type { AvailabilityQuery } from '@open-mercato/shared/lib/availability'
 
 const TENANT = 'tenant-1'
@@ -270,6 +270,49 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
       'left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id',
     )
     expect(sql).toContain("(b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))")
+  })
+
+  it('locationIds keeps its shipped meaning (D-R5-31): filters b.location_id, no warehouse clause when omitted', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    await loadBalanceAggregates(em, TENANT, ORG, ['v1'], ['loc-1'])
+    const [sql, params] = execute.mock.calls[0]
+    expect(sql).toMatch(/b\.location_id in/i)
+    expect(sql).not.toMatch(/b\.warehouse_id in/i)
+    expect(params).toEqual([ORG, TENANT, 'v1', 'loc-1'])
+  })
+
+  it('warehouseIds filters b.warehouse_id on the exported balance aggregation', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    await loadBalanceAggregates(em, TENANT, ORG, ['v1'], null, ['wh-1'])
+    const [sql, params] = execute.mock.calls[0]
+    expect(sql).toMatch(/b\.warehouse_id in/i)
+    expect(sql).not.toMatch(/b\.location_id in/i)
+    expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1'])
+  })
+
+  it('computeAvailability passes query.warehouseIds to the balance aggregation, ANDed with locationIds', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery(
+      [{ catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 }],
+      { warehouseIds: ['wh-1', 'wh-2'], locationIds: ['loc-1'] },
+    ))
+    const balanceCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('wms_inventory_balances'))
+    const sql = String(balanceCall?.[0]).replace(/\s+/g, ' ')
+    expect(sql).toContain('and b.warehouse_id IN (?, ?) and b.location_id IN (?)')
+    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1', 'wh-1', 'wh-2', 'loc-1'])
+  })
+
+  it('treats an empty warehouseIds like an omitted one: no warehouse filter', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery(
+      [{ catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 }],
+      { warehouseIds: [] },
+    ))
+    const balanceCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('wms_inventory_balances'))
+    expect(String(balanceCall?.[0])).not.toMatch(/b\.warehouse_id/i)
+    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1'])
   })
 })
 

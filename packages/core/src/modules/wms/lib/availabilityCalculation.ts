@@ -84,7 +84,9 @@ type VariantRow = { id: string; product_id: string }
  * per variant, summed over every eligible balance in scope. A balance whose lot
  * is not `available` or has expired is dropped before aggregation, the
  * eligibility `wms.inventory.reserve` applies (`isLotEligible`); a balance
- * without a lot is eligible. `locationIds` are wms location ids (D-R5-31).
+ * without a lot is eligible. `locationIds` are wms location ids and
+ * `warehouseIds` wms warehouse ids (D-R5-31); both are ANDed, and `null`,
+ * omitted or an empty list means no filter.
  *
  * Lock-free and outside any caller transaction: it runs on
  * `em.getConnection()`.
@@ -95,12 +97,19 @@ export async function loadBalanceAggregates(
   organizationId: string,
   variantIds: string[],
   locationIds?: string[] | null,
+  warehouseIds?: string[] | null,
 ): Promise<Map<string, number>> {
   const result = new Map<string, number>()
   if (variantIds.length === 0) return result
 
   const variantClause = buildSqlInClause('b.catalog_variant_id', variantIds)
   const params: unknown[] = [organizationId, tenantId, ...variantClause.params]
+  let warehouseClause = ''
+  if (warehouseIds && warehouseIds.length > 0) {
+    const warehouseIn = buildSqlInClause('b.warehouse_id', warehouseIds)
+    warehouseClause = ` and ${warehouseIn.sql}`
+    params.push(...warehouseIn.params)
+  }
   let locationClause = ''
   if (locationIds && locationIds.length > 0) {
     const locationIn = buildSqlInClause('b.location_id', locationIds)
@@ -116,6 +125,7 @@ export async function loadBalanceAggregates(
       and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id
     where b.organization_id = ? and b.tenant_id = ? and ${variantClause.sql} and b.deleted_at is null
       and (b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))
+      ${warehouseClause}
       ${locationClause}
     group by b.catalog_variant_id
   `
@@ -378,7 +388,7 @@ export async function computeAvailability(
 
   // One balance aggregation (eligible lots only) and one profile lookup for the whole batch (R4).
   const [balances, profiles] = await Promise.all([
-    loadBalanceAggregates(em, query.tenantId, query.organizationId, allVariantIds, query.locationIds),
+    loadBalanceAggregates(em, query.tenantId, query.organizationId, allVariantIds, query.locationIds, query.warehouseIds),
     loadProfiles(em, query.tenantId, query.organizationId, allVariantIds, allProductIds),
   ])
 
