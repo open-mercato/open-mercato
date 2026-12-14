@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Code, CodeUsage, PromotionUsage } from '../../data/entities'
+import { Code, CodeUsage, Promotion, PromotionUsage } from '../../data/entities'
 import { PromotionCodeService } from '../../lib/code-service'
 import { PromotionUsageService } from '../../lib/promotion-usage-service'
 
@@ -25,7 +25,20 @@ export type FakeEm = {
   fork: () => FakeEm
   execute: (sql: string, params?: unknown[]) => Promise<unknown>
   getConnection: () => never
+  getKysely: () => KyselyStub
   transactional: <T>(callback: (tx: FakeEm) => Promise<T>) => Promise<T>
+}
+
+export type KyselyStub = {
+  selectFrom: (table: string) => KyselyBuilder
+}
+
+type KyselyBuilder = {
+  innerJoin: (...args: unknown[]) => KyselyBuilder
+  select: (...args: unknown[]) => KyselyBuilder
+  where: (column: string, operator: string, value: unknown) => KyselyBuilder
+  orderBy: (...args: unknown[]) => KyselyBuilder
+  executeTakeFirst: () => Promise<{ id: string } | undefined>
 }
 
 export type FakeEmHarness = {
@@ -34,12 +47,21 @@ export type FakeEmHarness = {
   salesOrders: SalesOrderStandIn[]
   executedSql: string[]
   timeline: string[]
+  statusEntryLookups: Array<Array<[string, string, unknown]>>
 }
 
 function matchesWhere(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, condition]) => {
     const value = row[key]
     if (condition === null) return value === null || value === undefined
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$in' in condition) {
+      return ((condition as { $in: unknown[] }).$in).includes(value)
+    }
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$ne' in condition) {
+      const excluded = (condition as { $ne: unknown }).$ne
+      if (excluded === null) return value !== null && value !== undefined
+      return value !== excluded
+    }
     return value === condition
   })
 }
@@ -49,8 +71,13 @@ function matchesWhere(row: Row, where: Row): boolean {
  * it, `sales_orders` is a plain array read through `tx.execute(...)`, and
  * `getConnection()` throws, so a read on a second pooled connection fails the test.
  */
-export function createFakeEm(options: { orderStatus?: string | null } = {}): FakeEmHarness {
+export function createFakeEm(
+  options: { orderStatus?: string | null; cancelledStatusEntryId?: string | null } = {},
+): FakeEmHarness {
   const orderStatus = options.orderStatus === undefined ? 'canceled' : options.orderStatus
+  const cancelledStatusEntryId =
+    options.cancelledStatusEntryId === undefined ? 'status-canceled' : options.cancelledStatusEntryId
+  const statusEntryLookups: Array<Array<[string, string, unknown]>> = []
   const tables = new Map<Function, Row[]>()
   const salesOrders: SalesOrderStandIn[] =
     orderStatus === null ? [] : [{ id: ORDER_ID, tenantId: TENANT, organizationId: ORG, status: orderStatus }]
@@ -104,6 +131,25 @@ export function createFakeEm(options: { orderStatus?: string | null } = {}): Fak
     getConnection: () => {
       throw new Error('[internal] the order row must be read on the lock transaction (tx.execute), not a second connection')
     },
+    getKysely: () => ({
+      selectFrom: () => {
+        const conditions: Array<[string, string, unknown]> = []
+        const builder: KyselyBuilder = {
+          innerJoin: () => builder,
+          select: () => builder,
+          where: (column, operator, value) => {
+            conditions.push([column, operator, value])
+            return builder
+          },
+          orderBy: () => builder,
+          executeTakeFirst: async () => {
+            statusEntryLookups.push(conditions)
+            return cancelledStatusEntryId ? { id: cancelledStatusEntryId } : undefined
+          },
+        }
+        return builder
+      },
+    }),
     transactional: async (callback) => {
       await em.begin()
       timeline.push('begin')
@@ -119,7 +165,7 @@ export function createFakeEm(options: { orderStatus?: string | null } = {}): Fak
       }
     },
   }
-  return { em, tables, salesOrders, executedSql, timeline }
+  return { em, tables, salesOrders, executedSql, timeline, statusEntryLookups }
 }
 
 function pushRow(tables: Map<Function, Row[]>, entity: Function, row: Row): Row {
@@ -143,6 +189,21 @@ export function seedPromotionUsage(tables: Map<Function, Row[]>, overrides: Part
     effectsSnapshot: [],
     registeredAt: new Date(),
     revertedAt: null,
+    ...overrides,
+  })
+}
+
+export function seedPromotion(tables: Map<Function, Row[]>, overrides: Partial<Row> = {}): Row {
+  return pushRow(tables, Promotion, {
+    id: randomUUID(),
+    organizationId: ORG,
+    tenantId: TENANT,
+    name: 'Ten off',
+    order: 0,
+    active: true,
+    maxBudget: null,
+    budgetCurrency: null,
+    deletedAt: null,
     ...overrides,
   })
 }
@@ -180,7 +241,11 @@ export function seedCodeUsage(tables: Map<Function, Row[]>, overrides: Partial<R
   })
 }
 
-export function buildCtx(em: FakeEm, scope: { tenantId?: string | null; organizationId?: string | null } = {}) {
+export function buildCtx(
+  em: FakeEm,
+  scope: { tenantId?: string | null; organizationId?: string | null } = {},
+  services: Record<string, unknown> = {},
+) {
   const codeService = new PromotionCodeService({
     resolve: <T>(name: string): T => {
       throw new Error(`[internal] unexpected DI resolve in test: ${name}`)
@@ -190,6 +255,7 @@ export function buildCtx(em: FakeEm, scope: { tenantId?: string | null; organiza
   return {
     ...scope,
     resolve: <T = unknown>(name: string): T => {
+      if (name in services) return services[name] as T
       if (name === 'em') return em as unknown as EntityManager as unknown as T
       if (name === 'promotionCodeService') return codeService as unknown as T
       if (name === 'promotionUsageService') return usageService as unknown as T
