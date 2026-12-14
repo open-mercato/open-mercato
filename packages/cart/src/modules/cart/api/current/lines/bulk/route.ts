@@ -183,10 +183,10 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request body, more than 100 entries, or cart_quantity_invalid for an unsupported computed quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
-        { status: 409, description: 'Optimistic-lock conflict' },
+        { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry)' },
         { status: 422, description: 'Idempotency key mismatch' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable, or cart_busy after 15 seconds waiting for the line lock. The requested line add/bulk-add phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second, preserving Idempotency-Key.' },
+        { status: 503, description: 'No store context resolvable, or cart_busy after 15 seconds waiting for the line lock. The requested line add/bulk-add phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second, preserving Idempotency-Key.' },
       ],
     },
   },
