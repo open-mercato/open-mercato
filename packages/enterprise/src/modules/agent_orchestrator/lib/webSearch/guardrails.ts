@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import type { SearchDiagnostics } from '@open-mercato/web-research'
 import type { AgentRunSessionStore } from '../runtime/agentRunSessionStore'
 import { getCurrentRunId } from '../runtime/runContext'
 import type { WebSearchGuardrails } from './policy'
@@ -132,7 +133,15 @@ export async function resolveSpentAdapterBudgets(
   return spent
 }
 
-/** Records the calls that actually happened, so the next run sees the ceiling. */
+/** A cached result carries the original adapter provenance. Current usage is zero. */
+export function getSearchAdapterCalls(diagnostics: Pick<SearchDiagnostics, 'cached' | 'adapters'>): string[] {
+  if (diagnostics.cached) return []
+  return diagnostics.adapters
+    .filter((entry) => entry.status !== 'skipped' && entry.status !== 'cancelled')
+    .map((entry) => entry.id)
+}
+
+/** Records the metered calls, so the next run sees the ceiling. */
 export async function chargeAdapterCalls(
   container: AwilixContainer,
   tenantId: string | null,

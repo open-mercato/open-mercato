@@ -139,6 +139,7 @@ export interface TransitionExecutionResult {
   }
   activitiesExecuted?: activityExecutor.ActivityExecutionResult[]
   error?: string
+  errorCode?: activityExecutor.ActivityExecutionResult['errorCode']
   // Error routing (spec 5.9). Set only when the failure carries error handling
   // the executor must apply: `errorRoute` names the wired error transition to
   // follow, `parkForAttention` asks for a failure-queue park instead of a fail.
@@ -598,9 +599,11 @@ export async function executeTransitionForToken(
               activityOutputs[fromStepId] = failureHandling.fallbackValue
             }
           } else {
+            const errorCode = failedActivities.length === 1 ? failedActivities[0].errorCode : undefined
             return {
               success: false,
               error: `Activities failed: ${failedActivities.map(f => f.error).join(', ')}`,
+              ...(errorCode ? { errorCode } : {}),
               conditionsEvaluated: {
                 preConditions: true,
                 postConditions: false,
@@ -747,6 +750,7 @@ export async function executeTransitionForToken(
         return {
           success: false,
           error: stepExecutionResult.error || 'Step execution failed',
+          ...(stepExecutionResult.errorCode ? { errorCode: stepExecutionResult.errorCode } : {}),
           ...buildFailureRouting(failureHandling, toStepId),
         }
       }

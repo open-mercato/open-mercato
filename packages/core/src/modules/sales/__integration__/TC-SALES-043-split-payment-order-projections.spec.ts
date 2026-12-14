@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type APIResponse } from '@playwri
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-043: split-payment order projections.
  *

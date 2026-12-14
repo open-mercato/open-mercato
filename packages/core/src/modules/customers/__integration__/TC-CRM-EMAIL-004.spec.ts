@@ -19,6 +19,8 @@ import {
   drainAndExpectNoEmailInteractions,
 } from './helpers/inboundEmail';
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+
 /**
  * TC-CRM-EMAIL-004: Inbound with no matching Person creates ZERO interactions.
  *

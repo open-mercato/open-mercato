@@ -8,8 +8,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
+import { resolveScopedOrganizationIds } from '../../lib/organizationScope'
 import { exchangeRateCreateSchema, exchangeRateUpdateSchema } from '../../data/validators'
 import {
   createCurrenciesCrudOpenApi,
@@ -155,8 +155,9 @@ export async function GET(req: Request) {
   const em = container.resolve('em') as EntityManager
 
   const { id, page, pageSize, sortField, sortDir, fromCurrencyCode, toCurrencyCode, isActive, source, type } = parsed.data
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds } = resolveOrganizationScopeFilter(scope, auth)
+  const organizationScopeService = container.resolve('organizationScopeService') as OrganizationScopeService
+  const scope = await organizationScopeService.resolveForRequest({ auth, request: req })
+  const organizationIds = resolveScopedOrganizationIds(scope, auth)
   if (organizationIds && organizationIds.length === 0) {
     return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
   }

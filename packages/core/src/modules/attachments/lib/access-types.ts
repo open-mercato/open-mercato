@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -54,18 +55,17 @@ export type AttachmentAccessInput = Readonly<{
   partition: Readonly<Omit<AttachmentAccessPartition, 'accessResolverRequirements'>>
   targets: readonly AttachmentAccessTarget[]
   container: AwilixContainer
-  cache: Map<string, unknown>
-  signal: AbortSignal
   /**
-   * The caller's live EntityManager, present only when this evaluation runs
-   * inside the mutating transaction it is gating (the upload route's
-   * commit-boundary recheck). A resolver that mutates an owning aggregate
+   * The caller's EntityManager, when it supplied one. When `commitBoundary`
+   * is true it is the live transaction gating the write (the upload route's
+   * commit-boundary recheck): a resolver that mutates an owning aggregate
    * under a pessimistic lock elsewhere (e.g. archive/share commands) MUST
-   * take the same lock here with this `em` when `commitBoundary` is true, so
-   * the recheck is actually serialized against those commands rather than
-   * racing a plain, unlocked read against them (#8975).
+   * take the same lock here with this `em`, so the recheck is serialized
+   * against those commands rather than racing a plain, unlocked read (#8975).
    */
   em?: EntityManager
+  cache: Map<string, unknown>
+  signal: AbortSignal
   /**
    * True only for the recheck performed right before the attachment row is
    * flushed, inside the same transaction as that write. False (or absent)
@@ -95,4 +95,6 @@ export type AttachmentAccessResolverEntry = {
   moduleId: string
   resolvers: readonly unknown[]
   protectedTargets?: readonly unknown[]
+  /** The module's direct attachment readers evaluate owner access through `evaluateAttachmentRowAccess`. */
+  enforcesOwnerAccessOnDirectReads?: boolean
 }

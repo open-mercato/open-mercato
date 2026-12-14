@@ -1,5 +1,7 @@
 # ADR: SSO & Directory Sync Module for @open-mercato/enterprise
 
+> ⚠️ Superseded by `.ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md` (2026-11-26) — domain ownership in API Surface, Key Behaviors, Frontend, and Risk Assessment. Current state: see the new spec.
+
 **Status:** Draft
 **Date:** 2026-02-19
 **Package:** `packages/enterprise/src/modules/sso/`
@@ -285,7 +287,7 @@ Each SSO protocol provider implements:
 - **Login page extension:** HRD lookup on email entry; if SSO config found, redirect to IdP instead of showing password field
 - **Session issuance:** After SSO callback, call existing `authService.issueTokens()` — no JWT schema changes needed
 - **Enforcement:** Subscriber intercepts password login when `sso_required = true`; rejects with SSO redirect (super-admin bypass)
-- **MFA integration:** SSO login triggers MFA check if security module installed; configurable `skipMfaForSso` flag
+- **MFA integration:** SSO login triggers MFA check if security module installed; the local challenge is replaced only by IdP-verified assurance configured per SSO config (`mfaAssuranceAcrValues` / `mfaAssuranceAmrValues`, #7530)
 
 ### 7.2 Account Linking
 
@@ -416,6 +418,7 @@ The fix for #7824 preserves SCIM and SSO endpoint URLs, methods, response shapes
 
 | Date | Changes |
 |---|---|
+| 2026-12-02 | #7530: SSO callback goes through the shared `loginMfaAdmissionService` (security module); enrolled accounts get only an MFA-pending token and finish at the existing login challenge. Instead of a blanket `skipMfaForSso` flag, a config may accept IdP-verified assurance via `mfaAssuranceAcrValues`/`mfaAssuranceAmrValues`. |
 | 2026-11-22 | #9019: validate normalized SSO return paths at initiation and callback redirect boundaries. |
 | 2026-10-28 | #7824 review corrections: validate nullable-tenant marker ownership, serialize session issuance with every SCIM deactivation writer, and add both-order concurrency and POST regression coverage. |
 | 2026-10-27 | #7824: enforce outstanding SCIM deactivation during SSO linking and scoped password verification; preserve explicit reactivation and add login/session regression coverage. |

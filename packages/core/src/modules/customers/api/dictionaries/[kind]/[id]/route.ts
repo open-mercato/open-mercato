@@ -6,18 +6,16 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { CustomerDictionaryEntry } from '../../../../data/entities'
-import { mapDictionaryKind, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../../context'
+import { mapDictionaryKind, requireDictionaryOrganizationId, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../../context'
 import { invalidateDictionaryCache } from '../../cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { calendarEventTypeBehaviorSchema } from '../../../../calendar-event-types'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -49,26 +47,31 @@ function formatCountMessage(template: string, count: number) {
 export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: string } }) {
   try {
     const routeContext = await resolveDictionaryRouteContext(req)
-    if (!routeContext.organizationId) {
-      throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
-    const payload = patchSchema.parse(await readJsonSafe(req, {}))
+    let payload = patchSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(routeContext.auth)
-    const guardResult = await validateCrudMutationGuard(routeContext.container, {
-      tenantId: routeContext.tenantId,
-      organizationId: routeContext.organizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
+    const guardResult = await runRouteMutationGuards({
+      container: routeContext.container,
+      req,
+      auth: {
+        tenantId: routeContext.tenantId,
+        organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: id,
+        operation: 'update',
+        mutationPayload: payload,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      payload = patchSchema.parse(guardResult.modifiedPayload)
     }
     const commandBus = (routeContext.container.resolve('commandBus') as CommandBus)
     let commandResult: CommandExecuteResult<{ entryId: string; changed: boolean }>
@@ -77,7 +80,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
         input: {
           id,
           tenantId: routeContext.tenantId,
-          organizationId: routeContext.organizationId,
+          organizationId,
           kind: mappedKind,
           value: payload.value,
           label: payload.label,
@@ -110,6 +113,8 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
           throw new CrudHttpError(409, { error: routeContext.translate('customers.config.dictionaries.errors.duplicate', 'An entry with this value already exists') })
         }
         if (err.status === 400) {
+          const fieldErrors = (err.body as Record<string, unknown> | undefined)?.fieldErrors
+          if (mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND && fieldErrors && typeof fieldErrors === 'object') throw err
           throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.lookup_failed', 'Failed to save dictionary entry') })
         }
       }
@@ -124,7 +129,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
       {},
       {
         tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
+        organizationId,
       },
     )
     if (!entry) {
@@ -135,7 +140,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
       await invalidateDictionaryCache(routeContext.cache, {
         tenantId: routeContext.tenantId,
         mappedKind,
-        organizationIds: [routeContext.organizationId],
+        organizationIds: [organizationId],
       })
     }
 
@@ -164,19 +169,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
         })
       )
     }
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(routeContext.container, {
-        tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: entry.id,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(entry.id)
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -195,25 +188,27 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
 export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?: string } }) {
   try {
     const routeContext = await resolveDictionaryRouteContext(req)
-    if (!routeContext.organizationId) {
-      throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
     const guardUserId = resolveDictionaryActorId(routeContext.auth)
-    const guardResult = await validateCrudMutationGuard(routeContext.container, {
-      tenantId: routeContext.tenantId,
-      organizationId: routeContext.organizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: null,
+    const guardResult = await runRouteMutationGuards({
+      container: routeContext.container,
+      req,
+      auth: {
+        tenantId: routeContext.tenantId,
+        organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: id,
+        operation: 'delete',
+        mutationPayload: null,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
     const commandBus = (routeContext.container.resolve('commandBus') as CommandBus)
     let deleteResult: CommandExecuteResult<{ entryId: string }>
@@ -222,7 +217,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
         input: {
           id,
           tenantId: routeContext.tenantId,
-          organizationId: routeContext.organizationId,
+          organizationId,
           kind: mappedKind,
         },
         ctx: routeContext.ctx,
@@ -251,7 +246,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
     await invalidateDictionaryCache(routeContext.cache, {
       tenantId: routeContext.tenantId,
       mappedKind,
-      organizationIds: [routeContext.organizationId],
+      organizationIds: [organizationId],
     })
 
     const response = NextResponse.json({ success: true })
@@ -269,19 +264,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
         })
       )
     }
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(routeContext.container, {
-        tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: id,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -323,7 +306,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     PATCH: {
       summary: 'Update dictionary entry',
-      description: 'Updates value, label, color, or icon for an existing customer dictionary entry.',
+      description: 'Updates value, label, color, or icon for an existing customer dictionary entry. For the company_relationship_types kind the value is immutable: a change to a different normalized token returns 400 with fieldErrors.value; letter-case changes, labels, colors and icons are allowed.',
       requestBody: {
         contentType: 'application/json',
         schema: patchSchema,

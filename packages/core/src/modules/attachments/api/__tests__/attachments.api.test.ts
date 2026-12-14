@@ -75,10 +75,15 @@ let mockRateLimiterService: {
   consume: jest.Mock
   trustProxyDepth: number
 } | null = null
+const mockCustomerEntity = class CustomerEntity {}
+const mockSalesOrder = class SalesOrder {}
+const mockUserHasAllFeatures = jest.fn()
+let mockDenyOrderRead = false
 
 const mockRbacService = {
   loadAcl: async () => ({ isSuperAdmin: false, organizations: null }),
   getEffectiveFeatures: async () => [] as string[],
+  userHasAllFeatures: mockUserHasAllFeatures,
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -90,6 +95,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (k === 'attachmentQuotaRecoveryScheduler') return mockAttachmentQuotaRecoveryScheduler
       if (k === 'rateLimiterService') return mockRateLimiterService
       if (k === 'rbacService') return mockRbacService
+      if (k === 'CustomerEntity') return mockCustomerEntity
+      if (k === 'SalesOrder') return mockSalesOrder
+      if (k === 'accessScopeQueryHook' && mockDenyOrderRead) {
+        return {
+          governs: (entityId: string) => entityId === 'sales:sales_order',
+          decide: async () => ({ kind: 'deny', reason: 'outside-record-scope' }),
+        }
+      }
       return null
     },
   }),
@@ -193,10 +206,106 @@ describe('attachments API', () => {
     mockAttachmentQuotaService = null
     mockAttachmentQuotaRecoveryScheduler.mockClear()
     mockRateLimiterService = null
+    mockUserHasAllFeatures.mockReset()
+    mockDenyOrderRead = false
     mockRequestOcrProcessing.mockReset()
     mockRequestOcrProcessing.mockImplementation(async () => {})
     delete process.env.OPENMERCATO_DEFAULT_ATTACHMENT_OCR_ENABLED
     delete process.env.OPENAI_API_KEY
+  })
+
+  describe('upload owner authorization', () => {
+    const recordId = 'c03a7362-2cd9-4ad2-8639-aaebc1443ecf'
+    const scope = { tenantId: 't1', organizationId: 'selected-org' }
+    const owners = [
+      { entityId: 'customers:customer_entity', kind: 'person', feature: 'customers.people', model: mockCustomerEntity },
+      { entityId: 'customers:customer_entity', kind: 'company', feature: 'customers.companies', model: mockCustomerEntity },
+      { entityId: 'sales:sales_order', kind: 'order', feature: 'sales.orders', model: mockSalesOrder },
+    ]
+
+    beforeEach(() => {
+      mockResolveAttachmentRequestScope.mockResolvedValue({ denied: false, organizationId: scope.organizationId })
+    })
+
+    it.each(owners)('requires the $kind owner manage feature in the selected organization', async (owner) => {
+      const { POST: upload } = await loadHandlers()
+      mockEm.find.mockResolvedValue([{ id: recordId, kind: owner.kind }])
+      const { authorizeFeatures } = await import('@open-mercato/shared/security/featurePolicy')
+      let grantedFeatures = ['attachments.manage', `${owner.feature}.view`]
+      mockUserHasAllFeatures.mockImplementation(async (_subject: string, required: string[]) =>
+        authorizeFeatures(required, { grantedFeatures }),
+      )
+      const makeRequest = () => new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf', { type: 'application/pdf' }), { entityId: owner.entityId, recordId }),
+      })
+
+      expect((await upload(makeRequest())).status).toBe(403)
+      grantedFeatures = ['attachments.manage']
+      expect((await upload(makeRequest())).status).toBe(403)
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+
+      grantedFeatures = ['attachments.manage', `${owner.feature}.*`]
+      expect((await upload(makeRequest())).status).toBe(200)
+      expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith('user-1', [`${owner.feature}.manage`], scope)
+      expect(mockEm.find).toHaveBeenCalledWith(
+        owner.model, { ...scope, id: { $in: [recordId] }, deletedAt: null }, expect.anything(),
+      )
+      expect(mockEm.persist).toHaveBeenCalledTimes(1)
+    })
+
+    it('requires access to every linked owner before writing a library upload', async () => {
+      const { POST: upload } = await loadHandlers()
+      const personId = 'c03a7362-2cd9-4ad2-8639-aaebc1443ecf'
+      const companyId = 'bc678e30-3877-47a2-922b-8bc253029371'
+      mockEm.find.mockResolvedValue([{ id: personId, kind: 'person' }, { id: companyId, kind: 'company' }])
+      mockUserHasAllFeatures.mockImplementation(async (_subject: string, required: string[]) =>
+        required.every((feature) => feature === 'customers.people.manage'),
+      )
+      const response = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf'), {
+          entityId: 'attachments:library',
+          assignments: JSON.stringify([
+            { type: 'customers:customer_entity', id: personId },
+            { type: 'customers:customer_entity', id: companyId },
+          ]),
+        }),
+      }))
+      expect(response.status).toBe(403)
+      expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+        'user-1', ['customers.people.manage', 'customers.companies.manage'], scope,
+      )
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    })
+
+    it('denies an order outside the owner scope or hidden by the record policy', async () => {
+      const { POST: upload } = await loadHandlers()
+      mockUserHasAllFeatures.mockResolvedValue(true)
+      const makeRequest = () => new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf'), { entityId: 'sales:sales_order', recordId }),
+      })
+      expect((await upload(makeRequest())).status).toBe(403)
+      mockEm.find.mockResolvedValue([{ id: recordId }])
+      mockDenyOrderRead = true
+      expect((await upload(makeRequest())).status).toBe(403)
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    })
+
+    it('denies a malformed primary owner before looking up records or writing bytes', async () => {
+      const { POST: upload } = await loadHandlers()
+      const response = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf'), { entityId: 'sales:sales_order', recordId: '  ' }),
+      }))
+      expect(response.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+    })
   })
 
   it('rejects uploads when the per-tenant/user rate limit is exceeded', async () => {
@@ -229,6 +338,21 @@ describe('attachments API', () => {
     expect(res.status).toBe(400)
     const j = await res.json()
     expect(j.error).toMatch(/not allowed/i)
+  })
+
+  it('stores a domain-named PDF with a sanitized filename and a byte-detected MIME type', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File(['%PDF-1.7\n'], 'offer.shop.com.pdf', { type: 'application/octet-stream' })
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fdWith(file) })
+    const res = await upload(req)
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).item.fileName).toBe('offer_shop_com.pdf')
+    const stored = mockEm.create.mock.calls.find((call) => call[0].name === 'Attachment')?.[1]
+    expect(stored).toMatchObject({
+      fileName: 'offer_shop_com.pdf',
+      mimeType: 'application/pdf',
+    })
   })
 
   it('rejects uploads whose filename has a dangerous double extension like .pdf.exe', async () => {
