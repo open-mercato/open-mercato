@@ -1,0 +1,64 @@
+# Execution plan — retire customer portal reset links after password changes
+
+Source doc: .ai/specs/implemented/SPEC-060-2026-03-04-customer-identity-portal-auth.md
+
+## Goal
+
+After a customer portal password is set — by the customer (portal password change), by staff (admin reset-password) or through a reset link (reset-confirm) — every other outstanding password reset link for that customer stops working. Issuing a new reset link retires the earlier unused ones.
+
+## Scope
+
+- `packages/core/src/modules/customer_accounts/services/customerUserService.ts` — `updatePassword` deletes the user's unused `CustomerUserPasswordReset` rows in the caller's transaction, before writing the `customer_users` row.
+- `packages/core/src/modules/customer_accounts/services/customerTokenService.ts` — `createPasswordReset` deletes the user's earlier unused reset rows and inserts the new one in one transaction, without locking the user row.
+- Unit tests for both services; a PostgreSQL test (testcontainers, `OM_PG_INTEGRATION=1`) covering the three write paths, isolation across users and tenants, failed changes, and redemption racing a password change.
+- Upgrade note in `upgrade-notes/unreleased/` and a Migration & Backward Compatibility entry in SPEC-060.
+
+Model: Core staff auth (#12212, #12266) retires `PasswordReset` rows with `usedAt: null` when a password is set.
+
+### Lock order
+
+Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then the user row (`SELECT ... FOR UPDATE`). `updatePassword` therefore deletes token rows first and writes the user row second, so both paths take locks in the same order. `createPasswordReset` touches token rows only.
+
+## Non-goals
+
+- Retiring magic links on password change.
+- Guaranteeing exactly one live reset link when two reset requests run concurrently.
+- CLI `mercato auth set-password` (#12550).
+- No schema change, no API or event contract change.
+
+## Implementation Plan
+
+### Phase 1: Retire links in the services
+
+1. `updatePassword` deletes unused reset rows before the user write; unit tests.
+2. `createPasswordReset` retires earlier unused links in a transaction; unit tests.
+
+### Phase 2: PostgreSQL coverage
+
+1. PostgreSQL test: three write paths, other users/tenants keep links, failed change keeps links, redemption concurrent with a password change neither deadlocks nor revives a link.
+
+### Phase 3: Docs
+
+1. Upgrade note and SPEC-060 Migration & Backward Compatibility entry plus changelog.
+
+## Risks
+
+- A customer with two or more live reset links whose link is redeemed at the same moment as a password change can make PostgreSQL abort one of the two transactions with a deadlock error. The aborted transaction rolls back completely (fail-closed). After this change a customer normally has at most one live link, so the window is narrow.
+- Email verification with a supplied password (`api/email/verify.ts`) also calls `updatePassword` and therefore also retires reset links. Intended: any password set retires older links.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Retire links in the services
+
+- [ ] 1.1 updatePassword retires unused reset links before the user write
+- [ ] 1.2 createPasswordReset retires earlier unused links
+
+### Phase 2: PostgreSQL coverage
+
+- [ ] 2.1 PostgreSQL test for write paths, isolation, failures and concurrency
+
+### Phase 3: Docs
+
+- [ ] 3.1 Upgrade note and SPEC-060 compatibility entry
