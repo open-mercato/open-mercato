@@ -1,5 +1,9 @@
 {
   "values": {
+    "agent_orchestrator.costs.tile.p99": "p99 {value}",
+    "agent_orchestrator.kpi.vvc.percentiles": "p50 {p50} · p95 {p95}",
+    "agent_orchestrator.pricing.source.litellm": "LiteLLM",
+    "agent_orchestrator.pricing.source.models_dev": "models.dev",
     "ai_assistant.audit.resources.mcp_tool_call.context.channel.mcp": "MCP",
     "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
@@ -28,6 +32,16 @@
   },
   "locales": {
     "de": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.costs.groupBy.agent": "Agent",
+      "agent_orchestrator.costs.tile.median": "Median {value}",
+      "agent_orchestrator.kpi.editor.kpis": "KPIs",
+      "agent_orchestrator.kpi.statistic.p95": "p95",
+      "agent_orchestrator.pricing.condition.standard": "Standard",
+      "agent_orchestrator.pricing.tier.flex": "Flex",
+      "agent_orchestrator.pricing.tier.standard": "Standard",
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
       "catalog.products.compliance.omnibus.title": "Omnibus (EU 2019/2161)",
@@ -65,6 +79,11 @@
       "ui.blocks.decisionPanel.commentOptional": "(optional)"
     },
     "es": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.costs.col.total": "Total",
+      "agent_orchestrator.kpi.statistic.p95": "p95",
       "auth.audit.resources.user.fields.roles": "Roles",
       "customers.contactPoints.defaultTypes.general": "General",
       "data_exit.common.no": "No",
@@ -73,6 +92,16 @@
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
     "pl": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.costs.groupBy.agent": "Agent",
+      "agent_orchestrator.costs.groupBy.model": "Model",
+      "agent_orchestrator.kpi.dimension.agent": "agent",
+      "agent_orchestrator.kpi.statistic.p95": "p95",
+      "agent_orchestrator.pricing.columns.model": "Model",
+      "agent_orchestrator.pricing.condition.region": "region {region}",
+      "agent_orchestrator.pricing.form.groupModel": "Model",
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
       "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
@@ -88,6 +117,12 @@
       "design_system.gallery.screens.recordList.columns.status": "Status",
       "design_system.gallery.screens.setupWizard.fields.region": "Region",
       "security.admin.portalMfa.fields.status": "Status"
+    },
+    "ko": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.kpi.statistic.p95": "p95"
     }
   }
 }

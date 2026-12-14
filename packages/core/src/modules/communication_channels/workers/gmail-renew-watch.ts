@@ -29,6 +29,8 @@ const logger = createLogger('communication_channels').child({ component: 'gmail-
  */
 export type GmailRenewWatchPayload = {
   scope?: { tenantId: string; organizationId: string | null }
+  /** Reconcile only this channel (scheduled by push-register when its attempt budget ran out). */
+  channelId?: string
 }
 
 export const metadata: WorkerMeta = {
@@ -62,6 +64,7 @@ export default async function handle(
   }
   if (scope?.tenantId) where.tenantId = scope.tenantId
   if (scope?.organizationId) where.organizationId = scope.organizationId
+  if (typeof job?.payload?.channelId === 'string') where.id = job.payload.channelId
   const channels = await findWithDecryption(
     em,
     CommunicationChannel,
@@ -75,10 +78,13 @@ export default async function handle(
   let failed = 0
   for (const channel of channels) {
     const state =
-      (channel.channelState as { watchExpirationMs?: number; pushStatus?: string } | null) ?? null
+      (channel.channelState as { watchExpirationMs?: number; pushStatus?: string; pushReconcilePending?: boolean } | null) ?? null
     if (!state || state.pushStatus !== 'active') continue
-    if (typeof state.watchExpirationMs !== 'number') continue
-    if (state.watchExpirationMs > cutoffMs) continue
+    const reconcile = state.pushReconcilePending === true || job?.payload?.channelId === channel.id
+    if (!reconcile) {
+      if (typeof state.watchExpirationMs !== 'number') continue
+      if (state.watchExpirationMs > cutoffMs) continue
+    }
 
     const organizationId = channel.organizationId
     if (!organizationId) {
@@ -96,6 +102,7 @@ export default async function handle(
           userId: channel.userId ?? null,
         },
         input: { channelId: channel.id },
+        ...(reconcile ? { options: { preserveSyncCursor: true } } : {}),
       })
       if (result.pushStatus === 'active') {
         renewed += 1
