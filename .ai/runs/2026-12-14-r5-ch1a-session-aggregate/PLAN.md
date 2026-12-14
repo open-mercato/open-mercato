@@ -23,8 +23,8 @@
 | 2 | 2.1 | Strict session validators | inline | done | f0ec2c0dd4 |
 | 2 | 2.2 | Cart checkout-view reader, buyer identity, consistency and sales-channel checks | inline | done | d1d13dd634 |
 | 2 | 2.3 | Session create, update and cancel commands | inline | done | 83717b5065 |
-| 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | done | pending |
-| 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | todo | — |
+| 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | done | 147ea935e3 |
+| 2 | 2.5 | Spec changelog line and upgrade-notes fragment | inline | done | pending |
 
 ## Goal
 
