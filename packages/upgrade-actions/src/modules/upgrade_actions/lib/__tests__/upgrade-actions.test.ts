@@ -241,6 +241,7 @@ describe('encryption-map upgrade action cache order', () => {
       'phone_calls.seed-call-encryption-maps',
       ['phone_calls:phone_call', 'phone_calls:phone_call_participant'],
     ],
+    ['phone_calls.seed-transcript-encryption-map', ['phone_calls:phone_call_transcript_version']],
   ] as Array<[string, string[]]>)('defers %s cache invalidation until the caller confirms commit', async (actionId, entityIds) => {
     const action = upgradeActions.find((candidate) => candidate.id === actionId)
     const execute = jest.fn(async () => [{ id: 'map-id', updated_at: new Date() }])
