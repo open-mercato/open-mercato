@@ -50,6 +50,8 @@ Complete the cross-process event transport provider specification by extracting 
 
 ## Progress
 
+PR: #12568
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Stock PostgreSQL Event Transport Package & Bridge Extraction
@@ -63,12 +65,12 @@ Complete the cross-process event transport provider specification by extracting 
 
 ### Phase 3: Core NATS Provider Package & Real-Broker Qualification
 
-- [ ] 3.1 Create optional `@open-mercato/event-transport-provider-nats` npm package
-- [ ] 3.2 Qualify Core NATS, PostgreSQL parity, packed standalone builds, and burst comparison against real containers
+- [x] 3.1 Create optional `@open-mercato/event-transport-provider-nats` npm package — `d9548ee039`
+- [x] 3.2 Qualify Core NATS, PostgreSQL parity, packed standalone builds, and burst comparison against real containers — `c234d97f3b`
 
 ### Phase 4: Docs, Capability Archive, Validation, Review, QA & Preview Publish
 
-- [ ] 4.1 Update docs, backward compatibility contract, and capability archive
-- [ ] 4.2 Run full validation gate
+- [x] 4.1 Update docs, backward compatibility contract, and capability archive — `8db5a18d66`, `6a09e5a301`
+- [x] 4.2 Run full validation gate — verified (`build:packages`, `generate`, `template:sync`, `i18n`, `check:dep-versions`, `check:client-boundaries`, `logger:check-console`, `packages:check-peer-deps`, affected unit/container/packed tests, app `typecheck`, `build:app`, eslint)
 - [ ] 4.3 Run code review and apply fixes
 - [ ] 4.4 Run `om-auto-qa-pr` verification and publish PR package previews
