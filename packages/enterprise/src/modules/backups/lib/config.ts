@@ -699,7 +699,7 @@ export async function closeBackupConfigDrivers(config: ResolvedBackupConfig | nu
     }
   }
   closeIfDriver(config.target)
-  for (const dest of config.destinations) {
+  for (const dest of config.destinations ?? []) {
     closeIfDriver(dest.target)
   }
   await Promise.all(

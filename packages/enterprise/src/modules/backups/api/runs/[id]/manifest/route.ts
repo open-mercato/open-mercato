@@ -9,10 +9,10 @@ import {
   backupsApiError,
   backupsJsonResponse,
 } from '../../../../lib/authorization'
-import { resolveBackupConfig } from '../../../../lib/config'
+import { closeBackupConfigDrivers, resolveBackupConfig } from '../../../../lib/config'
 import { manifestSchema } from '../../../../lib/engine/schemas'
 import { createBackupArtifactStorage } from '../../../../lib/storage'
-import { backupTargetFingerprint } from '../../../../lib/storageTarget'
+import { getEffectiveDestinations, resolveRunDestination } from '../../../../lib/storageTarget'
 
 const logger = createLogger('backups').child({ component: 'api.runs.manifest' })
 
@@ -41,43 +41,49 @@ export async function GET(
   }
 
   const config = await resolveBackupConfig()
-  if (!config.target) {
-    return backupsApiError('backup_not_configured', 412, { missing: config.missing })
-  }
-  if (run.storageTargetFingerprint && run.storageTargetFingerprint !== backupTargetFingerprint(config.target)) {
-    return backupsApiError('target_unavailable', 409)
-  }
-
-  const storage = createBackupArtifactStorage(config.target)
-  let manifest
   try {
-    manifest = await storage.readManifest(run.storagePrefix)
-  } catch (error) {
-    logger.error('Failed to read backup manifest from storage', { runId: run.id, err: error })
-    reportTelemetryError(error, {
-      module: 'backups',
-      code: 'backups.manifest_read_failed',
-      attributes: { runId: run.id },
+    const hasAnyTarget = getEffectiveDestinations(config).some((d) => d.configured && d.target !== null)
+    if (!hasAnyTarget) {
+      return backupsApiError('backup_not_configured', 412, { missing: config.missing })
+    }
+    const matched = resolveRunDestination(config, run)
+    if (!matched || !matched.target) {
+      return backupsApiError('target_unavailable', 409)
+    }
+
+    const storage = createBackupArtifactStorage(matched.target)
+    let manifest
+    try {
+      manifest = await storage.readManifest(run.storagePrefix)
+    } catch (error) {
+      logger.error('Failed to read backup manifest from storage', { runId: run.id, err: error })
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.manifest_read_failed',
+        attributes: { runId: run.id },
+      })
+      return backupsApiError('manifest_read_failed', 502)
+    } finally {
+      await storage.close?.().catch(() => undefined)
+    }
+    if (!manifest) {
+      return backupsApiError('manifest_not_found', 404)
+    }
+
+    // Re-validate strictly through manifestSchema so no unexpected or secret fields can ever leak
+    const sanitized = manifestSchema.parse(manifest)
+    delete sanitized.kmsCustody
+    const url = new URL(req.url)
+    const download = url.searchParams.get('download') === '1'
+
+    return backupsJsonResponse(sanitized, {
+      headers: download
+        ? { 'Content-Disposition': `attachment; filename="backup-${run.id}-manifest.json"` }
+        : {},
     })
-    return backupsApiError('manifest_read_failed', 502)
   } finally {
-    await storage.close?.().catch(() => undefined)
+    await closeBackupConfigDrivers(config)
   }
-  if (!manifest) {
-    return backupsApiError('manifest_not_found', 404)
-  }
-
-  // Re-validate strictly through manifestSchema so no unexpected or secret fields can ever leak
-  const sanitized = manifestSchema.parse(manifest)
-  delete sanitized.kmsCustody
-  const url = new URL(req.url)
-  const download = url.searchParams.get('download') === '1'
-
-  return backupsJsonResponse(sanitized, {
-    headers: download
-      ? { 'Content-Disposition': `attachment; filename="backup-${run.id}-manifest.json"` }
-      : {},
-  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -89,6 +95,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Backup manifest JSON', schema: manifestSchema },
         { status: 404, description: 'Manifest not found', schema: backupsErrorSchema },
+        { status: 409, description: 'Backup target for this archive is not currently configured', schema: backupsErrorSchema },
         { status: 412, description: 'Backup target not configured', schema: backupsErrorSchema },
       ],
     },

@@ -1,0 +1,929 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { BackupRun } from '../data/entities'
+import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
+import { bytes } from '../lib/engine/streams'
+import type { BackupSource, Snapshot } from '../lib/engine/types'
+
+const mockAuth: Record<string, unknown> = {
+  sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  orgId: null as string | null,
+  isApiKey: false,
+}
+
+let mockContainer: Record<string, unknown> = {}
+
+jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: jest.fn(async () => true),
+  isNonInteractiveOrDelegatedPrincipal: jest.fn(() => false),
+  resolveActorTenantId: jest.fn((auth: Record<string, unknown>) =>
+    typeof auth.tenantId === 'string' ? auth.tenantId : null,
+  ),
+}))
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(async () => mockAuth),
+  getAuthFromCookies: jest.fn(async () => mockAuth),
+}))
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
+  getRequestScopeContainer: jest.fn(() => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  runRouteMutationGuards: jest.fn(async () => ({
+    ok: true,
+    modifiedPayload: {},
+    runAfterSuccess: async () => undefined,
+  })),
+}))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (em: { find: (where: unknown) => unknown }, _entity: unknown, where: unknown) => em.find(where),
+}))
+jest.mock('../events', () => ({
+  emitBackupEvent: jest.fn().mockResolvedValue(undefined),
+}))
+jest.mock('../lib/runService', () => {
+  const actual = jest.requireActual('../lib/runService')
+  return {
+    ...actual,
+    enqueueBackupRun: jest.fn().mockResolvedValue(undefined),
+    enqueueBackupVerify: jest.fn().mockResolvedValue(undefined),
+  }
+})
+
+import { GET as getRuns, POST as postRuns } from '../api/runs/route'
+import { DELETE as deleteRun } from '../api/runs/[id]/route'
+import { GET as getManifest } from '../api/runs/[id]/manifest/route'
+import { GET as getStatus } from '../api/status/route'
+import { resolveBackupConfig } from '../lib/config'
+import { executeBackupRetention } from '../lib/retentionService'
+import {
+  BackupQueueDeferredError,
+  claimBackupResume,
+  enqueueBackupRun,
+  executeBackupRun,
+  reconcileAndInspectQueueState,
+} from '../lib/runService'
+import {
+  listBackupSchedules,
+  saveBackupSchedules,
+  type ScheduledJobLike,
+  type SchedulerServiceLike,
+} from '../lib/scheduleService'
+import { executeBackupVerify } from '../lib/verifyService'
+import { findDestinationById } from '../lib/storageTarget'
+import type { BackupArtifactStorage } from '../lib/storage'
+
+function createRichInMemoryEm(initialRows: BackupRun[] = []) {
+  const rows = new Map<string, BackupRun>()
+  for (const row of initialRows) rows.set(row.id, row)
+  let seq = 1
+  let enqueueSeq = 0
+
+  function matchesWhere(row: BackupRun, where: Record<string, unknown>): boolean {
+    for (const [key, cond] of Object.entries(where)) {
+      if (key === '$and' && Array.isArray(cond)) {
+        if (!cond.every((sub) => matchesWhere(row, sub as Record<string, unknown>))) return false
+        continue
+      }
+      if (key === '$or' && Array.isArray(cond)) {
+        if (!cond.some((sub) => matchesWhere(row, sub as Record<string, unknown>))) return false
+        continue
+      }
+      if (key === '$not' && cond && typeof cond === 'object') {
+        if (matchesWhere(row, cond as Record<string, unknown>)) return false
+        continue
+      }
+      const val = row[key as keyof BackupRun]
+      if (cond === null) {
+        if (val !== null && val !== undefined) return false
+      } else if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
+        const ops = cond as Record<string, unknown>
+        if ('$in' in ops && Array.isArray(ops.$in) && !ops.$in.includes(val)) return false
+        if ('$nin' in ops && Array.isArray(ops.$nin) && ops.$nin.includes(val)) return false
+        if ('$ne' in ops && val === ops.$ne) return false
+        if ('$gt' in ops && (val === null || val === undefined || String(val) <= String(ops.$gt))) return false
+        if ('$lt' in ops) {
+          if (ops.$lt instanceof Date) {
+            if (!(val instanceof Date) || val.getTime() >= ops.$lt.getTime()) return false
+          } else if (val === null || val === undefined || String(val) >= String(ops.$lt)) {
+            return false
+          }
+        }
+      } else if (val !== cond) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const em = {
+    fork: () => em,
+    transactional: async <T>(work: (tx: typeof em) => Promise<T>) => work(em),
+    execute: async (sql: string) => {
+      if (sql.includes('nextval')) {
+        enqueueSeq += 1
+        return [{ seq: String(enqueueSeq) }]
+      }
+      if (sql.includes('group by storage_target_fingerprint')) {
+        const grouped = new Map<string | null, { count: number; total: bigint }>()
+        for (const r of rows.values()) {
+          if (r.status !== 'completed') continue
+          const fp = r.storageTargetFingerprint ?? null
+          const cur = grouped.get(fp) ?? { count: 0, total: 0n }
+          cur.count += 1
+          if (r.sizeBytes && /^\d+$/.test(String(r.sizeBytes))) cur.total += BigInt(String(r.sizeBytes))
+          grouped.set(fp, cur)
+        }
+        return Array.from(grouped.entries()).map(([fp, stats]) => ({
+          fp,
+          count: stats.count,
+          total: stats.total.toString(),
+        }))
+      }
+      if (sql.includes('distinct on')) {
+        const grouped = new Map<string, BackupRun>()
+        for (const r of rows.values()) {
+          if (r.status !== 'completed') continue
+          const k = r.storageTargetFingerprint ?? '__null__'
+          const cur = grouped.get(k)
+          const rTs = (r.finishedAt ?? r.createdAt).getTime()
+          const cTs = cur ? (cur.finishedAt ?? cur.createdAt).getTime() : -1
+          if (!cur || rTs > cTs) grouped.set(k, r)
+        }
+        return Array.from(grouped.values()).map((r) => ({ id: r.id }))
+      }
+      return []
+    },
+    create: (_entity: unknown, data: Partial<BackupRun>) =>
+      Object.assign(new BackupRun(), {
+        id: data.id ?? `77777777-7777-4777-8777-${String(seq++).padStart(12, '0')}`,
+        resumable: false,
+        verifyStatus: 'none',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      }),
+    persist: (row: BackupRun) => {
+      rows.set(row.id, row)
+    },
+    flush: async () => undefined,
+    nativeUpdate: async (_entity: unknown, where: Partial<BackupRun>, changes: Partial<BackupRun>) => {
+      const row = where.id ? rows.get(where.id) : undefined
+      if (!row || !Object.entries(where).every(([k, v]) => Object.is(row[k as keyof BackupRun] ?? null, v))) return 0
+      Object.assign(row, changes)
+      return 1
+    },
+    findOne: async (_entity: unknown, where: Record<string, unknown> = {}) => {
+      const list = Array.from(rows.values()).filter((r) => matchesWhere(r, where))
+      list.sort((a, b) => (b.finishedAt ?? b.createdAt).getTime() - (a.finishedAt ?? a.createdAt).getTime())
+      return list[0] ?? null
+    },
+    find: async (_entity: unknown, where: Record<string, unknown> = {}, opts?: { limit?: number }) => {
+      const list = Array.from(rows.values()).filter((r) => matchesWhere(r, where))
+      list.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      return opts?.limit ? list.slice(0, opts.limit) : list
+    },
+    rows,
+  }
+  return em as unknown as EntityManager & { rows: Map<string, BackupRun> }
+}
+
+function createMinimalSource(): BackupSource {
+  return {
+    async open(): Promise<Snapshot> {
+      return {
+        identity: {
+          clusterIncarnation: 'cluster-md-1',
+          databaseOid: '16384',
+          serverMajor: 17,
+          encoding: 'UTF8',
+          collation: 'en_US.UTF-8',
+        },
+        evidence: { xmax: '10', xipList: [] },
+        catalogDigest: 'a'.repeat(64),
+        migrationFingerprint: 'b'.repeat(64),
+        entities: [
+          {
+            key: 'e0001',
+            schema: 'public',
+            table: 'settings',
+            columns: ['id'],
+            label: 'core · Setting (settings)',
+            estimatedRows: '1',
+            estimatedBytes: '64',
+            primaryKeys: ['id'],
+          },
+        ],
+        foreignKeys: [],
+        async boundary() {
+          return {
+            identity: {
+              clusterIncarnation: 'cluster-md-1',
+              databaseOid: '16384',
+              serverMajor: 17,
+              encoding: 'UTF8',
+              collation: 'en_US.UTF-8',
+            },
+            evidence: { xmax: '10', xipList: [] },
+          }
+        },
+        schema(section: string) {
+          return bytes(Buffer.from(`-- ${section}\n`))
+        },
+        async *chunks() {
+          yield {
+            sequence: 0,
+            rows: '2',
+            keyFrom: ['1'],
+            keyTo: ['2'],
+            stream: bytes(Buffer.from('1\n2\n')),
+          }
+        },
+        async sequences() {
+          return []
+        },
+        async close() {},
+      }
+    },
+    async close() {},
+  }
+}
+
+function createMockScheduler(initialJobs: ScheduledJobLike[] = []) {
+  const jobs = new Map<string, ScheduledJobLike>(initialJobs.map((j) => [j.id, j]))
+  let txJobs: Map<string, ScheduledJobLike> | null = null
+  let ts = Date.parse('2026-12-08T10:00:00.000Z')
+  const tx = {
+    execute: jest.fn(async () => undefined),
+    find: (where: { id?: { $in?: string[]; $ne?: string }; targetQueue?: string }) => {
+      const includedIds = where.id?.$in
+      return [...(txJobs?.values() ?? [])].filter((job) =>
+        includedIds
+          ? includedIds.includes(job.id)
+          : job.sourceModule === 'backups' &&
+            job.scopeType === 'system' &&
+            job.targetQueue === where.targetQueue &&
+            job.id !== where.id?.$ne,
+      )
+    },
+    count: async (_entity: unknown, where: { id: string }) => Number(txJobs?.has(where.id)),
+    remove: (job: ScheduledJobLike) => txJobs?.delete(job.id),
+    flush: async () => undefined,
+  }
+  const em = {
+    fork: () => em,
+    transactional: async <T>(work: (m: typeof tx) => Promise<T>) => {
+      txJobs = new Map(jobs)
+      try {
+        const res = await work(tx)
+        jobs.clear()
+        for (const [id, job] of txJobs) jobs.set(id, job)
+        return res
+      } finally {
+        txJobs = null
+      }
+    },
+  }
+  const register: SchedulerServiceLike['register'] = async (registration, options) => {
+    const dest = options?.em ? txJobs : jobs
+    if (!dest) throw new Error('missing tx')
+    dest.set(registration.id, {
+      id: registration.id,
+      name: registration.name,
+      scopeType: registration.scopeType,
+      scheduleType: registration.scheduleType,
+      scheduleValue: registration.scheduleValue,
+      timezone: registration.timezone ?? 'UTC',
+      targetType: registration.targetType,
+      targetQueue: registration.targetQueue ?? null,
+      targetPayload: (registration.targetPayload as Record<string, unknown>) ?? null,
+      isEnabled: registration.isEnabled ?? true,
+      sourceType: registration.sourceType ?? 'module',
+      sourceModule: registration.sourceModule ?? 'backups',
+      nextRunAt: new Date('2026-12-09T02:00:00.000Z'),
+      updatedAt: new Date(++ts),
+    })
+  }
+  const scheduler: SchedulerServiceLike = {
+    register: jest.fn(register),
+    async findByModule(moduleId: string) {
+      return Array.from(jobs.values()).filter((j) => j.sourceModule === moduleId)
+    },
+    async exists(id: string) {
+      return jobs.has(id)
+    },
+  }
+  return { scheduler, em, jobs }
+}
+
+describe('multi-destination backups Phase 2 & 3 backend', () => {
+  const originalEnv = { ...process.env }
+  let tempDir: string
+  let recipientsFile: string
+  let identityFile: string
+  let workspaceDir: string
+  let localDirA: string
+  let localDirB: string
+  let multiEnv: NodeJS.ProcessEnv
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    tempDir = await mkdtemp(join(tmpdir(), 'om-md-backend-'))
+    await chmod(tempDir, 0o700)
+    const identity = await generateX25519Identity()
+    const recipient = await identityToRecipient(identity)
+    recipientsFile = join(tempDir, 'recipients.txt')
+    identityFile = join(tempDir, 'identity.txt')
+    await writeFile(recipientsFile, `${recipient}\n`, { mode: 0o600 })
+    await writeFile(identityFile, `${identity}\n`, { mode: 0o600 })
+    workspaceDir = join(tempDir, 'workspace')
+    localDirA = join(tempDir, 'dest-local')
+    localDirB = join(tempDir, 'dest-archive')
+    await mkdir(workspaceDir, { mode: 0o700 })
+    await mkdir(localDirA, { mode: 0o700 })
+    await mkdir(localDirB, { mode: 0o700 })
+
+    multiEnv = {
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_IDENTITY_FILE: identityFile,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+      OM_BACKUP_RESERVE_BYTES: '0',
+      OM_BACKUP_DESTINATIONS: 'local-nvme,archive-disk',
+      OM_BACKUP_DEFAULT_DESTINATION: 'local-nvme',
+      OM_BACKUP_DEST_LOCAL_NVME_PROVIDER: 'open-mercato/directory',
+      OM_BACKUP_DEST_LOCAL_NVME_LABEL: 'Local NVMe',
+      OM_BACKUP_DEST_LOCAL_NVME_RETENTION_DAYS: '7',
+      OM_BACKUP_DEST_LOCAL_NVME_FRESHNESS_HOURS: '14',
+      OM_BACKUP_DEST_LOCAL_NVME_OUTPUT_DIR: localDirA,
+      OM_BACKUP_DEST_ARCHIVE_DISK_PROVIDER: 'open-mercato/directory',
+      OM_BACKUP_DEST_ARCHIVE_DISK_LABEL: 'Archive Disk',
+      OM_BACKUP_DEST_ARCHIVE_DISK_RETENTION_DAYS: '35',
+      OM_BACKUP_DEST_ARCHIVE_DISK_FRESHNESS_HOURS: '26',
+      OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR: localDirB,
+    }
+    Object.assign(process.env, multiEnv)
+  })
+
+  afterEach(async () => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in originalEnv)) delete process.env[key]
+    }
+    Object.assign(process.env, originalEnv)
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  it('enforces persisted FIFO order across busy retries, out-of-order deliveries, and preserves pending runs behind long-running backups', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const destA = findDestinationById(config, 'local-nvme')!
+    const destB = findDestinationById(config, 'archive-disk')!
+    const t0 = new Date('2026-12-08T10:00:00.000Z')
+    const tLater = new Date('2026-12-08T10:25:00.000Z') // 25 min later (> 10 min stale window)
+
+    const runA = Object.assign(new BackupRun(), {
+      id: '10000000-0000-4000-8000-000000000001',
+      status: 'running' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: destA.fingerprint,
+      enqueueSequence: '1',
+      startedAt: t0,
+      lastHeartbeatAt: tLater, // live heartbeat!
+      createdAt: t0,
+      updatedAt: tLater,
+    })
+    const runB = Object.assign(new BackupRun(), {
+      id: '10000000-0000-4000-8000-000000000002',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'archive-disk',
+      storageTargetFingerprint: destB.fingerprint,
+      enqueueSequence: '2',
+      createdAt: new Date(t0.getTime() + 1000),
+      updatedAt: new Date(t0.getTime() + 1000),
+    })
+    const runC = Object.assign(new BackupRun(), {
+      id: '10000000-0000-4000-8000-000000000003',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: destA.fingerprint,
+      enqueueSequence: '3',
+      createdAt: new Date(t0.getTime() + 2000),
+      updatedAt: new Date(t0.getTime() + 2000),
+    })
+
+    const em = createRichInMemoryEm([runA, runB, runC])
+    const container = {
+      resolve: (key: string) => (key === 'em' ? em : undefined),
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+
+    // While runA has a live heartbeat (even after 25 min > heartbeatStaleMs), runB and runC must NOT expire
+    const stateWhileRunning = await reconcileAndInspectQueueState(em, 10 * 60 * 1000, tLater)
+    expect(stateWhileRunning.liveRunning?.id).toBe(runA.id)
+    expect(stateWhileRunning.pendingQueue.map((r) => r.id)).toEqual([runB.id, runC.id])
+    expect(runB.status).toBe('pending')
+    expect(runC.status).toBe('pending')
+
+    // Delivery for runB while runA is active -> deferred without mutating status/sequence
+    await expect(
+      executeBackupRun(container, { runId: runB.id }, { env: multiEnv, throwOnDeferred: true, now: tLater }),
+    ).rejects.toBeInstanceOf(BackupQueueDeferredError)
+    expect(runB.status).toBe('pending')
+    expect(runB.enqueueSequence).toBe('2')
+
+    // runA completes at tLater
+    runA.status = 'completed'
+    runA.finishedAt = tLater
+
+    // Out-of-order delivery for runC arrives BEFORE runB redelivery -> MUST defer behind runB (FIFO!)
+    const deferredC = await executeBackupRun(
+      container,
+      { runId: runC.id },
+      { env: multiEnv, now: new Date(tLater.getTime() + 5000), sourceFactory: () => createMinimalSource() },
+    )
+    expect(deferredC).toMatchObject({ status: 'deferred', reason: 'fifo', runId: runC.id, activeRunId: runB.id })
+    expect(runC.status).toBe('pending')
+    expect(runC.enqueueSequence).toBe('3')
+
+    // Now runB redelivers and executes cleanly to destB (archive-disk)
+    const completedB = await executeBackupRun(
+      container,
+      { runId: runB.id },
+      { env: multiEnv, now: new Date(tLater.getTime() + 6000), sourceFactory: () => createMinimalSource() },
+    )
+    expect(completedB.status).toBe('completed')
+    expect(runB.storageDestinationId).toBe('archive-disk')
+    expect(runB.storageTargetFingerprint).toBe(destB.fingerprint)
+
+    // Now runC claims and executes cleanly to destA (local-nvme)
+    const completedC = await executeBackupRun(
+      container,
+      { runId: runC.id },
+      { env: multiEnv, now: new Date(tLater.getTime() + 12000), sourceFactory: () => createMinimalSource() },
+    )
+    expect(completedC.status).toBe('completed')
+    expect(runC.storageDestinationId).toBe('local-nvme')
+    expect(runC.storageTargetFingerprint).toBe(destA.fingerprint)
+
+    // Verify both runs across their distinct destinations without changing config!
+    const verifyB = await executeBackupVerify(
+      container,
+      { runId: runB.id },
+      { env: multiEnv, schemaInspector: async () => undefined },
+    )
+    const verifyC = await executeBackupVerify(
+      container,
+      { runId: runC.id },
+      { env: multiEnv, schemaInspector: async () => undefined },
+    )
+    expect(verifyB.status).toBe('passed')
+    expect(verifyC.status).toBe('passed')
+  })
+
+  it('supports POST /api/backups/runs fan-out, per-destination 409 conflict, partial-enqueue 503, and ?destinationId filtering', async () => {
+    const em = createRichInMemoryEm()
+    mockContainer = {
+      resolve: (key: string) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+        return undefined
+      },
+      hasRegistration: (key: string) => key === 'em' || key === 'rbacService',
+    }
+
+    // Fan-out manual trigger for both destinations
+    const res = await postRuns(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          destinationIds: ['local-nvme', 'archive-disk'],
+          label: 'Pre-upgrade',
+        }),
+      }),
+    )
+    expect(res.status).toBe(202)
+    const body = (await res.json()) as {
+      runId: string
+      progressJobId: null
+      runIds: string[]
+      runs: Array<{ runId: string; destinationId: string }>
+    }
+    expect(body.runIds).toHaveLength(2)
+    expect(body.runId).toBe(body.runIds[0])
+    expect(body.progressJobId).toBeNull()
+    expect(body.runs.map((r) => r.destinationId)).toEqual(['local-nvme', 'archive-disk'])
+    expect(enqueueBackupRun).toHaveBeenCalledTimes(2)
+
+    // Duplicate trigger for same destination -> 409 backup_running
+    const conflict = await postRuns(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ destinationId: 'archive-disk' }),
+      }),
+    )
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toMatchObject({ code: 'backup_running', destinationId: 'archive-disk' })
+
+    // Unknown destination -> 400 unknown_destination
+    const unknown = await postRuns(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ destinationId: 'does-not-exist' }),
+      }),
+    )
+    expect(unknown.status).toBe(400)
+    expect(await unknown.json()).toMatchObject({ code: 'unknown_destination' })
+
+    // Filter GET /api/backups/runs?destinationId=archive-disk
+    const filteredRes = await getRuns(new Request('http://localhost/api/backups/runs?destinationId=archive-disk'))
+    expect(filteredRes.status).toBe(200)
+    const filteredBody = (await filteredRes.json()) as { items: Array<{ storageDestinationId: string }> }
+    expect(filteredBody.items).toHaveLength(1)
+    expect(filteredBody.items[0].storageDestinationId).toBe('archive-disk')
+
+    // Mid-batch partial enqueue failure -> 503 with queuedRunIds and failedDestinationIds, marking un-enqueued failed
+    em.rows.clear()
+    jest.mocked(enqueueBackupRun)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('queue down'))
+
+    const partialRes = await postRuns(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ destinationIds: ['local-nvme', 'archive-disk'] }),
+      }),
+    )
+    expect(partialRes.status).toBe(503)
+    const partialBody = (await partialRes.json()) as {
+      code: string
+      queuedRunIds: string[]
+      failedDestinationIds: string[]
+    }
+    expect(partialBody.code).toBe('enqueue_failed')
+    expect(partialBody.queuedRunIds).toHaveLength(1)
+    expect(partialBody.failedDestinationIds).toEqual(['archive-disk'])
+    const rowsAfter = Array.from(em.rows.values())
+    expect(rowsAfter.find((r) => r.storageDestinationId === 'local-nvme')?.status).toBe('pending')
+    expect(rowsAfter.find((r) => r.storageDestinationId === 'archive-disk')?.status).toBe('failed')
+    expect(rowsAfter.find((r) => r.storageDestinationId === 'archive-disk')?.errorCode).toBe('enqueue_failed')
+  })
+
+  it('protects newest completed archive independently per destination in retention and deletion', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const localFp = findDestinationById(config, 'local-nvme')!.fingerprint!
+    const archiveFp = findDestinationById(config, 'archive-disk')!.fingerprint!
+    const now = new Date('2026-12-10T04:00:00.000Z')
+
+    const localRecent = Object.assign(new BackupRun(), {
+      id: '20000000-0000-4000-8000-000000000001',
+      status: 'completed' as const,
+      trigger: 'schedule' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      storagePrefix: 'local-recent',
+      finishedAt: new Date('2026-12-08T04:00:00.000Z'),
+      retentionExpiresAt: new Date('2026-12-15T04:00:00.000Z'),
+      createdAt: new Date('2026-12-08T04:00:00.000Z'),
+      updatedAt: new Date('2026-12-08T04:00:00.000Z'),
+    })
+    const localExpired = Object.assign(new BackupRun(), {
+      id: '20000000-0000-4000-8000-000000000002',
+      status: 'completed' as const,
+      trigger: 'schedule' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      storagePrefix: 'local-expired',
+      finishedAt: new Date('2026-11-30T04:00:00.000Z'),
+      retentionExpiresAt: new Date('2026-12-07T04:00:00.000Z'),
+      createdAt: new Date('2026-11-30T04:00:00.000Z'),
+      updatedAt: new Date('2026-11-30T04:00:00.000Z'),
+    })
+    // Archive disk has ONLY ONE completed run from 40 days ago (past 35d retention) -> MUST BE PROTECTED!
+    const archiveSoleOld = Object.assign(new BackupRun(), {
+      id: '20000000-0000-4000-8000-000000000003',
+      status: 'completed' as const,
+      trigger: 'schedule' as const,
+      storageDestinationId: 'archive-disk',
+      storageTargetFingerprint: archiveFp,
+      storagePrefix: 'archive-sole-old',
+      finishedAt: new Date('2026-10-31T04:00:00.000Z'),
+      retentionExpiresAt: new Date('2026-12-05T04:00:00.000Z'),
+      createdAt: new Date('2026-10-31T04:00:00.000Z'),
+      updatedAt: new Date('2026-10-31T04:00:00.000Z'),
+    })
+
+    const deletedPrefixes: string[] = []
+    const makeStubStorage = (): BackupArtifactStorage => ({
+      kind: 'directory',
+      storagePrefixForBackup: (id) => id,
+      uploadFile: async () => undefined,
+      listUploadedPaths: async () => new Set(),
+      readManifest: async () => null,
+      downloadArtifact: async () => '/tmp',
+      deleteArtifact: async (prefix) => {
+        deletedPrefixes.push(prefix)
+      },
+    })
+
+    const em = createRichInMemoryEm([localRecent, localExpired, archiveSoleOld])
+    const container = { resolve: () => em } as unknown as AppContainer
+
+    const ret = await executeBackupRetention(container, {
+      env: multiEnv,
+      now,
+      storageByDestinationId: {
+        'local-nvme': makeStubStorage(),
+        'archive-disk': makeStubStorage(),
+      },
+    })
+
+    expect(ret.expired).toBe(1)
+    expect(ret.protectedRunIds).toEqual({
+      'local-nvme': localRecent.id,
+      'archive-disk': archiveSoleOld.id,
+    })
+    expect(deletedPrefixes).toEqual(['local-expired'])
+    expect(localExpired.status).toBe('expired')
+    expect(localRecent.status).toBe('completed')
+    expect(archiveSoleOld.status).toBe('completed')
+
+    // DELETE API also protects archiveSoleOld because it is newest for archive-disk
+    mockContainer = {
+      resolve: (key: string) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+        return undefined
+      },
+      hasRegistration: (key: string) => key === 'em' || key === 'rbacService',
+    }
+    const delProtected = await deleteRun(new Request(`http://localhost/api/backups/runs/${archiveSoleOld.id}`, { method: 'DELETE' }), {
+      params: { id: archiveSoleOld.id },
+    })
+    expect(delProtected.status).toBe(409)
+    expect(await delProtected.json()).toMatchObject({ code: 'cannot_delete_newest_completed' })
+  })
+
+  it('binds independent per-destination schedules, flags orphaned schedules, and reports aggregate stale freshness when a scheduled offsite target is unavailable or removed', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const { scheduler, em: schedEm } = createMockScheduler()
+    const schedContainer = {
+      hasRegistration: (key: string) => key === 'schedulerService' || key === 'em',
+      resolve: (key: string) => (key === 'schedulerService' ? scheduler : schedEm),
+    } as unknown as AppContainer
+
+    // Empty list in multi-destination mode returns [] (no phantom default schedule)
+    expect((await listBackupSchedules(schedContainer, config)).schedules).toEqual([])
+
+    // Save two destination-bound schedules
+    const saved = await saveBackupSchedules(
+      schedContainer,
+      [
+        {
+          destinationId: 'local-nvme',
+          label: 'Twice-daily local NVMe',
+          enabled: true,
+          preset: 'twice_daily',
+          cron: '0 0,12 * * *',
+          timezone: 'UTC',
+          verifyAfter: false,
+        },
+        {
+          destinationId: 'archive-disk',
+          label: 'Daily archive disk',
+          enabled: true,
+          preset: 'daily',
+          cron: '0 2 * * *',
+          timezone: 'UTC',
+          verifyAfter: true,
+        },
+      ],
+      config,
+    )
+    expect(saved.ok).toBe(true)
+    if (!saved.ok) throw new Error('expected saved schedules')
+    expect(saved.schedules).toHaveLength(2)
+    expect(saved.schedules[0]).toMatchObject({
+      destinationId: 'local-nvme',
+      destinationLabel: 'Local NVMe',
+      label: 'Twice-daily local NVMe',
+      destinationConfigured: true,
+      destinationMissing: false,
+      verifyAfter: false,
+    })
+    expect(saved.schedules[1]).toMatchObject({
+      destinationId: 'archive-disk',
+      destinationLabel: 'Archive Disk',
+      label: 'Daily archive disk',
+      destinationConfigured: true,
+      destinationMissing: false,
+      verifyAfter: true,
+    })
+
+    // Seed a fresh completed run ONLY on local-nvme
+    const localFp = findDestinationById(config, 'local-nvme')!.fingerprint!
+    const freshLocalRun = Object.assign(new BackupRun(), {
+      id: '30000000-0000-4000-8000-000000000001',
+      status: 'completed' as const,
+      trigger: 'schedule' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      sizeBytes: '2048',
+      finishedAt: new Date(Date.now() - 30 * 60 * 1000),
+      createdAt: new Date(Date.now() - 31 * 60 * 1000),
+      updatedAt: new Date(Date.now() - 30 * 60 * 1000),
+    })
+    const statusEm = createRichInMemoryEm([freshLocalRun])
+    mockContainer = {
+      resolve: (key: string) => {
+        if (key === 'em') return statusEm
+        if (key === 'schedulerService') return scheduler
+        if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+        return undefined
+      },
+      hasRegistration: (key: string) => key === 'em' || key === 'schedulerService' || key === 'rbacService',
+    }
+
+    // Case 1: archive-disk is declared but broken (missing output dir) while enabled schedule references it
+    delete process.env.OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR
+    const brokenStatusRes = await getStatus(new Request('http://localhost/api/backups/status'))
+    expect(brokenStatusRes.status).toBe(200)
+    const brokenStatus = (await brokenStatusRes.json()) as {
+      configured: boolean
+      freshnessState: string
+      destinations: Array<{ id: string; configured: boolean; missing: string[] }>
+    }
+    expect(brokenStatus.configured).toBe(true) // local-nvme is still healthy
+    expect(brokenStatus.freshnessState).toBe('stale') // broken monitored scheduled destination cannot be masked!
+    expect(brokenStatus.destinations.find((d) => d.id === 'archive-disk')?.configured).toBe(false)
+    expect(brokenStatus.destinations.find((d) => d.id === 'archive-disk')?.missing).toContain(
+      'OM_BACKUP_DEST_ARCHIVE_DISK_OUTPUT_DIR',
+    )
+
+    // Case 2: archive-disk is removed from OM_BACKUP_DESTINATIONS completely while schedule still references it
+    process.env.OM_BACKUP_DESTINATIONS = 'local-nvme'
+    const removedStatusRes = await getStatus(new Request('http://localhost/api/backups/status'))
+    expect(removedStatusRes.status).toBe(200)
+    const removedStatus = (await removedStatusRes.json()) as {
+      configured: boolean
+      freshnessState: string
+    }
+    expect(removedStatus.configured).toBe(true)
+    expect(removedStatus.freshnessState).toBe('stale') // orphaned enabled schedule keeps aggregate freshness stale!
+
+    // Schedules API annotates the removed destination as orphaned (destinationMissing: true)
+    const reducedConfig = await resolveBackupConfig(process.env)
+    const listedAfterRemove = await listBackupSchedules(schedContainer, reducedConfig)
+    const orphaned = listedAfterRemove.schedules.find((s) => s.destinationId === 'archive-disk')!
+    expect(orphaned.destinationMissing).toBe(true)
+    expect(orphaned.destinationConfigured).toBe(false)
+
+    // Re-enabling orphaned schedule is refused (400 unknown_destination), but disabling it is allowed
+    const enableOrphan = await saveBackupSchedules(
+      schedContainer,
+      [
+        {
+          id: orphaned.id,
+          destinationId: 'archive-disk',
+          enabled: true,
+          preset: 'daily',
+          cron: '0 2 * * *',
+          timezone: 'UTC',
+          verifyAfter: false,
+        },
+      ],
+      reducedConfig,
+    )
+    expect(enableOrphan.ok).toBe(false)
+    if (!enableOrphan.ok) expect(enableOrphan.status).toBe(400)
+
+    const disableOrphan = await saveBackupSchedules(
+      schedContainer,
+      [
+        {
+          id: orphaned.id,
+          destinationId: 'archive-disk',
+          enabled: false,
+          preset: 'daily',
+          cron: '0 2 * * *',
+          timezone: 'UTC',
+          verifyAfter: false,
+        },
+      ],
+      reducedConfig,
+    )
+    expect(disableOrphan.ok).toBe(true)
+  })
+
+  it('allows resuming a destination run while a different destination is currently running', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const localFp = findDestinationById(config, 'local-nvme')!.fingerprint!
+    const archiveFp = findDestinationById(config, 'archive-disk')!.fingerprint!
+
+    const runningLocal = Object.assign(new BackupRun(), {
+      id: '40000000-0000-4000-8000-000000000001',
+      status: 'running' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'local-nvme',
+      storageTargetFingerprint: localFp,
+      lastHeartbeatAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    const interruptedArchive = Object.assign(new BackupRun(), {
+      id: '40000000-0000-4000-8000-000000000002',
+      status: 'interrupted' as const,
+      trigger: 'manual' as const,
+      engineBackupId: '40000000-0000-4000-8000-000000000099',
+      storageDestinationId: 'archive-disk',
+      storageTargetFingerprint: archiveFp,
+      resumable: true,
+      recoveryWorkspace: { id: 'ws-1', mode: 'partial' as const },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+
+    const em = createRichInMemoryEm([runningLocal, interruptedArchive])
+    const claimed = await claimBackupResume(em, interruptedArchive.id, config)
+    expect(claimed.kind).toBe('claimed')
+    expect(interruptedArchive.status).toBe('pending')
+    expect(interruptedArchive.enqueueSequence).toBeTruthy()
+  })
+
+  it('serves manifest from a non-default configured destination', async () => {
+    const config = await resolveBackupConfig(multiEnv)
+    const archiveFp = findDestinationById(config, 'archive-disk')!.fingerprint!
+    const backupId = '50000000-0000-4000-8000-000000000001'
+    const artifactDir = join(localDirB, backupId)
+    await mkdir(artifactDir, { recursive: true, mode: 0o700 })
+    await writeFile(
+      join(artifactDir, 'manifest.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        state: 'complete',
+        backupId,
+        kind: 'postgresql-logical-chunked',
+        scope: 'whole-database',
+        startedAt: '2026-12-08T10:00:00.000Z',
+        completedAt: '2026-12-08T10:01:00.000Z',
+        encryption: { mode: 'age-v1', recipientSetFingerprint: 'f'.repeat(64) },
+        compression: 'gzip',
+        consistency: { mode: 'single-snapshot', epochs: 1 },
+        sourceIdentityDigest: 'e'.repeat(64),
+        serverMajor: 17,
+        encoding: 'UTF8',
+        collation: 'en_US.utf8',
+        index: { path: 'index.age', sha256: '0'.repeat(64), sizeBytes: '128' },
+        chunkCount: 0,
+        totalCipherBytes: '0',
+        exclusions: [],
+      }),
+      { mode: 0o600 },
+    )
+
+    const archiveRun = Object.assign(new BackupRun(), {
+      id: backupId,
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      storageDestinationId: 'archive-disk',
+      storageTargetFingerprint: archiveFp,
+      storagePrefix: backupId,
+      manifestSha256: 'a'.repeat(64),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+
+    const em = createRichInMemoryEm([archiveRun])
+    mockContainer = {
+      resolve: (key: string) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+        return undefined
+      },
+      hasRegistration: (key: string) => key === 'em' || key === 'rbacService',
+    }
+
+    const res = await getManifest(new Request(`http://localhost/api/backups/runs/${backupId}/manifest`), {
+      params: { id: backupId },
+    })
+    expect(res.status).toBe(200)
+    const manifest = (await res.json()) as { backupId: string }
+    expect(manifest.backupId).toBe(backupId)
+  })
+})
