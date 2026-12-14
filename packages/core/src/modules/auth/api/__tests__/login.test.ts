@@ -25,9 +25,12 @@ jest.mock('bcryptjs', () => {
 })
 import {
   checkAuthRateLimit,
-  consumeAuthCompoundRateLimit,
   resetAuthRateLimit,
 } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -72,7 +75,6 @@ jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => '
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
-  consumeAuthCompoundRateLimit: jest.fn(async () => null),
   resetAuthRateLimit: jest.fn(async () => undefined),
 }))
 
@@ -913,7 +915,6 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
       '@open-mercato/core/modules/auth/lib/rateLimitCheck',
     )
     jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
-    jest.mocked(consumeAuthCompoundRateLimit).mockImplementation(actual.consumeAuthCompoundRateLimit)
     jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
     await connectSharedLimiter()
   })
@@ -947,20 +948,15 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
     expect(await mockSharedService?.get(key, config)).toBeNull()
   })
 
-  it('enforces the fallback rate limit through Redis on wrong passwords while allowing valid credentials to recover', async () => {
+  it('enforces the fallback rate limit through Redis before creating a session', async () => {
     const config = { ...compoundConfig, requireShared: true }
     const key = `${RATE_LIMIT_FALLBACK_KEY}:${computeEmailHash(email)}`
     for (let point = 0; point < config.points; point += 1) {
       await mockSharedService?.consume(key, config)
     }
-    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
-    const wrongResponse = await signIn('incorrect')
-    expect(wrongResponse.status).toBe(429)
+    const response = await signIn()
+    expect(response.status).toBe(429)
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
-
-    const validResponse = await signIn('secret')
-    expect(validResponse.status).toBe(200)
-    expect(await mockSharedService?.get(key, config)).toBeNull()
   })
 
   it('returns a generic 503 without a session during a disconnected shared store and recovers after reconnecting', async () => {
@@ -1024,7 +1020,6 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       '@open-mercato/core/modules/auth/lib/rateLimitCheck',
     )
     jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
-    jest.mocked(consumeAuthCompoundRateLimit).mockImplementation(actual.consumeAuthCompoundRateLimit)
     jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
   })
 
@@ -1035,7 +1030,13 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     authServiceMock.verifyPassword.mockImplementation(async () => true)
   })
 
-  test('with trustProxyDepth=0, 5 wrong guesses block the 6th wrong guess with 429', async () => {
+  function extractRateLimitCookie(res: Response): string | null {
+    const setCookie = res.headers.get('set-cookie') ?? ''
+    const match = setCookie.match(new RegExp(`${AUTH_RATE_LIMIT_CLIENT_COOKIE}=([^;,]+)`))
+    return match ? `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${match[1]}` : null
+  }
+
+  test('with trustProxyDepth=0, 5 wrong guesses strictly block attempt #6 pre-auth (no brute-force bypass)', async () => {
     installRealRateLimiter(0)
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -1043,42 +1044,59 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       expect(res.status).toBe(401)
     }
 
-    const sixth = await submitLogin('wrong-5')
+    // Attempt #6 is rejected pre-auth before verifyPassword — even if the password is correct
+    authServiceMock.verifyPassword.mockClear()
+    const sixth = await submitLogin('correct-password')
     expect(sixth.status).toBe(429)
     expect(sixth.headers.get('Retry-After')).toBeTruthy()
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 
-  test('with trustProxyDepth=0, the correct password still succeeds after 5 wrong guesses and resets the counter', async () => {
+  test('with trustProxyDepth=0, a returning browser with its signed om_rl_client cookie still signs in after an anonymous flood', async () => {
+    installRealRateLimiter(0)
+
+    // Legitimate user signed in previously and received the HttpOnly signed om_rl_client cookie
+    const initialLogin = await submitLogin('correct-password')
+    expect(initialLogin.status).toBe(200)
+    const returningCookie = extractRateLimitCookie(initialLogin)
+    expect(returningCookie).toBeTruthy()
+    expect(initialLogin.headers.get('set-cookie')).toMatch(/om_rl_client=[^;]+;.*HttpOnly/i)
+
+    // Anonymous attacker floods the target email beyond both LOGIN (5) and LOGIN_IP (20) ceilings
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`)
+      expect([401, 429]).toContain(res.status)
+    }
+    expect((await submitLogin('wrong-extra')).status).toBe(429)
+
+    // Returning legitimate user presenting their valid signed cookie is isolated from global:<emailHash>
+    const returningLogin = await submitLogin('correct-password', { cookie: returningCookie! })
+    expect(returningLogin.status).toBe(200)
+
+    // Returning browser still obeys the exact same 5/min pre-auth compound limit on its own bucket
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`typo-${attempt}`, { cookie: returningCookie! })).status).toBe(401)
+    }
+    authServiceMock.verifyPassword.mockClear()
+    const blockedReturning = await submitLogin('correct-password', { cookie: returningCookie! })
+    expect(blockedReturning.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+  })
+
+  test('with trustProxyDepth=0, forged or wrong-email om_rl_client cookies cannot bypass global:<emailHash> blocking', async () => {
     installRealRateLimiter(0)
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       expect((await submitLogin(`wrong-${attempt}`)).status).toBe(401)
     }
-    // 6th wrong guess is blocked with 429
-    expect((await submitLogin('wrong-5')).status).toBe(429)
 
-    // Legitimate user with the correct password still signs in and resets the compound counter
-    const valid = await submitLogin('correct-password')
-    expect(valid.status).toBe(200)
-    expect(authServiceMock.createSession).toHaveBeenCalledTimes(1)
-
-    // Counter was reset — a subsequent wrong guess returns 401 rather than staying 429
-    const afterReset = await submitLogin('wrong-after-reset')
-    expect(afterReset.status).toBe(401)
-  })
-
-  test('with trustProxyDepth=0, the higher per-identifier pre-auth ceiling still bounds hashing CPU', async () => {
-    installRealRateLimiter(0)
-
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const res = await submitLogin(`wrong-${attempt}`)
-      expect([401, 429]).toContain(res.status)
-    }
+    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v1.${'1'.repeat(32)}.${'2'.repeat(64)}`
+    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test')}`
 
     authServiceMock.verifyPassword.mockClear()
-    const twentyFirst = await submitLogin('correct-password')
-    expect(twentyFirst.status).toBe(429)
+    expect((await submitLogin('correct-password', { cookie: forgedCookie })).status).toBe(429)
+    expect((await submitLogin('correct-password', { cookie: otherEmailCookie })).status).toBe(429)
     expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
   })
 

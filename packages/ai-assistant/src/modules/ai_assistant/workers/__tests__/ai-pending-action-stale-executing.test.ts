@@ -413,4 +413,66 @@ describe('stale executing pending action reclaim (#5807)', () => {
     })
     expect(emitEvent).not.toHaveBeenCalled()
   })
+
+  it('clears stale failedRecords when reclaiming executing back to pending and enforces CAS expectedStatus guards', async () => {
+    const staleWithErrors = makeExecutingRow({
+      id: 'pa-cas-reclaim',
+      failedRecords: [{ recordId: 'r-1', error: 'prior crash' }],
+      resolvedAt: new Date('2026-04-18T10:01:00.000Z'),
+      expiresAt: new Date('2026-04-18T10:30:00.000Z'),
+    })
+    const em = makeInMemoryEm([staleWithErrors])
+    const repo = new AiPendingActionRepository(em)
+    const cleanupScope = { tenantId: TENANT_ID, organizationId: ORG_ID, userId: null }
+    const userScope = { tenantId: TENANT_ID, organizationId: ORG_ID, userId: USER_ID }
+
+    // Pass-1 expiry CAS guard: attempting to expire with expectedStatus='pending' refuses an executing row.
+    await expect(
+      repo.setStatus('pa-cas-reclaim', 'expired', cleanupScope, {
+        expectedStatus: 'pending',
+        now: new Date('2026-04-18T10:10:00.000Z'),
+      }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect(em.__store[0].status).toBe('executing')
+
+    // Reclaim executing -> pending succeeds and clears stale failedRecords / resolver metadata.
+    const reclaimed = await repo.setStatus('pa-cas-reclaim', 'pending', cleanupScope, {
+      expectedStatus: 'executing',
+      now: new Date('2026-04-18T10:10:00.000Z'),
+    })
+    expect(reclaimed.status).toBe('pending')
+    expect(reclaimed.failedRecords).toBeNull()
+    expect(reclaimed.resolvedAt).toBeNull()
+    expect(reclaimed.resolvedByUserId).toBeNull()
+
+    // Executor completion CAS guard: a slow worker cannot finalize a row back to confirmed/failed
+    // once it has been reclaimed to pending (expectedStatus='executing' throws StateError).
+    await expect(
+      repo.setStatus('pa-cas-reclaim', 'confirmed', userScope, {
+        expectedStatus: 'executing',
+        now: new Date('2026-04-18T10:11:00.000Z'),
+      }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect(em.__store[0].status).toBe('pending')
+
+    // Cancel CAS guard: executePendingActionCancel refuses a row that flipped to executing after initial read.
+    const pendingSnapshot = { ...reclaimed } as AiPendingAction
+    em.__store[0].status = 'executing'
+    await expect(
+      executePendingActionCancel({
+        action: pendingSnapshot,
+        ctx: {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          userId: USER_ID,
+          container: makeContainer(em),
+        },
+        reason: 'Raced cancel',
+        repo,
+        emitEvent: jest.fn().mockResolvedValue(undefined),
+        now: new Date('2026-04-18T10:12:00.000Z'),
+      }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect(em.__store[0].status).toBe('executing')
+  })
 })

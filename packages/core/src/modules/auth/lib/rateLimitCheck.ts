@@ -18,6 +18,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { resolveVerifiedRateLimitClientId } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
 
 const logger = createLogger('auth')
 let warnedTrustProxyDepthZero = false
@@ -50,10 +51,11 @@ export interface CheckAuthRateLimitOptions {
   compoundConfig?: RateLimitConfig
   isolateByIdentifierWithoutTrustedIp?: boolean
   /**
-   * When true and no trusted client IP is available, skip consuming compoundConfig pre-auth
-   * and return `compoundDeferred: true` so the caller can enforce it only on failed attempts.
+   * When true and no trusted client IP is available, verify an HMAC-signed returning-client
+   * cookie bound to the hashed identifier so returning browsers get an isolated rate-limit
+   * bucket while anonymous callers remain strictly pre-auth limited on `global:<emailHash>`.
    */
-  deferCompoundWithoutTrustedIp?: boolean
+  useSignedClientCookieWithoutTrustedIp?: boolean
   /** Raw identifier for compound key (e.g., email). Hashed internally before use. */
   compoundIdentifier?: string
 }
@@ -61,14 +63,6 @@ export interface CheckAuthRateLimitOptions {
 export interface CheckAuthRateLimitResult {
   error: NextResponse | null
   compoundKey: string | null
-  /** True when compoundConfig was deferred because no trusted client IP was available. */
-  compoundDeferred?: boolean
-}
-
-export interface ConsumeAuthCompoundRateLimitOptions {
-  compoundKey: string
-  compoundConfig: RateLimitConfig
-  requireShared?: boolean
 }
 
 /**
@@ -109,7 +103,13 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     if (options.ipCheck === 'trusted-only' && !clientIp) {
       return { error: null, compoundKey: null }
     }
-    const clientKey = clientIp ?? RATE_LIMIT_FALLBACK_KEY
+    const emailHash = options.compoundConfig && options.compoundIdentifier
+      ? computeEmailHash(options.compoundIdentifier)
+      : null
+    const verifiedClientId = !clientIp && emailHash && options.useSignedClientCookieWithoutTrustedIp
+      ? resolveVerifiedRateLimitClientId(options.req, emailHash)
+      : null
+    const clientKey = clientIp ?? (verifiedClientId ? `client:${verifiedClientId}` : RATE_LIMIT_FALLBACK_KEY)
 
     const { translate } = await resolveTranslations()
     const errorMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
@@ -118,9 +118,7 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const enforcementOptions: [] | [CheckRateLimitOptions] = failClosed ? [{ failClosed, unavailableMessage }] : []
     const ipConfig = failClosed ? { ...options.ipConfig, requireShared: true } : options.ipConfig
 
-    const compoundKey = options.compoundConfig && options.compoundIdentifier
-      ? `${clientKey}:${computeEmailHash(options.compoundIdentifier)}`
-      : null
+    const compoundKey = emailHash ? `${clientKey}:${emailHash}` : null
     const ipKey = !clientIp && options.isolateByIdentifierWithoutTrustedIp && compoundKey
       ? `identifier:${compoundKey}`
       : clientKey
@@ -131,9 +129,6 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     }
 
     if (options.compoundConfig && compoundKey) {
-      if (!clientIp && options.deferCompoundWithoutTrustedIp) {
-        return { error: null, compoundKey, compoundDeferred: true }
-      }
       const compoundConfig = failClosed ? { ...options.compoundConfig, requireShared: true } : options.compoundConfig
       const compoundError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
       if (failClosed && compoundError?.status === 503) return reportRateLimitOutage(compoundError)
@@ -146,50 +141,6 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
     reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
     return { error: null, compoundKey: null }
-  }
-}
-
-/**
- * Consume a deferred compound rate-limit bucket (used on failed authentication attempts
- * when no trusted client IP was available pre-auth). Returns a 429/503 response when blocked
- * or unavailable under fail-closed mode, or null when allowed.
- */
-export async function consumeAuthCompoundRateLimit(
-  options: ConsumeAuthCompoundRateLimitOptions,
-): Promise<NextResponse | null> {
-  const failClosed = options.requireShared === true
-  let unavailableMessage = RATE_LIMIT_UNAVAILABLE_FALLBACK
-  try {
-    if (failClosed && !readRateLimitEnabled()) return null
-
-    const rateLimiterService = getCachedRateLimiterService()
-    if (!rateLimiterService) {
-      if (!failClosed) return null
-      const { translate } = await resolveTranslations()
-      return reportRateLimitOutage(rateLimitUnavailableResponse(
-        translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
-      )).error
-    }
-
-    const { translate } = await resolveTranslations()
-    const errorMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
-    if (failClosed) unavailableMessage = translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
-
-    const enforcementOptions: [] | [CheckRateLimitOptions] = failClosed ? [{ failClosed, unavailableMessage }] : []
-    const compoundConfig = failClosed ? { ...options.compoundConfig, requireShared: true } : options.compoundConfig
-    const compoundError = await checkRateLimit(
-      rateLimiterService,
-      compoundConfig,
-      options.compoundKey,
-      errorMessage,
-      ...enforcementOptions,
-    )
-    if (failClosed && compoundError?.status === 503) return reportRateLimitOutage(compoundError).error
-    return compoundError
-  } catch (error) {
-    if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage)).error
-    reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
-    return null
   }
 }
 

@@ -3,11 +3,14 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CustomerRole, CustomerRoleAcl, CustomerUser, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerUser, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { assignRolesSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import {
+  checkPortalRoleAssignmentCeiling,
+  findActiveTargetUserRoles,
+} from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -101,18 +104,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
   }
 
-  const existingUserRoles = await em.find(
-    CustomerUserRole,
-    {
-      user: targetUser.id as any,
-      role: {
-        tenantId: auth.tenantId,
-        deletedAt: null,
-      },
-      deletedAt: null,
-    } as any,
-    { populate: ['role'] },
-  )
+  const existingUserRoles = await findActiveTargetUserRoles(em, targetUser.id, rbacScope)
   const preservedRoleIds = new Set<string>()
   let targetHasProtectedRole = false
   for (const link of existingUserRoles) {
@@ -123,6 +115,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       targetHasProtectedRole = true
     } else if (role.slug === 'portal_admin') {
       targetHasProtectedRole = true
+    }
+    // Preserve any role belonging to a different organization so org-scoped updates
+    // never wipe the user's roles in sibling organizations (#9121).
+    if (role.organizationId && role.organizationId !== auth.orgId) {
+      preservedRoleIds.add(role.id)
     }
   }
 
@@ -135,42 +132,21 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     if (targetAcl.isPortalAdmin) {
       return NextResponse.json({ ok: false, error: 'Cannot modify roles of a Portal Admin' }, { status: 403 })
     }
-    if (validatedRoles.length > 0) {
-      const requestedRoleAcls = await em.find(CustomerRoleAcl, {
-        tenantId: auth.tenantId,
-        role: { $in: validatedRoles.map((role) => role.id) as any },
-        deletedAt: null,
-      } as any)
-      for (const roleAcl of requestedRoleAcls) {
-        if (roleAcl.isPortalAdmin) {
-          return NextResponse.json({ ok: false, error: 'Cannot assign a Portal Admin role' }, { status: 403 })
-        }
-        const roleFeatures = Array.isArray(roleAcl.featuresJson)
-          ? roleAcl.featuresJson.filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
-          : []
-        if (
-          roleFeatures.length > 0 &&
-          !authorizeFeatures(roleFeatures, {
-            grantedFeatures: callerAcl.features,
-            unrestricted: false,
-          })
-        ) {
-          return NextResponse.json({ ok: false, error: 'Cannot assign a role with permissions you do not hold' }, { status: 403 })
-        }
-      }
+    const ceilingError = await checkPortalRoleAssignmentCeiling(em, callerAcl, validatedRoles, rbacScope)
+    if (ceilingError) {
+      return NextResponse.json({ ok: false, error: ceilingError }, { status: 403 })
     }
   }
 
-  // Replace assignable roles atomically while preserving any non-assignable roles
-  // (customerAssignable === false) so portal role updates cannot strip Portal Admin
-  // or staff-managed roles (#2337, #9121).
+  // Replace assignable roles in the current organization atomically while preserving
+  // non-assignable roles, other-organization roles, and soft-deleted rows (#2337, #9121).
   const preservedIds = Array.from(preservedRoleIds)
   await em.transactional(async (tx) => {
     await tx.nativeDelete(
       CustomerUserRole,
       preservedIds.length > 0
-        ? ({ user: targetUser.id as any, role: { $nin: preservedIds as any } } as any)
-        : { user: targetUser.id as any },
+        ? ({ user: targetUser.id as any, deletedAt: null, role: { $nin: preservedIds as any } } as any)
+        : ({ user: targetUser.id as any, deletedAt: null } as any),
     )
     for (const role of validatedRoles) {
       if (preservedRoleIds.has(role.id)) continue

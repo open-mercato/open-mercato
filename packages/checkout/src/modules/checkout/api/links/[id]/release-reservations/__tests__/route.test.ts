@@ -100,6 +100,17 @@ describe('POST /api/checkout/links/[id]/release-reservations (#10697)', () => {
     expect(mockCommandExecute).not.toHaveBeenCalled()
   })
 
+  it('returns 400 when link id path parameter is not a valid UUID', async () => {
+    const response = await POST(
+      new Request('http://localhost/api/checkout/links/not-a-uuid/release-reservations', { method: 'POST' }),
+      { params: { id: 'not-a-uuid' } },
+    )
+
+    expect(response.status).toBe(400)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
   it('executes checkout.link.releaseReservations with scoped auth context and returns release summary', async () => {
     const req = new Request(`http://localhost/api/checkout/links/${LINK_ID}/release-reservations`, { method: 'POST' })
 

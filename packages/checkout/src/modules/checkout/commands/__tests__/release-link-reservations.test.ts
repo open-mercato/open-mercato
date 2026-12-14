@@ -183,7 +183,7 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
           { status: 'processing', paymentStatus: 'pending' },
         ],
       }),
-      { orderBy: { createdAt: 'ASC', id: 'ASC' } },
+      { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: 500 },
       { organizationId: ORG_ID, tenantId: TENANT_ID },
     )
 
@@ -223,17 +223,19 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
     expect(unlockSql).toMatch(/status IN \('pending', 'processing'\)/)
   })
 
-  it('still expires unpaid reservations when best-effort gateway cancellation fails', async () => {
+  it('fails closed and skips expiring gateway-backed reservations when gateway verification fails, is unavailable, or does not confirm cancellation', async () => {
     const gatewayService = {
       getPaymentStatus: jest.fn(async () => { throw new Error('gateway timeout') }),
       findTransaction: jest.fn(async () => null),
       cancelPayment: jest.fn(async () => ({ status: 'cancelled' })),
     }
     const { commandBus, ctx } = makeHarness({
+      link: makeLink({ activeReservationCount: 1, isLocked: true }),
+      refreshedLink: makeLink({ activeReservationCount: 1, isLocked: true }),
       unpaidReservations: [
         { id: 'txn-gw-down', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-down', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
       ],
-      remainingActiveCount: 0,
+      remainingActiveCount: 1,
       gatewayService,
     })
 
@@ -241,13 +243,44 @@ describe('checkout.link.releaseReservations command (#10697)', () => {
 
     expect(result).toEqual({
       ok: true,
-      releasedCount: 1,
-      activeReservationCount: 0,
-      isLocked: false,
+      releasedCount: 0,
+      activeReservationCount: 1,
+      isLocked: true,
     })
-    expect(commandBus.execute).toHaveBeenCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
-      input: expect.objectContaining({ id: 'txn-gw-down', status: 'expired' }),
-    }))
+    expect(commandBus.execute).not.toHaveBeenCalled()
+
+    // Non-cancelled cancellation status (e.g. authorized) must also fail closed
+    const authGateway = {
+      getPaymentStatus: jest.fn(async () => ({ status: 'authorized' })),
+      findTransaction: jest.fn(async () => null),
+      cancelPayment: jest.fn(async () => ({ status: 'authorized' })),
+    }
+    const authHarness = makeHarness({
+      link: makeLink({ activeReservationCount: 1, isLocked: true }),
+      refreshedLink: makeLink({ activeReservationCount: 1, isLocked: true }),
+      unpaidReservations: [
+        { id: 'txn-auth', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-auth', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
+      ],
+      remainingActiveCount: 1,
+      gatewayService: authGateway,
+    })
+    const authResult = await runRelease({ id: LINK_ID }, authHarness.ctx)
+    expect(authResult).toEqual({ ok: true, releasedCount: 0, activeReservationCount: 1, isLocked: true })
+    expect(authHarness.commandBus.execute).not.toHaveBeenCalled()
+
+    // Missing paymentGatewayService must also fail closed for gateway-backed rows
+    const missingGatewayHarness = makeHarness({
+      link: makeLink({ activeReservationCount: 1, isLocked: true }),
+      refreshedLink: makeLink({ activeReservationCount: 1, isLocked: true }),
+      unpaidReservations: [
+        { id: 'txn-no-gw', linkId: LINK_ID, status: 'processing', gatewayTransactionId: 'gw-missing', paymentStatus: 'pending', organizationId: ORG_ID, tenantId: TENANT_ID },
+      ],
+      remainingActiveCount: 1,
+      gatewayService: null,
+    })
+    const missingResult = await runRelease({ id: LINK_ID }, missingGatewayHarness.ctx)
+    expect(missingResult).toEqual({ ok: true, releasedCount: 0, activeReservationCount: 1, isLocked: true })
+    expect(missingGatewayHarness.commandBus.execute).not.toHaveBeenCalled()
   })
 
   it('completes instead of expiring a transaction if gateway confirms capture, and leaves completed transactions intact', async () => {

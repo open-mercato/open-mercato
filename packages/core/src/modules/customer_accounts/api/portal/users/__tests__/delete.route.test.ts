@@ -11,6 +11,7 @@ const buyerRoleId = '66666666-6666-4666-8666-666666666663'
 
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
+const mockFindWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockSoftDelete = jest.fn(async () => undefined)
 const mockRevokeAllUserSessions = jest.fn(async () => undefined)
@@ -38,6 +39,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
@@ -71,6 +76,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
       deletedAt: null,
     })
     em.find.mockResolvedValue([])
+    mockFindWithDecryption.mockResolvedValue([])
     mockLoadAcl.mockImplementation(async (userId: string) => {
       if (userId === callerId) {
         return { isPortalAdmin: false, features: ['portal.users.manage'] }
@@ -80,7 +86,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('refuses (403) deleting a target holding portal_admin unless caller is a Portal Admin', async () => {
-    em.find.mockResolvedValueOnce([
+    mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: portalAdminRoleId, slug: 'portal_admin', customerAssignable: false } },
     ])
 
@@ -94,7 +100,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('refuses (403) deleting a target holding any non-customerAssignable role unless caller is a Portal Admin', async () => {
-    em.find.mockResolvedValueOnce([
+    mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: nonAssignableRoleId, slug: 'vip_partner', customerAssignable: false } },
     ])
 
@@ -107,7 +113,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('refuses (403) deleting a target with isPortalAdmin ACL flag unless caller is a Portal Admin', async () => {
-    em.find.mockResolvedValueOnce([
+    mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
     ])
     mockLoadAcl.mockImplementation(async (userId: string) => {
@@ -125,7 +131,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('allows a non-portal-admin manager to delete a regular user holding only assignable roles', async () => {
-    em.find.mockResolvedValueOnce([
+    mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
     ])
 

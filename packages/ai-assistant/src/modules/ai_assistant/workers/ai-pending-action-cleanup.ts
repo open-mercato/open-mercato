@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
@@ -240,6 +241,7 @@ export async function runPendingActionCleanup(
           )
         } catch (error) {
           logger.error('listExpired failed for tenant', { tenantId: scope.tenantId, err: error })
+          getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_list_expired_failed' })
           break
         }
 
@@ -256,7 +258,7 @@ export async function runPendingActionCleanup(
                 organizationId: scope.organizationId,
                 userId: null,
               },
-              { resolvedByUserId: null, now: clock },
+              { expectedStatus: 'pending', resolvedByUserId: null, now: clock },
             )
             summary.rowsExpired += 1
             const payload = buildExpiredPayload(updated, scope, clock)
@@ -280,6 +282,7 @@ export async function runPendingActionCleanup(
             }
             summary.rowsErrored += 1
             logger.error('Failed to expire pending action', { pendingActionId: row.id, err: error })
+            getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_expire_failed' })
           }
         }
 
@@ -301,6 +304,7 @@ export async function runPendingActionCleanup(
             )
           } catch (error) {
             logger.error('listStaleExecuting failed for tenant', { tenantId: scope.tenantId, err: error })
+            getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_list_stale_failed' })
             break
           }
 
@@ -369,6 +373,7 @@ export async function runPendingActionCleanup(
                 pendingActionId: row.id,
                 err: error,
               })
+              getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_reclaim_failed' })
             }
           }
 

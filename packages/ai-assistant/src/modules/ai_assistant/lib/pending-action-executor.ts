@@ -494,6 +494,8 @@ export async function executePendingActionConfirm(
       error: buildHandlerErrorFromThrown(error, plan.input),
     }
     const failedRow = await repo.setStatus(executingRow.id, 'failed', scope, {
+      expectedStatus: 'executing',
+      resolvedByUserId: ctx.userId,
       executionResult: failureResult,
       now: clock,
     })
@@ -525,6 +527,8 @@ export async function executePendingActionConfirm(
     droppedDuplicateFailedRecords,
   )
   const confirmedExtra: Record<string, unknown> = {
+    expectedStatus: 'executing',
+    resolvedByUserId: ctx.userId,
     executionResult: successResult,
     now: clock,
   }

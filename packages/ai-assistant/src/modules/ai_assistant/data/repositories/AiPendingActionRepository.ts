@@ -462,6 +462,7 @@ export class AiPendingActionRepository {
         // cleanly and get a fresh claim timestamp.
         existing.resolvedAt = null
         existing.resolvedByUserId = null
+        existing.failedRecords = null
       } else if (
         nextStatus === 'confirmed' ||
         nextStatus === 'cancelled' ||

@@ -11,6 +11,10 @@ import {
 } from '../../../helpers'
 import { checkoutTag } from '../../../openapi'
 
+const pathParamsSchema = z.object({
+  id: z.string().uuid(),
+})
+
 const releaseReservationsResponseSchema = z.object({
   ok: z.literal(true),
   releasedCount: z.number().int().nonnegative(),
@@ -43,6 +47,11 @@ export async function POST(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const resolvedParams = await params
+    const parsedParams = pathParamsSchema.safeParse(resolvedParams)
+    if (!parsedParams.success) {
+      return NextResponse.json({ error: 'Invalid pay link identifier' }, { status: 400 })
+    }
+    const linkId = parsedParams.data.id
     const guardResult = await runRouteMutationGuards({
       container,
       req,
@@ -53,9 +62,9 @@ export async function POST(
       },
       input: {
         resourceKind: 'checkout.link',
-        resourceId: resolvedParams.id,
+        resourceId: linkId,
         operation: 'update',
-        mutationPayload: { id: resolvedParams.id },
+        mutationPayload: { id: linkId },
       },
     })
     if (!guardResult.ok) return guardResult.response
@@ -64,16 +73,16 @@ export async function POST(
       Record<string, unknown>,
       { ok: true; releasedCount: number; activeReservationCount: number; isLocked: boolean }
     >('checkout.link.releaseReservations', {
-      input: { id: resolvedParams.id },
+      input: { id: linkId },
       ctx: buildCommandRuntimeContext(req, container, auth),
     })
 
-    await guardResult.runAfterSuccess(resolvedParams.id)
+    await guardResult.runAfterSuccess(linkId)
 
     return attachOperationMetadataHeader(
       NextResponse.json(result),
       logEntry,
-      { resourceKind: 'checkout.link', resourceId: resolvedParams.id },
+      { resourceKind: 'checkout.link', resourceId: linkId },
     )
   } catch (error) {
     return handleCheckoutRouteError(error)
@@ -87,7 +96,8 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Expire unpaid pending reservations and unlock pay link',
       description:
-        'Staff-only endpoint that expires unpaid pending reservations for a pay link, cancels unpaid gateway sessions best-effort, decrements activeReservationCount, and unlocks the link when no active reservations remain. Completed transactions are never modified.',
+        'Staff-only endpoint that expires unpaid pending reservations for a pay link, fails closed on gateway-backed sessions that cannot be confirmed cancelled, decrements activeReservationCount, and unlocks the link when no active reservations remain. Completed transactions are never modified.',
+      pathParams: pathParamsSchema,
       responses: [
         {
           status: 200,
@@ -96,6 +106,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        { status: 400, description: 'Invalid pay link identifier', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Forbidden', schema: errorResponseSchema },
         { status: 404, description: 'Link not found', schema: errorResponseSchema },

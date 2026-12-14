@@ -12,6 +12,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
 import { createLinkSchema, updateLinkSchema } from '../data/validators'
@@ -592,7 +593,7 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
           { status: 'processing', paymentStatus: 'pending' },
         ],
       },
-      { orderBy: { createdAt: 'ASC', id: 'ASC' } },
+      { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: 500 },
       scope,
     )
 
@@ -601,19 +602,58 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
       let paymentStatus = 'expired'
       if (transaction.gatewayTransactionId) {
         const paymentGatewayService = tryResolvePaymentGatewayService(ctx.container)
-        if (paymentGatewayService) {
-          try {
-            const polledStatus = await paymentGatewayService.getPaymentStatus(transaction.gatewayTransactionId, scope)
-            const gatewayTransaction = typeof paymentGatewayService.findTransaction === 'function'
-              ? await paymentGatewayService.findTransaction(transaction.gatewayTransactionId, scope)
-              : null
-            const recordedStatus = gatewayTransaction?.unifiedStatus
-            const gatewayStatus = recordedStatus === 'refunded'
-              || (recordedStatus === 'partially_refunded' && polledStatus.status !== 'refunded')
-              ? recordedStatus
-              : polledStatus.status
+        if (!paymentGatewayService) {
+          logger.warn('Payment gateway service unavailable; skipping staff reservation release for gateway-backed transaction', {
+            linkId: link.id,
+            transactionId: transaction.id,
+            gatewayTransactionId: transaction.gatewayTransactionId,
+          })
+          continue
+        }
+        try {
+          const polledStatus = await paymentGatewayService.getPaymentStatus(transaction.gatewayTransactionId, scope)
+          const gatewayTransaction = typeof paymentGatewayService.findTransaction === 'function'
+            ? await paymentGatewayService.findTransaction(transaction.gatewayTransactionId, scope)
+            : null
+          const recordedStatus = gatewayTransaction?.unifiedStatus
+          const gatewayStatus = recordedStatus === 'refunded'
+            || (recordedStatus === 'partially_refunded' && polledStatus.status !== 'refunded')
+            ? recordedStatus
+            : polledStatus.status
 
-            if (gatewayStatus === 'captured') {
+          if (gatewayStatus === 'captured') {
+            await commandBus.execute('checkout.transaction.updateStatus', {
+              input: {
+                id: transaction.id,
+                status: 'completed',
+                paymentStatus: 'captured',
+                gatewayTransactionId: transaction.gatewayTransactionId,
+                organizationId: scope.organizationId,
+                tenantId: scope.tenantId,
+              },
+              ctx,
+            })
+            continue
+          }
+          if (gatewayStatus === 'partially_captured' || gatewayStatus === 'partially_refunded') {
+            logger.warn('Gateway session has captured funds; skipping staff reservation release', {
+              linkId: link.id,
+              transactionId: transaction.id,
+              gatewayTransactionId: transaction.gatewayTransactionId,
+              gatewayStatus,
+            })
+            continue
+          }
+          if (gatewayStatus === 'refunded') {
+            paymentStatus = 'refunded'
+          } else if (!['cancelled', 'failed', 'expired'].includes(gatewayStatus)) {
+            const cancellation = await paymentGatewayService.cancelPayment(
+              transaction.gatewayTransactionId,
+              'Checkout reservation released by staff',
+              scope,
+              `checkout-release-${transaction.id}`,
+            )
+            if (cancellation.status === 'captured') {
               await commandBus.execute('checkout.transaction.updateStatus', {
                 input: {
                   id: transaction.id,
@@ -627,47 +667,32 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
               })
               continue
             }
-            if (gatewayStatus === 'partially_captured' || gatewayStatus === 'partially_refunded') {
-              logger.warn('Gateway session has captured funds; skipping staff reservation release', {
+            if (cancellation.status !== 'cancelled') {
+              logger.warn('Gateway session was not confirmed cancelled; skipping staff reservation release', {
                 linkId: link.id,
                 transactionId: transaction.id,
                 gatewayTransactionId: transaction.gatewayTransactionId,
-                gatewayStatus,
+                gatewayStatus: cancellation.status,
               })
               continue
             }
-            if (gatewayStatus === 'refunded') {
-              paymentStatus = 'refunded'
-            } else if (!['cancelled', 'failed', 'expired'].includes(gatewayStatus)) {
-              const cancellation = await paymentGatewayService.cancelPayment(
-                transaction.gatewayTransactionId,
-                'Checkout reservation released by staff',
-                scope,
-                `checkout-release-${transaction.id}`,
-              )
-              if (cancellation.status === 'captured') {
-                await commandBus.execute('checkout.transaction.updateStatus', {
-                  input: {
-                    id: transaction.id,
-                    status: 'completed',
-                    paymentStatus: 'captured',
-                    gatewayTransactionId: transaction.gatewayTransactionId,
-                    organizationId: scope.organizationId,
-                    tenantId: scope.tenantId,
-                  },
-                  ctx,
-                })
-                continue
-              }
-            }
-          } catch (error) {
-            logger.warn('Best-effort gateway cancellation failed during staff reservation release', {
-              linkId: link.id,
-              transactionId: transaction.id,
-              gatewayTransactionId: transaction.gatewayTransactionId,
-              err: error,
-            })
           }
+        } catch (error) {
+          logger.warn('Gateway verification/cancellation failed during staff reservation release; failing closed', {
+            linkId: link.id,
+            transactionId: transaction.id,
+            gatewayTransactionId: transaction.gatewayTransactionId,
+            err: error,
+          })
+          try {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'checkout',
+              code: 'checkout.release_reservations_gateway_failed',
+            })
+          } catch {
+            // Never let telemetry reporting mask fail-closed reservation handling.
+          }
+          continue
         }
       }
 

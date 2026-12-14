@@ -56,7 +56,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
-import { CustomerRoleAcl, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerRoleAcl, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { PUT } from '../[id]/roles'
 
 const viewerRole = {
@@ -110,7 +110,10 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       organizationId,
       customerEntityId,
     }))
-    mockFindWithDecryption.mockResolvedValue([viewerRole])
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
+      return []
+    })
     em.find.mockResolvedValue([])
     mockLoadAcl.mockImplementation(async (userId: string) => {
       if (userId === callerId) {
@@ -127,9 +130,10 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin modifying roles of a target holding portal_admin', async () => {
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
       if (entity === CustomerUserRole) {
-        return [{ role: { id: portalAdminRoleId, slug: 'portal_admin', customerAssignable: false } }]
+        return [{ role: { id: portalAdminRoleId, slug: 'portal_admin', organizationId, customerAssignable: false } }]
       }
       return []
     })
@@ -143,9 +147,10 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin modifying roles of a target holding any non-customerAssignable role', async () => {
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
       if (entity === CustomerUserRole) {
-        return [{ role: { id: nonAssignableRoleId, slug: 'staff_assigned_vip', customerAssignable: false } }]
+        return [{ role: { id: nonAssignableRoleId, slug: 'staff_assigned_vip', organizationId, customerAssignable: false } }]
       }
       return []
     })
@@ -158,7 +163,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin modifying roles of a target whose ACL has isPortalAdmin=true', async () => {
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
       if (entity === CustomerUserRole) {
         return [{ role: viewerRole }]
       }
@@ -188,8 +194,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin assigning a role granting features the caller does not hold', async () => {
-    mockFindWithDecryption.mockResolvedValueOnce([buyerRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) return [{ role: viewerRole }]
       if (entity === CustomerRoleAcl) {
         return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.quotes.manage'] }]
@@ -211,8 +217,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       }
       return { isPortalAdmin: false, features: [] }
     })
-    mockFindWithDecryption.mockResolvedValueOnce([ordersWildcardRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [ordersWildcardRole]
       if (entity === CustomerUserRole) return []
       if (entity === CustomerRoleAcl) {
         return [{ role: ordersWildcardRole, isPortalAdmin: false, featuresJson: ['portal.orders.*'] }]
@@ -234,8 +240,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       }
       return { isPortalAdmin: false, features: [] }
     })
-    mockFindWithDecryption.mockResolvedValueOnce([buyerRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) return []
       if (entity === CustomerRoleAcl) {
         return [{ role: buyerRole, isPortalAdmin: true, featuresJson: ['portal.orders.view'] }]
@@ -250,9 +256,32 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
     expect(em.transactional).not.toHaveBeenCalled()
   })
 
+  it('refuses (403) non-portal-admin assigning portal_admin by slug even without a CustomerRoleAcl row', async () => {
+    const portalAdminAssignable = {
+      id: portalAdminRoleId,
+      slug: 'portal_admin',
+      name: 'Portal Admin',
+      tenantId,
+      organizationId,
+      customerAssignable: true,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [portalAdminAssignable]
+      if (entity === CustomerUserRole) return []
+      if (entity === CustomerRoleAcl) return []
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [portalAdminRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot assign a Portal Admin role' })
+    expect(em.transactional).not.toHaveBeenCalled()
+  })
+
   it('allows non-portal-admin assigning a role whose features are covered by caller wildcard grants', async () => {
-    mockFindWithDecryption.mockResolvedValueOnce([buyerRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) return [{ role: viewerRole }]
       if (entity === CustomerRoleAcl) {
         return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.orders.create'] }]
@@ -264,7 +293,7 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
-    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserRole, { user: targetUserId })
+    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserRole, { user: targetUserId, deletedAt: null })
     expect(tx.persist).toHaveBeenCalledTimes(1)
     expect(tx.create).toHaveBeenCalledWith(
       CustomerUserRole,
@@ -273,14 +302,16 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
     expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId)
   })
 
-  it('preserves target existing non-assignable roles (customerAssignable === false) when Portal Admin updates roles', async () => {
+  it('preserves target existing non-assignable and other-organization roles when Portal Admin updates roles', async () => {
+    const otherOrgRoleId = '66666666-6666-4666-8666-666666666669'
     mockLoadAcl.mockResolvedValue({ isPortalAdmin: true, features: ['portal.*'] })
-    mockFindWithDecryption.mockResolvedValueOnce([buyerRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) {
         return [
-          { role: { id: portalAdminRoleId, slug: 'portal_admin', customerAssignable: false } },
-          { role: { id: nonAssignableRoleId, slug: 'vip_partner', customerAssignable: false } },
+          { role: { id: portalAdminRoleId, slug: 'portal_admin', organizationId, customerAssignable: false } },
+          { role: { id: nonAssignableRoleId, slug: 'vip_partner', organizationId, customerAssignable: false } },
+          { role: { id: otherOrgRoleId, slug: 'other_org_role', organizationId: '99999999-9999-4999-8999-999999999999', customerAssignable: true } },
           { role: viewerRole },
         ]
       }
@@ -293,7 +324,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
     expect(await res.json()).toEqual({ ok: true })
     expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserRole, {
       user: targetUserId,
-      role: { $nin: [portalAdminRoleId, nonAssignableRoleId] },
+      deletedAt: null,
+      role: { $nin: [portalAdminRoleId, nonAssignableRoleId, otherOrgRoleId] },
     })
     expect(tx.persist).toHaveBeenCalledTimes(1)
     expect(tx.create).toHaveBeenCalledWith(
@@ -305,11 +337,11 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
   it('allows Portal Admin self-role modification while preserving their portal_admin role', async () => {
     mockLoadAcl.mockResolvedValue({ isPortalAdmin: true, features: ['portal.*'] })
-    mockFindWithDecryption.mockResolvedValueOnce([buyerRole])
-    em.find.mockImplementation(async (entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) {
         return [
-          { role: { id: portalAdminRoleId, slug: 'portal_admin', customerAssignable: false } },
+          { role: { id: portalAdminRoleId, slug: 'portal_admin', organizationId, customerAssignable: false } },
           { role: viewerRole },
         ]
       }
@@ -322,6 +354,7 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
     expect(await res.json()).toEqual({ ok: true })
     expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserRole, {
       user: callerId,
+      deletedAt: null,
       role: { $nin: [portalAdminRoleId] },
     })
     expect(mockInvalidateUserCache).toHaveBeenCalledWith(callerId)

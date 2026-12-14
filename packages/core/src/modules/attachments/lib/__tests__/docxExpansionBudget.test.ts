@@ -202,4 +202,33 @@ describe('createDocxStructureEngine expansion budget enforcement', () => {
       { text: 'Injected output', page: null, source: 'docx' },
     ])
   })
+
+  it('rejects XML-element amplification hidden in a non-.xml relationship target (e.g. word/document.bin)', async () => {
+    const renamedXml = `<?xml version="1.0"?><w:document>${'<w:p/>'.repeat(1_200)}</w:document>`
+    const archive = await buildZip(
+      [
+        { name: 'word/document.bin', content: renamedXml },
+      ],
+      'STORE',
+    )
+    await expect(
+      fitsDocxExpansionBudget(archive, 10 * 1024 * 1024, { maxXmlElements: 500 }),
+    ).resolves.toBe(false)
+
+    // Binary media (PNG header containing '<' bytes later) must still pass without false positive
+    const pngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(2_000, 0x3c),
+    ])
+    const withMedia = await buildZip(
+      [
+        { name: 'word/document.xml', content: '<w:document><w:body><w:p/></w:body></w:document>' },
+        { name: 'word/media/image1.png', content: pngBytes },
+      ],
+      'STORE',
+    )
+    await expect(
+      fitsDocxExpansionBudget(withMedia, 10 * 1024 * 1024, { maxXmlElements: 500 }),
+    ).resolves.toBe(true)
+  })
 })

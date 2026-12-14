@@ -3,7 +3,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CustomerRole, CustomerUser, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { findActiveTargetUserRoles } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
@@ -51,18 +52,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
   if (!callerAcl.isPortalAdmin) {
-    const targetUserRoles = await em.find(
-      CustomerUserRole,
-      {
-        user: targetUser.id as any,
-        role: {
-          tenantId: auth.tenantId,
-          deletedAt: null,
-        },
-        deletedAt: null,
-      } as any,
-      { populate: ['role'] },
-    )
+    const targetUserRoles = await findActiveTargetUserRoles(em, targetUser.id, rbacScope)
     const holdsProtectedRole = targetUserRoles.some((link) => {
       const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
       return Boolean(role && (role.slug === 'portal_admin' || !role.customerAssignable))
