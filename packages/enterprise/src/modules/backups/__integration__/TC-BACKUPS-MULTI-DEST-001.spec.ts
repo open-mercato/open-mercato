@@ -54,7 +54,7 @@ type ScheduleListBody = {
     label: string | null
     destinationId: string | null
     enabled: boolean
-    preset: 'hourly' | 'every_6_hours' | 'daily' | 'weekly' | 'custom'
+    preset: 'daily' | 'twice_daily' | 'weekly' | 'custom'
     cron: string
     timezone: string
     verifyAfter: boolean
@@ -156,11 +156,11 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
         container,
         [
           {
-            label: 'Hourly Local',
+            label: 'Twice-Daily Local',
             destinationId: 'local-disk',
             enabled: true,
-            preset: 'hourly',
-            cron: '0 * * * *',
+            preset: 'twice_daily',
+            cron: '0 2,14 * * *',
             timezone: 'UTC',
             verifyAfter: false,
           },
@@ -200,6 +200,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
       expect(monitoredDestinationIds).toEqual(expect.arrayContaining(['local-disk', 'archive-disk']))
 
       const aggregateWithBrokenScheduled = computeAggregateFreshnessState({
+        multiDestination: true,
         monitoredDestinationIds,
         destinationsById: new Map([
           ['local-disk', { configured: true, freshnessState: 'ok', hasCompleted: true }],
@@ -210,6 +211,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
 
       // Simulate archive-disk being removed from OM_BACKUP_DESTINATIONS while its enabled schedule still exists
       const aggregateWithRemovedScheduled = computeAggregateFreshnessState({
+        multiDestination: true,
         monitoredDestinationIds,
         destinationsById: new Map([
           ['local-disk', { configured: true, freshnessState: 'ok', hasCompleted: true }],
@@ -256,7 +258,7 @@ test.describe('TC-BACKUPS-MULTI-DEST-001: multi-destination backups & per-destin
           id: seed.id,
           status: 'completed',
           trigger: 'manual',
-          storageKind: seed.dest.target!.kind,
+          storageProviderId: seed.dest.providerId,
           storageDestinationId: seed.dest.id,
           storageTargetFingerprint: seed.dest.fingerprint,
           storagePrefix: seed.prefix,
