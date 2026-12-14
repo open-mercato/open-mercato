@@ -768,6 +768,41 @@ describe('notification service', () => {
     return executeQuery
   }
 
+  it.each(['single', 'bulk'])('keeps personal %s reads internal even with an active organization', async (mode) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const service = createNotificationService({ em, eventBus })
+    const ctx = { ...baseCtx, organizationId: 'org-1', organizationIds: ['org-1', 'org-2'] }
+    const personal = {
+      id: 'personal-note',
+      tenantId: ctx.tenantId,
+      organizationId: null,
+      recipientUserId: ctx.userId,
+      status: 'unread',
+      createdAt: new Date(),
+    }
+
+    if (mode === 'single') {
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(personal)
+      await service.markAsRead(personal.id, ctx)
+    } else {
+      mockBulkReadDatabase(em).mockResolvedValueOnce({ rows: [{ id: personal.id }] })
+      ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([{ ...personal, status: 'read' }])
+      await expect(service.markAllAsRead(ctx)).resolves.toBe(1)
+      expect(eventBus.emit).toHaveBeenCalledWith(
+        NOTIFICATION_SSE_EVENTS.CREATED,
+        expect.objectContaining({ recipientUserId: ctx.userId, tenantId: ctx.tenantId, organizationId: null }),
+        undefined,
+      )
+    }
+
+    expect(eventBus.emit.mock.calls.filter(([event]) => event === NOTIFICATION_EVENTS.READ)).toEqual([[
+      NOTIFICATION_EVENTS.READ,
+      { notificationId: personal.id, userId: ctx.userId, tenantId: ctx.tenantId },
+      { tenantId: null, organizationId: null },
+    ]])
+  })
+
   it('counts and emits events only for rows each concurrent mark-all-read request updates', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
