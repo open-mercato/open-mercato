@@ -1,3 +1,4 @@
+import { CustomerUserPasswordReset } from '../data/entities'
 import { CustomerTokenService } from '../services/customerTokenService'
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tokenGenerator', () => ({
@@ -14,21 +15,38 @@ describe('CustomerTokenService – atomic token consumption', () => {
         .fn()
         .mockResolvedValue({ numUpdatedRows: BigInt(updateResult) }),
     }
-    const db = { updateTable: jest.fn().mockReturnValue(builder) }
-    return { builder, db }
+    const calls: string[] = []
+    const lockQuery = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      forUpdate: jest.fn().mockReturnThis(),
+      executeTakeFirst: jest.fn(async (): Promise<{ id: string } | undefined> => {
+        calls.push('lock-user')
+        return { id: 'user-2' }
+      }),
+    }
+    builder.executeTakeFirst.mockImplementation(async () => {
+      calls.push('consume-token')
+      return { numUpdatedRows: BigInt(updateResult) }
+    })
+    const db = {
+      updateTable: jest.fn().mockReturnValue(builder),
+      selectFrom: jest.fn().mockReturnValue(lockQuery),
+    }
+    return { builder, db, lockQuery, calls }
   }
 
   function createEm(overrides: {
     findOneResult?: unknown
     knexUpdateResult: number
   }) {
-    const { builder, db } = createKyselyChain(overrides.knexUpdateResult)
+    const { builder, db, lockQuery, calls } = createKyselyChain(overrides.knexUpdateResult)
     const em = {
       findOne: jest.fn().mockResolvedValue(overrides.findOneResult ?? null),
       getKysely: jest.fn().mockReturnValue(db),
       flush: jest.fn(),
     } as any
-    return { em, db, builder }
+    return { em, db, builder, lockQuery, calls }
   }
 
   describe('verifyEmailToken', () => {
@@ -111,7 +129,7 @@ describe('CustomerTokenService – atomic token consumption', () => {
       token: 'hashed-xyz',
       usedAt: null,
       expiresAt: new Date(Date.now() + 60000),
-      user: { id: 'user-2', tenantId: 'tenant-2' },
+      user: { id: 'user-2', tenantId: 'tenant-2', organizationId: 'org-2' },
     }
 
     it('performs atomic UPDATE SET used_at WHERE used_at IS NULL', async () => {
@@ -125,6 +143,37 @@ describe('CustomerTokenService – atomic token consumption', () => {
       expect(builder.where).toHaveBeenCalledWith('id', '=', 'rst-1')
       expect(builder.where).toHaveBeenCalledWith('used_at', 'is', null)
       expect(result).toEqual({ userId: 'user-2', tenantId: 'tenant-2' })
+    })
+
+    it('locks the user row before consuming the link', async () => {
+      const { em, db, lockQuery, calls } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      const service = new CustomerTokenService(em)
+
+      await service.verifyPasswordResetToken('xyz', 'tenant-2')
+
+      expect(db.selectFrom).toHaveBeenCalledWith('customer_users')
+      expect(lockQuery.where).toHaveBeenCalledWith('id', '=', 'user-2')
+      expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', 'tenant-2')
+      expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', 'org-2')
+      expect(lockQuery.forUpdate).toHaveBeenCalled()
+      expect(calls).toEqual(['lock-user', 'consume-token'])
+    })
+
+    it('does not consume the link if the owner no longer matches the scope', async () => {
+      const { em, db, lockQuery } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      lockQuery.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      await expect(new CustomerTokenService(em).verifyPasswordResetToken('xyz', 'tenant-2')).resolves.toBeNull()
+      expect(db.updateTable).not.toHaveBeenCalled()
+    })
+
+    it('locks nothing when the link belongs to another tenant', async () => {
+      const { em, db } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      const service = new CustomerTokenService(em)
+
+      await expect(service.verifyPasswordResetToken('xyz', 'other-tenant')).resolves.toBeNull()
+      expect(db.selectFrom).not.toHaveBeenCalled()
+      expect(db.updateTable).not.toHaveBeenCalled()
     })
 
     it('returns null when atomic UPDATE affects 0 rows (concurrent race)', async () => {
@@ -155,5 +204,41 @@ describe('CustomerTokenService – atomic token consumption', () => {
 
       expect(result).toBeNull()
     })
+  })
+})
+
+describe('CustomerTokenService.createPasswordReset', () => {
+  it('inserts the new link, then retires the user\'s earlier unused ones, in one transaction', async () => {
+    const calls: string[] = []
+    const tx = {
+      nativeDelete: jest.fn(async () => { calls.push('delete'); return 2 }),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'new-link', ...data })),
+      persist: jest.fn(() => tx),
+      flush: jest.fn(async () => { calls.push('insert') }),
+    }
+    const em = {
+      transactional: jest.fn(async (work: (trx: typeof tx) => Promise<unknown>) => work(tx)),
+      nativeDelete: jest.fn(),
+      persist: jest.fn(),
+      lock: jest.fn(),
+      findOne: jest.fn(),
+    }
+    const service = new CustomerTokenService(em as unknown as ConstructorParameters<typeof CustomerTokenService>[0])
+
+    const rawToken = await service.createPasswordReset('user-1', 'tenant-1')
+
+    expect(rawToken).toBe('raw-token')
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['insert', 'delete'])
+    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'user-1', usedAt: null, id: { $ne: 'new-link' } })
+    expect(tx.create).toHaveBeenCalledWith(CustomerUserPasswordReset, expect.objectContaining({
+      user: 'user-1',
+      token: 'hashed-raw-token',
+      expiresAt: expect.any(Date),
+    }))
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.lock).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
   })
 })
