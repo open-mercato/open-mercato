@@ -728,6 +728,7 @@ These are standard staff RBAC features controlling access to the admin interface
 }
 ```
 - Success `200`: `{ "ok": true }` (always 200, never reveals if email exists)
+- Issuing a link retires the customer's earlier unused reset links; only the most recent link works.
 
 #### Password Reset Confirm
 - `POST /api/customer-accounts/password/reset-confirm`
@@ -739,7 +740,7 @@ These are standard staff RBAC features controlling access to the admin interface
   "password": "NewSecureP@ss2"
 }
 ```
-- Success `200`: `{ "ok": true }` — Revokes all existing sessions.
+- Success `200`: `{ "ok": true }` — Revokes all existing sessions and retires the customer's other unused reset links.
 - Error `401`: `"Invalid or expired reset token"`.
 
 #### Accept Invitation
@@ -1156,7 +1157,7 @@ export function extractFeatureStrings(entries: FeatureEntry[]): string[] {
 - `packages/core/src/modules/auth/services/rbacService.ts`: Replace private `matchFeature` and `hasAllFeatures` methods with imports from `@open-mercato/shared/lib/auth/featureMatch`. The class methods become thin wrappers or are removed entirely.
 - This is a backward-compatible refactor: the public API of `RbacService` does not change.
 
-## Migration & Compatibility
+## Migration & Backward Compatibility
 
 ### Database Migrations
 - 9 new tables, no modifications to existing tables.
@@ -1177,6 +1178,13 @@ export function extractFeatureStrings(entries: FeatureEntry[]): string[] {
 - The guard in `getAuthFromRequest()` is additive (only affects tokens that were never valid before).
 - The `matchFeature` extraction is a pure refactor — staff RBAC behavior is identical.
 - New module registration is additive.
+
+### Reset link retirement after password changes (2026-12-14)
+- Every customer password write — portal password change, staff reset-password, reset-link confirmation, and email verification with a password — goes through `CustomerUserService.updatePassword`, which deletes the customer's unused `customer_user_password_resets` rows in the caller's transaction before it writes `customer_users`. Used rows stay until the cleanup worker removes them.
+- `CustomerTokenService.createPasswordReset` (self-service request worker and staff send-reset-link) deletes the customer's earlier unused reset rows and inserts the new one in one transaction. It does not lock the `customer_users` row.
+- Lock order: reset confirmation locks its token row, then the user row. Password writes delete token rows first and write the user row second, so the two paths take locks in the same order. A redemption that waits on an uncommitted password change finds its token gone and is rejected; a password change that waits on an in-flight redemption commits after it.
+- No API, event, DI, or schema change. Customers who still need recovery after a password change request a new link. Links issued before the upgrade are retired on the customer's next password change or reset-link request. See the [upgrade note](../../../upgrade-notes/unreleased/2026-12-14-customer-portal-reset-link-retirement.md).
+- Not covered: magic links stay valid after a password change, and two concurrent reset requests can each leave a live link.
 
 ### Integration Points for Consuming Modules
 Consuming modules (storefront, PRM) integrate by:
@@ -1622,6 +1630,10 @@ Signup and verification keep their existing response shapes, routes, and event I
 Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
 
 ## Changelog
+
+### 2026-12-14 — Reset link retirement on password changes (#12569)
+
+Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Documented the lock order shared with reset confirmation. Renamed the migration section to Migration & Backward Compatibility.
 
 ### 2026-12-10 — Scoped customer role validation (#7620)
 
