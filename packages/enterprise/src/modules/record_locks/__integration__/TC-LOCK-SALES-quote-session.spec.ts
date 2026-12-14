@@ -120,21 +120,26 @@ export function expectConcurrentSurcharge(
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
   test.describe.configure({ timeout: 60_000 })
 
-  test('P0 immediately converts after adding a line, shipping and surcharge', async ({ page, request }, testInfo) => {
-    const token = await getAuthToken(request, 'admin')
-    const settingsToken = await getAuthToken(request, 'superadmin')
-    const suffix = `${Date.now()}-${testInfo.workerIndex}`
-    const taxRateName = `QA 7294 tax ${suffix}`
+  test.describe('immediate conversion fixture lifecycle', () => {
+    let scenarioPage: Page | null = null
+    let scenarioRequest: APIRequestContext | null = null
+    let token: string | null = null
+    let settingsToken: string | null = null
     let previousSettings: RecordLockSettings | null = null
     let quoteId: string | null = null
     let orderId: string | null = null
     let taxRateId: string | null = null
+    let suffix = ''
+    let taxRateName = ''
     const validated: number[] = []
-    page.on('response', (response) => {
-      if (new URL(response.url()).pathname === '/api/record_locks/validate') validated.push(response.status())
-    })
 
-    try {
+    test.beforeAll(async ({ baseURL, browser, playwright }, testInfo) => {
+      scenarioRequest = await playwright.request.newContext({ baseURL })
+      const request = scenarioRequest
+      token = await getAuthToken(request, 'admin')
+      settingsToken = await getAuthToken(request, 'superadmin')
+      suffix = `${Date.now()}-${testInfo.workerIndex}`
+      taxRateName = `QA 7294 tax ${suffix}`
       previousSettings = await getRecordLockSettings(request, settingsToken)
       await saveRecordLockSettings(request, settingsToken, {
         ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.quote'],
@@ -143,8 +148,35 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
         name: taxRateName, code: `qa-7294-${suffix}`, rate: 23, isDefault: false,
       })
       quoteId = await createRecord(request, token, '/api/sales/quotes', quoteInput())
-      await login(page, 'admin')
-      await openQuote(page, quoteId)
+      scenarioPage = await browser.newPage({ baseURL })
+      scenarioPage.on('response', (response) => {
+        if (new URL(response.url()).pathname === '/api/record_locks/validate') validated.push(response.status())
+      })
+      await login(scenarioPage, 'admin')
+      await openQuote(scenarioPage, quoteId)
+    })
+
+    test.afterAll(async () => {
+      const request = scenarioRequest
+      try {
+        await scenarioPage?.close()
+        if (request && token) {
+          await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
+        }
+      } finally {
+        try {
+          if (request && previousSettings && settingsToken) await saveRecordLockSettings(request, settingsToken, previousSettings)
+        } finally {
+          await request?.dispose()
+        }
+      }
+    })
+
+    test('P0 immediately converts after adding a line, shipping and surcharge', async ({ request }, testInfo) => {
+      const page = scenarioPage
+      if (!page || !token || !quoteId) throw new Error('[internal] Quote conversion fixture was not initialized')
       await addLine(page, taxRateName, `QA 7294 line ${suffix}`)
       await addAdjustment(page, { kind: 'Shipping', label: `QA shipping ${suffix}`, taxRateName, net: 15, gross: 18.45 })
       await addAdjustment(page, { kind: 'Surcharge', label: `QA surcharge ${suffix}`, taxRateName, net: 5, gross: 6.15 })
@@ -175,13 +207,7 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       await expect(page.getByText('Shipping (gross)', { exact: true })).toBeVisible()
       await expect(page.getByText('Surcharges', { exact: true })).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath('converted-order-totals.png'), fullPage: true })
-    } finally {
-      await page.close()
-      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
-      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
-      await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
-      if (previousSettings) await saveRecordLockSettings(request, settingsToken, previousSettings)
-    }
+    })
   })
 
   test('can convert a fresh quote while another session for the same user is idle', async ({ baseURL, browser, page, request }) => {

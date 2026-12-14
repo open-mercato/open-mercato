@@ -3,18 +3,14 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { handleAuthRouteError, passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   checkAuthRateLimit,
   resetAuthRateLimit,
@@ -27,6 +23,8 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
@@ -144,8 +142,6 @@ async function handlePortalLoginRequest(req: Request) {
     const tenantContainer = await createRequestContainer()
     try {
       const customerUserService = tenantContainer.resolve('customerUserService') as CustomerUserService
-      const customerSessionService = tenantContainer.resolve('customerSessionService') as CustomerSessionService
-      const customerRbacService = tenantContainer.resolve('customerRbacService') as CustomerRbacService
 
       if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
         void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
@@ -162,54 +158,23 @@ async function handlePortalLoginRequest(req: Request) {
         await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
       }
 
-      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+      const gateResponse = await consultCustomerSecondFactorGate({
+        container: tenantContainer,
+        user,
         tenantId,
-        organizationId: user.organizationId,
+        flow: 'password',
+        request: req,
       })
+      if (gateResponse) return gateResponse
 
-      const ip = getClientIp(req, 0)
-      const userAgent = req.headers.get('user-agent') || null
-      const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-      const presentedEmail = isEncryptedPayloadShape(user.email) ? email : user.email
-      const presentedDisplayName = isEncryptedPayloadShape(user.displayName) ? '' : user.displayName
-
-      await emitCustomerAccountsEvent('customer_accounts.login.success', {
-        id: user.id,
-        email: presentedEmail,
+      return await issueCustomerSessionResponse({
+        request: req,
+        user,
         tenantId,
-        organizationId: user.organizationId,
-      }).catch(reportLoginEventError)
-
-      const res = NextResponse.json({
-        ok: true,
-        user: {
-          id: user.id,
-          email: presentedEmail,
-          displayName: presentedDisplayName,
-          emailVerified: !!user.emailVerifiedAt,
-        },
-        resolvedFeatures,
+        container: tenantContainer,
+        fallbackEmail: email,
+        onEventError: reportLoginEventError,
       })
-
-      res.cookies.set('customer_auth_token', jwt, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 8,
-      })
-      res.cookies.set('customer_session_token', rawToken, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 60 * 60 * 24 * 30,
-      })
-
-      return res
-
-      return res
     } finally {
       await tenantContainer.dispose()
     }
@@ -241,7 +206,7 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Login payload with email and password.',
   },
   responses: [
-    { status: 200, description: 'Login successful', schema: loginSuccessSchema },
+    { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
     { status: 400, description: 'Validation failed', schema: errorSchema },
@@ -249,7 +214,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'The tenant encryption key is unavailable; generic error without a code', schema: errorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: errorSchema },
+    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), or the second-factor check is unavailable', schema: errorSchema },
   ],
 }
 

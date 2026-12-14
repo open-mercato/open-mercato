@@ -1,0 +1,108 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { dataExitBatchErasureSubmitSchema } from '../../../../data/validators'
+import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
+import {
+  apiError,
+  authorizeErasureScope,
+  resolveDataExitRequest,
+  runDataExitGuards,
+} from '../../../../lib/apiContext'
+import { dataExitErrorSchema } from '../../../../lib/apiSchemas'
+import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
+import { DataExitError } from '../../../../lib/tableJsonExporter'
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
+}
+
+export async function POST(req: Request) {
+  const resolved = await resolveDataExitRequest(req)
+  if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+
+  const parsed = dataExitBatchErasureSubmitSchema.safeParse(await readJsonSafe(req, {}))
+  if (!parsed.success) {
+    return apiError('validation_failed', 400, { fieldErrors: await localizeErasureFieldErrors(parsed.error) })
+  }
+
+  const authorized = await authorizeErasureScope(ctx, {
+    tenantId: parsed.data.tenantId,
+    organizationId: parsed.data.organizationId,
+    mode: parsed.data.mode,
+    hardDeletePolicy: parsed.data.hardDeletePolicy,
+  })
+  if (!authorized.ok) return authorized.response
+
+  const guarded = await runDataExitGuards(ctx, req, {
+    resourceId: 'batch',
+    operation: 'create',
+    tenantId: authorized.scope.tenantId,
+    organizationId: authorized.scope.organizationId,
+    payload: {
+      kind: parsed.data.mode === 'hard_delete' ? 'subject_delete' : 'subject_anonymize',
+      mode: parsed.data.mode,
+      hardDeletePolicy: parsed.data.hardDeletePolicy,
+      subjectCount: parsed.data.subjects.length,
+    },
+  })
+  if (!guarded.ok) return guarded.response
+
+  const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
+  try {
+    const result = await service.submitBatchErasure(
+      {
+        actorUserId: ctx.auth.sub,
+        isApiKey: ctx.auth.isApiKey,
+        tenantId: authorized.scope.tenantId,
+        organizationId: authorized.scope.organizationId,
+        via: 'api',
+      },
+      {
+        mode: parsed.data.mode,
+        hardDeletePolicy: parsed.data.hardDeletePolicy,
+        subjects: parsed.data.subjects,
+        planHash: parsed.data.planHash,
+        confirmationText: parsed.data.confirmationText,
+        reasonCode: parsed.data.reasonCode,
+        ticketRef: parsed.data.ticketRef,
+      },
+    )
+    await guarded.afterSuccess()
+    return NextResponse.json(result, { status: 202 })
+  } catch (error) {
+    if (error instanceof DataExitError) {
+      if (error.code === 'erasure_policy_unavailable') {
+        return apiError(error.code, 503)
+      }
+      if (error.code === 'plan_stale') {
+        return apiError('plan_stale', 409, { errorCode: 'data_exit.erasure.plan_stale' })
+      }
+      if (error.code === 'confirmation_mismatch') {
+        return apiError('confirmation_mismatch', 422, { errorCode: 'data_exit.erasure.blocked' })
+      }
+    }
+    throw error
+  }
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Data Exit',
+  summary: 'Batch GDPR subject erasure submit',
+  methods: {
+    POST: {
+      summary: 'Queue individual erasure runs for eligible subjects in a confirmed batch',
+      requestBody: { contentType: 'application/json', schema: dataExitBatchErasureSubmitSchema },
+      responses: [{ status: 202, description: 'Batch submission outcomes', schema: z.object({}).passthrough() }],
+      errors: [
+        { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
+        { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 409, description: 'plan_stale', schema: dataExitErrorSchema },
+        { status: 422, description: 'Confirmation mismatch', schema: dataExitErrorSchema },
+      ],
+    },
+  },
+}

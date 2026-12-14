@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -70,7 +71,12 @@ test('TC-CRM-3666: closing a peer deal invalidates warmed closure stats', async 
       )
       try {
         expect(result.rowCount).toBe(1)
-        expect(await readStats(request, fixtureToken, observedDealId)).toEqual(warmed)
+        const repeated = await readStats(request, fixtureToken, observedDealId)
+        if (parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true) {
+          expect(repeated).toEqual(warmed)
+        } else {
+          expect(repeated).toMatchObject({ dealsClosedThisPeriod: 2, dealRankInQuarter: 2 })
+        }
       } finally {
         await client.query(
           'UPDATE customer_deals SET closure_outcome = NULL WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',

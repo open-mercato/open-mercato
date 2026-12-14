@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
 import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CustomerDeal } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -11,7 +12,6 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
   findMatchingEntityIdsBySearchTokensAcrossSources,
   parseScopedCommandInput,
 } from '../utils'
@@ -21,17 +21,20 @@ import {
   createPagedListResponseSchema,
   defaultOkResponseSchema,
 } from '../openapi'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { fetchDealIdsMatchingAssociations } from '../../lib/dealFilterIds'
+import { dealListFields } from '../../lib/dealListFieldPolicy'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { loadDealAssociationLinks } from '../../lib/dealAssociationLinks'
 
 const logger = createLogger('customers')
 
@@ -129,62 +132,10 @@ function normalizeStringList(value: unknown): string[] {
   return Array.from(set)
 }
 
-function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
-  const where = ['tenant_id = ?', 'deleted_at IS NULL']
-  const values = [tenantId]
-  if (organizationIds) {
-    where.unshift(`organization_id IN (${organizationIds.map(() => '?').join(',')})`)
-    values.unshift(...organizationIds)
-  }
-  return { where, values }
-}
-
 function parseDateInput(value: unknown): Date | null {
   if (!(typeof value === 'string') || value.trim().length === 0) return null
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
-}
-
-/**
- * Pre-pagination ID narrowing for person/company filters.
- *
- * Mirrors the SQL the aggregate route uses (`EXISTS ... IN (...)`) so the list endpoint
- * and the lane-header aggregate return a consistent set of deals for the same filters.
- * Semantics: OR within a category (any selected person/company matches), AND across
- * categories (deal must match at least one person AND at least one company when both
- * filter lists are provided).
- *
- * Returns the matched deal IDs (UUIDs). An empty array means "no deals match" — callers
- * must intersect with `restrictedIds` (which will collapse the list to zero).
- */
-async function fetchDealIdsMatchingAssociations(
-  em: EntityManager,
-  organizationIds: string[] | null,
-  tenantId: string,
-  personIds: string[],
-  companyIds: string[],
-): Promise<string[]> {
-  if (!personIds.length && !companyIds.length) return []
-  const { where, values } = buildDealIdScope(organizationIds, tenantId)
-  if (personIds.length) {
-    const placeholders = personIds.map(() => '?').join(',')
-    where.push(
-      `EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`,
-    )
-    values.push(...personIds)
-  }
-  if (companyIds.length) {
-    const placeholders = companyIds.map(() => '?').join(',')
-    where.push(
-      `EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`,
-    )
-    values.push(...companyIds)
-  }
-  const rows = await em.getConnection().execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals WHERE ${where.join(' AND ')}`,
-    values,
-  )
-  return rows.map((row) => row.id)
 }
 
 function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
@@ -349,30 +300,6 @@ function includeUntypedDealsInExclusions(root: FilterGroup): void {
   })
 }
 
-const dealListFields = [
-  'id',
-  'title',
-  'description',
-  'status',
-  'deal_type',
-  'pipeline_stage',
-  'pipeline_id',
-  'pipeline_stage_id',
-  'value_amount',
-  'value_currency',
-  'probability',
-  'expected_close_at',
-  'owner_user_id',
-  'created_by_user_id',
-  'source',
-  'closure_outcome',
-  'loss_reason_id',
-  'loss_notes',
-  'organization_id',
-  'tenant_id',
-  'created_at',
-  'updated_at',
-]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   dealListFields, undefined,
   { allowCustomFields: true },
@@ -624,21 +551,11 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     filters.$and = [...existing, ...liftedDealTypeFilters.map((predicate) => ({ deal_type: predicate }))]
   }
 
-  if (ctx && advancedFilterTree?.root.children.length) {
-    const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-    const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: E.customers.customer_deal,
-      filters: advancedFilters,
-    })
-    intersectIds(matchedIds)
-  }
-
   if (restrictedIds !== null) {
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return filters
+  return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
@@ -646,7 +563,12 @@ const DEAL_MONEY_FIELDS = ['valueAmount'] as const
 async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
   const { translate } = await resolveTranslations()
   try {
-    return withExactAmounts(parseScopedCommandInput(schema, raw ?? {}, ctx, translate), raw, DEAL_MONEY_FIELDS)
+    const input = parseScopedCommandInput(schema, raw ?? {}, ctx, translate, {
+      organizationForbiddenError: schema === dealUpdateSchema
+        ? () => notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+        : undefined,
+    })
+    return withExactAmounts(input, raw, DEAL_MONEY_FIELDS)
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error
     if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error
@@ -746,46 +668,48 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
     // to a misleading value. Association filtering happens pre-pagination in `buildFilters`
     // via `fetchDealIdsMatchingAssociations`.
     afterList: async (payload, ctx) => {
-      const items = Array.isArray(payload.items) ? payload.items : []
+      const items: unknown[] = Array.isArray(payload.items) ? payload.items : []
       if (!items.length) return
-      const scopeSource = (items[0] ?? {}) as Record<string, unknown>
-      const tenantIdRaw = scopeSource.tenantId ?? scopeSource.tenant_id
-      const fallbackTenantId = (typeof tenantIdRaw === 'string' && tenantIdRaw.trim().length ? tenantIdRaw : null) ?? ctx.auth?.tenantId ?? null
-      const orgIdRaw = scopeSource.organizationId ?? scopeSource.organization_id
-      const fallbackOrganizationId = (typeof orgIdRaw === 'string' && orgIdRaw.trim().length ? orgIdRaw : null) ?? ctx.auth?.orgId ?? null
-      const ids = items
-        .map((item: unknown) => {
-          if (!item || typeof item !== 'object') return null
-          const candidate = (item as Record<string, unknown>).id
-          return typeof candidate === 'string' && candidate.trim().length ? candidate : null
-        })
-        .filter((value: string | null): value is string => typeof value === 'string' && value.length > 0)
-      if (!ids.length) {
-        payload.items = []
+      const rows = items.flatMap((item: unknown) => {
+        if (!item || typeof item !== 'object') return []
+        const { _associations: _previousStatus, ...data } = item as Record<string, unknown>
+        if (typeof data.id !== 'string' || !data.id.trim()) return []
+        const tenant = data.tenant_id ?? data.tenantId
+        const organization = data.organization_id ?? data.organizationId
+        return [{
+          ...data,
+          id: data.id,
+          deal_type: data.deal_type ?? null,
+          created_by_user_id: data.created_by_user_id ?? null,
+          tenantId: typeof tenant === 'string' ? tenant.trim() || null : null,
+          organizationId: typeof organization === 'string' ? organization.trim() || null : null,
+          people: [],
+          personIds: [],
+          companies: [],
+          companyIds: [],
+        }]
+      })
+      payload.items = rows
+      if (!rows.length) {
         payload.total = 0
         return
       }
-      try {
-        const em = (ctx.container.resolve('em') as EntityManager)
-        const [allPersonLinks, allCompanyLinks] = await Promise.all([
-          findWithDecryption(
-            em,
-            CustomerDealPersonLink,
-            { deal: { $in: ids } },
-            { populate: ['person'] },
-            { tenantId: fallbackTenantId, organizationId: fallbackOrganizationId },
-          ),
-          findWithDecryption(
-            em,
-            CustomerDealCompanyLink,
-            { deal: { $in: ids } },
-            { populate: ['company'] },
-            { tenantId: fallbackTenantId, organizationId: fallbackOrganizationId },
-          ),
-        ])
+      if (!ctx.auth?.sub || !ctx.auth.tenantId) return
+      const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+      const rowOrganizations = createEnricherRecordScope({
+        id: { property: 'id', column: 'id' },
+        tenant: { property: 'tenantId', column: 'tenantId' },
+        organization: { property: 'organizationId', column: 'organizationId' },
+        tenantId: ctx.auth.tenantId,
+        organizationIds,
+        allOrganizations: organizationIds === null,
+      }).capture(rows)
+      const scopedRows = rows.filter((_row, index) => rowOrganizations[index])
 
+      try {
+        const links = await loadDealAssociationLinks(ctx.container, ctx.auth.sub, scopedRows)
         const personAssignments = new Map<string, { id: string; label: string }[]>()
-        allPersonLinks.forEach((link) => {
+        links.people.forEach((link) => {
           const deal = link.deal
           const dealRecord = deal && typeof deal === 'object' ? deal as unknown as Record<string, unknown> : null
           const dealId = typeof deal === 'string' ? deal
@@ -809,7 +733,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
         })
 
         const companyAssignments = new Map<string, { id: string; label: string }[]>()
-        allCompanyLinks.forEach((link) => {
+        links.companies.forEach((link) => {
           const deal = link.deal
           const dealRecord = deal && typeof deal === 'object' ? deal as unknown as Record<string, unknown> : null
           const dealId = typeof deal === 'string' ? deal
@@ -832,64 +756,28 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           }
         })
 
-        const enhancedItems = items
-          .map((item: unknown) => {
-            if (!item || typeof item !== 'object') return null
-            const data = item as Record<string, unknown>
-            const candidate = typeof data.id === 'string' ? data.id : null
-            if (!candidate || !candidate.trim().length) return null
-            const people = personAssignments.get(candidate) ?? []
-            const companies = companyAssignments.get(candidate) ?? []
-            const tenantIdRaw =
-              typeof data.tenantId === 'string'
-                ? data.tenantId
-                : typeof data.tenant_id === 'string'
-                  ? data.tenant_id
-                  : null
-            const organizationIdRaw =
-              typeof data.organizationId === 'string'
-                ? data.organizationId
-                : typeof data.organization_id === 'string'
-                  ? data.organization_id
-                  : null
-            const tenantId = tenantIdRaw && tenantIdRaw.trim().length ? tenantIdRaw.trim() : null
-            const organizationId = organizationIdRaw && organizationIdRaw.trim().length ? organizationIdRaw.trim() : null
-            return {
-              ...data,
-              deal_type: data.deal_type ?? null,
-              created_by_user_id: data.created_by_user_id ?? null,
-              personIds: people.map((entry) => entry.id),
-              people,
-              companyIds: companies.map((entry) => entry.id),
-              companies,
-              tenantId,
-              organizationId,
-            }
-          })
-          .filter(
-            (item: Record<string, unknown> | null): item is Record<string, unknown> => item !== null,
-          )
-
-        payload.items = enhancedItems
+        payload.items = rows.map((row) => {
+          const people = personAssignments.get(row.id) ?? []
+          const companies = companyAssignments.get(row.id) ?? []
+          return {
+            ...row,
+            personIds: people.map((entry) => entry.id),
+            people,
+            companyIds: companies.map((entry) => entry.id),
+            companies,
+          }
+        })
       } catch (err) {
         // We swallow rather than fail the request because the kanban is still useful without
         // people/companies labels (cards just lose their company pill). Tag every item with
         // `_associations: { ok: false }` so a future surface can render a degraded-state hint
         // instead of silently showing cards without company badges.
         logger.warn('failed to decorate items with person/company links', { component: 'deals', err })
-        payload.items = items.map((item: unknown) => {
-          if (!item || typeof item !== 'object') return item
-          const data = item as Record<string, unknown>
-          return {
-            ...data,
-            deal_type: data.deal_type ?? null,
-            created_by_user_id: data.created_by_user_id ?? null,
-            _associations: {
-              ok: false,
-              reason: err instanceof Error ? err.message : 'unknown',
-            },
-          }
-        })
+        reportTelemetryError(err, { module: 'customers', code: 'customers.deals.associations' })
+        payload.items = rows.map((row) => ({
+          ...row,
+          _associations: { ok: false, reason: 'unavailable' },
+        }))
       }
     },
   },

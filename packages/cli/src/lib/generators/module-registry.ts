@@ -82,6 +82,7 @@ import {
 } from './scanner'
 import { loadGeneratorExtensions } from './extensions'
 import { databaseDeclarationsPlugin } from './database-declarations'
+import { loadModuleGeneratorPlugins, validateGeneratorPlugin } from './generator-plugin-loader'
 import { resolveDashboardWidgetKey } from './extensions/dashboard-widgets'
 import { prepareCrudFormSectionRegistries, writeCrudFormSectionRegistries, writeDerivedCrudFormSectionRoutes } from './form-sections'
 import type { ModuleScanContext, StandaloneConfigOptions } from './extension'
@@ -237,6 +238,7 @@ type SerializablePageMetadata = {
   requireAuth?: boolean
   requireRoles?: string[]
   requireFeatures?: string[]
+  requireAnyFeatures?: string[]
   requireCustomerAuth?: boolean
   requireCustomerFeatures?: string[]
   title?: string
@@ -1906,7 +1908,7 @@ function detectExportedHttpMethods(sourceFile: string): HttpMethod[] {
 }
 
 function buildPageRouteProps(metaExpr: string, routePath: string): string {
-  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
+  return `pattern: ${toLiteral(routePath || '/')}, requireAuth: (${metaExpr})?.requireAuth, requireRoles: (${metaExpr})?.requireRoles, requireFeatures: (${metaExpr})?.requireFeatures, requireAnyFeatures: (${metaExpr})?.requireAnyFeatures, requireCustomerAuth: (${metaExpr})?.requireCustomerAuth, requireCustomerFeatures: (${metaExpr})?.requireCustomerFeatures, nav: (${metaExpr})?.nav, title: (${metaExpr})?.pageTitle ?? (${metaExpr})?.title, titleKey: (${metaExpr})?.pageTitleKey ?? (${metaExpr})?.titleKey, group: (${metaExpr})?.pageGroup ?? (${metaExpr})?.group, groupKey: (${metaExpr})?.pageGroupKey ?? (${metaExpr})?.groupKey, icon: (${metaExpr})?.icon, order: (${metaExpr})?.pageOrder ?? (${metaExpr})?.order, priority: (${metaExpr})?.pagePriority ?? (${metaExpr})?.priority, navHidden: (${metaExpr})?.navHidden, visible: (${metaExpr})?.visible, enabled: (${metaExpr})?.enabled, breadcrumb: (${metaExpr})?.breadcrumb, pageContext: (${metaExpr})?.pageContext, placement: (${metaExpr})?.placement`
 }
 
 function buildPageRouteManifestSpread(metaExpr: string, routePath: string): WriterFunction {
@@ -1995,6 +1997,7 @@ function normalizePageMetadata(raw: unknown): SerializablePageMetadata | null {
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
   if (Array.isArray(source.requireRoles)) normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   if (Array.isArray(source.requireFeatures)) normalized.requireFeatures = source.requireFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
+  if (Array.isArray(source.requireAnyFeatures)) normalized.requireAnyFeatures = source.requireAnyFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.requireCustomerAuth === 'boolean') normalized.requireCustomerAuth = source.requireCustomerAuth
   if (Array.isArray(source.requireCustomerFeatures)) normalized.requireCustomerFeatures = source.requireCustomerFeatures.filter((feature): feature is string => typeof feature === 'string' && feature.length > 0)
   if (typeof source.title === 'string') normalized.title = source.title
@@ -3158,6 +3161,7 @@ function buildPageRouteEntries(metaExpr: WriterFunction, routePath: string): Gen
     { name: 'requireAuth', value: optionalPropertyAccess(meta, 'requireAuth') },
     { name: 'requireRoles', value: optionalPropertyAccess(meta, 'requireRoles') },
     { name: 'requireFeatures', value: optionalPropertyAccess(meta, 'requireFeatures') },
+    { name: 'requireAnyFeatures', value: optionalPropertyAccess(meta, 'requireAnyFeatures') },
     { name: 'requireCustomerAuth', value: optionalPropertyAccess(meta, 'requireCustomerAuth') },
     { name: 'requireCustomerFeatures', value: optionalPropertyAccess(meta, 'requireCustomerFeatures') },
     { name: 'nav', value: optionalPropertyAccess(meta, 'nav') },
@@ -3918,21 +3922,22 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
   const pluginState = new Map<string, { imports: string[]; configs: string[] }>([
     [databaseDeclarationsPlugin.id, { imports: [], configs: [] }],
   ])
+  const pluginEntries = new Map<string, import('@open-mercato/shared/modules/generators').GeneratorPluginEntry[]>()
   for (const discovered of discovery.modules) {
     const resolved = discovered.resolve('generators.ts')
     if (!resolved) continue
     assertGeneratorPluginUsesTypeOnlyImports(resolved.absolutePath)
-    try {
-      const pluginMod = await import(buildCacheBustedSourceImportUrl(resolved.absolutePath))
-      const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-        pluginMod.generatorPlugins ?? pluginMod.default ?? []
-      for (const plugin of plugins) {
-        if (!pluginRegistry.has(plugin.id)) {
-          pluginRegistry.set(plugin.id, plugin)
-          pluginState.set(plugin.id, { imports: [], configs: [] })
-        }
+    const plugins = await loadModuleGeneratorPlugins({
+      moduleId: discovered.modId,
+      sourceFile: resolved.absolutePath,
+      importModule: (sourceFile) => import(buildCacheBustedSourceImportUrl(sourceFile)),
+    })
+    for (const plugin of plugins) {
+      if (!pluginRegistry.has(plugin.id)) {
+        pluginRegistry.set(plugin.id, plugin)
+        pluginState.set(plugin.id, { imports: [], configs: [] })
       }
-    } catch {}
+    }
   }
 
   const pluginOutputNames = resolveGeneratorPluginOutputNames(pluginRegistry)
@@ -4107,7 +4112,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
 
     // Generator plugins: process each registered plugin's convention file
     for (const plugin of pluginRegistry.values()) {
-      processStandaloneConfig({
+      const pluginImportName = processStandaloneConfig({
         roots, imps, modId, importIdRef,
         relativePath: plugin.conventionFile,
         prefix: plugin.importPrefix,
@@ -4115,6 +4120,21 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         standaloneConfigs: pluginState.get(plugin.id)!.configs,
         configExpr: plugin.configExpr,
       })
+      const pluginFile = pluginImportName && typeof plugin.validate === 'function'
+        ? resolveModuleFile(roots, imps, plugin.conventionFile)
+        : null
+      if (pluginImportName && pluginFile) {
+        const sourceFile = pluginFile.absolutePath
+        const entries = pluginEntries.get(plugin.id) ?? []
+        entries.push({
+          moduleId: modId,
+          sourceFile,
+          importPath: sanitizeGeneratedModuleSpecifier(pluginFile.importPath),
+          importName: pluginImportName,
+          readSource: () => fs.readFileSync(sourceFile, 'utf8'),
+        })
+        pluginEntries.set(plugin.id, entries)
+      }
     }
 
     // 11. Setup: setup.ts
@@ -4641,6 +4661,10 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     for (const [fileName, content] of outputs) {
       writeOutput(extension.id, fileName, () => content)
     }
+  }
+
+  for (const plugin of pluginRegistry.values()) {
+    await validateGeneratorPlugin({ plugin, entries: pluginEntries.get(plugin.id) ?? [] })
   }
 
   // Generator plugin outputs (registered via modules' generators.ts)
