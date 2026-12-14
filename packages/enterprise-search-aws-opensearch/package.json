@@ -1,0 +1,53 @@
+{
+  "name": "@open-mercato/enterprise-search-aws-opensearch",
+  "version": "0.11.0",
+  "description": "Amazon OpenSearch full-text provider for Open Mercato Enterprise",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-search-aws-opensearch"
+  },
+  "dependencies": {
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6",
+    "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@opensearch-project/opensearch": "^3.10.0",
+    "@aws-sdk/credential-provider-node": "^3.972.102"
+  },
+  "private": true,
+  "peerDependencies": {
+    "@open-mercato/search": "^0.11.0"
+  },
+  "openMercato": {
+    "fulltextDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/aws-opensearch",
+      "edition": "enterprise"
+    }
+  }
+}
