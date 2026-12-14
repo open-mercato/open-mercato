@@ -27,6 +27,7 @@ import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
@@ -174,6 +175,11 @@ export async function resolveQueueConcurrency(
             if (floored > 0) return floored
           }
         } catch (error) {
+          reportTelemetryError(error, {
+            module: 'cli',
+            code: 'cli.worker_concurrency_resolve_failed',
+            attributes: { queueName, workerId: worker.id },
+          })
           const message = error instanceof Error ? error.message : String(error)
           warn(
             `[worker] Failed to resolve runtime concurrency for "${worker.id}" on queue "${queueName}" `

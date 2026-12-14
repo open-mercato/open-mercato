@@ -2182,7 +2182,13 @@ function normalizeWorkerMetadata(raw: unknown): SerializableWorkerMetadata | nul
   const normalized: SerializableWorkerMetadata = {}
   if (typeof source.id === 'string' && source.id.length > 0) normalized.id = source.id
   if (typeof source.queue === 'string' && source.queue.length > 0) normalized.queue = source.queue
-  if (typeof source.concurrency === 'number') normalized.concurrency = source.concurrency
+  if (
+    typeof source.concurrency === 'number'
+    && Number.isFinite(source.concurrency)
+    && Math.floor(source.concurrency) > 0
+  ) {
+    normalized.concurrency = Math.floor(source.concurrency)
+  }
   if (typeof source.lockDuration === 'number') normalized.lockDuration = source.lockDuration
   if (typeof source.maxStalledCount === 'number') normalized.maxStalledCount = source.maxStalledCount
   if (typeof source.onJobAbandoned === 'function') normalized.hasJobAbandonedHook = true

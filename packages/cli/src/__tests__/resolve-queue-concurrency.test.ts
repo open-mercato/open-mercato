@@ -1,4 +1,5 @@
 import { createLazyModuleWorkerConcurrencyResolver } from '@open-mercato/shared/modules/registry'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveQueueConcurrency } from '../mercato'
 
 describe('resolveQueueConcurrency', () => {
@@ -89,28 +90,40 @@ describe('resolveQueueConcurrency', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('warns and falls back to static registry concurrency when resolveConcurrency throws', async () => {
+  it('warns, reports telemetry error, and falls back to static registry concurrency when resolveConcurrency throws', async () => {
     const warn = jest.fn()
-    const concurrency = await resolveQueueConcurrency(
-      'broken-queue',
-      [
-        {
-          id: 'worker:broken',
-          concurrency: 2,
-          resolveConcurrency: async () => {
-            throw new Error('module load failed')
+    const reportError = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reportError)
+    const failure = new Error('module load failed')
+    try {
+      const concurrency = await resolveQueueConcurrency(
+        'broken-queue',
+        [
+          {
+            id: 'worker:broken',
+            concurrency: 2,
+            resolveConcurrency: async () => {
+              throw failure
+            },
           },
-        },
-      ],
-      undefined,
-      warn,
-    )
+        ],
+        undefined,
+        warn,
+      )
 
-    expect(concurrency).toBe(2)
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0][0]).toContain('worker:broken')
-    expect(warn.mock.calls[0][0]).toContain('broken-queue')
-    expect(warn.mock.calls[0][0]).toContain('module load failed')
+      expect(concurrency).toBe(2)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toContain('worker:broken')
+      expect(warn.mock.calls[0][0]).toContain('broken-queue')
+      expect(warn.mock.calls[0][0]).toContain('module load failed')
+      expect(reportError).toHaveBeenCalledWith(failure, {
+        module: 'cli',
+        code: 'cli.worker_concurrency_resolve_failed',
+        attributes: { queueName: 'broken-queue', workerId: 'worker:broken' },
+      })
+    } finally {
+      unregister()
+    }
   })
 
   it('remains compatible with older registry entries that have no resolveConcurrency field', async () => {

@@ -1457,16 +1457,25 @@ export default async function handle(): Promise<void> {}
     const resolver = createStandaloneMockResolver(tmpDir, [
       { id: 'workflows', from: '@open-mercato/core' },
     ])
-    const result = await generateModuleRegistryCli({ resolver, quiet: true })
+    const previousEnv = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+    process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = 'not-a-number'
+    try {
+      const result = await generateModuleRegistryCli({ resolver, quiet: true })
 
-    expect(result.errors).toEqual([])
-    const outputPath = path.join(tmpDir, '.mercato', 'generated', 'modules.cli.generated.ts')
-    const output = fs.readFileSync(outputPath, 'utf8')
-    expect(output).toContain('createLazyModuleWorkerConcurrencyResolver')
-    expect(output).toContain('queue: "workflow-invoke-agent"')
-    expect(output).toContain(
-      'resolveConcurrency: createLazyModuleWorkerConcurrencyResolver(() => import("@open-mercato/core/modules/workflows/workers/workflow-invoke-agent.worker"))',
-    )
+      expect(result.errors).toEqual([])
+      const outputPath = path.join(tmpDir, '.mercato', 'generated', 'modules.cli.generated.ts')
+      const output = fs.readFileSync(outputPath, 'utf8')
+      expect(output).toContain('createLazyModuleWorkerConcurrencyResolver')
+      expect(output).toContain('queue: "workflow-invoke-agent"')
+      expect(output).toContain('concurrency: 1')
+      expect(output).not.toContain('concurrency: NaN')
+      expect(output).toContain(
+        'resolveConcurrency: createLazyModuleWorkerConcurrencyResolver(() => import("@open-mercato/core/modules/workflows/workers/workflow-invoke-agent.worker"))',
+      )
+    } finally {
+      if (previousEnv === undefined) delete process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+      else process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY = previousEnv
+    }
   })
 
   it('discovers CLI metadata and ACL from standalone dist/modules output', async () => {
