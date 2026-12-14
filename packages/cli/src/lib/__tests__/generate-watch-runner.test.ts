@@ -22,12 +22,13 @@ jest.mock('../generators', () => ({
   generateStorageProviders: jest.fn(),
   generateSearchTokenProviders: jest.fn(),
   generateSchedulerProviders: jest.fn(),
+  generateRateLimitAdmissionProviders: jest.fn(),
   generateRateLimitProviders: jest.fn(),
   generateEventTransportProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -54,6 +55,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateStorageProviders).mockImplementation(async () => { calls.push('storage-providers'); return unchanged })
     jest.mocked(generators.generateSearchTokenProviders).mockImplementation(async () => { calls.push('search-token-providers'); return unchanged })
     jest.mocked(generators.generateSchedulerProviders).mockImplementation(async () => { calls.push('scheduler-providers'); return unchanged })
+    jest.mocked(generators.generateRateLimitAdmissionProviders).mockImplementation(async () => { calls.push('rate-limit-admission-providers'); return unchanged })
     jest.mocked(generators.generateRateLimitProviders).mockImplementation(async () => { calls.push('rate-limit-providers'); return unchanged })
     jest.mocked(generators.generateEventTransportProviders).mockImplementation(async () => { calls.push('event-transport-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
@@ -74,6 +76,7 @@ describe('runGenerateWatchSuite', () => {
     ['storage-providers', generators.generateStorageProviders],
     ['search-token-providers', generators.generateSearchTokenProviders],
     ['scheduler-providers', generators.generateSchedulerProviders],
+    ['rate-limit-admission-providers', generators.generateRateLimitAdmissionProviders],
     ['rate-limit-providers', generators.generateRateLimitProviders],
     ['event-transport-providers', generators.generateEventTransportProviders],
   ] as const)('regenerates only the %s registry when the manifest appears or disappears', async (group, generate) => {

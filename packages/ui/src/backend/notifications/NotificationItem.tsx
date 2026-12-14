@@ -232,7 +232,7 @@ export function NotificationItem({
             {titleText}
           </p>
           {notification.status === 'actioned' && notification.actionTaken ? (
-            <StatusBadge variant="neutral" className="whitespace-normal">
+            <StatusBadge variant="neutral" className="h-auto min-h-6 whitespace-normal">
               {t('notifications.actionTaken', 'Action taken: {action}', {
                 action: resolveActionLabel(notification.actionTaken, notification.actions, t),
               })}

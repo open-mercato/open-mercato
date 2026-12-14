@@ -61,6 +61,7 @@ export async function runGenerateWatchSuite(
   if (selected('storage-providers')) record(await generators.generateStorageProviders({ resolver, quiet }))
   if (selected('search-token-providers')) record(await generators.generateSearchTokenProviders({ resolver, quiet }))
   if (selected('scheduler-providers')) record(await generators.generateSchedulerProviders({ resolver, quiet }))
+  if (selected('rate-limit-admission-providers')) record(await generators.generateRateLimitAdmissionProviders({ resolver, quiet }))
   if (selected('rate-limit-providers')) record(await generators.generateRateLimitProviders({ resolver, quiet }))
   if (selected('event-transport-providers')) record(await generators.generateEventTransportProviders({ resolver, quiet }))
   if (cascadeReason) {

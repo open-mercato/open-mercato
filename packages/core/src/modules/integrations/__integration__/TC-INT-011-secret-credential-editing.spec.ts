@@ -44,6 +44,8 @@ test.describe('TC-INT-011: write-only integration secret editing', () => {
     await login(page, 'admin')
 
     const submittedBodies: Array<Record<string, unknown>> = []
+    const reloadStarted = Promise.withResolvers<void>()
+    const releaseReload = Promise.withResolvers<void>()
 
     await page.route('**/api/integrations/gateway_stripe', async (route) => {
       await route.fulfill({
@@ -61,6 +63,11 @@ test.describe('TC-INT-011: write-only integration secret editing', () => {
           body: JSON.stringify({ ok: true }),
         })
         return
+      }
+
+      if (submittedBodies.length === 1) {
+        reloadStarted.resolve()
+        await releaseReload.promise
       }
 
       await route.fulfill({
@@ -106,10 +113,20 @@ test.describe('TC-INT-011: write-only integration secret editing', () => {
       unchangedSecretFields: ['secretKey', 'webhookSecret'],
     })
 
+    try {
+      await reloadStarted.promise
+      await expect(page.getByRole('button', { name: /saving/i })).toBeDisabled()
+      await expect(secretInput).toBeDisabled()
+      await expect(page.getByRole('textbox', { name: 'Publishable Key' })).toBeDisabled()
+    } finally {
+      releaseReload.resolve()
+    }
+
     await originalSecretInput?.waitForElementState('hidden')
     await expect(page.getByRole('button', { name: 'Save Credentials' })).toBeEnabled()
     const reloadedSecretInput = page.locator('[data-crud-field-id="secretKey"] input')
     await expect(reloadedSecretInput).toBeVisible()
+    await expect(reloadedSecretInput).toBeEditable()
     await reloadedSecretInput.fill('rotated-secret')
     await page.getByRole('button', { name: 'Save Credentials' }).click()
     await expect.poll(() => submittedBodies.length).toBe(2)

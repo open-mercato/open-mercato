@@ -83,6 +83,7 @@ RUN corepack enable
 # Copy workspace manifests first so dependency installs stay cached across source-only changes.
 COPY package.json yarn.lock .yarnrc.yml turbo.json ./
 COPY tsconfig.base.json tsconfig.json ./
+COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
@@ -156,6 +157,7 @@ COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/e
 COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/enterprise-storage-azure-blob/package.json ./packages/enterprise-storage-azure-blob/
 COPY packages/enterprise-storage-cloudflare-r2/package.json ./packages/enterprise-storage-cloudflare-r2/
 COPY packages/enterprise-storage-gcs/package.json ./packages/enterprise-storage-gcs/
@@ -293,6 +295,7 @@ RUN corepack enable
 # Copy workspace manifests first so dependency installs stay cached across source-only changes.
 COPY package.json yarn.lock .yarnrc.yml turbo.json ./
 COPY tsconfig.base.json tsconfig.json ./
+COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
@@ -366,6 +369,7 @@ COPY packages/enterprise-rate-limit-google-memorystore/package.json ./packages/e
 COPY packages/enterprise-rate-limit-kit/package.json ./packages/enterprise-rate-limit-kit/
 COPY packages/enterprise-rate-limit-vercel-upstash/package.json ./packages/enterprise-rate-limit-vercel-upstash/
 COPY packages/enterprise-queue-sqs/package.json ./packages/enterprise-queue-sqs/
+COPY packages/enterprise-rate-limit-vercel-firewall/package.json ./packages/enterprise-rate-limit-vercel-firewall/
 COPY packages/enterprise-storage-azure-blob/package.json ./packages/enterprise-storage-azure-blob/
 COPY packages/enterprise-storage-cloudflare-r2/package.json ./packages/enterprise-storage-cloudflare-r2/
 COPY packages/enterprise-storage-gcs/package.json ./packages/enterprise-storage-gcs/

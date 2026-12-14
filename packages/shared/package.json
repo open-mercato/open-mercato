@@ -149,6 +149,10 @@
       "types": "./src/lib/ocr/conformance.ts",
       "default": "./dist/lib/ocr/conformance.js"
     },
+    "./lib/ratelimit/admission": {
+      "types": "./src/lib/ratelimit/admission.ts",
+      "default": "./dist/lib/ratelimit/admission.js"
+    },
     "./lib/ratelimit/provider": {
       "types": "./src/lib/ratelimit/provider.ts",
       "default": "./dist/lib/ratelimit/provider.js"
