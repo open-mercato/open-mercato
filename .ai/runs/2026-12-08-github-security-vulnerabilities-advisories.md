@@ -91,3 +91,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.4 Exclude the instance-wide onboarding notice ledger added on main from tenant exports and verify the planner denies strategy reads (same classification as #12595) — 602775e118
 
 - [x] 6.5 Merge main and sync the five Promotions compatibility locales for the optional dependency keys from #12564. All 381 compatibility tests pass in Pacific/Auckland — 4a74734f45
+
+- [x] 6.6 Return the shared interceptor refusal status and body for pricing override POST and DELETE, with regression tests for both handlers — e7c2fa476b
