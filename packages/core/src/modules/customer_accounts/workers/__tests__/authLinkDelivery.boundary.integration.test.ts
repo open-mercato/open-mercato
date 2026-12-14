@@ -41,7 +41,8 @@ type FakeEntity = {
 
 // A minimal in-memory stand-in for the two tables `CustomerTokenService` writes to and reads from
 // (via MikroORM's `EntityManager` and the raw Kysely "claim" update it runs). It implements only
-// the surface those two methods call — `create`, `persist().flush()`, `findOne`, `getKysely()` —
+// the surface those methods call — `create`, `persist().flush()`, `findOne`, `transactional`,
+// `nativeDelete`, and `getKysely()` (the claim update plus a no-op user-row lock) —
 // so `CustomerTokenService` itself runs unmodified: mint and single-use redemption are exercised as
 // real production code, not re-asserted against a mock.
 function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string }>) {
@@ -81,11 +82,11 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     async transactional<Result>(work: (tx: typeof em) => Promise<Result>): Promise<Result> {
       return work(em)
     },
-    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null }) {
+    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null; id?: { $ne: string } }) {
       const table = tableFor(entityCtor)
       let deleted = 0
       for (const [id, record] of table) {
-        if (record.userId !== where.user || record.usedAt !== null) continue
+        if (record.userId !== where.user || record.usedAt !== null || id === where.id?.$ne) continue
         table.delete(id)
         deleted += 1
       }
@@ -103,6 +104,15 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     },
     getKysely() {
       return {
+        selectFrom() {
+          const lockQuery = {
+            select: () => lockQuery,
+            where: () => lockQuery,
+            forUpdate: () => lockQuery,
+            execute: async () => [],
+          }
+          return lockQuery
+        },
         updateTable(tableName: string) {
           const table = storeFor(tableName)
           let setValues: { used_at?: Date } = {}

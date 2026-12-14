@@ -1180,11 +1180,11 @@ export function extractFeatureStrings(entries: FeatureEntry[]): string[] {
 - New module registration is additive.
 
 ### Reset link retirement after password changes (2026-12-14)
-- Every customer password write — portal password change, staff reset-password, reset-link confirmation, and email verification with a password — goes through `CustomerUserService.updatePassword`, which deletes the customer's unused `customer_user_password_resets` rows in the caller's transaction before it writes `customer_users`. Used rows stay until the cleanup worker removes them.
-- `CustomerTokenService.createPasswordReset` (self-service request worker and staff send-reset-link) deletes the customer's earlier unused reset rows and inserts the new one in one transaction. It does not lock the `customer_users` row.
-- Lock order: reset confirmation locks its token row, then the user row. Password writes delete token rows first and write the user row second, so the two paths take locks in the same order. A redemption that waits on an uncommitted password change finds its token gone and is rejected; a password change that waits on an in-flight redemption commits after it.
+- Every customer password write — portal password change, staff reset-password, reset-link confirmation, and email verification with a password — goes through `CustomerUserService.updatePassword`, which writes `customer_users` and then deletes the customer's unused `customer_user_password_resets` rows in the caller's transaction. Used rows stay until the cleanup worker removes them.
+- `CustomerTokenService.createPasswordReset` (self-service request worker and staff send-reset-link) inserts the new reset row and then deletes the customer's earlier unused ones, in one transaction. It takes no explicit lock on `customer_users`; the insert's foreign key check takes a key-share lock on it.
+- Lock order: every customer credential flow locks the `customer_users` row before any reset row. Reset confirmation locks the user row (`FOR UPDATE`) before it consumes its link; email verification locks it before setting the password; portal and staff password changes write it before deleting links; issuance reaches it through the foreign key check before deleting older links. Concurrent flows for one customer therefore wait on the user row instead of deadlocking over reset rows. A redemption that waits on an uncommitted password change finds its link gone and is rejected; of two links redeemed at the same time, the second is rejected.
 - No API, event, DI, or schema change. Customers who still need recovery after a password change request a new link. Links issued before the upgrade are retired on the customer's next password change or reset-link request. See the [upgrade note](../../../upgrade-notes/unreleased/2026-12-14-customer-portal-reset-link-retirement.md).
-- Not covered: magic links stay valid after a password change, and two concurrent reset requests can each leave a live link.
+- Not covered: magic links stay valid after a password change; two concurrent reset requests can each leave a live link; a reset link issued at the same moment as a portal or staff password change can stay live, because issuance does not lock the user row.
 
 ### Integration Points for Consuming Modules
 Consuming modules (storefront, PRM) integrate by:
@@ -1633,7 +1633,7 @@ Invitation acceptance can retire an active, unverified registration that has nev
 
 ### 2026-12-14 — Reset link retirement on password changes (#12569)
 
-Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Documented the lock order shared with reset confirmation. Renamed the migration section to Migration & Backward Compatibility.
+Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Reset confirmation now locks the user row before its link, so all customer credential flows lock the user row first. Renamed the migration section to Migration & Backward Compatibility.
 
 ### 2026-12-10 — Scoped customer role validation (#7620)
 

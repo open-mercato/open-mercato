@@ -100,7 +100,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     return { resolve: (name: string) => services[name], dispose: async () => undefined }
   }
 
-  async function createCustomer(tenantId: string = randomUUID()) {
+  async function createCustomer(tenantId: string = randomUUID(), options: { verified?: boolean } = {}) {
     const em = orm.em.fork()
     const email = `${randomUUID()}@example.test`
     const user = em.create(CustomerUser, {
@@ -110,7 +110,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
       emailHash: hashForLookup(email),
       passwordHash: await getPasswordHasher().hash(OLD_PASSWORD),
       displayName: 'Reset Fixture',
-      emailVerifiedAt: new Date(),
+      emailVerifiedAt: options.verified === false ? null : new Date(),
       isActive: true,
       failedLoginAttempts: 0,
       createdAt: new Date(),
@@ -185,18 +185,57 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     return pid
   }
 
-  async function waitUntilBlockedBy(pid: number, table: string) {
+  async function waitUntilBlockedBy(pid: number, statement: string) {
     const observer = orm.em.fork()
     for (let attempt = 0; attempt < 200; attempt += 1) {
       const [{ waiting }] = await observer.execute<Array<{ waiting: number }>>(
         `select count(*)::int as waiting from pg_stat_activity
          where ? = any(pg_blocking_pids(pid)) and query ilike ?`,
-        [pid, `%${table}%`],
+        [pid, `%${statement}%`],
       )
       if (waiting > 0) return
       await delay(25)
     }
-    throw new Error(`[internal] No concurrent writer waited on ${table}`)
+    throw new Error(`[internal] No concurrent writer waited at ${statement}`)
+  }
+
+  async function raceAgainstHeldTransaction<TResult>(
+    holder: EntityManager,
+    blockedStatement: string,
+    startRacer: () => Promise<TResult>,
+    finishHolder: () => Promise<void>,
+  ): Promise<TResult> {
+    const pid = await backendPid(holder)
+    const racer = startRacer()
+    const settled = Promise.allSettled([racer])
+    try {
+      await waitUntilBlockedBy(pid, blockedStatement)
+      await finishHolder()
+      await holder.commit()
+      return await racer
+    } finally {
+      if (holder.isInTransaction()) await holder.rollback()
+      await settled
+    }
+  }
+
+  function redeemWithin(em: EntityManager, identity: { userId: string; tenantId: string }) {
+    return verifyCustomerEmail(em, identity, new CustomerSessionService(em), {
+      password: RESET_PASSWORD,
+      users: new CustomerUserService(em),
+      reset: true,
+    })
+  }
+
+  async function verifyEmailSettingPassword(em: EntityManager, user: CustomerUser) {
+    const emailToken = await new CustomerTokenService(orm.em.fork()).createEmailVerification(user.id, user.tenantId)
+    const identity = await new CustomerTokenService(em).verifyEmailToken(emailToken, 'email_verification', user.tenantId, em)
+    expect(identity).not.toBeNull()
+    const verified = await verifyCustomerEmail(em, identity!, new CustomerSessionService(em), {
+      password: RESET_PASSWORD,
+      users: new CustomerUserService(em),
+    })
+    expect(verified?.newlyVerified).toBe(true)
   }
 
   it('retires earlier unused links when a new reset link is issued, for that user only', async () => {
@@ -295,35 +334,90 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
   })
 
-  it('lets a password change wait for an in-flight redemption without deadlocking', async () => {
+  it('serializes a redemption and a portal password change on the user row while another link is live', async () => {
     const user = await createCustomer()
-    const link = await issueResetLink(user)
+    const redeemed = await insertResetLink(user)
+    const sibling = await insertResetLink(user)
     const redeemer = orm.em.fork()
     await redeemer.begin()
-    try {
-      const identity = await new CustomerTokenService(redeemer).verifyPasswordResetToken(link, user.tenantId, redeemer)
-      expect(identity).toEqual({ userId: user.id, tenantId: user.tenantId })
-      const change = portalChange(user, OLD_PASSWORD, NEW_PASSWORD)
-      const settled = Promise.allSettled([change])
-      try {
-        await waitUntilBlockedBy(await backendPid(redeemer), 'customer_user_password_resets')
-        const redeemed = await verifyCustomerEmail(redeemer, identity!, new CustomerSessionService(redeemer), {
-          password: RESET_PASSWORD,
-          users: new CustomerUserService(redeemer),
-          reset: true,
-        })
-        expect(redeemed?.user.id).toBe(user.id)
-        await redeemer.commit()
-        expect((await change).status).toBe(200)
-      } finally {
-        await settled
-      }
-    } finally {
-      if (redeemer.isInTransaction()) await redeemer.rollback()
-    }
+    const identity = await new CustomerTokenService(redeemer).verifyPasswordResetToken(redeemed, user.tenantId, redeemer)
+    expect(identity).toEqual({ userId: user.id, tenantId: user.tenantId })
 
+    const change = await raceAgainstHeldTransaction(
+      redeemer,
+      'update "customer_users"',
+      () => portalChange(user, OLD_PASSWORD, NEW_PASSWORD),
+      async () => {
+        const result = await redeemWithin(redeemer, identity!)
+        expect(result?.user.id).toBe(user.id)
+      },
+    )
+
+    expect(change.status).toBe(200)
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
+    expect(await linkIsActive(redeemed)).toBe(false)
+    expect(await linkIsActive(sibling)).toBe(false)
+  })
+
+  it('redeems one of two links used at the same time and rejects the other', async () => {
+    const user = await createCustomer()
+    const first = await insertResetLink(user)
+    const second = await insertResetLink(user)
+    const redeemer = orm.em.fork()
+    await redeemer.begin()
+    const identity = await new CustomerTokenService(redeemer).verifyPasswordResetToken(first, user.tenantId, redeemer)
+    expect(identity).not.toBeNull()
+
+    const competing = await raceAgainstHeldTransaction(
+      redeemer,
+      'from "customer_users"',
+      () => redeem(second, NEW_PASSWORD),
+      async () => {
+        await redeemWithin(redeemer, identity!)
+      },
+    )
+
+    expect(competing.status).toBe(400)
+    await expect(passwordMatches(user, RESET_PASSWORD)).resolves.toBe(true)
+    expect(await linkIsActive(second)).toBe(false)
+  })
+
+  it('serializes an email verification that sets a password with a staff password reset', async () => {
+    const user = await createCustomer(randomUUID(), { verified: false })
+    const link = await issueResetLink(user)
+    const verifier = orm.em.fork()
+    await verifier.begin()
+    await verifyEmailSettingPassword(verifier, user)
+
+    const reset = await raceAgainstHeldTransaction(
+      verifier,
+      'update "customer_users"',
+      () => adminReset(user, NEW_PASSWORD),
+      async () => undefined,
+    )
+
+    expect(reset.status).toBe(200)
     await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
     expect(await linkIsActive(link)).toBe(false)
+  })
+
+  it('issues a reset link after an email verification that holds the user row commits', async () => {
+    const user = await createCustomer(randomUUID(), { verified: false })
+    const earlier = await issueResetLink(user)
+    const verifier = orm.em.fork()
+    await verifier.begin()
+    await verifyEmailSettingPassword(verifier, user)
+
+    const issued = await raceAgainstHeldTransaction(
+      verifier,
+      'insert into "customer_user_password_resets"',
+      () => issueResetLink(user),
+      async () => undefined,
+    )
+
+    expect(await linkIsActive(earlier)).toBe(false)
+    expect(await linkIsActive(issued)).toBe(true)
+    await expect(passwordMatches(user, RESET_PASSWORD)).resolves.toBe(true)
   })
 
   it('rejects a redemption that waits on an uncommitted password change', async () => {
@@ -331,22 +425,17 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     const link = await issueResetLink(user)
     const updater = orm.em.fork()
     await updater.begin()
-    try {
-      await new CustomerUserService(updater).updatePassword(user, NEW_PASSWORD, updater)
-      await new CustomerSessionService(updater).revokeAllUserSessions(user.id, updater)
-      const redemption = redeem(link)
-      const settled = Promise.allSettled([redemption])
-      try {
-        await waitUntilBlockedBy(await backendPid(updater), 'customer_user_password_resets')
-        await updater.commit()
-        expect((await redemption).status).toBe(400)
-      } finally {
-        await settled
-      }
-    } finally {
-      if (updater.isInTransaction()) await updater.rollback()
-    }
+    await new CustomerUserService(updater).updatePassword(user, NEW_PASSWORD, updater)
+    await new CustomerSessionService(updater).revokeAllUserSessions(user.id, updater)
 
+    const redemption = await raceAgainstHeldTransaction(
+      updater,
+      'from "customer_users"',
+      () => redeem(link),
+      async () => undefined,
+    )
+
+    expect(redemption.status).toBe(400)
     await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
     expect(await linkIsActive(link)).toBe(false)
   })

@@ -101,7 +101,7 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
     return { tx, calls }
   }
 
-  it('retires only the user\'s unused reset links in the caller transaction before writing the user row', async () => {
+  it('writes the user row, then retires only the user\'s unused reset links, in the caller transaction', async () => {
     useHasher('bcrypt')
     const { svc, em } = makeService()
     const { tx, calls } = makeTransaction()
@@ -109,7 +109,7 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
 
     await svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)
 
-    expect(calls).toEqual(['delete', 'update'])
+    expect(calls).toEqual(['update', 'delete'])
     expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'u1', usedAt: null })
     expect(tx.nativeUpdate).toHaveBeenCalledWith(
       CustomerUser,

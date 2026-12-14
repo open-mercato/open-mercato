@@ -52,8 +52,9 @@ export class CustomerTokenService {
 
   /**
    * Issues a password reset link and retires the user's earlier unused ones in the same
-   * transaction. It deliberately touches reset rows only and never locks the user row, so its
-   * lock order cannot invert the one used by reset confirmation (token row, then user row).
+   * transaction. The new row is inserted first: its foreign key check takes a key-share lock on
+   * the user row before any other reset row is touched, which keeps the user-row-first lock order
+   * of every customer credential flow. It takes no explicit lock on the user row.
    */
   async createPasswordReset(userId: string, tenantId: string): Promise<string> {
     const rawToken = generateSecureToken()
@@ -61,7 +62,6 @@ export class CustomerTokenService {
     const createdAt = new Date()
     const expiresAt = new Date(createdAt.getTime() + PASSWORD_RESET_TTL_MS)
     await this.em.transactional(async (tx) => {
-      await tx.nativeDelete(CustomerUserPasswordReset, { user: userId, usedAt: null })
       const record = tx.create(CustomerUserPasswordReset, {
         user: userId as any,
         token: tokenHashed,
@@ -69,6 +69,7 @@ export class CustomerTokenService {
         createdAt,
       } as any)
       await tx.persist(record).flush()
+      await tx.nativeDelete(CustomerUserPasswordReset, { user: userId, usedAt: null, id: { $ne: record.id } })
     })
     return rawToken
   }
@@ -114,6 +115,12 @@ export class CustomerTokenService {
     return { userId: resolvedUserId, tenantId: resolvedTenantId }
   }
 
+  /**
+   * Consumes a password reset link. The user row is locked before the link row, the same order
+   * every other customer credential flow uses, so a concurrent password change or redemption
+   * waits instead of deadlocking. Pass the caller's transactional `em` to hold the lock until the
+   * new password is written.
+   */
   async verifyPasswordResetToken(token: string, tenantId?: string, em = this.em): Promise<{ userId: string; tenantId: string } | null> {
     const tokenHashed = hashToken(token)
     const record = await em.findOne(CustomerUserPasswordReset, {
@@ -126,7 +133,14 @@ export class CustomerTokenService {
     const user = record.user as CustomerUser
     if (tenantId && user?.tenantId !== tenantId) return null
 
+    const resolvedUserId = typeof user === 'string' ? user : user.id
     const db = getKysely(em)
+    await db
+      .selectFrom('customer_users' as any)
+      .select('id' as any)
+      .where('id' as any, '=', resolvedUserId)
+      .forUpdate()
+      .execute()
     const updateResult = await db
       .updateTable('customer_user_password_resets' as any)
       .set({ used_at: new Date() } as any)
@@ -137,7 +151,6 @@ export class CustomerTokenService {
     const consumed = Number(updateResult?.numUpdatedRows ?? 0)
     if (consumed === 0) return null
 
-    const resolvedUserId = typeof user === 'string' ? user : user.id
     const resolvedTenantId = typeof user === 'string' ? '' : user.tenantId
     return { userId: resolvedUserId, tenantId: resolvedTenantId }
   }

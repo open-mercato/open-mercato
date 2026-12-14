@@ -84,11 +84,11 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     async transactional<Result>(work: (tx: typeof em) => Promise<Result>): Promise<Result> {
       return work(em)
     },
-    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null }) {
+    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null; id?: { $ne: string } }) {
       const table = tableFor(entityCtor)
       let deleted = 0
       for (const [id, record] of table) {
-        if (record.userId !== where.user || record.usedAt !== null) continue
+        if (record.userId !== where.user || record.usedAt !== null || id === where.id?.$ne) continue
         table.delete(id)
         deleted += 1
       }
@@ -106,6 +106,15 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     },
     getKysely() {
       return {
+        selectFrom() {
+          const lockQuery = {
+            select: () => lockQuery,
+            where: () => lockQuery,
+            forUpdate: () => lockQuery,
+            execute: async () => [],
+          }
+          return lockQuery
+        },
         updateTable(tableName: string) {
           const table = storeFor(tableName)
           let setValues: { used_at?: Date } = {}

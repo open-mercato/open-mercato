@@ -176,19 +176,20 @@ export class CustomerUserService {
 
   /**
    * Sets a new password and retires the user's unused password reset links. Pass the caller's
-   * transactional `em` so both writes commit together. Reset links are deleted before the user
-   * row is written: reset confirmation locks its token row first and the user row second, and
-   * the same order here keeps a concurrent confirmation from deadlocking with this update.
+   * transactional `em` so both writes commit together. The user row is written before the reset
+   * rows are deleted: every customer credential flow locks the user row first, so concurrent
+   * password changes, reset confirmations and email verifications serialize on it instead of
+   * deadlocking over reset rows.
    */
   async updatePassword(user: CustomerUser, newPassword: string, em?: EntityManager): Promise<void> {
     const passwordHash = await getPasswordHasher().hash(newPassword)
     const target = em ?? this.em
-    await target.nativeDelete(CustomerUserPasswordReset, { user: user.id, usedAt: null })
     await target.nativeUpdate(CustomerUser, {
       id: user.id,
       tenantId: user.tenantId,
       organizationId: user.organizationId,
     }, { passwordHash })
+    await target.nativeDelete(CustomerUserPasswordReset, { user: user.id, usedAt: null })
     user.passwordHash = passwordHash
   }
 
