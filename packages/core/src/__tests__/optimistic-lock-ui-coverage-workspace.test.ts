@@ -75,6 +75,11 @@ const OTHER_LOCK_PRIMITIVE =
  * are valid.
  */
 const WORKSPACE_ALLOWLIST: Record<string, string> = {
+  // --- agent_orchestrator model pricing (immutable price versions + global sync) ---
+  'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/PriceDetailDrawer.tsx':
+    'exempt — retires a tenant price version: versions are immutable (create-only, never edited in place) and retire is a one-shot soft-delete, so there is no concurrent in-place edit to conflict with.',
+  'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/page.tsx':
+    'exempt — queues the global price sync job (deduplicated) and toggles a watched-model set membership (idempotent add/remove); neither edits a versioned record.',
   // --- ai_assistant per-tenant config surfaces (single-admin settings) ---
   'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/agents/AiAgentSettingsPageClient.tsx':
     'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',

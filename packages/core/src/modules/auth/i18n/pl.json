@@ -35,6 +35,7 @@
   "auth.acl.features.agent_orchestrator.identity.manage": "Zarządzaj tożsamościami agentów (twórz użytkowników agentów i role o ograniczonym zakresie)",
   "auth.acl.features.agent_orchestrator.identity.read": "Wyświetl tożsamości agentów",
   "auth.acl.features.agent_orchestrator.identity.tokens": "Zarządzaj zewnętrznymi tokenami agentów i uprawnieniami delegowania",
+  "auth.acl.features.agent_orchestrator.pricing.manage": "Zarządzanie cenami modeli",
   "auth.acl.features.agent_orchestrator.processes.manage": "Twórz i konfiguruj definicje procesów",
   "auth.acl.features.agent_orchestrator.processes.run": "Uruchamiaj procesy",
   "auth.acl.features.agent_orchestrator.processes.view": "Wyświetl procesy agentów, definicje procesów i historię uruchomień",
