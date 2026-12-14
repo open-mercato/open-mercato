@@ -2,7 +2,7 @@ import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/serve
 import { registerDateLocaleSettingsScopeResolver } from '@open-mercato/shared/lib/date-locale/registry'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { bindRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { bindRequestScopeContainer, getRequestScopeContainer, runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveStaffRenderSettings } from '../staff-render-settings'
 
 let mockRenderCache = new WeakMap<() => unknown, unknown>()
@@ -97,5 +97,27 @@ describe('staff render settings boundary', () => {
     await expect(resolveStaffRenderSettings()).resolves.toMatchObject({
       dateLocaleSettings: resolveDateLocaleSettings({}),
     })
+  })
+
+  it('reuses an outer owned request scope container and leaves disposal to the outer scope', async () => {
+    const dispose = jest.fn(async () => {})
+    const container = { resolve: jest.fn(), dispose } as unknown as Awaited<ReturnType<typeof acquire>>
+    const settings = resolveDateLocaleSettings({ tenant: { timeZone: 'Europe/Warsaw' } })
+    const resolveForScope = jest.fn(async () => settings)
+    registerDateLocaleSettingsScopeResolver(resolveForScope)
+    auth.mockImplementation(async () => {
+      bindRequestScopeContainer(container)
+      return { tenantId, sub: userId, orgId: null }
+    })
+
+    await runInOwnedRequestScope(async () => {
+      const result = await resolveStaffRenderSettings()
+      expect(result.dateLocaleSettings).toBe(settings)
+      expect(acquire).not.toHaveBeenCalled()
+      expect(getRequestScopeContainer()).toBe(container)
+      expect(dispose).not.toHaveBeenCalled()
+    })
+
+    expect(dispose).toHaveBeenCalledTimes(1)
   })
 })
