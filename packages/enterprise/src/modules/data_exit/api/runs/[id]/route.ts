@@ -5,7 +5,9 @@ import { DataExitPart, DataExitRunItem } from '../../../data/entities'
 import { dataExitRunIdSchema } from '../../../data/validators'
 import { apiError, loadAccessibleRun, resolveDataExitRequest } from '../../../lib/apiContext'
 import { dataExitErrorSchema, dataExitPartSchema, dataExitRunItemSchema, dataExitRunSchema } from '../../../lib/apiSchemas'
-import { serializePart, serializeRun, serializeRunItem } from '../../../lib/serialize'
+import { isErasureRunKind } from '../../../lib/constants'
+import { buildInterimErasureSummary, serializePart, serializeRun, serializeRunItem } from '../../../lib/serialize'
+import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_exit.view'] },
@@ -25,11 +27,26 @@ export async function GET(req: Request, route: RouteContext) {
     ctx.em.find(DataExitRunItem, { runId: run.id, deletedAt: null }, { orderBy: { position: 'asc' } }),
     ctx.em.find(DataExitPart, { runId: run.id }, { orderBy: { seq: 'asc' } }),
   ])
+  const now = new Date()
+  const serializedRun = serializeRun(run, now)
+  const isErasure = isErasureRunKind(run.kind)
+  const reportUnexpired = !run.reportExpiresAt || run.reportExpiresAt.getTime() > now.getTime()
+  const erasureReport =
+    isErasure && run.status === 'completed' && run.erasureReport && reportUnexpired
+      ? run.erasureReport
+      : null
+  const interimErasureSummary =
+    isErasure && run.status === 'incomplete'
+      ? buildInterimErasureSummary(run, items, buildSubjectPrivacyRegistry().notCovered, now)
+      : null
+
   return NextResponse.json({
-    run: serializeRun(run),
+    run: serializedRun,
     items: items.map(serializeRunItem),
     parts: parts.map(serializePart),
     failedFiles: run.checkpoint?.failedFiles?.length ?? 0,
+    ...(erasureReport ? { erasureReport } : {}),
+    ...(interimErasureSummary ? { interimErasureSummary } : {}),
   })
 }
 
@@ -38,6 +55,8 @@ const detailSchema = z.object({
   items: z.array(dataExitRunItemSchema),
   parts: z.array(dataExitPartSchema),
   failedFiles: z.number(),
+  erasureReport: z.unknown().nullable().optional(),
+  interimErasureSummary: z.unknown().nullable().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {

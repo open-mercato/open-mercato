@@ -12,6 +12,7 @@ jest.mock('../cli', () => ({
   seedDefaultPipeline: jest.fn(),
   ensureCustomerCustomFieldDefinitions: jest.fn(),
 }))
+jest.mock('../lib/companyRelationshipTypes', () => ({ seedCompanyRelationshipTypes: jest.fn(async () => 'present') }))
 jest.mock('../lib/dealLossReasons', () => ({ seedDealLossReasons: jest.fn() }))
 jest.mock('../commands/shared', () => ({ ensureDictionaryEntry: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -80,7 +81,7 @@ describe('deal type defaults from customers setup', () => {
     }
     expect(ensureDictionaryEntry).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'deal_type' }))
     expect(cache.deleteByTags).toHaveBeenCalledWith(['customers:dictionaries:tenant:deal_type:org:organization'])
-    expect(manager.commit.mock.invocationCallOrder[1]).toBeLessThan(cache.deleteByTags.mock.invocationCallOrder[0])
+    expect(manager.commit.mock.invocationCallOrder.at(-1)).toBeLessThan(cache.deleteByTags.mock.invocationCallOrder[0])
 
     await run()
     expect(rows).toHaveLength(5)

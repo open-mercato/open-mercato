@@ -14,10 +14,10 @@ export const test = base.extend<{
   invitationCompany: InvitationCompanyFixture
 }>({
   invitationActorModes: [['manager', 'second-manager', 'viewer'], { option: true }],
-  invitationCompany: async ({ request, invitationActorModes }, use) => {
+  invitationCompany: async ({ request, invitationActorModes }, provideFixture) => {
     const fixture = await createInvitationCompanyFixture(request, { actorModes: invitationActorModes })
     try {
-      await use(fixture)
+      await provideFixture(fixture)
     } finally {
       await fixture.cleanup()
     }
@@ -85,6 +85,10 @@ export async function submitInvitation(page: Page, locale: 'en' | 'pl' = 'en', k
   if (keyboard) await page.getByLabel(locale === 'pl' ? 'Potwierdź hasło' : 'Confirm Password', { exact: true }).press('Enter')
   else await submitButton.click()
   return responsePromise
+}
+
+export async function waitForPortalDashboard(page: Page) {
+  await page.waitForURL(/\/portal\/dashboard(?:[?#]|$)/, { waitUntil: 'domcontentloaded', timeout: 15_000 })
 }
 
 export async function expectGenericRefusal(page: Page, locale: 'en' | 'pl' = 'en') {

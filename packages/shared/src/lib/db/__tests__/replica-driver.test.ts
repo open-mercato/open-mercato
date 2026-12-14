@@ -2,6 +2,13 @@ import { EventEmitter } from 'node:events'
 import { Configuration } from '@mikro-orm/core'
 import { PostgreSqlConnection } from '@mikro-orm/postgresql'
 import {
+  collectTelemetryMetrics,
+  registerTelemetryRuntime,
+  resetTelemetryMetricCollectors,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../telemetry/runtime'
+import {
   createReplicaAwareDriver,
   instrumentReplicaPool,
   ReplicaHealth,
@@ -533,5 +540,172 @@ describe('instrumentReplicaPool', () => {
     const client = Object.assign(new EventEmitter(), { query: jest.fn((value: unknown) => value) })
     pool.emit('connect', client)
     expect((client.query as (value: unknown) => unknown)(cursor)).toBe(cursor)
+  })
+})
+
+describe('replica pool saturation telemetry', () => {
+  const GLOBAL_POOL_INSTRUMENTATION_KEY = Symbol.for(
+    '@open-mercato/shared.primaryPoolInstrumentation',
+  )
+  const originalBackend = process.env.TELEMETRY_BACKEND
+
+  function clearPoolInstrumentationGlobal() {
+    const globalStore = globalThis as unknown as Record<
+      symbol,
+      { entries?: Map<unknown, { dispose(): void }> } | undefined
+    >
+    const store = globalStore[GLOBAL_POOL_INSTRUMENTATION_KEY]
+    if (store?.entries instanceof Map) {
+      for (const entry of Array.from(store.entries.values())) {
+        entry.dispose()
+      }
+    }
+    delete globalStore[GLOBAL_POOL_INSTRUMENTATION_KEY]
+  }
+
+  function registerMetricRecorder(): TelemetryMetricPoint[] {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordMetric: (point) => points.push(point),
+      recordHttpDuration: () => {},
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    return points
+  }
+
+  beforeEach(() => {
+    clearPoolInstrumentationGlobal()
+    resetTelemetryMetricCollectors()
+    resetTelemetryRuntime()
+    delete process.env.TELEMETRY_BACKEND
+  })
+
+  afterEach(() => {
+    clearPoolInstrumentationGlobal()
+    resetTelemetryMetricCollectors()
+    resetTelemetryRuntime()
+    if (originalBackend === undefined) delete process.env.TELEMETRY_BACKEND
+    else process.env.TELEMETRY_BACKEND = originalBackend
+  })
+
+  test('reports connections, pending_requests, max, and wait_time under replica:<i> and replica:<module>:<i> before onPoolCreated', async () => {
+    const points = registerMetricRecorder()
+    const driver = createDriver(2, { now: 0 }, { replicaModules: [undefined, 'catalog'] })
+    const [sharedReplica, moduleReplica] = driver.readReplicas()
+
+    let sharedCapturedOnPoolCreated: ((pool: unknown) => void) | undefined
+    let moduleCapturedOnPoolCreated: ((pool: unknown) => void) | undefined
+    jest.spyOn(PostgreSqlConnection.prototype, 'createKyselyDialect').mockImplementation(function (
+      this: PostgreSqlConnection,
+      overrides: unknown,
+    ) {
+      const hook = (overrides as { onPoolCreated?: (pool: unknown) => void } | undefined)?.onPoolCreated
+      if (this === sharedReplica) sharedCapturedOnPoolCreated = hook
+      if (this === moduleReplica) moduleCapturedOnPoolCreated = hook
+      return {} as ReturnType<PostgreSqlConnection['createKyselyDialect']>
+    })
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+
+    const observedOrder: string[] = []
+    const sharedOriginalConnect = jest.fn(async () => ({ id: 'shared-client' }))
+    const sharedPool = Object.assign(new EventEmitter(), {
+      totalCount: 5,
+      idleCount: 2,
+      waitingCount: 3,
+      options: { max: 8 },
+      ended: false,
+      connect: sharedOriginalConnect,
+    })
+    const moduleOriginalConnect = jest.fn(async () => ({ id: 'module-client' }))
+    const modulePool = Object.assign(new EventEmitter(), {
+      totalCount: 3,
+      idleCount: 1,
+      waitingCount: 1,
+      options: { max: 6 },
+      ended: false,
+      connect: moduleOriginalConnect,
+    })
+
+    sharedReplica.createKyselyDialect({
+      onPoolCreated: (pool: { connect: unknown }) => {
+        observedOrder.push(pool.connect !== sharedOriginalConnect ? 'wrapped-before-configure' : 'unwrapped')
+      },
+    } as never)
+    moduleReplica.createKyselyDialect({} as never)
+
+    sharedCapturedOnPoolCreated?.(sharedPool)
+    moduleCapturedOnPoolCreated?.(modulePool)
+
+    expect(observedOrder).toEqual(['wrapped-before-configure'])
+
+    await (sharedPool.connect as () => Promise<unknown>)()
+    await (modulePool.connect as () => Promise<unknown>)()
+    collectTelemetryMetrics()
+
+    expect(points.filter((point) => point.name === 'om.db.pool.wait_time')).toEqual([
+      expect.objectContaining({ kind: 'histogram', name: 'om.db.pool.wait_time', labels: { pool: 'replica:0' }, unit: 's' }),
+      expect.objectContaining({ kind: 'histogram', name: 'om.db.pool.wait_time', labels: { pool: 'replica:catalog:0' }, unit: 's' }),
+    ])
+
+    const poolGauges = points.filter((point) => point.name.startsWith('om.db.pool.') && point.kind === 'gauge')
+    expect(poolGauges).toEqual([
+      { kind: 'gauge', name: 'om.db.pool.connections', value: 2, labels: { pool: 'replica:0', state: 'idle' }, unit: '{connection}' },
+      { kind: 'gauge', name: 'om.db.pool.connections', value: 3, labels: { pool: 'replica:0', state: 'used' }, unit: '{connection}' },
+      { kind: 'gauge', name: 'om.db.pool.pending_requests', value: 3, labels: { pool: 'replica:0' }, unit: '{request}' },
+      { kind: 'gauge', name: 'om.db.pool.max', value: 8, labels: { pool: 'replica:0' }, unit: '{connection}' },
+      { kind: 'gauge', name: 'om.db.pool.connections', value: 1, labels: { pool: 'replica:catalog:0', state: 'idle' }, unit: '{connection}' },
+      { kind: 'gauge', name: 'om.db.pool.connections', value: 2, labels: { pool: 'replica:catalog:0', state: 'used' }, unit: '{connection}' },
+      { kind: 'gauge', name: 'om.db.pool.pending_requests', value: 1, labels: { pool: 'replica:catalog:0' }, unit: '{request}' },
+      { kind: 'gauge', name: 'om.db.pool.max', value: 6, labels: { pool: 'replica:catalog:0' }, unit: '{connection}' },
+    ])
+    expect(points.filter((point) => point.name === 'om.db.replica.healthy')).toEqual([
+      { kind: 'gauge', name: 'om.db.replica.healthy', value: 1, labels: { pool: 'replica:0' } },
+      { kind: 'gauge', name: 'om.db.replica.healthy', value: 1, labels: { pool: 'replica:catalog:0' } },
+    ])
+
+    // Ending one replica pool removes it while leaving the other active.
+    points.length = 0
+    sharedPool.ended = true
+    collectTelemetryMetrics()
+    expect(points.filter((point) => point.labels?.pool === 'replica:0' && point.name.startsWith('om.db.pool.'))).toEqual([])
+    expect(points.filter((point) => point.labels?.pool === 'replica:catalog:0' && point.name.startsWith('om.db.pool.'))).toHaveLength(4)
+
+    // Closing the driver disposes remaining replica pool instrumentation.
+    points.length = 0
+    await driver.close(true)
+    collectTelemetryMetrics()
+    expect(points.filter((point) => point.name.startsWith('om.db.pool.'))).toEqual([])
+  })
+
+  test('skips telemetry connect wrapping for replicas when telemetry is off', async () => {
+    const driver = createDriver(1, { now: 0 })
+    const [replica] = driver.readReplicas()
+
+    let capturedOnPoolCreated: ((pool: unknown) => void) | undefined
+    jest.spyOn(PostgreSqlConnection.prototype, 'createKyselyDialect').mockImplementation((overrides: unknown) => {
+      capturedOnPoolCreated = (overrides as { onPoolCreated?: (pool: unknown) => void } | undefined)?.onPoolCreated
+      return {} as ReturnType<PostgreSqlConnection['createKyselyDialect']>
+    })
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+
+    const pool = Object.assign(new EventEmitter(), {
+      totalCount: 1,
+      idleCount: 1,
+      waitingCount: 0,
+      options: { max: 2 },
+      connect: jest.fn(async () => ({ id: 'client' })),
+    })
+
+    replica.createKyselyDialect({} as never)
+    capturedOnPoolCreated?.(pool)
+    const connectAfterCreate = pool.connect
+
+    // Disposing does not change pool.connect because no telemetry connect wrapper was installed.
+    await driver.close(true)
+    expect(pool.connect).toBe(connectAfterCreate)
   })
 })
