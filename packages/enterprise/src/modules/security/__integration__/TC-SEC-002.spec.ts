@@ -137,14 +137,16 @@ const outageLocales = [
     password: 'Password',
     submit: 'Sign in',
     code: 'Verification code',
-    error: 'An error occurred. Please try again.',
+    apiError: 'An error occurred. Please try again.',
+    unavailable: 'Service temporarily unavailable. Please try again in a moment.',
   },
   {
     locale: 'pl',
     password: 'Hasło',
     submit: 'Zaloguj się',
     code: 'Kod weryfikacyjny',
-    error: 'Wystąpił błąd. Spróbuj ponownie.',
+    apiError: 'Wystąpił błąd. Spróbuj ponownie.',
+    unavailable: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
   },
 ]
 
@@ -212,9 +214,11 @@ for (const messages of outageLocales) {
       const submit = page.getByRole('button', { name: messages.submit, exact: true })
       const [denied] = await Promise.all([page.waitForResponse(isLogin), submit.click()])
       expect(denied.status()).toBe(500)
-      expect(await denied.json()).toEqual({ ok: false, error: messages.error })
+      expect(await denied.json()).toEqual({ ok: false, error: messages.apiError })
       expect(await denied.headerValues('set-cookie')).toEqual([])
-      await expect(page.getByRole('alert').and(page.getByText(messages.error, { exact: true }))).toBeVisible()
+      const alert = page.getByRole('alert').and(page.getByTestId('login-service-unavailable'))
+      await expect(alert).toBeVisible()
+      await expect(alert).toHaveText(messages.unavailable)
       await expect(submit).toBeEnabled()
       await expect(passwordInput).toBeEnabled()
 
