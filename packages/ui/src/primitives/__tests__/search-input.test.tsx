@@ -34,6 +34,21 @@ describe('SearchInput primitive', () => {
     expect(input.type).toBe('search')
   })
 
+  it('is named by its placeholder, which stays as the name after typing', () => {
+    Harness('acme', { placeholder: 'Search companies' })
+    expect(screen.getByRole('searchbox', { name: 'Search companies' })).toBeInTheDocument()
+  })
+
+  it('falls back to a translated "Search" name without a placeholder', () => {
+    Harness('')
+    expect(screen.getByRole('searchbox', { name: 'Search' })).toBeInTheDocument()
+  })
+
+  it('keeps a name the consumer passes', () => {
+    Harness('', { 'aria-label': 'Filter rows', placeholder: 'Type to filter' })
+    expect(screen.getByRole('searchbox', { name: 'Filter rows' })).toBeInTheDocument()
+  })
+
   it('exposes the searchbox ARIA role (matches Playwright getByRole expectations)', () => {
     Harness('')
     expect(screen.getByRole('searchbox')).toBeInTheDocument()
