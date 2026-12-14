@@ -4,6 +4,8 @@ import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 
 export type CartChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 export type CartKind = 'basket' | 'proposal'
+export type CartLockPurpose = 'order' | 'quote'
+
 export type CartStatus = 'active' | 'locked' | 'converted' | 'abandoned' | 'expired' | 'merged'
 export type CartTaxMode = 'gross' | 'net'
 
@@ -75,6 +77,7 @@ export class Cart {
     | 'lockedAt'
     | 'lockExpiresAt'
     | 'checkoutSessionId'
+    | 'lockPurpose'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -212,6 +215,11 @@ export class Cart {
 
   @Property({ name: 'checkout_session_id', type: 'text', nullable: true })
   checkoutSessionId?: string | null
+
+  // §4.1 (rev 10.1 — D-R5-CA3): set by a fresh `cart.lock`, cleared with the other lock
+  // columns on unlock and timeout; `cart.markConverted` checks the outcome against it.
+  @Property({ name: 'lock_purpose', type: 'text', nullable: true })
+  lockPurpose?: CartLockPurpose | null
 
   // (rev 9 — Q6/D-R4-20, C8) Set when a cart leaves `active` for any terminal-for-purge
   // reason; purge-expired-carts counts the 90-day retention window from here, not expires_at.
