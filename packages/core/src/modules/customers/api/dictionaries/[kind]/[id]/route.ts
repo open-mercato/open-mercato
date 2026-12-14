@@ -15,6 +15,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { calendarEventTypeBehaviorSchema } from '../../../../calendar-event-types'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -112,6 +113,8 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
           throw new CrudHttpError(409, { error: routeContext.translate('customers.config.dictionaries.errors.duplicate', 'An entry with this value already exists') })
         }
         if (err.status === 400) {
+          const fieldErrors = (err.body as Record<string, unknown> | undefined)?.fieldErrors
+          if (mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND && fieldErrors && typeof fieldErrors === 'object') throw err
           throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.lookup_failed', 'Failed to save dictionary entry') })
         }
       }
@@ -303,7 +306,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     PATCH: {
       summary: 'Update dictionary entry',
-      description: 'Updates value, label, color, or icon for an existing customer dictionary entry.',
+      description: 'Updates value, label, color, or icon for an existing customer dictionary entry. For the company_relationship_types kind the value is immutable: a change to a different normalized token returns 400 with fieldErrors.value; letter-case changes, labels, colors and icons are allowed.',
       requestBody: {
         contentType: 'application/json',
         schema: patchSchema,

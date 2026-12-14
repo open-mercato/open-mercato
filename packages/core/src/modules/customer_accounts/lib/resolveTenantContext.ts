@@ -16,9 +16,11 @@
  * `.ai/specs/implemented/2026-06-05-tenant-ownership-and-module-acl-authorization.md` § C.
  */
 
-import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
-import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
-import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
+import {
+  platformDomains,
+  readForcedHost as readSharedForcedHost,
+  tryNormalizeHostname,
+} from '@open-mercato/shared/lib/hostname'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -39,15 +41,7 @@ export type ResolvedTenantContext = {
 }
 
 function readForcedHost(req: Request): string | null {
-  // Test-only override. The middleware honors `X-Force-Host` only when
-  // `NODE_ENV === 'test'` AND `X-Force-Host-Secret` matches; we mirror the
-  // same check here so request-scoped helpers behave the same way under tests.
-  if (process.env.NODE_ENV !== 'test') return null
-  const expected = process.env.FORCE_HOST_SECRET
-  if (!expected) return null
-  if (!secretEqual(req.headers.get('x-force-host-secret'), expected)) return null
-  const host = req.headers.get('x-force-host')
-  return host && host.length > 0 ? host : null
+  return readSharedForcedHost(req.headers)
 }
 
 async function resolveTenantFromOrganization(

@@ -191,9 +191,14 @@ export async function localizeSecurityApiBody<T extends Record<string, unknown>>
 
 export async function securityApiError(
   status: number,
-  message: string,
+  message: string | MessageDescriptor,
   extra?: Record<string, unknown>,
 ): Promise<NextResponse> {
+  if (typeof message !== 'string') {
+    const { translate } = await resolveTranslations()
+    const error = translate(message.key, message.fallback, message.params)
+    return NextResponse.json({ error, ...extra }, { status })
+  }
   const body = await localizeSecurityApiBody({
     error: message,
     ...(extra ?? {}),

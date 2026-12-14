@@ -3,10 +3,13 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
+  createOrganizationFixture,
   createUserFixture,
+  deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
+  setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -37,6 +40,8 @@ test.describe('TC-CHKT-049: Checkout transaction PII gating across search and re
     let linkId: string | null = null
     let roleId: string | null = null
     let userId: string | null = null
+    let foreignOrganizationId: string | null = null
+    let foreignUserId: string | null = null
     let fixtureScope: ReturnType<typeof getTokenContext> | null = null
 
     try {
@@ -170,6 +175,52 @@ test.describe('TC-CHKT-049: Checkout transaction PII gating across search and re
         customerData: null,
       })
 
+      foreignOrganizationId = await createOrganizationFixture(request, superadminToken, {
+        tenantId: fixtureScope.tenantId,
+        name: `checkout-pii-foreign-${suffix}`,
+      })
+      const foreignEmail = `checkout-pii-foreign-${suffix}@example.test`
+      const foreignPassword = `Test-${randomUUID()}!`
+      foreignUserId = await createUserFixture(request, superadminToken, {
+        email: foreignEmail,
+        password: foreignPassword,
+        organizationId: foreignOrganizationId,
+        roles: [],
+      })
+      await setUserAclVisibility(request, superadminToken, {
+        userId: foreignUserId,
+        organizations: [foreignOrganizationId],
+        features: ['checkout.view', 'checkout.viewPii', 'entities.definitions.view'],
+      })
+      const foreignToken = await getAuthToken(request, foreignEmail, foreignPassword)
+      expect(getTokenContext(foreignToken).organizationId).toBe(foreignOrganizationId)
+
+      for (const search of [transactionId!, uniqueEmail]) {
+        const foreignListResponse = await apiRequest(
+          request,
+          'GET',
+          `/api/checkout/transactions?${new URLSearchParams({ search }).toString()}`,
+          { token: foreignToken, headers: { Cookie: `om_selected_org=${foreignOrganizationId}` } },
+        )
+        expect(foreignListResponse.status()).toBe(200)
+        await expect(readJsonSafe(foreignListResponse)).resolves.toMatchObject({
+          canViewPii: true,
+          total: 0,
+          items: [],
+        })
+      }
+      const foreignRelationResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/entities/relations/options?${new URLSearchParams({
+          entityId: 'checkout:checkout_transaction',
+          ids: transactionId!,
+        }).toString()}`,
+        { token: foreignToken, headers: { Cookie: `om_selected_org=${foreignOrganizationId}` } },
+      )
+      expect(foreignRelationResponse.status()).toBe(200)
+      await expect(foreignRelationResponse.json()).resolves.toEqual({ items: [] })
+
       // 3. Relation options must reject email label extraction and fall back to non-PII id only.
       const relationEmailResponse = await apiRequest(
         request,
@@ -256,9 +307,17 @@ test.describe('TC-CHKT-049: Checkout transaction PII gating across search and re
         }
       } finally {
         try {
-          await deleteUserIfExists(request, superadminToken, userId)
+          try {
+            await deleteUserIfExists(request, superadminToken, foreignUserId)
+          } finally {
+            await deleteOrganizationIfExists(request, superadminToken, foreignOrganizationId)
+          }
         } finally {
-          await deleteRoleIfExists(request, superadminToken, roleId)
+          try {
+            await deleteUserIfExists(request, superadminToken, userId)
+          } finally {
+            await deleteRoleIfExists(request, superadminToken, roleId)
+          }
         }
       }
     }

@@ -14,6 +14,7 @@ import {
   RUN_ACTIONS_MAX_PAGE_SIZE,
   RUN_CORRELATION_KEY,
 } from '../../../../lib/identity/runActionCorrelation'
+import { displayNameOf, loadUserDisplayNames } from '../../../../lib/identity/userDisplayNames'
 
 /**
  * The domain writes a run caused: action-log entries whose correlation keys carry
@@ -68,7 +69,11 @@ const actionItemSchema = z.object({
   resourceKind: z.string().nullable(),
   resourceId: z.string().nullable(),
   actorUserId: z.string().nullable(),
+  /** Display name of `actorUserId` (user name, else email, else API-key label); null when unresolvable. */
+  actorUserName: z.string().nullable(),
   onBehalfOfUserId: z.string().nullable(),
+  /** Display name of `onBehalfOfUserId`; null when unresolvable. */
+  onBehalfOfUserName: z.string().nullable(),
   sourceKey: z.string().nullable(),
   correlation: z.record(z.string(), z.string()),
   /** The agent behind the entry: stamped on it, else its run, else a proposal of the same workflow instance; null when unverifiable. */
@@ -167,6 +172,11 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
   const keptIndexes = result.items.map((_entry, index) => index).filter(belongsToRun)
   const excludedOnPage = result.items.length - keptIndexes.length
+  const userNames = await loadUserDisplayNames(
+    em,
+    { tenantId: run.tenantId, organizationId: run.organizationId },
+    keptIndexes.flatMap((index) => [result.items[index].actorUserId, result.items[index].onBehalfOfUserId]),
+  )
 
   return NextResponse.json({
     items: keptIndexes.map((index) => {
@@ -179,7 +189,9 @@ export async function GET(req: Request, ctx: RouteContext) {
         resourceKind: entry.resourceKind ?? null,
         resourceId: entry.resourceId ?? null,
         actorUserId: entry.actorUserId ?? null,
+        actorUserName: displayNameOf(userNames, entry.actorUserId),
         onBehalfOfUserId: entry.onBehalfOfUserId ?? null,
+        onBehalfOfUserName: displayNameOf(userNames, entry.onBehalfOfUserId),
         sourceKey: entry.sourceKey ?? null,
         correlation,
         agentId: attributions[index]?.agentId ?? null,
@@ -200,7 +212,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List action-log entries correlated with an agent run',
       description:
-        'Returns the decrypted action-log entries whose correlation carries this run id (`agentRunId`) or the id of one of its proposals (`proposalId`, effector writes after approval), newest first. `correlation` is the id-shaped correlation subset recorded on the entry; `agentId` / `agentVersion` name the agent and version behind it: stamped on the entry, else its run, else a proposal of this run that belongs to the same workflow instance as the entry; null when none can be verified. An entry matched only through a `proposalId` is listed only when that id is verified — the entry also names this run, or its `workflowInstanceId` matches the workflow instance of that proposal — so a proposal id forged into a workflow context never lists a write under this run. Unverified entries are dropped from the page, so a page may hold fewer than `pageSize` items and `total` (the stored match count minus the entries dropped from this page) is an upper bound. Org-scoped (404 for a run outside the caller organization); requires agent_orchestrator.trace.view and audit_logs.view_tenant; pageSize is capped at 100.',
+        'Returns the decrypted action-log entries whose correlation carries this run id (`agentRunId`) or the id of one of its proposals (`proposalId`, effector writes after approval), newest first. `correlation` is the id-shaped correlation subset recorded on the entry; `actorUserName` / `onBehalfOfUserName` carry the display names of `actorUserId` / `onBehalfOfUserId` (null when unresolvable); `agentId` / `agentVersion` name the agent and version behind it: stamped on the entry, else its run, else a proposal of this run that belongs to the same workflow instance as the entry; null when none can be verified. An entry matched only through a `proposalId` is listed only when that id is verified — the entry also names this run, or its `workflowInstanceId` matches the workflow instance of that proposal — so a proposal id forged into a workflow context never lists a write under this run. Unverified entries are dropped from the page, so a page may hold fewer than `pageSize` items and `total` (the stored match count minus the entries dropped from this page) is an upper bound. Org-scoped (404 for a run outside the caller organization); requires agent_orchestrator.trace.view and audit_logs.view_tenant; pageSize is capped at 100.',
       query: querySchema,
       responses: [{ status: 200, description: 'Run actions', schema: responseSchema }],
       errors: [

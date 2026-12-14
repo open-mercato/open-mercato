@@ -94,6 +94,7 @@ import {
   resolveFieldIssueTranslation,
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { withApiResponseObserver, withScopedApiRequestHeaders } from './utils/apiCall'
 import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
@@ -102,7 +103,7 @@ import {
 } from './utils/crudFormSectionMutation'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from './utils/optimisticLock'
 import { surfaceRecordConflict } from './conflicts'
-import { useRevealError } from './utils/useRevealError'
+import { createErrorRevealAttempt, useRevealError } from './utils/useRevealError'
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
@@ -142,6 +143,20 @@ import { ComponentReplacementHandles, crudFormSectionScope } from '@open-mercato
 import { crudFormExtensionSpotId, extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
 import { RichEditor, type RichEditorLabels } from '../primitives/rich-editor'
 import MarkdownField from './inputs/MarkdownField'
+import { Alert, AlertDescription } from '../primitives/alert'
+import { readRecordAccessMeta } from './access/useRecordAccess'
+import {
+  applyRecordAccessToField,
+  applyRecordAccessToFields,
+  applyRecordAccessToGroups,
+  collectRestrictedFieldIds,
+  isLockedFieldAccessLevel,
+  omitRecordAccessRestrictedValues,
+  isRestrictedIssuePath,
+  parseOmittingRestrictedFields,
+} from './access/crudFormAccess'
+import { FieldAccessLockIcon } from './access/FieldAccessLockIcon'
+import { RECORD_ACCESS_META_KEY, type FieldAccessLevel } from '@open-mercato/shared/lib/access/types'
 
 // Stable empty options array to avoid creating a new [] every render
 const logger = createLogger('ui').child({ component: 'CrudForm' })
@@ -359,6 +374,7 @@ export type CrudFormSubmitResult = {
 }
 
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
+  injectedFields?: Readonly<Record<string, unknown>>
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
   mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
@@ -397,6 +413,8 @@ export type CrudFormProps<
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
   /** Pass request-local write clients to ordinary submit and delete callbacks. */
   requestLocalMutations?: boolean
+  /** Expose visible widget-only fields separately from the native submit payload. */
+  includeInjectedFieldsInSubmitContext?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -850,7 +868,7 @@ function CrudFormImpl<
   TSectionPayload extends Record<string, unknown>,
 >({
   schema,
-  fields,
+  fields: fieldsProp,
   initialValues,
   disableInitialFocus = false,
   submitLabel,
@@ -864,6 +882,7 @@ function CrudFormImpl<
   onSubmitSuccess,
   onDelete,
   requestLocalMutations = false,
+  includeInjectedFieldsInSubmitContext = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -876,7 +895,7 @@ function CrudFormImpl<
   resourceKind,
   resourceId,
   injectionGroupAliases,
-  groups,
+  groups: groupsProp,
   hiddenGroupIds,
   isLoading = false,
   loadingMessage,
@@ -888,10 +907,10 @@ function CrudFormImpl<
   onDirtyChange,
   extraActions,
   versionHistory,
-  contentHeader,
-  readOnly = false,
+  contentHeader: contentHeaderProp,
+  readOnly: readOnlyProp = false,
   readOnlyOverlay,
-  readOnlyDisplay = 'overlay',
+  readOnlyDisplay: readOnlyDisplayProp = 'overlay',
   customFieldsetBindings,
   resolveCustomFieldText,
   customFieldsManageMode = 'inline',
@@ -935,6 +954,24 @@ function CrudFormImpl<
   const saveErrorMessage = t('ui.forms.flash.saveError')
   const internalFormId = React.useId()
   const formId = providedFormId ?? internalFormId
+  const recordAccessSource = (initialValues as Record<string, unknown> | undefined)?.[RECORD_ACCESS_META_KEY]
+  const recordAccess = React.useMemo(
+    () => (recordAccessSource === undefined ? null : readRecordAccessMeta({ [RECORD_ACCESS_META_KEY]: recordAccessSource })),
+    [recordAccessSource],
+  )
+  const recordAccessDeniesEdit = recordAccess?.canEdit === false
+  const fields = React.useMemo(() => applyRecordAccessToFields(fieldsProp, recordAccess), [fieldsProp, recordAccess])
+  const groups = React.useMemo(() => applyRecordAccessToGroups(groupsProp, recordAccess), [groupsProp, recordAccess])
+  const readOnly = readOnlyProp || recordAccessDeniesEdit
+  const readOnlyDisplay = recordAccessDeniesEdit && !readOnlyProp ? 'fields' : readOnlyDisplayProp
+  const recordAccessNotice = recordAccessDeniesEdit ? (
+    <Alert status="information" size="sm" data-record-access-notice="">
+      <AlertDescription>
+        {t('ui.recordAccess.form.readOnlyNotice', 'You can view this record but you are not allowed to edit it.')}
+      </AlertDescription>
+    </Alert>
+  ) : null
+  const contentHeader = recordAccessNotice ? <>{recordAccessNotice}{contentHeaderProp}</> : contentHeaderProp
   const formReadOnly = Boolean(readOnly)
   const fieldsReadOnly = formReadOnly && readOnlyDisplay === 'fields'
   const hideCustomFieldManagement = customFieldsManageMode === 'hidden'
@@ -988,7 +1025,7 @@ function CrudFormImpl<
     fieldSummary: string
     inlineFieldsAtSubmit: ReadonlySet<string>
   } | null>(null)
-  const [rejectedSubmit, setRejectedSubmit] = React.useState(0)
+  const [rejectedSubmit, setRejectedSubmit] = React.useState<object | null>(null)
   const rejectionRef = React.useRef<HTMLDivElement>(null)
   const [activeRejection, setActiveRejection] = React.useState(false)
   const [dynamicOptions, setDynamicOptions] = React.useState<Record<string, CrudFieldOption[]>>({})
@@ -1103,7 +1140,7 @@ function CrudFormImpl<
     }
     return propOptimisticLockUpdatedAt
   }, [acknowledgedOptimisticLock, disableOptimisticLock, propOptimisticLockUpdatedAt])
-  const { sectionMutationClient, canSubmit, canDelete, runSectionMutation } = useCrudFormSectionMutation(
+  const { sectionMutationClient, canSubmit, canDelete: sectionCanDelete, runSectionMutation } = useCrudFormSectionMutation(
     acceptedSectionPolicy, operation === 'create' && acceptedSectionPolicy
       ? (disableOptimisticLock ? undefined : optimisticLockUpdatedAt) : resolvedOptimisticLockUpdatedAt, formId, formReadOnly,
   )
@@ -1305,6 +1342,12 @@ function CrudFormImpl<
       if (anchor.target === '_blank' || event.metaKey || event.ctrlKey || event.shiftKey) return
       const target = resolveInternalNavigationTarget(href)
       if (!target) return
+      if (anchor.hasAttribute('data-crud-form-cancel')) {
+        if (event.altKey) return
+        clearDirtyState()
+        allowNextNavigation()
+        return
+      }
       if (shouldBypassUnsavedChangesGuardRef.current?.(target)) return
       const baselineSnapshot = dirtyBaselineSnapshotRef.current
       if (baselineSnapshot && createDirtySnapshot(valuesRef.current as Record<string, unknown>) === baselineSnapshot) {
@@ -1416,10 +1459,38 @@ function CrudFormImpl<
     () => mergeInjectionEventParticipants(injectionWidgets, injectedFieldWidgets),
     [injectionWidgets, injectedFieldWidgets],
   )
+  const injectionWidgetsLoading = primaryInjectionLoading || legacyInjectionLoading || primaryFieldsLoading || legacyFieldsLoading
+  const recordGuardsLoading = Boolean(resolvedInjectionSpotId && injectionContext.resourceKind && injectionContext.resourceId) && injectionWidgetsLoading
+  const canDelete = sectionCanDelete && !recordGuardsLoading
   const { triggerEvent: triggerInjectionEvent } = useInjectionSpotEvents(resolvedInjectionSpotId ?? '', injectionParticipants, {
     context: injectionContext,
-    triggerOnLoad: !isLoading && !primaryInjectionLoading && !legacyInjectionLoading && !primaryFieldsLoading && !legacyFieldsLoading,
+    triggerOnLoad: !isLoading && !injectionWidgetsLoading,
   })
+  const deferredSubmit = React.useRef<{
+    form: HTMLFormElement
+    resourceKind: typeof injectionContext.resourceKind
+    resourceId: typeof injectionContext.resourceId
+    scopeVersion: number
+    generation: number
+    draft: string
+  } | null>(null)
+  React.useEffect(() => {
+    const intent = deferredSubmit.current
+    if (!intent) return
+    const isCurrentDraft = intent.form.isConnected
+      && intent.resourceKind === injectionContext.resourceKind
+      && intent.resourceId === injectionContext.resourceId
+      && intent.scopeVersion === getCurrentOrganizationScopeVersion()
+      && intent.generation === fieldChangeFormGenerationRef.current
+      && intent.draft === createDirtySnapshot(valuesRef.current)
+    if (!canSubmit || formReadOnly || !isCurrentDraft) {
+      deferredSubmit.current = null
+      return
+    }
+    if (recordGuardsLoading) return
+    deferredSubmit.current = null
+    intent.form.requestSubmit()
+  }, [canSubmit, formReadOnly, injectionContext.resourceKind, injectionContext.resourceId, recordGuardsLoading])
   const extendedInjectionEventsEnabled = CRUDFORM_EXTENDED_EVENTS_ENABLED && Boolean(resolvedInjectionSpotId)
 
   // Fields that active injection widgets declare as required (e.g. the SEO helper
@@ -1636,10 +1707,10 @@ function CrudFormImpl<
   // One step down the DS scale each, never an arbitrary value. `default` returns
   // the exact strings that were inline before this prop existed.
   const isCompactDensity = density === 'compact'
-  const densityStackLg = isCompactDensity ? 'space-y-3' : 'space-y-4'
+  const densityStackLg = 'space-y-field-stack'
   const densityStackMd = isCompactDensity ? 'space-y-2' : 'space-y-3'
-  const densityCardPadding = isCompactDensity ? 'p-3' : 'p-4'
-  const densityGroupCardPadding = isCompactDensity ? 'px-3 py-2' : 'px-4 py-3'
+  const densityCardPadding = 'p-panel'
+  const densityGroupCardPadding = isCompactDensity ? 'px-panel py-2' : 'px-panel py-3'
 
   const buildCustomFieldsManageHref = React.useCallback(
     (targetEntityId: string | null) => {
@@ -1989,7 +2060,8 @@ function CrudFormImpl<
         return bucket
       }
       sortedDefs.forEach((definition) => {
-        const field = buildFormFieldFromCustomFieldDef(definition, { bareIds: customEntity })
+        const builtField = buildFormFieldFromCustomFieldDef(definition, { bareIds: customEntity })
+        const field = builtField ? applyRecordAccessToField(builtField, recordAccess) : null
         if (!field) return
         aggregated.push(field)
         const bucket = ensureBucket(definition.group?.code ?? null, definition)
@@ -2139,6 +2211,7 @@ function CrudFormImpl<
     customFieldsLabel,
     cfMetadata,
     resolvedEntityIds,
+    recordAccess,
   ])
 
   const injectedFieldDefinitions = React.useMemo<InjectionFieldDefinition[]>(() => {
@@ -3378,11 +3451,22 @@ function CrudFormImpl<
     }
   }, [runPostSaveFollowUps])
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     if (e.target !== e.currentTarget) return
     e.preventDefault()
     if (formReadOnly || !canSubmit) return
     if (submittingRef.current) return
+    if (recordGuardsLoading) {
+      deferredSubmit.current = {
+        form: e.currentTarget,
+        resourceKind: injectionContext.resourceKind,
+        resourceId: injectionContext.resourceId,
+        scopeVersion: getCurrentOrganizationScopeVersion(),
+        generation: fieldChangeFormGenerationRef.current,
+        draft: createDirtySnapshot(valuesRef.current),
+      }
+      return
+    }
     const existingFollowUp = pendingFollowUpRef.current
     if (
       existingFollowUp &&
@@ -3395,6 +3479,7 @@ function CrudFormImpl<
     submittingRef.current = true
     setActiveRejection(false)
     let saved = false
+    let rejectionCause: unknown
     let redirectNavigationStarted = false
     try {
     setFormError(null)
@@ -3570,8 +3655,17 @@ function CrudFormImpl<
 
     let parsedValues: TValues
     if (schema && !acceptedSectionPolicy) {
-      const res = schema.safeParse(collapseDotPathFields(coreValues, dotPathBaseFieldIds))
-      if (!res.success) {
+      const schemaInput = collapseDotPathFields(coreValues, dotPathBaseFieldIds)
+      const fullResult = schema.safeParse(schemaInput)
+      const restrictedFieldIds = recordAccess ? collectRestrictedFieldIds(recordAccess) : null
+      const failsOnlyOnRestrictedFields = !fullResult.success && Boolean(restrictedFieldIds?.size)
+        && fullResult.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      const res = failsOnlyOnRestrictedFields
+        ? parseOmittingRestrictedFields(schema, schemaInput, restrictedFieldIds!)
+        : fullResult
+      const relaxedFailsOnlyOnRestrictedFields = failsOnlyOnRestrictedFields && !res.success
+        && res.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      if (!res.success && !relaxedFailsOnlyOnRestrictedFields) {
         const fieldErrors: Record<string, string> = {}
         res.error.issues.forEach((issue) => {
           const path = serializeIssuePath(issue.path)
@@ -3592,7 +3686,7 @@ function CrudFormImpl<
         flash(highlightedMessage, 'error')
         return
       }
-      parsedValues = res.data
+      parsedValues = res.success ? res.data : (coreValues as TValues)
     } else {
       parsedValues = coreValues as TValues
     }
@@ -3645,6 +3739,8 @@ function CrudFormImpl<
       coreSubmitValues = projection.activeValues as TValues
       submitValues = structuredClone(coreSubmitValues)
     }
+    coreSubmitValues = omitRecordAccessRestrictedValues(coreSubmitValues, recordAccess)
+    submitValues = omitRecordAccessRestrictedValues(submitValues, recordAccess)
 
     // Trigger onBeforeSave event for injection widgets
     let injectionRequestHeaders: Record<string, string> | undefined
@@ -3701,7 +3797,7 @@ function CrudFormImpl<
     setPending(true)
 
     const nativeSubmitter = 'nativeEvent' in e ? (e.nativeEvent as SubmitEvent).submitter : null
-    const submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
+    let submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
       nativeSubmitter instanceof HTMLElement
         ? {
             submitter: {
@@ -3721,6 +3817,13 @@ function CrudFormImpl<
           }
         : undefined
     
+    if (includeInjectedFieldsInSubmitContext && !acceptedSectionPolicy) {
+      const entries = Object.entries(submitValues).filter(([id, value]) =>
+        injectedOnlyFieldIdSet.has(id) && !hiddenInjectedFieldIds.has(id) && value !== undefined,
+      )
+      if (entries.length) submitContext = { ...submitContext, injectedFields: Object.fromEntries(entries) }
+    }
+
     // Trigger onSave event for injection widgets
     if (resolvedInjectionSpotId) {
       try {
@@ -3837,6 +3940,7 @@ function CrudFormImpl<
       if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) {
         return
       }
+      rejectionCause = err
       clearSubmitNavigationBypass()
       try {
         if (typeof window !== 'undefined') {
@@ -3933,7 +4037,7 @@ function CrudFormImpl<
     } finally {
       if (!redirectNavigationStarted) submittingRef.current = false
       if (!saved) {
-        setRejectedSubmit((attempt) => attempt + 1)
+        setRejectedSubmit(createErrorRevealAttempt(rejectionCause))
         setActiveRejection(true)
       }
     }
@@ -4047,10 +4151,10 @@ function CrudFormImpl<
     (field) => field.layout === 'half' || field.layout === 'third'
   )
   const grid = twoColumn
-    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
+    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
     : usesResponsiveLayout
-      ? 'grid grid-cols-1 gap-4 md:grid-cols-6'
-      : 'grid grid-cols-1 gap-4'
+      ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6'
+      : 'grid grid-cols-1 gap-y-field-stack'
 
   // Helper to render a list of field configs
   const resolveLayoutClass = (layout?: CrudFieldBase['layout']) => {
@@ -4072,7 +4176,7 @@ function CrudFormImpl<
     const usesResponsive = visibleFieldList.some(
       (field) => field.layout === 'half' || field.layout === 'third'
     )
-    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-4 md:grid-cols-6' : 'grid grid-cols-1 gap-4'
+    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6' : 'grid grid-cols-1 gap-y-field-stack'
     return (
       <FieldGrid className={cn(gridClass, fieldsReadOnly && 'min-w-0')} disabled={fieldsReadOnly || undefined}>
         {visibleFieldList.map((f) => {
@@ -4096,6 +4200,7 @@ function CrudFormImpl<
               recordId={explicitResourceId ?? recordId}
               markRequired={widgetRequiredFieldIds.has(f.id)}
               formId={formId}
+              accessLevel={recordAccess?.fields?.[f.id]}
             />
           )
         })}
@@ -4184,7 +4289,7 @@ function CrudFormImpl<
           const manageDisabled = !manageHref
           nodes.push(
             <div key={sectionKey} className={`rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`}>
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2">
                   {FieldsetIcon ? (
                     <FieldsetIcon className="size-5 text-muted-foreground" />
@@ -4271,7 +4376,7 @@ function CrudFormImpl<
     const unmarkedError = applicableErrors.find(([id]) => !inlineErrorFieldIds.has(id))
     rejectionMessage = unmarkedError?.[1] ?? (applicableErrors.length ? formError.fieldSummary : undefined)
   } else {
-    rejectionMessage = formError || (rejectedSubmit > 0 ? Object.values(errors)[0] : undefined)
+    rejectionMessage = formError || (rejectedSubmit ? Object.values(errors)[0] : undefined)
   }
   const rejectionBanner = (rejectionMessage || followUpFailure) ? (
     <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24 space-y-2" data-crud-form-error>
@@ -4564,7 +4669,7 @@ function CrudFormImpl<
     const hasSecondaryColumn = col2Content.length > 0
 
     return (
-      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+      <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
         onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
         {!embedded ? (
           <FormHeader
@@ -4594,7 +4699,13 @@ function CrudFormImpl<
           className={embedded ? 'min-h-[1px]' : 'min-h-[400px]'}
         >
           {wrapFormBody(
-            <form key={identityResetVersion} id={formId} onSubmit={handleSubmit} className={`${densityStackLg} ${dialogFormPadding}`}>
+            <form
+              key={identityResetVersion}
+              id={formId}
+              aria-busy={recordGuardsLoading || undefined}
+              onSubmit={handleSubmit}
+              className={`${densityStackLg} ${dialogFormPadding}`}
+            >
             {resolvedInjectionSpotId ? (
               <InjectionSpot
                 spotId={resolvedInjectionSpotId}
@@ -4613,8 +4724,8 @@ function CrudFormImpl<
             ) : null}
             <div
               className={hasSecondaryColumn
-                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
-                : 'grid grid-cols-1 gap-4'}
+                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
+                : 'grid grid-cols-1 gap-gutter'}
             >
               {sortableGroupsEnabled ? (
                 <DndContext sensors={sortableSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
@@ -4654,7 +4765,7 @@ function CrudFormImpl<
 
   // Default single-card layout (compatible with previous API)
   return (
-    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+    <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
       onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
       {!embedded ? (
         <FormHeader
@@ -4688,6 +4799,7 @@ function CrudFormImpl<
           <form
             key={identityResetVersion}
             id={formId}
+            aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >
@@ -4730,6 +4842,7 @@ function CrudFormImpl<
                     recordId={explicitResourceId ?? recordId}
                     markRequired={widgetRequiredFieldIds.has(f.id)}
                     formId={formId}
+                    accessLevel={recordAccess?.fields?.[f.id]}
                   />
                 )
               })}
@@ -5271,10 +5384,13 @@ type FieldControlProps = {
   recordId?: string
   markRequired?: boolean
   formId: string
+  accessLevel?: FieldAccessLevel
   embeddedField?: boolean
 }
 
 const ignoreEmbeddedFieldEvent = () => {}
+
+const ignoreMaskedFieldChange = () => {}
 
 export function EmbeddedCrudField({
   field,
@@ -5486,6 +5602,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   recordId,
   markRequired,
   formId,
+  accessLevel,
   embeddedField,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
@@ -5502,6 +5619,9 @@ const FieldControl = React.memo(function FieldControlImpl({
   const disabled = Boolean(field.disabled)
   const readOnly = Boolean(field.readOnly)
   const autoFocusField = autoFocus && !disabled
+  const accessLockIcon = isLockedFieldAccessLevel(accessLevel)
+    ? <FieldAccessLockIcon entityId={entityIdForField} recordId={recordId} field={field.id} level={accessLevel} />
+    : null
 
   const [optionLoadState, setOptionLoadState] = React.useState<'loading' | 'ready' | 'error'>('loading')
   const [optionRetry, setOptionRetry] = React.useState(0)
@@ -5527,7 +5647,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   }, [field, hasLoader, loadFieldOptions, t])
 
   const placeholder = builtin?.placeholder
-  const rootClassName = wrapperClassName ? `min-w-0 space-y-1 ${wrapperClassName}` : 'min-w-0 space-y-1'
+  const rootClassName = wrapperClassName ? `min-w-0 space-y-field-label ${wrapperClassName}` : 'min-w-0 space-y-field-label'
   const validateOnWrapperBlur = supportsWrapperBlurValidation(field)
   const singleSelectValue = Array.isArray(value)
     ? String(value[0] ?? '')
@@ -5673,10 +5793,11 @@ const FieldControl = React.memo(function FieldControlImpl({
         : undefined}
     >
       {field.type !== 'checkbox' && hasVisibleLabel
-        ? field.help
+        ? field.help || accessLockIcon
           ? <div className="flex items-center gap-1">
               {fieldLabel}
-              <HelpTip title={field.help.title} body={field.help.body} />
+              {field.help ? <HelpTip title={field.help.title} body={field.help.body} /> : null}
+              {accessLockIcon}
             </div>
           : fieldLabel
         : null}
@@ -5711,7 +5832,17 @@ const FieldControl = React.memo(function FieldControlImpl({
           describedBy={descriptionId}
         />
       )}
-      {(field.type === 'number' || field.type === 'decimal') && (
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel === 'masked' && (
+        <TextInput
+          id={controlId}
+          value={value == null ? '' : String(value)}
+          onChange={ignoreMaskedFieldChange}
+          disabled
+          readOnly
+          bubbleModifiedEnter={embeddedField}
+        />
+      )}
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel !== 'masked' && (
         <NumberInput
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
@@ -5885,6 +6016,7 @@ const FieldControl = React.memo(function FieldControlImpl({
             <span className="text-sm">{label}</span>
           </label>
           {field.help ? <HelpTip title={field.help.title} body={field.help.body} /> : null}
+          {accessLockIcon}
         </div>
       )}
       {field.type === 'select' && !builtin?.multiple && (
@@ -6079,6 +6211,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   prev.entityIdForField === next.entityIdForField &&
   prev.recordId === next.recordId &&
   prev.formId === next.formId &&
+  prev.accessLevel === next.accessLevel &&
   (prev.field.type !== 'custom' ||
     (prev.values === next.values &&
       prev.field.component === (next.field as CrudCustomField).component &&

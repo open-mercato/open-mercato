@@ -165,19 +165,17 @@ describe('deal type list filters', () => {
     ['not_equals', ' upsell ', { $ne: 'upsell' }],
     ['is_none_of', ['Upsell', 'Upsell', 'a,b'], { $nin: ['Upsell', 'a,b'] }],
   ] as const)('includes untyped deals for %s', async (operator, value, predicate) => {
-    expect(await filterTree(group('and', rule(operator, value)))).toEqual({ id: { $in: [dealId] } })
-    expect(fetchIds).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $or: [{ deal_type: predicate }, { deal_type: { $exists: false } }] },
-    }))
+    expect(await filterTree(group('and', rule(operator, value)))).toEqual({
+      $or: [{ deal_type: predicate }, { deal_type: { $exists: false } }],
+    })
   })
 
   it.each(['["renewal"]', '{}'])('keeps the single-value token %s literal in the list and the current-view export', async (literal) => {
     expect(await filterTree(group('and', rule('is', literal)))).toEqual({ deal_type: { $in: [literal] } })
-    await filterTree(group('and', rule('not_equals', literal)))
-    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $or: [{ deal_type: { $ne: literal } }, { deal_type: { $exists: false } }] },
-    }))
-    fetchIds.mockReset().mockResolvedValue({ items: [{ id: dealId, deal_type: literal }], total: 1 })
+    expect(await filterTree(group('and', rule('not_equals', literal)))).toEqual({
+      $or: [{ deal_type: { $ne: literal } }, { deal_type: { $exists: false } }],
+    })
+    fetchIds.mockResolvedValue({ items: [{ id: dealId, deal_type: literal }], total: 1 })
     const params = new URLSearchParams(serializeTree({ root: group('and', rule('is', literal)) }))
     const response = await GET(new Request(`https://example.test/api/customers/deals?${params}&format=csv&exportScope=current`))
     expect(response.status).toBe(200)
@@ -190,26 +188,23 @@ describe('deal type list filters', () => {
     const exclusions = Array.from({ length: 10 }, (_, index) => index % 2
       ? rule('is_not', `type ${index}`)
       : rule('is_none_of', [`type ${index}`, 'shared']))
-    await filterTree(group('and', rule('is_any_of', ['kept']), group('and', ...exclusions)))
     const excluded = ['type 0', 'shared', 'type 1', 'type 2', 'type 3', 'type 4', 'type 5', 'type 6', 'type 7', 'type 8', 'type 9']
-    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $and: [
+    expect(await filterTree(group('and', rule('is_any_of', ['kept']), group('and', ...exclusions)))).toEqual({
+      $and: [
         { deal_type: { $in: ['kept'] } },
         { $or: [{ deal_type: { $nin: excluded } }, { deal_type: { $exists: false } }] },
-      ] },
-    }))
-    await filterTree(group('or', rule('is_not', 'a'), rule('is_none_of', ['b'])))
-    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $or: [{ deal_type: { $ne: 'a' } }, { deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }] },
-    }))
+      ],
+    })
+    expect(await filterTree(group('or', rule('is_not', 'a'), rule('is_none_of', ['b'])))).toEqual({
+      $or: [{ deal_type: { $ne: 'a' } }, { deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }],
+    })
   })
 
   it('inlines nested AND groups so separately grouped exclusions stay within the query branch limit', async () => {
     const nested = Array.from({ length: 10 }, (_, index) => index === 9
       ? group('or', group('and', rule('is_not', `type ${index}`)))
       : group('and', rule('is_not', `type ${index}`)))
-    await filterTree(group('and', rule('is_any_of', ['kept']), ...nested))
-    const filters = fetchIds.mock.lastCall?.[1]?.filters
+    const filters = await filterTree(group('and', rule('is_any_of', ['kept']), ...nested))
     expect(filters).toEqual({ $and: [
       { deal_type: { $in: ['kept'] } },
       { $or: [{ deal_type: { $nin: nested.map((_, index) => `type ${index}`) } }, { deal_type: { $exists: false } }] },
@@ -219,8 +214,7 @@ describe('deal type list filters', () => {
 
   it('keeps exclusions inside ANDed OR groups within the query branch limit', async () => {
     const groups = Array.from({ length: 7 }, (_, index) => group('or', rule('is_not', `T${index}`), rule('is', `X${index}`, 'title')))
-    await filterTree(group('and', ...groups))
-    const filters = fetchIds.mock.lastCall?.[1]?.filters
+    const filters = await filterTree(group('and', ...groups))
     expect(() => normalizeFilters(filters)).not.toThrow()
     expect(new Set(normalizeFilters(filters).map((clause) => clause.orGroup)).size).toBe(129)
   })
@@ -233,8 +227,7 @@ describe('deal type list filters', () => {
     )],
     ['an exclusion beside a positive branch under OR', group('or', rule('is_not', 'T0'), group('and', rule('is_any_of', ['T1']), rule('is', 'X0', 'title')))],
   ])('matches exactly the deals an untyped-inclusive reading of %s selects', async (_label, tree) => {
-    await filterTree(tree)
-    const filters = fetchIds.mock.lastCall?.[1]?.filters as Record<string, unknown>
+    const filters = await filterTree(tree)
     for (const dealType of [null, 'T0', 'T1', 'T2', 'other']) {
       for (const title of [null, 'X0', 'X1', 'X2', 'other']) {
         const record = { deal_type: dealType, title }
@@ -245,27 +238,19 @@ describe('deal type list filters', () => {
 
   it('keeps OR branches in the tree and only lifts direct positive AND children', async () => {
     const branches = group('or', rule('is', ' A '), rule('is_empty', null))
-    await filterTree(branches)
     const nested = { $or: [{ deal_type: { $eq: 'A' } }, { deal_type: { $exists: false } }] }
-    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ filters: nested }))
+    expect(await filterTree(branches)).toEqual(nested)
     const filters = await filterTree(group('and', rule('is_not_empty', null), branches))
-    expect(filters).toEqual({ deal_type: { $ne: null }, id: { $in: [dealId] } })
-    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $and: [{ deal_type: { $ne: null } }, nested] },
-    }))
+    expect(filters).toEqual({ $and: [{ deal_type: { $ne: null } }, nested] })
   })
 
   it.each([
     [{ dealType: 'A' }, { $in: ['A'] }],
     [{ dealTypeEmpty: false }, { $ne: null }],
-  ])('keeps the tree with a scalar and returns no rows when the ID intersection is empty', async (scalar, base) => {
-    fetchIds.mockResolvedValue({ items: [] })
+  ])('intersects the tree with scalar filter %j', async (scalar, base) => {
     expect(await filterTree(group('and', rule('equals', ' B ')), scalar)).toEqual({
-      deal_type: base, id: { $eq: '00000000-0000-0000-0000-000000000000' },
+      $and: [{ deal_type: base }, { deal_type: { $eq: 'B' } }],
     })
-    expect(fetchIds).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $and: [{ deal_type: base }, { deal_type: { $eq: 'B' } }] },
-    }))
   })
 
   it.each([
@@ -301,9 +286,12 @@ describe('deal type list filters', () => {
     }
   })
 
-  it('propagates ID lookup failures', async () => {
-    fetchIds.mockRejectedValue(new Error('[internal] ID lookup failed'))
-    await expect(filterTree(group('or', rule('is', 'a')))).rejects.toThrow('ID lookup failed')
+  it('returns an error when the query engine cannot apply the filter', async () => {
+    fetchIds.mockRejectedValue(new Error('[internal] Query failed'))
+    const params = new URLSearchParams(serializeTree({ root: group('or', rule('is', 'a')) }))
+    const response = await GET(new Request(`https://example.test/api/customers/deals?${params}`))
+    expect(response.status).toBe(500)
+    expect(fetchIds).toHaveBeenCalledTimes(1)
   })
 })
 

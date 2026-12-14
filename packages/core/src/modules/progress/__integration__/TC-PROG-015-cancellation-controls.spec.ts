@@ -6,6 +6,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { getCapturedOmEvents, installOmEventCollector } from '@open-mercato/core/helpers/integration/sseEventCollector'
 import {
+  PROGRESS_ACTIVE_PATH,
   PROGRESS_FEATURES,
   createProgressJob,
   createProgressUserWithFeatures,
@@ -59,6 +60,7 @@ test('TC-PROG-015: job cancellation controls follow the current user’s capabil
   try {
     const owner = await provision([view, create, cancel], 'control owner')
     const viewer = await provision([view, cancel], 'control viewer')
+    const observer = await provision([view, manage], 'control observer')
     const manager = await provision([view, cancel, manage], 'control manager')
     const id = await withCredentialIsolatedRequest((isolated) => createProgressJob(isolated, owner.token, {
       name: jobName,
@@ -84,27 +86,35 @@ test('TC-PROG-015: job cancellation controls follow the current user’s capabil
       await expect(card).toBeVisible()
       return { page, card, control: card.getByRole('button', { name: locale === 'pl' ? 'Anuluj' : 'Cancel', exact: true }) }
     }
-    const openings = [openJob(owner, 'pl'), openJob(viewer, 'en'), openJob(manager, 'en')]
-    const [ownerView, viewerView, managerView] = await Promise.all(openings).catch(async (error) => {
+    const openings = [openJob(owner, 'pl'), openJob(observer, 'en'), openJob(manager, 'en')]
+    const [ownerView, observerView, managerView] = await Promise.all(openings).catch(async (error) => {
       await Promise.allSettled(openings)
       throw error
     })
+    const viewerPage = await openProgressPage(browser, baseURL, viewer, 'en')
+    pages.push(viewerPage)
+    const viewerJobs = await apiRequest(request, 'GET', PROGRESS_ACTIVE_PATH, { token: viewer.token })
+    expect(viewerJobs.status()).toBe(200)
+    const viewerLists = await readJsonSafe<{ active: Array<{ id: string }>; recentlyCompleted: Array<{ id: string }> }>(viewerJobs)
+    expect(viewerLists?.active.some((job) => job.id === id)).toBe(false)
+    expect(viewerLists?.recentlyCompleted.some((job) => job.id === id)).toBe(false)
+    await expect(jobCard(viewerPage, jobName)).toHaveCount(0)
 
     await expect(ownerView.control).toBeVisible()
-    await expect(viewerView.control).toHaveCount(0)
+    await expect(observerView.control).toHaveCount(0)
     await expect(managerView.control).toBeVisible()
     const ownerButton = await ownerView.control.boundingBox()
     if (!ownerButton) throw new Error('[internal] Visible Cancel control has no bounding box')
     expect(ownerButton.x).toBeGreaterThanOrEqual(0)
     expect(ownerButton.x + ownerButton.width).toBeLessThanOrEqual(390)
-    await expect(viewerView.card.getByText('0 / 25', { exact: true })).toBeVisible()
+    await expect(observerView.card.getByText('0 / 25', { exact: true })).toBeVisible()
 
     await testInfo.attach('polish-cancellation-control-390px', {
       body: await jobCard(ownerView.page, jobName).screenshot(),
       contentType: 'image/png',
     })
-    await installOmEventCollector(viewerView.page)
-    await viewerView.page.waitForFunction(() =>
+    await installOmEventCollector(observerView.page)
+    await observerView.page.waitForFunction(() =>
       (window as Window & { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
     )
 
@@ -139,9 +149,9 @@ test('TC-PROG-015: job cancellation controls follow the current user’s capabil
     const cancelled = waitForCancellation(managerView.page)
     await managerView.control.click()
     expect((await cancelled).ok()).toBe(true)
-    await expect(viewerView.card).toBeVisible()
-    await expect(viewerView.card.getByText('0 / 25', { exact: true })).toHaveCount(0)
-    await expect.poll(async () => (await getCapturedOmEvents(viewerView.page)).some((event) =>
+    await expect(observerView.card).toHaveCount(0)
+    await expect(jobCard(viewerPage, jobName)).toHaveCount(0)
+    await expect.poll(async () => (await getCapturedOmEvents(observerView.page)).some((event) =>
       event.id === 'progress.job.cancelled' && event.payload?.jobId === id,
     )).toBe(true)
     const terminal = await readJob()
