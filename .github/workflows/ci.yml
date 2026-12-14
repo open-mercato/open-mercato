@@ -1387,9 +1387,19 @@ jobs:
   # zone whose local date differs from UTC for part of the day, so host-clock
   # leakage fails the build instead of shipping. Kept as its own job rather than
   # a step in `test`, which is sharded and would repeat the run per shard.
+  #
+  # The full suite (~39k tests) is split across 4 Jest shards (`--shard=i/4`) so
+  # each finishes in a few minutes instead of one ~15 min serial run. Not a
+  # required check and nothing consumes its output, so no aggregating job.
+  # The related-tests path on scoped PRs is small and runs on shard 1 only.
   core-timezone:
+    name: core-timezone (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
     needs: [prepare, audit-scope, audit, lint]
     if: |
       always() &&
@@ -1462,11 +1472,14 @@ jobs:
         env:
           SCOPE_PACKAGES: ${{ needs.prepare.outputs.core_timezone_packages }}
           AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
+          SHARD: ${{ matrix.shard }}
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ -z "$SCOPE_PACKAGES" ] || [ "$SCOPE_PACKAGES" = "all" ] || ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
-            yarn workspace @open-mercato/core test:tz
-          else
+            yarn workspace @open-mercato/core test:tz --shard="$SHARD"
+          elif [ "$SHARD" = "1/4" ]; then
             TZ=Pacific/Auckland node scripts/ci/run-related-unit-tests.mts --workspace packages/core --area-modules "$AREA_MODULES"
+          else
+            echo "core-timezone · related tests run on shard 1/4 only" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
   # ── Documents multi-instance durability ────────────────────────────────────
