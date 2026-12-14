@@ -400,7 +400,7 @@ See [2026-06-13-wms-ledger-integrity.md](2026-06-13-wms-ledger-integrity.md) for
 All validators live in `data/validators.ts`:
 
 - `warehouseCreateSchema`: `name` required, `code` required and unique per organization, `isPrimary` optional with at-most-one enforcement per organization in commands (sibling primaries demoted org-wide via `enforcePrimaryWarehouse`; undo re-promotes a sibling from `demotedPrimariesBefore` only while it is live, active and no other warehouse is primary); rejects `isPrimary=true` when `isActive=false`; deactivating a primary warehouse auto-clears `isPrimary`
-- `locationCreateSchema`: validate hierarchy (`parent_id` must belong to same warehouse and, on update, must not be the location itself or one of its descendants), capacity constraints (`capacity_units` / `capacity_weight` non-negative when provided)
+- `locationCreateSchema`: validate hierarchy (`parent_id` must belong to same warehouse), capacity constraints (`capacity_units` / `capacity_weight` non-negative when provided)
 - `inventoryAdjustSchema`: `reason` required, `delta` must be non-zero
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
@@ -504,6 +504,7 @@ UI patterns:
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
+- `PUT /api/wms/locations` can return `422 location_parent_cycle` (added 2026-12-14); undo of a location update or archive re-roots the location instead of closing a loop; existing loops are not repaired.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
