@@ -203,7 +203,7 @@ export default function ProcessesListPage() {
         header: t('agent_orchestrator.process.list.col.cost'),
         cell: ({ row }) => (
           <span className="text-sm tabular-nums text-muted-foreground">
-            {formatCostMinor(row.original.costMinor, row.original.currency) ?? '—'}
+            {formatCostMinor(row.original.costMinor, row.original.costCurrency) ?? '—'}
           </span>
         ),
       },

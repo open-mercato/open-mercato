@@ -188,6 +188,7 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
         subjectLabel: 'CASE-2026-04417',
         subjectTitle: 'High-value case — settlement adjudication',
         valueMinor: 1840000,
+        currency: 'EUR',
         fraud: false,
       },
     })
@@ -201,11 +202,12 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
       subjectType: 'Motor',
       subjectLabel: 'CASE-2026-04417',
       subjectValueMinor: 1840000,
+      subjectCurrency: 'EUR',
       status: 'waiting_on_you',
       runCount: 1,
       pendingProposalCount: 1,
       costMinor: 40,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       agentIds: ['claims.intake'],
     })
     expect((rows[0].openedAt as Date).toISOString()).toBe('2026-07-10T09:00:00.000Z')
@@ -225,15 +227,53 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
       updatedAt: new Date('2026-07-10T09:05:05Z'),
     })
     const second = await recomputeProcessInstance(em, SCOPE, PROCESS)
-    expect(second?.processRowId).toBe(first?.processRowId)
+    expect(second?.executionId).toBe(first?.executionId)
     expect(storeFor(ProcessInstance)).toHaveLength(1)
     expect(rows[0]).toMatchObject({
       runCount: 2,
       costMinor: 65,
+      costCurrency: 'PLN',
+      subjectCurrency: 'EUR',
       subjectLabel: 'CASE-2026-04417',
       agentIds: ['claims.coverage', 'claims.intake'],
       currentStage: 'coverage',
     })
+  })
+
+  it('keeps subjectCurrency (EUR) and costCurrency (USD) strictly separate without clobbering', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor, { costMinor: 120, currency: 'USD' })
+    seedProposal(storeFor)
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: {
+        subjectType: 'Claim',
+        subjectLabel: 'CLM-100',
+        valueMinor: 500000,
+        currency: 'EUR',
+      },
+    })
+
+    const [row] = storeFor(ProcessInstance)
+    expect(row.subjectValueMinor).toBe(500000)
+    expect(row.subjectCurrency).toBe('EUR')
+    expect(row.costMinor).toBe(120)
+    expect(row.costCurrency).toBe('USD')
+  })
+
+  it('nulls costMinor and costCurrency when runs mix currencies instead of summing across currencies', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor, { id: RUN_A, costMinor: 100, currency: 'USD' })
+    seedRun(storeFor, { id: RUN_B, costMinor: 200, currency: 'EUR' })
+
+    await recomputeProcessInstance(em, SCOPE, PROCESS, {
+      subject: { subjectType: 'Claim', valueMinor: 900000, currency: 'GBP' },
+    })
+
+    const [row] = storeFor(ProcessInstance)
+    expect(row.subjectCurrency).toBe('GBP')
+    expect(row.costMinor).toBeNull()
+    expect(row.costCurrency).toBeNull()
   })
 
   it('replaying the same event is a no-op on row count and aggregates', async () => {

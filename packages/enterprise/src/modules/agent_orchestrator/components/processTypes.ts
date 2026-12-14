@@ -46,13 +46,14 @@ export type ProcessProjection = {
   subjectLabel: string | null
   subjectTitle: string | null
   subjectValueMinor: number | null
+  subjectCurrency: string | null
   subjectFraud: boolean | null
   subjectFacets: ProcessSubjectFacets | null
   status: ProcessInstanceStatus
   currentStage: string | null
   agentIds: string[]
   costMinor: number | null
-  currency: string | null
+  costCurrency: string | null
   runCount: number
   pendingProposalCount: number
   assigneeUserId: string | null
@@ -101,9 +102,10 @@ export type ProcessListRow = {
   agentIds: string[]
   /** Nullable by honesty (data-honesty spec §3.7): unknown renders `—`, never a fake 0/epoch. */
   costMinor: number | null
-  currency: string | null
+  costCurrency: string | null
   openedAt: string | null
   subjectValueMinor: number | null
+  subjectCurrency: string | null
   subjectFraud: boolean
 }
 
@@ -189,13 +191,14 @@ export function buildSampleProcess(reference: string): ProcessView {
       subjectLabel: reference,
       subjectTitle: 'High-value case — settlement adjudication',
       subjectValueMinor: 1840000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
       subjectFacets: { subjectParty: 'Sample Party', ownerLabel: 'Adjudication Agent' },
       status: 'waiting_on_you',
       currentStage: 'Adjudication',
       agentIds: ['intake', 'coverage', 'damage', 'fraud'],
       costMinor: 157,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       runCount: 5,
       pendingProposalCount: 1,
       assigneeUserId: null,
@@ -444,9 +447,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'waiting_on_you',
       agentIds: ['Intake', 'Coverage', 'Damage', 'Fraud'],
       costMinor: 157,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(2 * DAY_MS + 4 * HOUR_MS),
       subjectValueMinor: 1840000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -458,9 +462,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'fraud_hold',
       agentIds: ['Intake', 'Coverage', 'Fraud'],
       costMinor: 121,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(1 * DAY_MS + 9 * HOUR_MS),
       subjectValueMinor: 4200000,
+      subjectCurrency: 'PLN',
       subjectFraud: true,
     },
     {
@@ -472,9 +477,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'auto_completing',
       agentIds: ['Intake', 'Coverage', 'Damage', 'Payout'],
       costMinor: 98,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(5 * HOUR_MS),
       subjectValueMinor: 890000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -486,9 +492,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'question_open',
       agentIds: ['Intake', 'Coverage'],
       costMinor: 64,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(3 * HOUR_MS),
       subjectValueMinor: 123000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -500,9 +507,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'running',
       agentIds: ['Intake', 'Coverage', 'Damage'],
       costMinor: 143,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(1 * DAY_MS + 6 * HOUR_MS),
       subjectValueMinor: 6750000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
     {
@@ -514,9 +522,10 @@ export function buildSampleProcessList(): ProcessListRow[] {
       status: 'docs_requested',
       agentIds: ['Intake'],
       costMinor: 31,
-      currency: 'PLN',
+      costCurrency: 'PLN',
       openedAt: isoAgo(2 * HOUR_MS),
       subjectValueMinor: 520000,
+      subjectCurrency: 'PLN',
       subjectFraud: false,
     },
   ]
@@ -571,6 +580,7 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
     subjectLabel: str(item.subject_label) ?? str(item.subjectLabel),
     subjectTitle: str(item.subject_title) ?? str(item.subjectTitle),
     subjectValueMinor: num(item.subject_value_minor ?? item.subjectValueMinor),
+    subjectCurrency: str(item.subject_currency) ?? str(item.subjectCurrency),
     subjectFraud: bool(item.subject_fraud ?? item.subjectFraud),
     subjectFacets: ((item.subject_facets ?? item.subjectFacets) as ProcessSubjectFacets | null) ?? null,
     status: processStatus(item.status),
@@ -579,7 +589,7 @@ export function mapProcessProjection(item: Record<string, unknown>): ProcessProj
       ? agentIdsRaw.filter((id): id is string => typeof id === 'string')
       : [],
     costMinor: num(item.cost_minor ?? item.costMinor),
-    currency: str(item.currency),
+    costCurrency: str(item.cost_currency) ?? str(item.costCurrency),
     runCount: num(item.run_count ?? item.runCount) ?? 0,
     pendingProposalCount: num(item.pending_proposal_count ?? item.pendingProposalCount) ?? 0,
     assigneeUserId: str(item.assignee_user_id) ?? str(item.assigneeUserId),
@@ -605,9 +615,10 @@ export function mapProcessListRow(item: Record<string, unknown>): ProcessListRow
     // Nulls stay nulls (data-honesty spec §3.7) — a 0-cost or epoch-1970 age
     // ("20000d") is a polite lie; cells render `—` instead.
     costMinor: projection.costMinor,
-    currency: projection.currency,
+    costCurrency: projection.costCurrency,
     openedAt: projection.openedAt,
     subjectValueMinor: projection.subjectValueMinor,
+    subjectCurrency: projection.subjectCurrency,
     subjectFraud: projection.subjectFraud ?? false,
   }
 }

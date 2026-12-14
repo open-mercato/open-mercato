@@ -192,12 +192,17 @@ export async function recomputeProcessInstance(
   ).sort((a, b) => a.localeCompare(b))
 
   let costMinor: number | null = null
-  let currency: string | null = null
+  const costCurrencies = new Set<string>()
   for (const run of runs) {
     if (run.costMinor == null) continue
     costMinor = (costMinor ?? 0) + Number(run.costMinor)
-    if (!currency && run.currency) currency = run.currency
+    if (run.currency) costCurrencies.add(run.currency)
   }
+  const hasMixedCostCurrencies = costCurrencies.size > 1
+  if (hasMixedCostCurrencies) {
+    costMinor = null
+  }
+  const costCurrency = costCurrencies.size === 1 ? Array.from(costCurrencies)[0] : null
 
   const timestamps = [...runs, ...proposals]
   // A row started by its process definition already knows when the EXECUTION was
@@ -262,15 +267,15 @@ export async function recomputeProcessInstance(
     row.subjectLabel = subject.subjectLabel ?? row.subjectLabel ?? null
     row.subjectTitle = subject.subjectTitle ?? row.subjectTitle ?? null
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
+    row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
     row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
-    if (subject.currency && !row.currency) row.currency = subject.currency
   }
   row.status = status
   row.currentStage = currentStage
   row.agentIds = agentIds
   row.costMinor = costMinor
-  if (currency) row.currency = currency
+  row.costCurrency = hasMixedCostCurrencies ? null : (costCurrency ?? row.costCurrency ?? null)
   row.runCount = runs.length
   row.pendingProposalCount = pendingProposals.length
   row.waitingSince = waitingSince

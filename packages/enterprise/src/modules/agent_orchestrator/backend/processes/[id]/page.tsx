@@ -433,13 +433,14 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         subjectLabel: null,
         subjectTitle: null,
         subjectValueMinor: null,
+        subjectCurrency: null,
         subjectFraud: null,
         subjectFacets: null,
         status: proposalRows.some((p) => p.disposition === 'pending') ? 'waiting_on_you' : 'running',
         currentStage: proposalRows[proposalRows.length - 1]?.stepId ?? null,
         agentIds: Array.from(new Set(proposalRows.map((p) => p.agentId))),
         costMinor: null,
-        currency: null,
+        costCurrency: null,
         runCount: new Set(proposalRows.map((p) => p.runId)).size,
         pendingProposalCount: proposalRows.filter((p) => p.disposition === 'pending').length,
         assigneeUserId: null,
@@ -578,7 +579,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
                   ? 'current'
                   : 'upcoming',
         }))
-  const claimedValue = formatSubjectValue(process.subjectValueMinor, process.currency, locale)
+  const claimedValue = formatSubjectValue(process.subjectValueMinor, process.subjectCurrency, locale)
   const openedAge = formatAge(process.openedAt, t)
 
   // Day dividers are emitted inline as the day changes down the trace.
