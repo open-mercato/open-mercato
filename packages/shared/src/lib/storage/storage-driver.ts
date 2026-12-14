@@ -331,15 +331,70 @@ function redactUrlUserinfo(input: string): string {
   return cursor === 0 ? input : result + input.slice(cursor)
 }
 
+const PEM_BEGIN_PREFIX = '-----BEGIN '
+const PEM_END_PREFIX = '-----END '
+const PEM_PRIVATE_KEY_SUFFIX = 'PRIVATE KEY-----'
+
+function isPemLabelChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 48 && code <= 57) ||
+    code === 32
+  )
+}
+
+function matchPemPrivateKeyMarker(input: string, start: number, prefix: string): number {
+  let index = start + prefix.length
+  while (index < input.length) {
+    if (input.startsWith(PEM_PRIVATE_KEY_SUFFIX, index)) {
+      return index + PEM_PRIVATE_KEY_SUFFIX.length
+    }
+    if (!isPemLabelChar(input.charCodeAt(index))) {
+      return -1
+    }
+    index += 1
+  }
+  return -1
+}
+
+function findNextPemPrivateKeyEnd(input: string, fromIndex: number): number {
+  let searchFrom = fromIndex
+  while (searchFrom < input.length) {
+    const endStart = input.indexOf(PEM_END_PREFIX, searchFrom)
+    if (endStart < 0) return -1
+    const endAfter = matchPemPrivateKeyMarker(input, endStart, PEM_END_PREFIX)
+    if (endAfter > 0) return endAfter
+    searchFrom = endStart + PEM_END_PREFIX.length
+  }
+  return -1
+}
+
+function redactPemPrivateKeys(input: string): string {
+  let result = ''
+  let cursor = 0
+  let searchFrom = 0
+  while (searchFrom < input.length) {
+    const beginStart = input.indexOf(PEM_BEGIN_PREFIX, searchFrom)
+    if (beginStart < 0) break
+    const headerEnd = matchPemPrivateKeyMarker(input, beginStart, PEM_BEGIN_PREFIX)
+    if (headerEnd < 0) {
+      searchFrom = beginStart + PEM_BEGIN_PREFIX.length
+      continue
+    }
+    const blockEnd = findNextPemPrivateKeyEnd(input, headerEnd)
+    if (blockEnd < 0) break
+    result += input.slice(cursor, beginStart) + '[redacted-private-key]'
+    cursor = blockEnd
+    searchFrom = blockEnd
+  }
+  return cursor === 0 ? input : result + input.slice(cursor)
+}
+
 /**
  * Scrubs URL userinfo, SAS/SigV4 query params, Azure semicolon secrets, and PEM private key blocks.
  */
 export function scrubStorageSecrets(message: string): string {
-  return redactUrlUserinfo(message)
-    .replace(
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-      '[redacted-private-key]',
-    )
+  return redactPemPrivateKeys(redactUrlUserinfo(message))
     .replace(
       /((?:^|[?&\s'"])(?:sig|signature|se|sp|sv|sr|st|token|access_token|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)=)[^&\s'"]+/gi,
       '$1[redacted]',

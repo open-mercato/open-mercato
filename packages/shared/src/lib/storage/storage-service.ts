@@ -209,15 +209,34 @@ export function validateStorageNamespace(namespace: unknown): string {
   return trimmed
 }
 
+function trimLeadingAndTrailingSlashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) === 47) start += 1
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1
+  return start === 0 && end === value.length ? value : value.slice(start, end)
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
+function extractBaseFileName(raw: string): string {
+  const lastSlash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'))
+  return lastSlash >= 0 ? raw.slice(lastSlash + 1) : raw
+}
+
 export function sanitizeStorageFileName(fileName: string): string {
-  const base = (fileName || 'file').replace(/^.*[\\/]/, '')
+  const base = extractBaseFileName(fileName || 'file')
   const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '')
   return cleaned.length > 0 ? cleaned.slice(0, 180) : 'file'
 }
 
 export function normalizeStoragePathPrefix(pathPrefix?: unknown): string {
   if (typeof pathPrefix !== 'string') return ''
-  const trimmed = pathPrefix.trim().replace(/^\/+|\/+$/g, '')
+  const trimmed = trimLeadingAndTrailingSlashes(pathPrefix.trim())
   if (!trimmed) return ''
   if (trimmed.includes('..') || trimmed.includes('\\') || /[\u0000-\u001f]/.test(trimmed)) {
     throw new StorageDriverError('path_traversal', 'Invalid storage pathPrefix.')
@@ -508,7 +527,7 @@ export function resolveProviderPublicBaseUrl(
   for (const token of tokens) {
     const value = env[`OM_STORAGE_${token}_PUBLIC_BASE_URL`]?.trim()
     if (value) {
-      return value.replace(/\/+$/, '')
+      return trimTrailingSlashes(value)
     }
   }
   return null

@@ -76,6 +76,25 @@ function resolveValidatedScope(
   }
 }
 
+export function trimSlashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) === 47) start += 1
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1
+  return start === 0 && end === value.length ? value : value.slice(start, end)
+}
+
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
+function extractBaseFileName(raw: string): string {
+  const lastSlash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'))
+  return lastSlash >= 0 ? raw.slice(lastSlash + 1) : raw
+}
+
 export function normalizeObjectPathPrefix(pathPrefix?: string | null): string {
   if (pathPrefix == null) return ''
   const trimmed = pathPrefix.trim()
@@ -83,7 +102,7 @@ export function normalizeObjectPathPrefix(pathPrefix?: string | null): string {
   if (trimmed.includes('\\') || CONTROL_CHAR_PATTERN.test(trimmed)) {
     throw new StorageDriverError('path_traversal', 'Storage pathPrefix contains unsafe characters.')
   }
-  const stripped = trimmed.replace(/^\/+|\/+$/g, '')
+  const stripped = trimSlashes(trimmed)
   if (!stripped) return ''
   const segments = stripped.split('/')
   if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
@@ -94,7 +113,7 @@ export function normalizeObjectPathPrefix(pathPrefix?: string | null): string {
 
 export function sanitizeObjectFileName(fileName?: string | null): string {
   const raw = typeof fileName === 'string' ? fileName : ''
-  const base = raw.replace(/^.*[\\/]/, '')
+  const base = extractBaseFileName(raw)
   const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '')
   return cleaned.length > 0 ? cleaned.slice(0, 180) : 'file'
 }

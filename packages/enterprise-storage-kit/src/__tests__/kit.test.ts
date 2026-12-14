@@ -23,6 +23,8 @@ import {
   safeStorageFetch,
   sanitizeObjectFileName,
   toLocalPathFromStream,
+  trimSlashes,
+  trimTrailingSlashes,
 } from '../index'
 
 describe('@open-mercato/enterprise-storage-kit helpers', () => {
@@ -138,6 +140,18 @@ describe('@open-mercato/enterprise-storage-kit helpers', () => {
         uniqueSuffix: 'fedcba987654',
       })
       expect(sharedKey).toBe('shared/org_shared/tenant_shared/1700000000002_fedcba987654_hidden')
+    })
+
+    it('trims leading/trailing slashes linearly without polynomial backtracking', () => {
+      expect(trimSlashes('///a/b///')).toBe('a/b')
+      expect(trimSlashes('////')).toBe('')
+      expect(trimTrailingSlashes('https://example.com///')).toBe('https://example.com')
+
+      const manySlashes = `${'/'.repeat(25_000)}prefix${'/'.repeat(25_000)}`
+      const startedAt = Date.now()
+      expect(trimSlashes(manySlashes)).toBe('prefix')
+      expect(normalizeObjectPathPrefix(manySlashes)).toBe('prefix/')
+      expect(Date.now() - startedAt).toBeLessThan(200)
     })
 
     it('rejects partial scope and unsafe pathPrefix/namespace/fileName traversal', () => {

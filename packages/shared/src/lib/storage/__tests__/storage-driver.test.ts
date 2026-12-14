@@ -162,6 +162,25 @@ describe('storage-driver contract', () => {
     expect((err.cause as Error).message).not.toContain('AZURE_ACCOUNT_KEY_SECRET')
   })
 
+  it('scrubs multiple PEM private key variants in linear time without backtracking on unclosed headers', () => {
+    const multi = [
+      'first=-----BEGIN RSA PRIVATE KEY-----\nSECRET_1\n-----END RSA PRIVATE KEY-----',
+      'mid=-----BEGIN PRIVATE KEY-----\nBODY-----END CERTIFICATE-----\nSECRET_2\n-----END PRIVATE KEY-----',
+      'keep=-----BEGIN CERTIFICATE-----\nPUBLIC_CERT\n-----END CERTIFICATE-----',
+    ].join(' ')
+    const scrubbed = scrubStorageSecrets(multi)
+    expect(scrubbed).toContain('first=[redacted-private-key]')
+    expect(scrubbed).toContain('mid=[redacted-private-key]')
+    expect(scrubbed).not.toContain('SECRET_1')
+    expect(scrubbed).not.toContain('SECRET_2')
+    expect(scrubbed).toContain('PUBLIC_CERT')
+
+    const adversarial = '-----BEGIN PRIVATE KEY-----'.repeat(10_000)
+    const startedAt = Date.now()
+    expect(scrubStorageSecrets(adversarial)).toBe(adversarial)
+    expect(Date.now() - startedAt).toBeLessThan(200)
+  })
+
   it('detects forbidden secret keys recursively in config objects', () => {
     expect(
       findForbiddenStorageConfigSecretKeys({

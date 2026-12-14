@@ -8,6 +8,8 @@ export {
 } from './enterprise-gate'
 
 export {
+  trimSlashes,
+  trimTrailingSlashes,
   normalizeObjectPathPrefix,
   sanitizeObjectFileName,
   buildStorageObjectKey,

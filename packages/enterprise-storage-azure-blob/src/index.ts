@@ -30,6 +30,7 @@ import {
   normalizeObjectPathPrefix,
   parseAllowedCredentialPrefixes,
   toLocalPathFromStream,
+  trimSlashes,
   type HostLookup,
   type StorageObjectScope,
 } from '@open-mercato/enterprise-storage-kit'
@@ -1205,9 +1206,9 @@ export function normalizeAzureBlobBinding(input: {
       : (input.settings.pathPrefix ?? '')
   let normalizedPrefix = ''
   try {
-    normalizedPrefix = normalizeObjectPathPrefix(rawPathPrefix).replace(/\/+$/, '')
+    normalizedPrefix = trimTrailingSlashes(normalizeObjectPathPrefix(rawPathPrefix))
   } catch {
-    normalizedPrefix = rawPathPrefix.trim().replace(/^\/+|\/+$/g, '')
+    normalizedPrefix = trimSlashes(rawPathPrefix.trim())
   }
 
   const credentialsEnvPrefix =

@@ -398,17 +398,29 @@ function decodeXmlEntities(text: string): string {
 }
 
 function extractXmlTag(xml: string, tag: string): string | null {
-  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`)
-  const match = re.exec(xml)
-  return match ? decodeXmlEntities(match[1]) : null
+  const openTag = `<${tag}>`
+  const closeTag = `</${tag}>`
+  const openIdx = xml.indexOf(openTag)
+  if (openIdx < 0) return null
+  const contentStart = openIdx + openTag.length
+  const closeIdx = xml.indexOf(closeTag, contentStart)
+  if (closeIdx < 0) return null
+  return decodeXmlEntities(xml.slice(contentStart, closeIdx))
 }
 
 function extractAllXmlTags(xml: string, tag: string): string[] {
-  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g')
+  const openTag = `<${tag}>`
+  const closeTag = `</${tag}>`
   const results: string[] = []
-  let match: RegExpExecArray | null
-  while ((match = re.exec(xml)) !== null) {
-    results.push(decodeXmlEntities(match[1]))
+  let searchFrom = 0
+  while (searchFrom < xml.length) {
+    const openIdx = xml.indexOf(openTag, searchFrom)
+    if (openIdx < 0) break
+    const contentStart = openIdx + openTag.length
+    const closeIdx = xml.indexOf(closeTag, contentStart)
+    if (closeIdx < 0) break
+    results.push(decodeXmlEntities(xml.slice(contentStart, closeIdx)))
+    searchFrom = closeIdx + closeTag.length
   }
   return results
 }

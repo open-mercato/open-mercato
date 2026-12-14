@@ -146,22 +146,36 @@ function normalizeStringField(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function trimSlashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) === 47) start += 1
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1
+  return start === 0 && end === value.length ? value : value.slice(start, end)
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return end === value.length ? value : value.slice(0, end)
+}
+
 function normalizeEndpointField(value: unknown): string {
   const trimmed = normalizeStringField(value)
   if (!trimmed) return ''
   try {
     const parsed = new URL(trimmed)
-    const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+    const normalizedPath = trimTrailingSlashes(parsed.pathname)
     return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${normalizedPath}`
   } catch {
-    return trimmed.replace(/\/+$/, '')
+    return trimTrailingSlashes(trimmed)
   }
 }
 
 function normalizePathPrefixField(value: unknown): string {
   const trimmed = normalizeStringField(value)
   if (!trimmed) return ''
-  return trimmed.replace(/^\/+|\/+$/g, '')
+  return trimSlashes(trimmed)
 }
 
 export function normalizeS3Binding(input: {
