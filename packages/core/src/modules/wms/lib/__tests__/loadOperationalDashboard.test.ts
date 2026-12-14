@@ -910,4 +910,40 @@ describe('loadOperationalDashboard helpers', () => {
 
     jest.useRealTimers()
   })
+
+  it('uses explicit UTC truncation and fixed 24-hour intervals across all dashboard trend and sparkline queries', async () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    jest.useFakeTimers()
+    jest.setSystemTime(now)
+
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+
+    const queries = execute.mock.calls.map((call) => String(call[0]))
+    const monthlySql = queries.find((sql) => sql.includes('as month_start'))
+    expect(monthlySql).toContain("date_trunc('month', performed_at, 'UTC')")
+
+    const movementDailySqls = queries.filter((sql) => sql.includes('as day') && sql.includes('wms_inventory_movements'))
+    expect(movementDailySqls).toHaveLength(3)
+    for (const sql of movementDailySqls) {
+      expect(sql).toContain("date_trunc('day', performed_at, 'UTC')")
+    }
+
+    const seriesSqls = queries.filter((sql) => sql.includes('generate_series'))
+    expect(seriesSqls).toHaveLength(3)
+    for (const sql of seriesSqls) {
+      expect(sql).toContain("interval '24 hours'")
+      expect(sql).not.toMatch(/interval '\d+ days?'/i)
+    }
+
+    jest.useRealTimers()
+  })
 })
