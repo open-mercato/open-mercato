@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
@@ -249,17 +250,37 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
 
       await incident.getByRole('button').click()
       await page.getByRole('menuitem', { name: 'Confirmed no effect' }).click()
+      const resolution = page.waitForResponse((response) =>
+        response.request().method() === 'PUT' && new URL(response.url()).pathname === INCIDENTS_PATH,
+      )
       await page.getByRole('button', { name: 'Resolve incident' }).click()
+      const accepted = await resolution
+      expect(accepted.status()).toBe(200)
+      expect(await accepted.json()).toMatchObject({ ok: true, changed: true })
+      const version = await accepted.request().headerValue(OPTIMISTIC_LOCK_HEADER_NAME)
+      if (!version) throw new Error('[internal] Missing incident version header')
       await expect(incident).toHaveCount(0)
+      const readAudit = () => withClient((client) => client.query(
+        'select execution_state, resolution_outcome, resolved_by_user_id, resolved_at, updated_at from scheduled_job_occurrences where id = $1',
+        [incidentId],
+      ))
+      const original = await readAudit()
+      const stale = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
+        token, data: { ...requestBody, outcome: 'confirmed_completed' },
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: version },
+      })
+      expect(stale.status()).toBe(409)
+      expect(await stale.json()).toMatchObject({
+        code: OPTIMISTIC_LOCK_CONFLICT_CODE, expectedUpdatedAt: version,
+        currentUpdatedAt: new Date(original.rows[0].updated_at).toISOString(),
+      })
       const repeated = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
         token, data: { ...requestBody, outcome: 'confirmed_completed' },
       })
       expect(repeated.status()).toBe(200)
       expect(await repeated.json()).toMatchObject({ ok: true, changed: false })
-      const audit = await withClient((client) => client.query(
-        'select execution_state, resolution_outcome, resolved_by_user_id from scheduled_job_occurrences where id = $1',
-        [incidentId],
-      ))
+      const audit = await readAudit()
+      expect(audit.rows).toEqual(original.rows)
       expect(audit.rows[0]).toMatchObject({
         execution_state: 'attention_required', resolution_outcome: 'confirmed_no_effect', resolved_by_user_id: expect.any(String),
       })
