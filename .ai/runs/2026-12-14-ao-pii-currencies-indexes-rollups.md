@@ -79,8 +79,8 @@ Close PII encryption gaps, eliminate currency data corruption and money column t
 
 ### Phase 3: Fix Currency Corruption & Eval Case Run Cost
 
-- [ ] 3.1 Separate ProcessInstance subjectCurrency and costCurrency across API, projection, UI, and tests
-- [ ] 3.2 Update AgentEvalCaseRun bigint costMinor and currency across replay, API, UI, and tests
+- [x] 3.1 Separate ProcessInstance subjectCurrency and costCurrency across API, projection, UI, and tests — 58c44fc61c4
+- [x] 3.2 Update AgentEvalCaseRun bigint costMinor and currency across replay, API, UI, and tests — 01d5efc1f1d
 
 ### Phase 4: Atomic Milestone Recording & Encrypted-Safe Demo Cleanup
 
