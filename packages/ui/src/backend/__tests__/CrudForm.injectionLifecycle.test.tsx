@@ -222,7 +222,7 @@ it('runs rendered and headless handlers once in priority order across canonical,
   expect(fieldLoad.mock.calls[0][0]).toEqual(expect.objectContaining({ recordId: 'record-1', sharedState: expect.any(Object) }))
 })
 
-it('headless validation blocks save, then transformations and visible contributor values reach handlers only', async () => {
+it.each([false, true])('keeps visible contributor values out of native fields (submit context enabled: %s)', async (includeInjectedFieldsInSubmitContext) => {
   const fieldLoad = jest.fn()
   const saved = jest.fn()
   const nativeSubmit = jest.fn()
@@ -234,7 +234,7 @@ it('headless validation blocks save, then transformations and visible contributo
   })
   field.fields.push({ id: '_extension.secret', label: 'Secret', type: 'text', group: 'details', visibleWhen: { field: 'name', operator: 'eq', value: 'Visible' } })
   register([field], { [`${SPOT}:fields`]: 'test.priority' })
-  const { container, getByLabelText } = renderForm({ initialValues: { id: 'record-1', name: 'Original', _extension: { priority: 'blocked', secret: 'hidden' } }, onSubmit: nativeSubmit })
+  const { container, getByLabelText } = renderForm({ includeInjectedFieldsInSubmitContext, initialValues: { id: 'record-1', name: 'Original', _extension: { priority: 'blocked', secret: 'hidden' } }, onSubmit: nativeSubmit })
   await waitFor(() => expect(fieldLoad).toHaveBeenCalledTimes(1))
   await waitFor(() => expect(getByLabelText('Priority')).toHaveValue('blocked'))
   fireEvent.submit(container.querySelector('form')!)
@@ -245,6 +245,9 @@ it('headless validation blocks save, then transformations and visible contributo
   fireEvent.submit(container.querySelector('form')!)
   await waitFor(() => expect(nativeSubmit).toHaveBeenCalledTimes(1))
   expect(nativeSubmit.mock.calls[0][0]).toEqual({ id: 'record-1', name: 'Transformed' })
+  expect(nativeSubmit.mock.calls[0][1]?.injectedFields).toEqual(
+    includeInjectedFieldsInSubmitContext ? { '_extension.priority': 'high' } : undefined,
+  )
   expect(saved.mock.calls[0][0]).toEqual({ id: 'record-1', name: 'Transformed', _extension: { priority: 'high' }, '_extension.priority': 'high' })
 })
 
