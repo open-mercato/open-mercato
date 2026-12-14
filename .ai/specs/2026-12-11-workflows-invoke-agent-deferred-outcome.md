@@ -278,7 +278,7 @@ Files: `lib/activity-worker-handler.ts`, `lib/activity-executor.ts`, `lib/invoke
 `lib/invoke-agent-deferred-completion.ts` (new), `di.ts`, `api/instances/[id]/steps/route.ts`, `api/openapi.ts`,
 `lib/run-execution.ts`, `components/run/RunStepInspector.tsx`, `backend/instances/[id]/page.tsx`, `i18n/*.json`.
 Tests: `lib/__tests__/invoke-agent-deferred.test.ts`, `api/__tests__/instanceSteps.route.test.ts`,
-`__integration__/TC-WF-088.spec.ts`.
+`__integration__/TC-WF-089.spec.ts`.
 
 Implementation notes and deviations from the text above:
 - Envelope writes are single conditional `UPDATE … RETURNING id` statements on the connection (no transaction

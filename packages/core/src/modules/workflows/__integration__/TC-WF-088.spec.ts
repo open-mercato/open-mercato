@@ -1,133 +1,211 @@
-import { randomInt } from 'node:crypto'
-import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expect, test, type Page } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import {
-  buildInspectorUserTaskDefinitionPayload,
+  getCapturedOmEvents,
+  installOmEventCollector,
+} from '@open-mercato/core/modules/core/__integration__/helpers/sseEventCollector'
+import {
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
   deleteWorkflowDefinitionIfExists,
-  findInstanceUserTask,
   startWorkflowInstanceFixture,
-} from '@open-mercato/core/helpers/integration/workflowsFixtures'
+} from '@open-mercato/core/modules/core/__integration__/helpers/workflowsFixtures'
 
 /**
- * TC-WF-088: the deferred INVOKE_AGENT envelope never leaves the server.
+ * TC-WF-088: overlapping step-through Continue requests publish `resumed` once
+ * per real transition (#7186 review)
  *
- * Spec `.ai/specs/2026-12-11-workflows-invoke-agent-deferred-outcome.md`: a step
- * attempt waiting for an external agent carries `output_data.deferredInvokeAgent`,
- * which holds the run's principal and subject. `GET /api/workflows/instances/:id/steps`
- * must strip it from `outputData` and serve only `deferredAgent: { state, runId }`,
- * and the run detail page shows "Waiting for external agent" with the run id.
- *
- * WHY THE ENVELOPE IS SEEDED WITH SQL. It is written only by the activity worker
- * when an external agent runtime answers `pending`, and that runtime lives in an
- * optional enterprise peer; no route writes it. The instance and its parked step
- * attempt are real (a USER_TASK parks the run), and only the reserved key is
- * patched onto that attempt, exactly as the worker writes it.
- *
- * Surfaces under test:
- * - GET /api/workflows/instances/[id]/steps
- * - /backend/instances/[id]
+ * Two Continue requests fired together both read the same PAUSED snapshot.
+ * The resume is a conditional write on the observed wait, so whichever request
+ * loses answers 409 and publishes nothing. When the requests do not actually
+ * overlap, the second one legitimately continues the NEXT parked step. Either
+ * way every `resumed` on the bus matches exactly one 200 response, and no step
+ * is announced as resumed twice. A Continue racing a Stop must leave exactly
+ * the winner's marker and audit trail: a losing Stop never disarms the run and
+ * a losing Continue never records a release.
  */
 
-export const integrationMeta = {
-  description: 'Deferred INVOKE_AGENT envelope is redacted from the steps API and surfaced as a waiting label',
-  dependsOnModules: ['workflows'],
+const RESUMED = 'workflows.instance.resumed'
+
+async function waitForEventBridgeSubscription(page: Page): Promise<void> {
+  await page.goto('/backend')
+  await page.waitForLoadState('domcontentloaded')
+  await installOmEventCollector(page)
+  await page.waitForFunction(
+    () => (window as unknown as { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
+    undefined,
+    { timeout: 30_000 },
+  )
 }
 
-const RUN_ID = 'external-run-tc-wf-088'
-const SECRET_SUBJECT = 'tc-wf-088-private-subject'
-
-type StepRow = {
-  id: string
-  stepId: string
-  status: string
-  outputData?: unknown
-  deferredAgent?: { state: string; runId: string | null } | null
+async function resumedStepsFor(page: Page, instanceId: string): Promise<string[]> {
+  const events = await getCapturedOmEvents(page)
+  return events
+    .filter((event) => event.id === RESUMED && event.payload?.id === instanceId)
+    .map((event) => String(event.payload?.stepId))
 }
 
-async function seedEnvelope(stepInstanceId: string, instanceId: string, tenantId: string, organizationId: string): Promise<void> {
-  const envelope = {
-    version: 1,
-    state: 'pending',
-    runId: RUN_ID,
-    job: {
-      kind: 'invoke_agent',
-      workflowInstanceId: instanceId,
-      stepInstanceId,
-      stepId: 'qa_step',
-      signalName: 'agent_orchestrator.proposal.ready',
-      agentId: 'qa.voice_agent',
-      onResult: { alwaysAsk: true },
-      subject: { id: SECRET_SUBJECT },
-      tenantId,
-      organizationId,
-      userId: 'qa-user',
-    },
-  }
-  await withClient(async (client) => {
-    await client.query(
-      `update step_instances
-          set output_data = coalesce(output_data, '{}'::jsonb) || jsonb_build_object('deferredInvokeAgent', $2::jsonb, 'keptKey', 'kept')
-        where id = $1`,
-      [stepInstanceId, JSON.stringify(envelope)],
-    )
-  })
+async function readInstance(
+  request: Parameters<typeof apiRequest>[0],
+  token: string,
+  instanceId: string,
+): Promise<InstanceSnapshot> {
+  const response = await apiRequest(request, 'GET', `/api/workflows/instances/${encodeURIComponent(instanceId)}`, { token })
+  expect(response.status()).toBe(200)
+  const body = await readJsonSafe<{ data?: InstanceSnapshot }>(response)
+  return body?.data ?? {}
 }
 
-test.describe('TC-WF-088: deferred agent envelope redaction', () => {
-  test('the steps API never returns the envelope and the run page shows the external wait', async ({ page, request }) => {
-    test.setTimeout(120_000)
+type InstanceSnapshot = {
+  status?: string
+  currentStepId?: string
+  metadata?: { stepThrough?: { enabled?: boolean } | null } | null
+}
 
+async function countReleaseAudits(
+  request: Parameters<typeof apiRequest>[0],
+  token: string,
+  instanceId: string,
+): Promise<number> {
+  const response = await apiRequest(
+    request,
+    'GET',
+    `/api/workflows/instances/${encodeURIComponent(instanceId)}/events?eventType=STEP_THROUGH_RELEASED`,
+    { token },
+  )
+  expect(response.status()).toBe(200)
+  const body = await readJsonSafe<{ data?: unknown[] }>(response)
+  return body?.data?.length ?? 0
+}
+
+const STEPPED_DEFINITION = {
+  steps: [
+    { stepId: 'start', stepName: 'Start', stepType: 'START' },
+    { stepId: 'first', stepName: 'First', stepType: 'AUTOMATED' },
+    { stepId: 'second', stepName: 'Second', stepType: 'AUTOMATED' },
+    { stepId: 'third', stepName: 'Third', stepType: 'AUTOMATED' },
+    { stepId: 'end', stepName: 'End', stepType: 'END' },
+  ],
+  transitions: [
+    { transitionId: 'start-to-first', fromStepId: 'start', toStepId: 'first', trigger: 'auto' },
+    { transitionId: 'first-to-second', fromStepId: 'first', toStepId: 'second', trigger: 'auto' },
+    { transitionId: 'second-to-third', fromStepId: 'second', toStepId: 'third', trigger: 'auto' },
+    { transitionId: 'third-to-end', fromStepId: 'third', toStepId: 'end', trigger: 'auto' },
+  ],
+}
+
+test.describe('TC-WF-088: overlapping step-through Continue requests', () => {
+  test('publish resumed only for the request whose resume write wins', async ({ page, request }) => {
+    test.setTimeout(90_000)
     const token = await getAuthToken(request, 'admin')
-    const stamp = Date.now() + randomInt(1_000)
+    const timestamp = Date.now()
+    const workflowId = `qa-wf-088-${timestamp}`
 
     let definitionId: string | null = null
     let instanceId: string | null = null
 
     try {
-      const payload = buildInspectorUserTaskDefinitionPayload(stamp, {
-        suffix: '-deferred-agent',
-        postTaskTrigger: 'manual',
-        userTaskConfig: { assignedToRoles: ['admin'], allowedActions: ['complete'] },
-      })
-      definitionId = await createWorkflowDefinitionFixture(request, token, payload)
-      instanceId = await startWorkflowInstanceFixture(request, token, { workflowId: payload.workflowId })
-      await findInstanceUserTask(request, token, instanceId, { timeoutMs: 30_000 })
-
-      const before = await apiRequest(request, 'GET', `/api/workflows/instances/${instanceId}/steps`, { token })
-      expect(before.status()).toBe(200)
-      const beforeBody = await readJsonSafe<{ data?: StepRow[] }>(before)
-      const parked = (beforeBody?.data ?? []).find((step) => step.status === 'ACTIVE')
-      expect(parked?.id, 'the parked step attempt is listed').toBeTruthy()
-      expect(parked?.deferredAgent ?? null).toBeNull()
-
-      const instanceResponse = await apiRequest(request, 'GET', `/api/workflows/instances/${instanceId}`, { token })
-      const instanceBody = await readJsonSafe<{ data?: { tenantId?: string; organizationId?: string } }>(instanceResponse)
-      await seedEnvelope(
-        parked!.id,
-        instanceId,
-        instanceBody?.data?.tenantId ?? '',
-        instanceBody?.data?.organizationId ?? '',
-      )
-
-      const after = await apiRequest(request, 'GET', `/api/workflows/instances/${instanceId}/steps`, { token })
-      expect(after.status()).toBe(200)
-      const rawBody = await after.text()
-      expect(rawBody).not.toContain('deferredInvokeAgent')
-      expect(rawBody).not.toContain(SECRET_SUBJECT)
-      const afterBody = JSON.parse(rawBody) as { data?: StepRow[] }
-      const waiting = (afterBody.data ?? []).find((step) => step.id === parked!.id)
-      expect(waiting?.deferredAgent).toEqual({ state: 'pending', runId: RUN_ID })
-      expect(waiting?.outputData).toMatchObject({ keptKey: 'kept' })
-
       await login(page, 'admin')
-      await page.goto(`/backend/instances/${encodeURIComponent(instanceId)}`)
-      await expect(page.getByText('Waiting for external agent').first()).toBeVisible({ timeout: 30_000 })
-      await expect(page.getByText(RUN_ID).first()).toBeVisible()
+      await waitForEventBridgeSubscription(page)
+
+      definitionId = await createWorkflowDefinitionFixture(request, token, {
+        workflowId,
+        workflowName: `QA TC-WF-088 ${timestamp}`,
+        description: 'Integration test: overlapping step-through resumes',
+        version: 1,
+        enabled: true,
+        definition: STEPPED_DEFINITION,
+      })
+
+      instanceId = await startWorkflowInstanceFixture(request, token, {
+        workflowId,
+        initialContext: {},
+        stepThrough: true,
+      })
+      const runId = instanceId
+
+      await expect.poll(async () => (await readInstance(request, token, runId)).status, { timeout: 10_000 }).toBe('PAUSED')
+
+      const continueRun = () =>
+        apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(runId)}/step-through`, {
+          token,
+          data: { action: 'continue' },
+        })
+      const responses = await Promise.all([continueRun(), continueRun(), continueRun()])
+      const statuses = responses.map((response) => response.status())
+
+      expect(statuses.every((status) => status === 200 || status === 409)).toBe(true)
+      const winners = statuses.filter((status) => status === 200).length
+      expect(winners).toBeGreaterThanOrEqual(1)
+
+      await expect.poll(async () => (await resumedStepsFor(page, runId)).length, { timeout: 10_000 }).toBe(winners)
+      await page.waitForTimeout(500)
+      const resumedSteps = await resumedStepsFor(page, runId)
+      expect(resumedSteps).toHaveLength(winners)
+      expect(new Set(resumedSteps).size).toBe(resumedSteps.length)
+
+      const settled = await readInstance(request, token, runId)
+      expect(['PAUSED', 'COMPLETED']).toContain(settled.status)
+    } finally {
+      await cancelWorkflowInstanceIfExists(request, token, instanceId)
+      await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+    }
+  })
+
+  test('a Continue racing a Stop persists only the winner\'s marker and audit', async ({ request }) => {
+    test.setTimeout(60_000)
+    const token = await getAuthToken(request, 'admin')
+    const timestamp = Date.now()
+    const workflowId = `qa-wf-088-stop-${timestamp}`
+
+    let definitionId: string | null = null
+    let instanceId: string | null = null
+
+    try {
+      definitionId = await createWorkflowDefinitionFixture(request, token, {
+        workflowId,
+        workflowName: `QA TC-WF-088 stop ${timestamp}`,
+        description: 'Integration test: Continue racing Stop on one parked step',
+        version: 1,
+        enabled: true,
+        definition: STEPPED_DEFINITION,
+      })
+
+      instanceId = await startWorkflowInstanceFixture(request, token, {
+        workflowId,
+        initialContext: {},
+        stepThrough: true,
+      })
+      const runId = instanceId
+
+      await expect.poll(async () => (await readInstance(request, token, runId)).status, { timeout: 10_000 }).toBe('PAUSED')
+
+      const act = (action: 'continue' | 'stop') =>
+        apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(runId)}/step-through`, {
+          token,
+          data: { action },
+        })
+      const [continued, stopped] = await Promise.all([act('continue'), act('stop')])
+
+      // A Continue that lost the claim answers 409; one that arrived after a
+      // winning Stop finished the run finds no armed marker (400) or an ended
+      // run (409). None of those may leave a release behind.
+      expect([200, 400, 409]).toContain(continued.status())
+      expect([200, 409]).toContain(stopped.status())
+      expect(continued.status() === 200 || stopped.status() === 200).toBe(true)
+
+      expect(await countReleaseAudits(request, token, runId)).toBe(continued.status() === 200 ? 1 : 0)
+
+      const settled = await readInstance(request, token, runId)
+      if (stopped.status() === 200) {
+        expect(settled.status).toBe('COMPLETED')
+        expect(settled.metadata?.stepThrough ?? null).toBeNull()
+      } else {
+        expect(settled.status).toBe('PAUSED')
+        expect(settled.metadata?.stepThrough).toMatchObject({ enabled: true })
+      }
     } finally {
       await cancelWorkflowInstanceIfExists(request, token, instanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)

@@ -445,6 +445,13 @@ export type DataTableProps<T extends RowData> = {
   disableRowClick?: boolean
   bulkActions?: BulkAction<T>[]
   selectionScopeKey?: string
+  /**
+   * Returns the accessible name for each row's bulk-selection checkbox. When
+   * provided, the result is used as the checkbox `aria-label` so screen-reader
+   * users can tell rows apart (e.g. "Select: Anna Nowak"). Without it, the
+   * checkbox falls back to the generic "Select row" label.
+   */
+  rowSelectionLabel?: (row: T) => string
 
   // Auto FilterBar options (rendered as toolbar when provided and no custom toolbar passed)
   searchValue?: string
@@ -1531,6 +1538,7 @@ function DataTableImpl<T extends RowData>({
   disableRowClick = false,
   bulkActions: bulkActionsProp,
   selectionScopeKey,
+  rowSelectionLabel,
   searchValue,
   onSearchChange,
   searchPlaceholder,
@@ -4423,7 +4431,7 @@ function DataTableImpl<T extends RowData>({
                         <Checkbox
                           checked={row.getIsSelected()}
                           onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
-                          aria-label={t('ui.dataTable.bulkAction.selectRow', 'Select row')}
+                          aria-label={rowSelectionLabel ? rowSelectionLabel(row.original as T) : t('ui.dataTable.bulkAction.selectRow', 'Select row')}
                           onClick={(event) => event.stopPropagation()}
                         />
                       </TableCell>

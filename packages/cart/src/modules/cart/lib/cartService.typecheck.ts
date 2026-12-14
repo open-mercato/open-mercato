@@ -1,0 +1,32 @@
+// Compile-time-only guard for the `cartService.lock` result type (#12389). Never imported at
+// runtime: `yarn typecheck` (`tsc --noEmit`) is the only gate that catches a regression here,
+// because the Jest transform skips type diagnostics and `packages/cart/tsconfig.json` excludes
+// `__tests__`. Same convention as `customer_groups/services/customerGroupsService.typecheck.ts`.
+//
+// What it protects: `cartService` is a STABLE DI key. Release 5 added `extended` to
+// `CartLockResult`; a replacement written for the Release 4 result `{ cart, priceChanges }`
+// must keep compiling unchanged (BACKWARD_COMPATIBILITY.md §§2/9), so the field stays optional.
+import type { CartSummary } from '../commands/cart'
+import type { CartLockInput, CartLockResult } from '../commands/lock'
+import type { CartService } from './cartService'
+
+type ReleaseFourLockResult = {
+  cart: CartSummary
+  priceChanges: CartLockResult['priceChanges']
+}
+
+declare const releaseFourCart: CartSummary
+
+async function releaseFourReplacementLock(_input: CartLockInput): Promise<ReleaseFourLockResult> {
+  return { cart: releaseFourCart, priceChanges: [] }
+}
+
+const replacementLock: CartService['lock'] = releaseFourReplacementLock
+
+async function releaseFiveConsumer(service: CartService, input: CartLockInput): Promise<boolean> {
+  const result = await service.lock(input)
+  return result.extended === true
+}
+
+void replacementLock
+void releaseFiveConsumer

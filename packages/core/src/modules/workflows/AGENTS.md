@@ -619,7 +619,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   advance produces, and refreshes on `om:bridge:reconnected`. The broadcast payload is instance
   identity and state only — the bridge forwards it to every backoffice connection in the tenant +
   organization WITHOUT evaluating ACL features, which is why the task events stay off it.
-  `workflows.instance.paused`/`resumed` are declared but have never had an emit site.
+  Call `emitInstanceParkTransition` with the writing entity manager and previous status so park
+  events publish after commit. Use `resumeObservedInstanceWait` for scoped instance resumes and
+  perform related writes in its transaction. Condition waits and signals publish from their own
+  winning claims. A lost resume surfaces as a no-op or a translated `WORKFLOW_NOT_PAUSED` conflict.
 - **The failure queue is a UNION**, not a filter: attention-parked plus FAILED. The list route ANDs
   its `attention` and `status` filters and cannot express it, hence
   `GET api/instances/failure-queue`. Error grouping (`lib/failure-grouping.ts`, PURE) normalizes
