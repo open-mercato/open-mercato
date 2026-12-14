@@ -94,22 +94,33 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
 
   function makeTransaction() {
     const calls: string[] = []
+    const lockQuery = {
+      select: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      forUpdate: jest.fn().mockReturnThis(),
+      execute: jest.fn(async () => { calls.push('lock'); return [] }),
+    }
+    const kysely = { selectFrom: jest.fn(() => lockQuery) }
     const tx = {
+      getKysely: jest.fn(() => kysely),
       nativeDelete: jest.fn(async () => { calls.push('delete'); return 1 }),
       nativeUpdate: jest.fn(async () => { calls.push('update'); return 1 }),
     }
-    return { tx, calls }
+    return { tx, calls, kysely, lockQuery }
   }
 
-  it('writes the user row, then retires only the user\'s unused reset links, in the caller transaction', async () => {
+  it('locks and writes the user row, then retires only the user\'s unused reset links, in the caller transaction', async () => {
     useHasher('bcrypt')
     const { svc, em } = makeService()
-    const { tx, calls } = makeTransaction()
+    const { tx, calls, kysely, lockQuery } = makeTransaction()
     const user = Object.assign(new CustomerUser(), { id: 'u1', ...scope, passwordHash: 'old' })
 
     await svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)
 
-    expect(calls).toEqual(['update', 'delete'])
+    expect(calls).toEqual(['lock', 'update', 'delete'])
+    expect(kysely.selectFrom).toHaveBeenCalledWith('customer_users')
+    expect(lockQuery.where).toHaveBeenCalledWith('id', '=', 'u1')
+    expect(lockQuery.forUpdate).toHaveBeenCalled()
     expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'u1', usedAt: null })
     expect(tx.nativeUpdate).toHaveBeenCalledWith(
       CustomerUser,
@@ -132,6 +143,7 @@ describe('CustomerUserService.updatePassword reset link retirement', () => {
 
     await expect(svc.updatePassword(user, 'Secret#2', tx as unknown as EntityManager)).rejects.toThrow('hasher down')
 
+    expect(tx.getKysely).not.toHaveBeenCalled()
     expect(tx.nativeDelete).not.toHaveBeenCalled()
     expect(tx.nativeUpdate).not.toHaveBeenCalled()
     expect(user.passwordHash).toBe('old')

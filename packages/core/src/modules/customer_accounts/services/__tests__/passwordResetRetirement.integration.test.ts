@@ -345,7 +345,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
 
     const change = await raceAgainstHeldTransaction(
       redeemer,
-      'update "customer_users"',
+      'from "customer_users"',
       () => portalChange(user, OLD_PASSWORD, NEW_PASSWORD),
       async () => {
         const result = await redeemWithin(redeemer, identity!)
@@ -391,7 +391,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
 
     const reset = await raceAgainstHeldTransaction(
       verifier,
-      'update "customer_users"',
+      'from "customer_users"',
       () => adminReset(user, NEW_PASSWORD),
       async () => undefined,
     )
@@ -418,6 +418,24 @@ describeWithPostgres('customer password changes retire outstanding reset links',
     expect(await linkIsActive(earlier)).toBe(false)
     expect(await linkIsActive(issued)).toBe(true)
     await expect(passwordMatches(user, RESET_PASSWORD)).resolves.toBe(true)
+  })
+
+  it('retires a link whose issuance was still uncommitted when a portal password change started', async () => {
+    const user = await createCustomer()
+    const issuer = orm.em.fork()
+    await issuer.begin()
+    const issued = await new CustomerTokenService(issuer).createPasswordReset(user.id, user.tenantId)
+
+    const change = await raceAgainstHeldTransaction(
+      issuer,
+      'from "customer_users"',
+      () => portalChange(user, OLD_PASSWORD, NEW_PASSWORD),
+      async () => undefined,
+    )
+
+    expect(change.status).toBe(200)
+    expect(await linkIsActive(issued)).toBe(false)
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(true)
   })
 
   it('rejects a redemption that waits on an uncommitted password change', async () => {

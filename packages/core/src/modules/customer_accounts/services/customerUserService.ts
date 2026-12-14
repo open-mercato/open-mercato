@@ -176,14 +176,21 @@ export class CustomerUserService {
 
   /**
    * Sets a new password and retires the user's unused password reset links. Pass the caller's
-   * transactional `em` so both writes commit together. The user row is written before the reset
-   * rows are deleted: every customer credential flow locks the user row first, so concurrent
-   * password changes, reset confirmations and email verifications serialize on it instead of
-   * deadlocking over reset rows.
+   * transactional `em` so the lock and both writes commit together. The user row is locked
+   * (`FOR UPDATE`) and written before the reset rows are deleted: every customer credential flow
+   * locks the user row first, so concurrent password changes, reset confirmations, email
+   * verifications and link issuance serialize on it instead of deadlocking over reset rows, and a
+   * link issued concurrently is either visible to the delete or issued after the change commits.
    */
   async updatePassword(user: CustomerUser, newPassword: string, em?: EntityManager): Promise<void> {
     const passwordHash = await getPasswordHasher().hash(newPassword)
     const target = em ?? this.em
+    await target.getKysely<CustomerUserLockoutDatabase>()
+      .selectFrom('customer_users')
+      .select('id')
+      .where('id', '=', user.id)
+      .forUpdate()
+      .execute()
     await target.nativeUpdate(CustomerUser, {
       id: user.id,
       tenantId: user.tenantId,
