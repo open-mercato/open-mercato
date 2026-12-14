@@ -9,7 +9,6 @@ import {
   resolveDemoUserEmails,
 } from '@open-mercato/core/modules/auth/lib/setup-app'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -35,7 +34,6 @@ jest.setTimeout(30_000)
 
 type DemoUserRow = {
   email: string
-  emailHash?: string
   passwordHash: string | null
   isConfirmed: boolean
 }
@@ -55,10 +53,6 @@ function buildEm(initialRows: DemoUserRow[], options: { throwForEmails?: Set<str
   const queriedEmails: string[] = []
   const findOne = jest.fn(async (Entity: any, where: any) => {
     if (Entity !== User) return null
-    const hashCandidates = where?.emailHash?.$in
-    if (Array.isArray(hashCandidates)) {
-      return rows.find((row) => row.emailHash !== undefined && hashCandidates.includes(row.emailHash)) ?? null
-    }
     const email = where?.email
     if (typeof email !== 'string') return null
     queriedEmails.push(email)
@@ -228,24 +222,6 @@ describe('deactivateDemoUsersIfSelfOnboardingEnabled', () => {
     const [message, fields] = consoleErrorSpy.mock.calls[0]
     expect(String(message)).toContain('Failed to deactivate demo user')
     expect(fields).toMatchObject({ role: 'superadmin', email: 'superadmin@acme.com' })
-  })
-
-  it('finds demo users by email hash when the stored email is encrypted', async () => {
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = '1'
-
-    const { em, rows, flush } = buildEm([
-      { email: 'enc:superadmin', emailHash: computeEmailHash('superadmin@acme.com'), passwordHash: 'hash-super', isConfirmed: true },
-      { email: 'enc:admin', emailHash: computeEmailHash('admin@acme.com'), passwordHash: 'hash-admin', isConfirmed: true },
-      { email: 'enc:employee', emailHash: computeEmailHash('employee@acme.com'), passwordHash: 'hash-emp', isConfirmed: true },
-    ])
-
-    await deactivateDemoUsersIfSelfOnboardingEnabled(em)
-
-    for (const row of rows) {
-      expect(row.passwordHash).toBeNull()
-      expect(row.isConfirmed).toBe(false)
-    }
-    expect(flush).toHaveBeenCalledTimes(3)
   })
 
   it('skips missing rows (returns null) without touching anything else', async () => {

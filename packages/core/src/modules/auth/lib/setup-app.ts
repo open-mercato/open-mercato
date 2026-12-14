@@ -887,14 +887,7 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(em: EntityManag
   if (shouldKeepDemoSuperadminDuringInit()) return
   for (const { role, email } of resolveDemoUserEmails()) {
     try {
-      const userByHash = await findOneWithDecryption(
-        em,
-        User,
-        { emailHash: { $in: emailHashLookupValues(email) } },
-        {},
-        { tenantId: null, organizationId: null },
-      )
-      const user = userByHash ?? await findOneWithDecryption(
+      const user = await findOneWithDecryption(
         em,
         User,
         { email },
