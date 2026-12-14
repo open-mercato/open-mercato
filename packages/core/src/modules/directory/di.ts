@@ -6,7 +6,6 @@ import { DefaultOrganizationScopeService } from './services/organizationScopeSer
 import { DefaultOrganizationHierarchyService } from './services/organizationHierarchyService'
 import { createLegalEntityService } from './lib/legalEntity'
 import { isCurrentOrganizationBrandingLogo } from './lib/branding-logo-access'
-import { ORGANIZATION_BRANDING_LOGO_CHECKER_KEY } from '@open-mercato/core/modules/attachments'
 
 type OrganizationScopeRbac = ConstructorParameters<typeof DefaultOrganizationScopeService>[1]
 
@@ -19,7 +18,7 @@ export function register(container: AppContainer) {
       .scoped()
       .proxy()).resolve(container)),
     legalEntityService: asScopedService(createLegalEntityService),
-    [ORGANIZATION_BRANDING_LOGO_CHECKER_KEY]: asValue(isCurrentOrganizationBrandingLogo),
+    attachmentOrganizationBrandingLogoChecker: asValue(isCurrentOrganizationBrandingLogo),
   })
 }
 
