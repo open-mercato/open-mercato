@@ -1,3 +1,4 @@
+import { CustomerUserPasswordReset } from '../data/entities'
 import { CustomerTokenService } from '../services/customerTokenService'
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tokenGenerator', () => ({
@@ -153,5 +154,41 @@ describe('CustomerTokenService – atomic token consumption', () => {
 
       expect(result).toBeNull()
     })
+  })
+})
+
+describe('CustomerTokenService.createPasswordReset', () => {
+  it('retires the user\'s earlier unused reset links in the transaction that issues the new one', async () => {
+    const calls: string[] = []
+    const tx = {
+      nativeDelete: jest.fn(async () => { calls.push('delete'); return 2 }),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
+      persist: jest.fn(() => tx),
+      flush: jest.fn(async () => { calls.push('insert') }),
+    }
+    const em = {
+      transactional: jest.fn(async (work: (trx: typeof tx) => Promise<unknown>) => work(tx)),
+      nativeDelete: jest.fn(),
+      persist: jest.fn(),
+      lock: jest.fn(),
+      findOne: jest.fn(),
+    }
+    const service = new CustomerTokenService(em as unknown as ConstructorParameters<typeof CustomerTokenService>[0])
+
+    const rawToken = await service.createPasswordReset('user-1', 'tenant-1')
+
+    expect(rawToken).toBe('raw-token')
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['delete', 'insert'])
+    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserPasswordReset, { user: 'user-1', usedAt: null })
+    expect(tx.create).toHaveBeenCalledWith(CustomerUserPasswordReset, expect.objectContaining({
+      user: 'user-1',
+      token: 'hashed-raw-token',
+      expiresAt: expect.any(Date),
+    }))
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.lock).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
   })
 })

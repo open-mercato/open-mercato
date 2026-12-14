@@ -50,17 +50,26 @@ export class CustomerTokenService {
     return rawToken
   }
 
+  /**
+   * Issues a password reset link and retires the user's earlier unused ones in the same
+   * transaction. It deliberately touches reset rows only and never locks the user row, so its
+   * lock order cannot invert the one used by reset confirmation (token row, then user row).
+   */
   async createPasswordReset(userId: string, tenantId: string): Promise<string> {
     const rawToken = generateSecureToken()
     const tokenHashed = hashToken(rawToken)
-    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS)
-    const record = this.em.create(CustomerUserPasswordReset, {
-      user: userId as any,
-      token: tokenHashed,
-      expiresAt,
-      createdAt: new Date(),
-    } as any)
-    await this.em.persist(record).flush()
+    const createdAt = new Date()
+    const expiresAt = new Date(createdAt.getTime() + PASSWORD_RESET_TTL_MS)
+    await this.em.transactional(async (tx) => {
+      await tx.nativeDelete(CustomerUserPasswordReset, { user: userId, usedAt: null })
+      const record = tx.create(CustomerUserPasswordReset, {
+        user: userId as any,
+        token: tokenHashed,
+        expiresAt,
+        createdAt,
+      } as any)
+      await tx.persist(record).flush()
+    })
     return rawToken
   }
 
