@@ -272,6 +272,59 @@ describe('Queue - local strategy', () => {
     },
   )
 
+  test.each(['directory', 'malformed JSON', 'invalid job IDs'])('scoped cancellation fails closed on a lease fault (%s)', async (fault) => {
+    const baseDir = path.join(tmp, 'lease-fault')
+    const worker = createQueue('test-queue', 'local', { baseDir })
+    const reader = createQueue('test-queue', 'local', { baseDir })
+    const scope = { tenantId: 'tenant-1' }
+    const queueDir = path.join(baseDir, 'test-queue')
+    const activePath = path.join(queueDir, 'active.json')
+    const queuePath = path.join(queueDir, 'queue.json')
+    const activeId = await worker.enqueue(scope)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const processing = worker.process(async () => {
+      started.resolve()
+      await release.promise
+    }, { limit: 1 })
+
+    try {
+      await within(started.promise, 1000)
+      const waitingId = await reader.enqueue(scope)
+      if (fault === 'directory') {
+        fs.unlinkSync(activePath)
+        fs.mkdirSync(activePath)
+      } else {
+        fs.writeFileSync(activePath, fault === 'malformed JSON' ? '{' : JSON.stringify({
+          ...readJson(activePath), jobIds: [null],
+        }))
+      }
+
+      const leaseError = 'Cannot cancel queued jobs while the active-job lease is unavailable'
+      await expect(worker.removeQueuedJobsByScope!(scope)).rejects.toThrow(leaseError)
+      await expect(reader.removeQueuedJobsByScope!(scope)).rejects.toThrow(leaseError)
+      await expect(runQueueSubprocess(baseDir, `
+        await queue.removeQueuedJobsByScope(JSON.parse(args[0]))
+      `, [JSON.stringify(scope)])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(leaseError) })
+      expect(readJson(queuePath).map((job: { id: string }) => job.id)).toEqual([activeId, waitingId])
+      await expect(reader.getJobCounts()).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+      await expect(reader.getInFlightJobsSummary!({ limit: 10 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+
+      if (fault === 'directory') fs.rmdirSync(activePath)
+      else fs.unlinkSync(activePath)
+      await expect(worker.removeQueuedJobsByScope!(scope)).resolves.toEqual({ removed: 1 })
+      expect(readJson(queuePath).map((job: { id: string }) => job.id)).toEqual([activeId])
+      release.resolve()
+      await expect(processing).resolves.toMatchObject({ processed: 1, failed: 0 })
+      await expect(reader.getJobCounts()).resolves.toMatchObject({ active: 0, waiting: 0, completed: 1 })
+    } finally {
+      if (fs.statSync(activePath, { throwIfNoEntry: false })?.isDirectory()) fs.rmdirSync(activePath)
+      release.resolve()
+      await Promise.allSettled([processing])
+      await Promise.all([worker.close(), reader.close()])
+    }
+  })
+
   test('a handler that fails after cancellation keeps its retry pending once the lease settles', async () => {
     const worker = createQueue('test-queue', 'local')
     const reader = createQueue('test-queue', 'local')
@@ -1740,21 +1793,21 @@ describe('Queue - local strategy', () => {
       await queue.close()
     })
 
-    // The mirror image of queue.json's fail-closed quarantine: a lease holds nothing recoverable,
-    // and the cost of losing one is a duplicate run, which the queue's contract already permits.
-    test('an unparsable lease is discarded rather than failing the enqueue', async () => {
+    test('an unparsable lease survives enqueue until the next worker starts', async () => {
       const queue = createQueue<Payload>(queueName, 'local')
       await queue.enqueue({ value: 1 }, { coalesce: { key: 'order-totals:42' } })
       fs.writeFileSync(activePath, 'not json at all', 'utf8')
 
       await expect(queue.enqueue({ value: 2 }, { coalesce: { key: 'order-totals:42' } }))
         .resolves.toEqual(expect.any(String))
-      expect(fs.existsSync(activePath)).toBe(false)
+      expect(fs.readFileSync(activePath, 'utf8')).toBe('not json at all')
       expect(queueLoggerError).toHaveBeenCalledWith(
-        'Failed to parse the active-job lease; discarding it',
+        'Failed to parse the active-job lease',
         expect.objectContaining({ err: expect.any(Error) }),
       )
-      expect(await queue.getJobCounts()).toMatchObject({ waiting: 1, active: 0 })
+      await expect(queue.process(() => {}, { limit: 1 })).resolves.toMatchObject({ processed: 1, failed: 0 })
+      expect(fs.existsSync(activePath)).toBe(false)
+      expect(await queue.getJobCounts()).toMatchObject({ waiting: 0, active: 0, completed: 1 })
 
       await queue.close()
     })
