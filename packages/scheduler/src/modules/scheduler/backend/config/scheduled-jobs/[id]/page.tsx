@@ -114,7 +114,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
     const loadHistory = async () => {
       try {
         const { ok, status, result } = await apiCall<{ items?: ExecutionRun[]; total?: number; code?: string }>(
-          `/api/scheduler/jobs/${scheduleId}/executions?page=${historyPage}&pageSize=${executionPageSize}`,
+          `/api/scheduler/jobs/${scheduleId}/executions?page=${historyPage}&pageSize=${executionPageSize}&view=durable`,
           { signal: controller.signal },
         )
         if (controller.signal.aborted) return

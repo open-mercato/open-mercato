@@ -159,9 +159,9 @@ describe('Scheduled Jobs controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('skipped')).toBeTruthy()
     expect(mockApiCall.mock.calls.map(([url]) => url)).toEqual([
-      '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10',
-      '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10',
-      '/api/scheduler/jobs/schedule-1/executions?page=2&pageSize=10',
+      '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10&view=durable',
+      '/api/scheduler/jobs/schedule-1/executions?page=1&pageSize=10&view=durable',
+      '/api/scheduler/jobs/schedule-1/executions?page=2&pageSize=10&view=durable',
     ])
   })
 

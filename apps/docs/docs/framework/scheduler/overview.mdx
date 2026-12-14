@@ -127,6 +127,8 @@ The schedule details page shows runs from the past 30 days, newest first. The sc
 
 New records are available after the execution-history migration and worker upgrade. Older BullMQ jobs have no durable history to backfill. Existing PostgreSQL occurrence evidence remains visible while retained. Expired execution records are removed in bounded batches as the schedule runs again. Detailed broker logs remain subject to queue retention.
 
+The schedule details page requests `view=durable` from the executions endpoint. Existing BullMQ and custom-provider integrations can omit it to inspect records still available through their provider. An interrupted run with an unknown outcome requires reconciliation before replay.
+
 ### Core Services
 
 #### SchedulerService (Public API)
