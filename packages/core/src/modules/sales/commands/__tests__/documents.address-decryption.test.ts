@@ -22,7 +22,7 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerAddress } from '@open-mercato/core/modules/customers/data/entities'
+import { customerReferenceReader } from '@open-mercato/core/modules/customers/services/customerReferenceReader'
 import { SalesQuote } from '../../data/entities'
 import type { DocumentUpdateInput } from '../documents'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
@@ -128,7 +128,7 @@ function makeEm(quote: Record<string, any>) {
     // Raw reads return ciphertext (encrypted at rest).
     findOne: jest.fn(async (entityClass: unknown) => {
       if (entityClass === SalesQuote) return quote
-      if (entityClass === CustomerAddress) return cipherAddress
+      if (typeof entityClass === 'function' && entityClass.name === 'CustomerAddress') return cipherAddress
       return null
     }),
     find: jest.fn(async () => []),
@@ -158,7 +158,7 @@ describe('#3038 — sales document shipping address is decrypted before snapshot
     jest.mocked(findOneWithDecryption).mockReset()
     jest.mocked(findOneWithDecryption).mockImplementation(
       async (em: any, entityClass: unknown, where: unknown) => {
-        if (entityClass === CustomerAddress) return plainAddress as any
+        if (typeof entityClass === 'function' && entityClass.name === 'CustomerAddress') return plainAddress as any
         return em.findOne(entityClass, where)
       },
     )
@@ -170,6 +170,7 @@ describe('#3038 — sales document shipping address is decrypted before snapshot
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
       em: asValue(em),
+      customerReferenceReader: asValue(customerReferenceReader),
       dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
     })
     const ctx: any = {
@@ -195,12 +196,15 @@ describe('#3038 — sales document shipping address is decrypted before snapshot
 
     // The encrypted entity must be read through the decryption helper with the
     // document's tenant/org scope (the platform rule for encrypted reads).
-    expect(jest.mocked(findOneWithDecryption)).toHaveBeenCalledWith(
+    const addressRead = jest.mocked(findOneWithDecryption).mock.calls.find(
+      ([, entity]) => typeof entity === 'function' && entity.name === 'CustomerAddress',
+    )
+    expect(addressRead).toEqual([
       em,
-      CustomerAddress,
+      expect.any(Function),
       expect.objectContaining({ id: ADDRESS_ID }),
       undefined,
-      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID }),
-    )
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    ])
   })
 })

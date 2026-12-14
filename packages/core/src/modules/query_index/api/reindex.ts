@@ -5,13 +5,14 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexReindexRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { isValidEntityIdShape } from '@open-mercato/shared/lib/query/engine'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['query_index.reindex'] },
+}
+
+function invalidPartitionResponse() {
+  return NextResponse.json({ error: 'partitionIndex must be < partitionCount' }, { status: 400 })
 }
 
 export async function POST(req: Request) {
@@ -23,16 +24,16 @@ export async function POST(req: Request) {
   if (!isValidEntityIdShape(entityType)) {
     return NextResponse.json({ error: 'Invalid entityType' }, { status: 400 })
   }
-  const force = Boolean(body?.force)
-  const batchSize = Number.isFinite(body?.batchSize) ? Math.max(1, Math.trunc(body.batchSize)) : undefined
+  let force = Boolean(body?.force)
+  let batchSize = Number.isFinite(body?.batchSize) ? Math.max(1, Math.trunc(body.batchSize)) : undefined
   const partitionCountInput = Number(body?.partitionCount)
-  const partitionCount = Number.isFinite(partitionCountInput)
+  let partitionCount = Number.isFinite(partitionCountInput)
     ? Math.max(1, Math.trunc(partitionCountInput))
     : 1
   const partitionIndexInput = Number(body?.partitionIndex)
-  const partitionIndex = Number.isFinite(partitionIndexInput) ? Math.max(0, Math.trunc(partitionIndexInput)) : undefined
+  let partitionIndex = Number.isFinite(partitionIndexInput) ? Math.max(0, Math.trunc(partitionIndexInput)) : undefined
   if (partitionIndex !== undefined && partitionIndex >= partitionCount) {
-    return NextResponse.json({ error: 'partitionIndex must be < partitionCount' }, { status: 400 })
+    return invalidPartitionResponse()
   }
 
   const container = await createRequestContainer()
@@ -41,32 +42,56 @@ export async function POST(req: Request) {
     em = container.resolve('em')
   } catch {}
   const bus = container.resolve('eventBus') as any
+  const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId,
+      userId: guardUserId,
+    },
+    input: {
+      resourceKind: 'query_index',
+      resourceId: entityType,
+      operation: 'custom',
+      mutationPayload: {
+        entityType,
+        force,
+        batchSize: batchSize ?? null,
+        partitionCount,
+        partitionIndex: partitionIndex ?? null,
+      },
+    },
+    legacyOperation: 'custom',
+  })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+
+  if (guardResult.modifiedPayload) {
+    const updated = queryIndexReindexRequestSchema.safeParse({
+      ...guardResult.modifiedPayload,
+      entityType,
+      batchSize: guardResult.modifiedPayload.batchSize ?? undefined,
+      partitionIndex: guardResult.modifiedPayload.partitionIndex ?? undefined,
+    })
+    if (!updated.success) {
+      return NextResponse.json({ error: updated.error.message }, { status: 400 })
+    }
+    force = updated.data.force ?? false
+    batchSize = updated.data.batchSize
+    partitionCount = updated.data.partitionCount ?? 1
+    partitionIndex = updated.data.partitionIndex
+    if (partitionIndex !== undefined && partitionIndex >= partitionCount) {
+      return invalidPartitionResponse()
+    }
+  }
+
   const partitions = partitionIndex !== undefined
     ? [partitionIndex]
     : Array.from({ length: partitionCount }, (_, idx) => idx)
   const firstPartition = partitions[0] ?? 0
-
-  const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    userId: guardUserId,
-    resourceKind: 'query_index',
-    resourceId: entityType,
-    operation: 'custom',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: {
-      entityType,
-      force,
-      batchSize: batchSize ?? null,
-      partitionCount,
-      partitionIndex: partitionIndex ?? null,
-    },
-  })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-  }
 
   await recordIndexerLog(
     { em: em ?? undefined },
@@ -144,19 +169,7 @@ export async function POST(req: Request) {
         },
       },
     ).catch(() => undefined)
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
-        userId: guardUserId,
-        resourceKind: 'query_index',
-        resourceId: entityType,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
   } catch (error) {
     await recordIndexerLog(
       { em: em ?? undefined },

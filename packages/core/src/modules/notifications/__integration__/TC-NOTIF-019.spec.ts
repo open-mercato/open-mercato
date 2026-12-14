@@ -9,6 +9,8 @@ import {
   listNotifications,
 } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 
+export const integrationMeta = { optionalModules: ['example'] }
+
 /**
  * TC-NOTIF-019: notification hrefs must stay on the application origin (#7240).
  *

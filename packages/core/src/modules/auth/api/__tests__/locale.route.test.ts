@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { GET, POST } from '@open-mercato/core/modules/auth/api/locale/route'
-import { registerSupportedLocalesResolver } from '@open-mercato/shared/lib/i18n/locale-registry'
+import { registerSupportedLocalesResolver, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -257,5 +257,37 @@ describe('locale writes are validated against the tenant-narrowed set', () => {
 
     expect(res.status).toBe(200)
     expect(res.headers.get('set-cookie')).toContain('locale=ko')
+  })
+})
+
+describe('locale writes are validated against the app allow-list', () => {
+  async function postLocale(locale: string) {
+    return POST(new Request(`${BASE}/api/auth/locale`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ locale }),
+    }))
+  }
+
+  afterEach(() => {
+    restrictLocales(null)
+  })
+
+  it('rejects a shipped locale the app narrowed away', async () => {
+    restrictLocales(['en', 'pl'])
+
+    const res = await postLocale('de')
+
+    expect(res.status).toBe(400)
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('accepts a locale on the allow-list', async () => {
+    restrictLocales(['en', 'pl'])
+
+    const res = await postLocale('pl')
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toContain('locale=pl')
   })
 })

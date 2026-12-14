@@ -8,6 +8,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
+import './scope-fixture'
 import addressesTagsAiTools from '../../ai-tools/addresses-tags-pack'
 import { knownFeatureIds, makeCtx } from './shared'
 
@@ -34,7 +35,7 @@ describe('customers.list_addresses', () => {
     expect(tool.inputSchema.safeParse({ entityType: 'person', entityId: '0e4a4e66-2894-4f6c-96bb-fdfa32a9177b', limit: 101 }).success).toBe(false)
   })
 
-  it('filters cross-tenant rows', async () => {
+  it('limits reads to the allowed organizations when none is selected', async () => {
     findWithDecryptionMock.mockResolvedValue([
       {
         id: 'addr-1',
@@ -52,13 +53,17 @@ describe('customers.list_addresses', () => {
         isPrimary: false,
         createdAt: new Date('2024-01-02'),
       },
+      { id: 'addr-3', tenantId: 'tenant-1', organizationId: 'org-2', addressLine1: 'Scoped separately' },
     ])
-    const ctx = makeCtx()
-    ctx.em.count.mockResolvedValue(2)
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    ctx.em.count.mockResolvedValue(1)
     const result = (await tool.handler(
       { entityType: 'person', entityId: '0e4a4e66-2894-4f6c-96bb-fdfa32a9177b' },
       ctx as any,
     )) as Record<string, unknown>
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
+    expect(ctx.em.count.mock.calls[0][1]).toEqual(findWithDecryptionMock.mock.calls[0][2])
+    expect(result.total).toBe(1)
     const items = result.items as Array<Record<string, unknown>>
     expect(items.map((entry) => entry.id)).toEqual(['addr-1'])
   })
@@ -80,14 +85,18 @@ describe('customers.list_tags', () => {
     expect(tool.inputSchema.safeParse({ limit: 100 }).success).toBe(true)
   })
 
-  it('filters cross-tenant rows', async () => {
+  it('limits reads to the allowed organizations when none is selected', async () => {
     findWithDecryptionMock.mockResolvedValue([
       { id: 't1', tenantId: 'tenant-1', organizationId: 'org-1', slug: 'vip', label: 'VIP', color: '#fff', description: null },
       { id: 't2', tenantId: 'tenant-2', organizationId: 'org-1', slug: 'cross', label: 'Cross', color: null, description: null },
+      { id: 't3', tenantId: 'tenant-1', organizationId: 'org-2', slug: 'other', label: 'Other' },
     ])
-    const ctx = makeCtx()
-    ctx.em.count.mockResolvedValue(2)
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    ctx.em.count.mockResolvedValue(1)
     const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
+    expect(ctx.em.count.mock.calls[0][1]).toEqual(findWithDecryptionMock.mock.calls[0][2])
+    expect(result.total).toBe(1)
     const items = result.items as Array<Record<string, unknown>>
     expect(items.map((entry) => entry.id)).toEqual(['t1'])
   })

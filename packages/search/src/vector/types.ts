@@ -1,5 +1,5 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { SearchIndexDocFilter } from '@open-mercato/shared/modules/search'
+import type { SearchAccessRestriction, SearchIndexDocFilter } from '@open-mercato/shared/modules/search'
 import type {
   VectorDriverId,
   VectorIndexSource,
@@ -58,6 +58,11 @@ export type VectorDriverQuery = {
      * `supportsIndexDocFilter` receive it; see `SearchOptions.indexDocFilter`.
      */
     indexDocFilter?: SearchIndexDocFilter
+    /**
+     * Row access restrictions applied inside the similarity query (additive, 2026-12-10). Only
+     * drivers that declare `supportsAccessTerms` receive them; see `SearchOptions.accessRestrictions`.
+     */
+    accessRestrictions?: SearchAccessRestriction[]
   }
 }
 
@@ -88,6 +93,7 @@ export type VectorDriverListParams = {
   limit?: number
   offset?: number
   orderBy?: 'created' | 'updated'
+  entityAccess?: Array<{ organizationId: string | null; entityIds: string[] | null }>
 }
 
 export type VectorDriverCountParams = {
@@ -115,7 +121,13 @@ export interface VectorDriver {
    * Absent or `false` makes the vector strategy return no results for a filtered search.
    */
   readonly supportsIndexDocFilter?: boolean
+  /**
+   * Whether `query()` applies `filter.accessRestrictions` in the same query that ranks by similarity.
+   * Absent or `false` makes the search service remove restricted entity types from its requests.
+   */
+  readonly supportsAccessTerms?: boolean
   ensureReady(): Promise<void>
+  close?(): Promise<void>
   /**
    * Cheap, cached probe answering whether the backing store can serve reads and
    * writes at all. Drivers that cannot satisfy their hard requirements (for
@@ -127,6 +139,7 @@ export interface VectorDriver {
   getStatus?(): Promise<VectorDriverStatus>
   upsert(doc: VectorDriverDocument): Promise<void>
   delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
+  deleteForPrivacy?(entityId: EntityId, recordId: string, tenantId: string): Promise<void>
   query(input: VectorDriverQuery): Promise<VectorDriverQueryResult[]>
   getChecksum(entityId: EntityId, recordId: string, tenantId: string): Promise<string | null>
   purge?(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void>
@@ -134,6 +147,7 @@ export interface VectorDriver {
   count?(params: VectorDriverCountParams): Promise<number>
   removeOrphans?(params: VectorDriverRemoveOrphansParams): Promise<number | void>
   getTableDimension?(): Promise<number | null>
+  /** @deprecated Migrate shared vector dimensions through an operator-managed migration. */
   recreateWithDimension?(newDimension: number): Promise<void>
 }
 

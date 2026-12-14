@@ -1,5 +1,7 @@
+import { asValue, createContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User, UserRole, RoleAcl, UserAcl, Role } from '@open-mercato/core/modules/auth/data/entities'
+import { resolveProgressListViewer } from '@open-mercato/core/modules/progress/api/jobPermissions'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { createMemoryStrategy } from '@open-mercato/cache'
@@ -202,6 +204,27 @@ describe('RbacService', () => {
         expect.anything(),
       )
       expect(em.fork).not.toHaveBeenCalled()
+    })
+
+    it('loads the user outside the caller\'s identity map so a sealed instance never stays in it (D52)', async () => {
+      const transactionalEm = createMockEm()
+      transactionalEm.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === User) return baseUser
+        return null
+      })
+      transactionalEm.find.mockResolvedValue([])
+
+      await service.loadAclWithEntityManager(
+        transactionalEm as never,
+        baseUser.id!,
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+
+      expect(transactionalEm.findOne).toHaveBeenCalledWith(
+        User,
+        { id: baseUser.id },
+        expect.objectContaining({ disableIdentityMap: true }),
+      )
     })
 
     it('treats an organization outside the tenant as an empty organization scope', async () => {
@@ -512,7 +535,7 @@ describe('RbacService', () => {
       expect(acl.isSuperAdmin).toBe(true)
     })
 
-    it('does not apply a role-level super-admin grant outside its organization', async () => {
+    it('keeps a role-level super-admin grant local to its organization', async () => {
       const roleA: Partial<Role> = { id: 'role-a' }
       const roleB: Partial<Role> = { id: 'role-b' }
       const links: Array<Partial<UserRole>> = [{ role: roleA as any }, { role: roleB as any }]
@@ -529,6 +552,15 @@ describe('RbacService', () => {
         if (entity === UserRole && where?.user === baseUser.id) return links
         if (entity === RoleAcl && where?.tenantId === 'tenant-1') return racls
         return []
+      })
+
+      await expect(service.loadAcl(baseUser.id!, {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })).resolves.toEqual({
+        isSuperAdmin: false,
+        features: ['*'],
+        organizations: ['org-1', 'org-2'],
       })
 
       await expect(service.loadAcl(baseUser.id!, {
@@ -1196,7 +1228,7 @@ describe('RbacService', () => {
       expect(ok).toBe(false)
     })
 
-    it('keeps the super admin organization bypass while still enforcing enabled modules', async () => {
+    it('keeps elevated features within the direct ACL organization and enabled modules', async () => {
       jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
       jest.spyOn(enabledModulesRegistry, 'getEnabledModuleIds').mockReturnValue(['auth'])
 
@@ -1213,8 +1245,23 @@ describe('RbacService', () => {
         return null
       })
 
-      const ok = await service.userHasAllFeatures(baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-1' })
-      expect(ok).toBe(true)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-1' },
+      )).resolves.toBe(false)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['auth.users.list'], { tenantId: null, organizationId: 'org-2' },
+      )).resolves.toBe(true)
+      await expect(service.userHasAllFeatures(
+        baseUser.id!, ['search.global'], { tenantId: null, organizationId: 'org-2' },
+      )).resolves.toBe(false)
+      await expect(service.loadAcl(baseUser.id!, {
+        tenantId: 'tenant-1', organizationId: 'org-2',
+      })).resolves.toEqual({ isSuperAdmin: false, features: ['*'], organizations: ['org-2'] })
+      const access = await service.resolveFeatureOrganizationAccess(
+        baseUser.id!, ['auth.users.list'], { tenantId: 'tenant-1' },
+      )
+      expect(access.unrestricted).toBe(false)
+      expect(access.filterOrganizationIds([{ id: 'org-1' }, { id: 'org-2' }])).toEqual(['org-2'])
     })
 
     it('checks wildcard "*" grants all', async () => {
@@ -1413,11 +1460,11 @@ describe('RbacService', () => {
       await expect(service.getEffectiveFeatures(baseUser.id!, noOrganization)).resolves.toEqual(['entities.definitions.manage'])
     })
 
-    it('keeps granting a super-admin user ACL with an empty organization list', async () => {
+    it('does not grant platform access from a super-admin user ACL with an empty organization list', async () => {
       mockUserAcl([], true)
 
       await expect(service.userHasAllFeatures(baseUser.id!, ['entities.definitions.manage'], noOrganization))
-        .resolves.toBe(true)
+        .resolves.toBe(false)
     })
   })
 
@@ -1462,6 +1509,42 @@ describe('RbacService', () => {
       )
       expect(access.unrestricted).toBe(false)
       expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
+    })
+
+    it('keeps tenant-level progress jobs owner-only with unrestricted view and scoped management', async () => {
+      const viewRole = { id: 'role-progress-view' }
+      const manageRole = { id: 'role-progress-manage' }
+      em.findOne.mockImplementation(async (entity: unknown) => entity === User ? baseUser : null)
+      em.find.mockImplementation(async (entity: unknown) => {
+        if (entity === UserRole) return [{ role: viewRole }, { role: manageRole }]
+        if (entity === RoleAcl) return [
+          { role: viewRole, featuresJson: ['progress.view'], organizationsJson: null },
+          { role: manageRole, featuresJson: ['progress.manage'], organizationsJson: ['org-1'] },
+        ]
+        if (entity === Organization) return organizations
+        return []
+      })
+      const container = createContainer().register({ em: asValue(em), rbacService: asValue(service) })
+      const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] }
+      const access = jest.spyOn(service, 'resolveFeatureOrganizationAccess')
+
+      await expect(service.resolveFeatureOrganizationAccess(auth.sub, ['progress.view'], {
+        tenantId: auth.tenantId,
+      })).resolves.toMatchObject({ unrestricted: true })
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, null)).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+
+      access.mockClear()
+      await expect(resolveProgressListViewer(container, auth, auth.tenantId, ['org-1', 'org-2'])).resolves.toEqual({
+        userId: 'user-1',
+        managedOrganizationIds: ['org-1'],
+        canManageWithoutOrganization: false,
+      })
+      expect(access).toHaveBeenCalledTimes(1)
+      expect(access).toHaveBeenCalledWith(auth.sub, ['progress.manage'], { tenantId: auth.tenantId })
     })
 
     it('preserves unrestricted access when every required feature is globally granted', async () => {

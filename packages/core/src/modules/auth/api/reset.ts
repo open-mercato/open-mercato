@@ -1,9 +1,15 @@
 import { requestPasswordResetSchema } from '@open-mercato/core/modules/auth/data/validators'
-import { NextResponse } from 'next/server'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { after, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
+import { runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { runWithCacheTenant } from '@open-mercato/cache'
+import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 import ResetPasswordEmail from '@open-mercato/core/modules/auth/emails/ResetPasswordEmail'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
@@ -17,8 +23,11 @@ import { mapSecurityEmailUrlError, toSecurityEmailUrl } from '@open-mercato/shar
 import { withTenantHintUrl } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const logger = createLogger('auth').child({ component: 'reset' })
+
+type IssuedReset = NonNullable<Awaited<ReturnType<AuthService['requestPasswordReset']>>>
 
 const resetRateLimitConfig = readEndpointRateLimitConfig('RESET', {
   points: 3, duration: 60, blockDuration: 60, keyPrefix: 'reset',
@@ -38,7 +47,11 @@ export async function POST(req: Request) {
     isolateByIdentifierWithoutTrustedIp: true,
   })
   if (rateLimitError) return rateLimitError
-  const parsed = requestPasswordResetSchema.safeParse({ email })
+  const tenantIdField = form.get('tenantId')
+  const parsed = requestPasswordResetSchema.safeParse({
+    email,
+    tenantId: tenantIdField === null ? undefined : tenantIdField,
+  })
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors
     return NextResponse.json({ error: 'Validation failed', fieldErrors }, { status: 422 })
@@ -54,19 +67,92 @@ export async function POST(req: Request) {
     if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
     throw error
   }
-  const c = await createRequestContainer()
-  const auth = c.resolve<AuthService>('authService')
-  const resReq = await auth.requestPasswordReset(parsed.data.email)
-  if (!resReq) return NextResponse.json({ ok: true })
-  const { user, token } = resReq
-  const resetUrl = withTenantHintUrl(resetUrlTemplate.replace('__token__', token), user.tenantId)
-  void emitAuthEvent('auth.password.reset.requested', {
-    id: String(user.id),
-    tenantId: user.tenantId ? String(user.tenantId) : null,
-    organizationId: user.organizationId ? String(user.organizationId) : null,
-    at: new Date().toISOString(),
-  }, { persistent: true }).catch(() => undefined)
+  const { email: requestedEmail, tenantId: requestedTenantId } = parsed.data
+  after(async () => {
+    try {
+      const reset = await runWithFreshDatabaseExecutionContext(
+        { kind: 'identity', tenantId: null, source: 'identity', operation: 'auth.reset' },
+        () => runWithCacheTenant(null, () => runInOwnedRequestScope(async () => {
+          const container = await createRequestContainer()
+          return container.resolve<AuthService>('authService').requestPasswordReset(requestedEmail, requestedTenantId)
+        })),
+      )
+      if (!reset) return
 
+      const tenantId = reset.user.tenantId ? String(reset.user.tenantId) : null
+      await runWithFreshDatabaseExecutionContext(
+        tenantId
+          ? { kind: 'tenant', tenantId, source: 'api', operation: 'auth.reset' }
+          : { kind: 'identity', tenantId: null, source: 'identity', operation: 'auth.reset' },
+        () => runWithCacheTenant(tenantId, () =>
+          runInOwnedRequestScope(() => deliverReset(reset, requestedEmail, resetUrlTemplate))),
+      )
+    } catch (error) {
+      reportResetFailure(
+        'Password reset background work failed',
+        isEncryptionUnavailableError(error) ? 'auth.encryption_unavailable' : 'auth.reset_failed',
+      )
+    }
+  })
+  return NextResponse.json({ ok: true })
+}
+
+function reportResetFailure(message: string, code: string): void {
+  logger.error(message, { code })
+  reportTelemetryError(new Error(message), { module: 'auth', code })
+}
+
+async function deliverReset(
+  reset: IssuedReset,
+  requestedEmail: string,
+  resetUrlTemplate: string,
+): Promise<void> {
+  const container = await createRequestContainer()
+  const { user, token } = reset
+  const userId = String(user.id)
+  const tenantId = user.tenantId ? String(user.tenantId) : null
+  const organizationId = user.organizationId ? String(user.organizationId) : null
+  const resetUrl = withTenantHintUrl(resetUrlTemplate.replace('__token__', token), tenantId)
+  const audit = emitAuthEvent('auth.password.reset.requested', {
+    id: userId,
+    tenantId,
+    organizationId,
+    at: new Date().toISOString(),
+  }, { persistent: true }).catch(() => {
+    reportResetFailure('Failed to emit password reset event', 'auth.reset_event_failed')
+  })
+
+  try {
+    await sendResetEmail(container.resolve<EntityManager>('em'), user, requestedEmail, resetUrl)
+  } catch {
+    reportResetFailure('Failed to send reset email', 'auth.reset_email_failed')
+  }
+
+  try {
+    if (tenantId) {
+      const notificationService = resolveNotificationService(container)
+      const typeDef = notificationTypes.find((type) => type.type === 'auth.password_reset.requested')
+      if (typeDef) {
+        const notificationInput = buildNotificationFromType(typeDef, {
+          recipientUserId: userId,
+          sourceEntityType: 'auth:user',
+          sourceEntityId: userId,
+        })
+        await notificationService.create(notificationInput, { tenantId, organizationId })
+      }
+    }
+  } catch {
+    reportResetFailure('Failed to create reset notification', 'auth.reset_notification_failed')
+  }
+  await audit
+}
+
+async function sendResetEmail(
+  em: EntityManager,
+  user: IssuedReset['user'],
+  requestedEmail: string,
+  resetUrl: string,
+): Promise<void> {
   const { translate } = await resolveTranslations()
   const subject = translate('auth.email.resetPassword.subject', 'Reset your password')
   const copy = {
@@ -77,51 +163,23 @@ export async function POST(req: Request) {
     hint: translate('auth.email.resetPassword.hint', "If you didn't request this, you can safely ignore this email."),
   }
 
-  try {
-    await sendEmail({
-      to: user.email,
-      subject,
-      react: ResetPasswordEmail({ resetUrl, copy }),
-      tenantId: user.tenantId ? String(user.tenantId) : undefined,
-      organizationId: user.organizationId ? String(user.organizationId) : null,
-    })
-  } catch (err) {
-    logger.error('Failed to send reset email', { err })
-  }
-  try {
-    const tenantId = user.tenantId ? String(user.tenantId) : null
-    if (tenantId) {
-      const notificationService = resolveNotificationService(c)
-      const typeDef = notificationTypes.find((type) => type.type === 'auth.password_reset.requested')
-      if (typeDef) {
-        const notificationInput = buildNotificationFromType(typeDef, {
-          recipientUserId: String(user.id),
-          sourceEntityType: 'auth:user',
-          sourceEntityId: String(user.id),
-        })
-        await notificationService.create(notificationInput, {
-          tenantId,
-          organizationId: user.organizationId ? String(user.organizationId) : null,
-        })
-      }
-    }
-  } catch (err) {
-    logger.error('Failed to create notification', { err })
-  }
-  return NextResponse.json({ ok: true })
+  await sendStaffCredentialEmail(em, String(user.id), {
+    to: isEncryptedPayloadShape(user.email) ? requestedEmail : user.email,
+    subject,
+    react: ResetPasswordEmail({ resetUrl, copy }),
+    tenantId: user.tenantId ? String(user.tenantId) : undefined,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  })
 }
 
 export const metadata = { requireAuth: false }
-
-const passwordResetRequestSchema = z.object({
-  email: z.string().email(),
-})
 
 const passwordResetResponseSchema = z.object({
   ok: z.literal(true),
 })
 
 const passwordResetErrorSchema = z.object({
+  ok: z.literal(false).optional(),
   error: z.string(),
 })
 
@@ -134,10 +192,10 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Requests a password reset email for the given account. The endpoint always returns `ok: true` to avoid leaking account existence.',
       requestBody: {
         contentType: 'application/x-www-form-urlencoded',
-        schema: passwordResetRequestSchema,
+        schema: requestPasswordResetSchema,
       },
       responses: [
-        { status: 200, description: 'Reset email dispatched (or ignored for unknown accounts)', schema: passwordResetResponseSchema },
+        { status: 200, description: 'Reset request accepted', schema: passwordResetResponseSchema },
       ],
       errors: [
         { status: 400, description: 'Invalid request origin', schema: passwordResetErrorSchema },

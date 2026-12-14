@@ -3,34 +3,31 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { CustomerRole, CustomerRoleAcl } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { updateRoleAclSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const metadata = {}
 
 const ROLE_RESOURCE_KIND = 'customer_accounts.role'
+
+function invalidPayloadResponse(error: z.ZodError) {
+  return NextResponse.json({ ok: false, error: 'Validation failed', details: error.flatten().fieldErrors }, { status: 400 })
+}
 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
-  const tenantId = auth.tenantId
-
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
+  const { tenantId } = target.scope
 
   let body: unknown
   try {
@@ -40,16 +37,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const parsed = updateRoleAclSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const role = await em.findOne(CustomerRole, {
     id: params.id,
-    tenantId,
-    organizationId: auth.orgId,
+    ...target.scope,
     deletedAt: null,
   })
   if (!role) {
@@ -73,19 +67,24 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     throw err
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId: auth.orgId,
-    userId: auth.sub,
-    resourceKind: ROLE_RESOURCE_KIND,
-    resourceId: role.id,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { ...target.scope, userId: auth.sub },
+    input: {
+      resourceKind: ROLE_RESOURCE_KIND,
+      resourceId: role.id,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = updateRoleAclSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   const acl = await em.findOne(CustomerRoleAcl, {
@@ -94,7 +93,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   })
 
   if (acl) {
-    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id }, {
+    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, {
       featuresJson: parsed.data.features,
       isPortalAdmin: parsed.data.isPortalAdmin ?? acl.isPortalAdmin,
     })
@@ -114,24 +113,12 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // pre-edit `updatedAt`) cannot save old permission arrays afterwards. `nativeUpdate`
   // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
   const nextUpdatedAt = new Date()
-  await em.nativeUpdate(CustomerRole, { id: role.id }, { updatedAt: nextUpdatedAt })
+  await em.nativeUpdate(CustomerRole, { id: role.id, ...target.scope }, { updatedAt: nextUpdatedAt })
 
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
   await customerRbacService.invalidateRoleCache(role.id)
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: ROLE_RESOURCE_KIND,
-      resourceId: role.id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
 }

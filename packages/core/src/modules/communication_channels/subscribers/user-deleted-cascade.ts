@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { readAuthUserDeletedPayload } from '@open-mercato/shared/lib/auth/userDeletedEvent'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 
@@ -6,30 +7,9 @@ import { CommunicationChannel } from '../data/entities'
  * Subscriber: cascade-disconnect a user's communication channels when the user
  * is deleted (`auth.user.deleted` event).
  *
- * Why a subscriber, not a foreign-key CASCADE: per root `AGENTS.md`, modules
- * don't form direct ORM relationships across the auth module boundary —
- * `CommunicationChannel.userId` is a plain `uuid` column, not a FK. The
- * cascade must therefore happen at the event-bridge layer, here, in response
- * to the auth module's lifecycle event.
- *
- * Effects per matched channel:
- *   1. `status = 'disconnected'`        — stops the polling worker (slice 3b
- *                                          skips channels not in `connected`).
- *   2. `is_active = false`              — hides the channel from the hub admin
- *                                          UI and stops adapter resolution.
- *   3. `credentials_ref = null`         — orphans the encrypted credentials
- *                                          blob in `integration_credentials`
- *                                          (the integrations module's own
- *                                          retention policy then sweeps it).
- *   4. `last_error = 'user-deleted'`    — diagnostic breadcrumb.
- *
- * The channel row itself is NOT hard-deleted — keeping it preserves the audit
- * trail of which user owned it and the conversation history that still lives
- * in `external_messages` / `messages`. A future tenant-level GDPR sweep can
- * hard-delete on a schedule.
- *
- * Idempotency: the update is conditional on `status != 'disconnected'`, so
- * replays from the event bus are no-ops.
+ * Uses the shared `readAuthUserDeletedPayload` parser so both the canonical
+ * `{ id, tenantId, organizationId }` payload emitted by `auth.users.delete`
+ * and legacy `{ userId, tenantId }` payloads are handled safely and fail-closed.
  */
 export const metadata = {
   event: 'auth.user.deleted',
@@ -37,50 +17,48 @@ export const metadata = {
   id: 'communication_channels:user-deleted-cascade',
 }
 
-type AuthUserDeletedPayload = {
-  userId: string
-  tenantId?: string
-  organizationId?: string | null
-}
-
 type SubscriberContext = {
   resolve: <T = unknown>(name: string) => T
 }
 
+type IntegrationCredentialsDeleter = {
+  deleteForUser?: (input: { tenantId: string; userId: string }) => Promise<number>
+}
+
 export default async function handler(
-  payload: AuthUserDeletedPayload,
+  payload: unknown,
   ctx: SubscriberContext,
 ): Promise<void> {
-  if (!payload || typeof payload.userId !== 'string' || !payload.userId) {
+  const parsed = readAuthUserDeletedPayload(payload)
+  if (!parsed) {
     return
   }
-  // tenantId MUST be present: an unscoped cascade would touch rows in arbitrary
-  // tenants if two tenants ever happened to share a userId (impossible under
-  // UUIDv4 but possible after backup-restore). Fail-closed: skip when missing
-  // and let an out-of-band sweep clean up.
-  if (typeof payload.tenantId !== 'string' || !payload.tenantId) {
-    return
-  }
+
   const em = (ctx.resolve('em') as EntityManager).fork()
+  let integrationCredentialsService: IntegrationCredentialsDeleter | null = null
+  try {
+    integrationCredentialsService = ctx.resolve<IntegrationCredentialsDeleter>('integrationCredentialsService') ?? null
+  } catch {
+    integrationCredentialsService = null
+  }
 
   const channels = await findWithDecryption(
     em,
     CommunicationChannel,
     {
-      userId: payload.userId,
-      tenantId: payload.tenantId,
-      ...(payload.organizationId !== undefined
-        ? { organizationId: payload.organizationId ?? null }
+      userId: parsed.id,
+      tenantId: parsed.tenantId,
+      ...(parsed.organizationId
+        ? { organizationId: parsed.organizationId }
         : {}),
       deletedAt: null,
     },
     undefined,
     {
-      tenantId: payload.tenantId,
-      organizationId: payload.organizationId ?? null,
+      tenantId: parsed.tenantId,
+      organizationId: parsed.organizationId,
     },
   )
-  if (channels.length === 0) return
 
   let touched = 0
   for (const channel of channels) {
@@ -96,5 +74,12 @@ export default async function handler(
   }
   if (touched > 0) {
     await em.flush()
+  }
+
+  if (integrationCredentialsService?.deleteForUser) {
+    await integrationCredentialsService.deleteForUser({
+      tenantId: parsed.tenantId,
+      userId: parsed.id,
+    })
   }
 }

@@ -48,6 +48,8 @@ import {
   type ModuleOverrideTarget,
   type ModuleOverrideTargetDiagnostic,
 } from './module-override-targets'
+import { prepareCrudFormSectionRegistries, projectCrudFormSectionContributions, type CrudFormSectionContributionProjection } from './form-sections'
+import { resolveModuleFile } from './scanner'
 import { buildFactSourceLookup, type FactSourceLookup } from './module-fact-sources'
 import { appendLocalReferenceModuleSource } from './module-facts-discovery'
 
@@ -167,6 +169,7 @@ export const MODULE_FACT_SOURCE_KINDS = [
   'page-middleware',
   'setup',
   'encryption',
+  'privacy',
   'custom-entity',
   'integration',
   'generator-plugin',
@@ -183,6 +186,7 @@ export const MODULE_OWNED_CONTRACT_KINDS = [
   'page-middleware',
   'setup',
   'encryption',
+  'privacy',
   'di-registration',
   'custom-entity',
   'ai-extension',
@@ -255,6 +259,34 @@ export type ModuleDiRegistrationFact = {
  */
 export type ModuleFactProjectionSourceKind = 'package' | 'local-reference'
 
+export interface ModulePrivacyClassFact {
+  id: string
+  handler: string
+  subjectKinds: string[]
+  tables: string[]
+  derivedStores?: string[]
+  eraseMode: string
+  erasePhase: string
+  supportedEraseModes?: string[]
+  capabilities?: string[]
+  identifierKinds?: string[]
+  retentionSetting?: string
+  source: ModuleFactSourceRef
+}
+
+export interface ModulePrivacyExemptTableFact {
+  table: string
+  reason: string
+  source: ModuleFactSourceRef
+}
+
+export interface ModulePrivacyFact {
+  sourcePath: string
+  dataClasses: ModulePrivacyClassFact[]
+  exemptTables: ModulePrivacyExemptTableFact[]
+  identifierKinds?: string[]
+}
+
 export interface ModuleFacts {
   module: string
   title: string | null
@@ -282,10 +314,19 @@ export interface ModuleFacts {
   extensionSurfaces?: ModuleExtensionSurfaceFacts
   factSources?: ModuleFactSourceEntry[]
   ownedContracts?: ModuleOwnedContracts
+  privacy?: ModulePrivacyFact
   factDiagnostics?: ModuleFactDiagnostic[]
+  formSectionContributions?: ModuleFormSectionContributionFact[]
   overrideTargets?: ModuleOverrideTarget[]
   overrideTargetDiagnostics?: ModuleOverrideTargetDiagnostic[]
   warnings: string[]
+}
+
+export type ModuleFormSectionContributionFact = {
+  id: string
+  key: string
+  operation: CrudFormSectionContributionProjection['operation']
+  source: ModuleFactSourceRef
 }
 
 export interface ExtractModuleFactsOptions {
@@ -313,6 +354,7 @@ export interface ExtractModuleFactsOptions {
   sourceKind?: ModuleFactProjectionSourceKind
   /** Generated-facts compatibility projection. Omitted means the corrected v2 contract. */
   factsContractVersion?: 1 | 2
+  formSectionContributions?: readonly CrudFormSectionContributionProjection[]
 }
 
 /** A discovered module and the source directory its facts are extracted from. */
@@ -1531,6 +1573,8 @@ function extractModuleMetadataContract(
   if (version) facts.version = version
   const requires = readStringArrayPropertyInitializer(metadata, 'requires')
   if (requires && requires.length > 0) facts.requires = requires
+  const optionalRequires = readStringArrayPropertyInitializer(metadata, 'optionalRequires')
+  if (optionalRequires && optionalRequires.length > 0) facts.optionalRequires = optionalRequires
   const ejectable = readBooleanPropertyInitializer(metadata, 'ejectable')
   if (ejectable !== undefined) facts.ejectable = ejectable
   return {
@@ -1803,6 +1847,135 @@ function extractEncryptionContracts(
     })
   }
   return dedupeOwnedContractFacts(facts)
+}
+
+function extractPrivacyFacts(
+  privacyFilePath: string | null,
+  sourcePath: string | null,
+): { privacyFact: ModulePrivacyFact | undefined; ownedFacts: ModuleOwnedContractFact[] } {
+  if (!privacyFilePath || !sourcePath) return { privacyFact: undefined, ownedFacts: [] }
+  const sourceFile = readSourceFile(privacyFilePath)
+  if (!sourceFile) return { privacyFact: undefined, ownedFacts: [] }
+
+  const declarationObject =
+    findObjectLiteralDeclaration(sourceFile, 'privacy') ??
+    (() => {
+      const def = findDefaultExportExpression(sourceFile)
+      if (!def) return null
+      const unwrapped = unwrapExpression(def)
+      if (ts.isObjectLiteralExpression(unwrapped)) return unwrapped
+      if (ts.isIdentifier(unwrapped)) {
+        return findObjectLiteralDeclaration(sourceFile, unwrapped.text)
+      }
+      return null
+    })()
+
+  if (!declarationObject) return { privacyFact: undefined, ownedFacts: [] }
+
+  const dataClasses: ModulePrivacyClassFact[] = []
+  const exemptTables: ModulePrivacyExemptTableFact[] = []
+  const ownedFacts: ModuleOwnedContractFact[] = []
+
+  const dataClassesInit = getObjectPropertyInitializer(declarationObject, 'dataClasses')
+  const dataClassesArray = dataClassesInit ? unwrapArrayLiteral(dataClassesInit) : null
+  if (dataClassesArray) {
+    for (const element of dataClassesArray.elements) {
+      if (!ts.isObjectLiteralExpression(element)) continue
+      const id = readStringPropertyInitializer(element, 'id')
+      if (!id) continue
+      const handler = readStringPropertyInitializer(element, 'handler') ?? ''
+      const subjectKinds = (readStringArrayPropertyInitializer(element, 'subjectKinds') ?? []).sort((a, b) => a.localeCompare(b))
+      const tables = (readStringArrayPropertyInitializer(element, 'tables') ?? []).sort((a, b) => a.localeCompare(b))
+      const derivedStores = (readStringArrayPropertyInitializer(element, 'derivedStores') ?? []).sort((a, b) => a.localeCompare(b))
+      const eraseMode = readStringPropertyInitializer(element, 'eraseMode') ?? 'anonymize'
+      const erasePhase = readStringPropertyInitializer(element, 'erasePhase') ?? 'dependant'
+      const supportedEraseModes = (readStringArrayPropertyInitializer(element, 'supportedEraseModes') ?? []).sort((a, b) => a.localeCompare(b))
+      const capabilities = (readStringArrayPropertyInitializer(element, 'capabilities') ?? []).sort((a, b) => a.localeCompare(b))
+      const identifierKinds = (readStringArrayPropertyInitializer(element, 'identifierKinds') ?? []).sort((a, b) => a.localeCompare(b))
+      const retentionSetting = readStringPropertyInitializer(element, 'retentionSetting') ?? undefined
+      const source: ModuleFactSourceRef = { sourcePath, exportName: 'privacy', line: nodeLine(sourceFile, element) }
+
+      dataClasses.push({
+        id,
+        handler,
+        subjectKinds,
+        tables,
+        ...(derivedStores.length > 0 ? { derivedStores } : {}),
+        eraseMode,
+        erasePhase,
+        ...(supportedEraseModes.length > 0 ? { supportedEraseModes } : {}),
+        ...(capabilities.length > 0 ? { capabilities } : {}),
+        ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
+        ...(retentionSetting ? { retentionSetting } : {}),
+        source,
+      })
+
+      ownedFacts.push({
+        kind: 'privacy',
+        id,
+        source,
+        metadata: {
+          entryKind: 'data_class',
+          erasePhase,
+          eraseMode,
+          ...(handler ? { handler } : {}),
+          ...(subjectKinds.length > 0 ? { subjectKinds } : {}),
+          ...(tables.length > 0 ? { tables } : {}),
+          ...(derivedStores.length > 0 ? { derivedStores } : {}),
+          ...(capabilities.length > 0 ? { capabilities } : {}),
+        },
+      })
+    }
+  }
+
+  const exemptInit = getObjectPropertyInitializer(declarationObject, 'exemptTables')
+  const exemptObj = exemptInit ? unwrapExpression(exemptInit) : null
+  if (exemptObj && ts.isObjectLiteralExpression(exemptObj)) {
+    for (const prop of exemptObj.properties) {
+      if (!ts.isPropertyAssignment(prop)) continue
+      const table = getPropertyName(prop)
+      if (!table) continue
+      const entryObj = unwrapExpression(prop.initializer)
+      const reason = ts.isObjectLiteralExpression(entryObj)
+        ? readStringPropertyInitializer(entryObj, 'reason') ?? ''
+        : ''
+      const source: ModuleFactSourceRef = { sourcePath, exportName: 'privacy', line: nodeLine(sourceFile, prop) }
+      exemptTables.push({ table, reason, source })
+      ownedFacts.push({
+        kind: 'privacy',
+        id: `exempt:${table}`,
+        source,
+        metadata: {
+          entryKind: 'exempt_table',
+          table,
+        },
+      })
+    }
+  }
+
+  const identifierKindsInit = getObjectPropertyInitializer(declarationObject, 'identifierKinds')
+  const identifierKindsArr = identifierKindsInit ? unwrapArrayLiteral(identifierKindsInit) : null
+  const identifierKinds: string[] = []
+  if (identifierKindsArr) {
+    for (const element of identifierKindsArr.elements) {
+      if (!ts.isObjectLiteralExpression(element)) continue
+      const kind = readStringPropertyInitializer(element, 'kind')
+      if (kind) identifierKinds.push(kind)
+    }
+  }
+
+  dataClasses.sort((a, b) => a.id.localeCompare(b.id))
+  exemptTables.sort((a, b) => a.table.localeCompare(b.table))
+  identifierKinds.sort((a, b) => a.localeCompare(b))
+
+  const privacyFact: ModulePrivacyFact = {
+    sourcePath,
+    dataClasses,
+    exemptTables,
+    ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
+  }
+
+  return { privacyFact, ownedFacts: dedupeOwnedContractFacts(ownedFacts) }
 }
 
 function extractCustomEntityContracts(
@@ -2093,6 +2266,7 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
   const indexFilePath = resolveConventionFile(moduleRoot, 'index')
   const setupFilePath = resolveConventionFile(moduleRoot, 'setup')
   const encryptionFilePath = resolveConventionFile(moduleRoot, 'encryption')
+  const privacyFilePath = resolveConventionFile(moduleRoot, 'privacy')
 
   const portableOf = (filePath: string | null): string | null =>
     filePath ? toPortableSourcePath(moduleRoot, sourceRoot, filePath) : null
@@ -2158,6 +2332,10 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
   const pageMiddleware = extractPageMiddlewareContracts(moduleRoot, sourceRoot)
   const setupFact = extractSetupContract(moduleId, setupFilePath, portableOf(setupFilePath))
   const encryptionFacts = extractEncryptionContracts(encryptionFilePath, portableOf(encryptionFilePath))
+  const { privacyFact, ownedFacts: privacyContractFacts } = extractPrivacyFacts(
+    privacyFilePath,
+    portableOf(privacyFilePath),
+  )
   const customEntityFacts = extractCustomEntityContracts(ceFilePath, portableOf(ceFilePath))
   const aiExtensionFacts = extractAiExtensionContracts(moduleRoot, sourceRoot)
   const generatorPlugins = extractGeneratorPluginContracts(moduleRoot, sourceRoot)
@@ -2182,6 +2360,7 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
     ['page-middleware', pageMiddleware.facts],
     ['setup', setupFact ? [setupFact] : []],
     ['encryption', encryptionFacts],
+    ['privacy', privacyContractFacts],
     ['di-registration', diContractFacts],
     ['custom-entity', customEntityFacts],
     ['ai-extension', aiExtensionFacts],
@@ -2258,6 +2437,7 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
   pushOwnedRefs('page-middleware', pageMiddleware.facts)
   if (setupFact) pushOwnedRefs('setup', [setupFact])
   pushOwnedRefs('encryption', encryptionFacts)
+  pushOwnedRefs('privacy', privacyContractFacts)
   for (const fact of diRegistrations.facts) {
     pushRef('di-registration', fact.token, fact.source, 'ownedContracts.di-registration', fact.token)
   }
@@ -2339,6 +2519,10 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
       left.id.localeCompare(right.id),
   )
 
+  const formSectionContributions = options.factsContractVersion === 1 ? [] :
+    (options.formSectionContributions ?? []).map(({ id, key, operation, sourceFileName, exportName }) => ({
+      id, key, operation, source: { sourcePath: path.posix.join(sourceRoot, sourceFileName), exportName },
+    }))
   const facts: ModuleFacts = {
     module: moduleId,
     title,
@@ -2365,6 +2549,8 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
     extensionSurfaces,
     ...(provenance.factSources.length > 0 ? { factSources: provenance.factSources } : {}),
     ...(ownedContracts ? { ownedContracts } : {}),
+    ...(privacyFact ? { privacy: privacyFact } : {}),
+    ...(formSectionContributions.length ? { formSectionContributions } : {}),
     ...(factDiagnostics.length > 0 ? { factDiagnostics } : {}),
     warnings,
   }
@@ -2413,7 +2599,9 @@ export interface ModuleFactsJsonEntry {
   extensionSurfaces?: ModuleExtensionSurfaceFacts
   factSources?: ModuleFactSourceEntry[]
   ownedContracts?: ModuleOwnedContracts
+  privacy?: ModulePrivacyFact
   factDiagnostics?: ModuleFactDiagnostic[]
+  formSectionContributions?: ModuleFormSectionContributionFact[]
   overrideTargets?: ModuleOverrideTarget[]
   overrideTargetDiagnostics?: ModuleOverrideTargetDiagnostic[]
 }
@@ -2964,6 +3152,7 @@ function buildModuleFactsSections(
     renderOwnedContractSection('## Page middleware', owned['page-middleware'], context),
     renderOwnedContractSection('## Setup', owned.setup, context),
     renderOwnedContractSection('## Encryption', owned.encryption, context),
+    renderOwnedContractSection('## Privacy', owned.privacy, context),
     renderDiRegistrationsSection(owned['di-registration'], context),
     renderOwnedContractSection('## Custom entities', owned['custom-entity'], context),
     renderOwnedContractSection('## AI extensions', owned['ai-extension'], context),
@@ -3156,9 +3345,11 @@ export function toModuleFactsJsonEntry(facts: ModuleFacts): ModuleFactsJsonEntry
     ...(facts.ownedContracts && Object.keys(facts.ownedContracts).length > 0
       ? { ownedContracts: facts.ownedContracts }
       : {}),
+    ...(facts.privacy ? { privacy: facts.privacy } : {}),
     ...(facts.factDiagnostics && facts.factDiagnostics.length > 0
       ? { factDiagnostics: facts.factDiagnostics }
       : {}),
+    ...(facts.formSectionContributions?.length ? { formSectionContributions: facts.formSectionContributions } : {}),
     ...(facts.overrideTargets && facts.overrideTargets.length > 0
       ? { overrideTargets: facts.overrideTargets }
       : {}),
@@ -3384,6 +3575,19 @@ export interface LocalReferenceModuleFactsResult {
   unresolvedTargets: string[]
 }
 
+export function prepareReferenceFormSectionContributions(
+  reference: ModuleFactSource,
+): ReadonlyMap<string, readonly CrudFormSectionContributionProjection[]> {
+  const roots = { appBase: reference.moduleRoot, pkgBase: reference.moduleRoot }
+  const sourceRoot = reference.portableSourceRoot ?? toPortableSourceRoot(reference.moduleId, reference.from ?? null)
+  const imports = { appBase: sourceRoot, pkgBase: sourceRoot }
+  return projectCrudFormSectionContributions(prepareCrudFormSectionRegistries({
+    modules: [{ modId: reference.moduleId, roots, resolve: (relativePath) => resolveModuleFile(roots, imports, relativePath) }],
+    identities: [{ id: reference.moduleId }],
+    requiresByModule: new Map(),
+  }))
+}
+
 /**
  * Produces the reference projection of an app-local module from an explicitly activated,
  * disposable selection context: the local source is appended to the package sources and
@@ -3412,6 +3616,7 @@ export function extractLocalReferenceModuleFacts(
   const sources = appendLocalReferenceModuleSource(options.packageSources, reference)
   const activated = extractAllModuleFacts({
     sources,
+    formSectionContributions: prepareReferenceFormSectionContributions(reference),
     registryPath: options.registryPath ?? null,
     registrySource: options.registrySource ?? null,
     coreVersion: options.coreVersion ?? null,
@@ -3473,6 +3678,7 @@ export interface ExtractAllModuleFactsOptions {
    * so a disposable projection can publish the gap instead of silently dropping it.
    */
   unresolvedFirstPartyTargets?: 'throw' | 'collect'
+  formSectionContributions?: ReadonlyMap<string, readonly CrudFormSectionContributionProjection[]>
   /** Generated-facts compatibility projection. Omitted means the corrected v2 contract. */
   factsContractVersion?: 1 | 2
 }
@@ -3542,6 +3748,7 @@ function extractAllModuleFactsWithCache(options: ExtractAllModuleFactsOptions): 
       ...(source.portableSourceRoot ? { portableSourceRoot: source.portableSourceRoot } : {}),
       ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
       factsContractVersion: options.factsContractVersion ?? 2,
+      formSectionContributions: options.formSectionContributions?.get(source.moduleId),
     })
     factsByModule[source.moduleId] = facts
     warnings.push(...facts.warnings)
@@ -3701,6 +3908,7 @@ const FACT_SOURCE_KIND_COVERAGE: Record<ModuleFactSourceKind, ModuleFactCoverage
   'page-middleware': { value: 'page-middleware', status: 'emitted-example', note: 'example/backend/middleware.ts page guard' },
   setup: { value: 'setup', status: 'emitted-example', note: 'example/setup.ts tenant setup hooks' },
   encryption: { value: 'encryption', status: 'emitted-example', note: 'example/encryption.ts field encryption map' },
+  privacy: { value: 'privacy', status: 'emitted-example', note: 'example/privacy.ts data classes and exempt tables' },
   'custom-entity': { value: 'custom-entity', status: 'emitted-example', note: 'example/ce.ts custom entity and field DSL' },
   integration: { value: 'integration', status: 'emitted-example', note: 'example/lib/mock-*-adapter.ts integration registrations' },
   'generator-plugin': {
@@ -3723,6 +3931,7 @@ const OWNED_CONTRACT_KIND_COVERAGE: Record<ModuleOwnedContractKind, ModuleFactCo
   'page-middleware': { value: 'page-middleware', status: 'emitted-example', note: 'example/backend/middleware.ts' },
   setup: { value: 'setup', status: 'emitted-example', note: 'example/setup.ts' },
   encryption: { value: 'encryption', status: 'emitted-example', note: 'example/encryption.ts' },
+  privacy: { value: 'privacy', status: 'emitted-example', note: 'example/privacy.ts' },
   'di-registration': {
     value: 'di-registration',
     status: 'emitted-example',
@@ -3757,6 +3966,12 @@ const OVERRIDE_DOMAIN_COVERAGE: Readonly<Record<string, ModuleFactCoverageRow>> 
     value: 'nav',
     status: 'framework-only',
     note: 'nav.groupOrder is an app-level framework setting; no module target is ever emitted for it',
+  },
+  forms: {
+    value: 'forms',
+    status: 'emitted-example',
+    requiresGeneratedRegistry: true,
+    note: 'exact forms.sections targets projected from generated section contributions',
   },
 }
 

@@ -242,6 +242,7 @@ function encodeBodyPart(content: string): { cte: string; body: string } {
  * attachments and folds long encoded headers. Kept unchanged through the next
  * minor release; removal no earlier than 0.11.0 (`AssembleRfc2822Input` stays,
  * because `ComposeEmailMessageInput` extends it).
+ * earliest-removal=0.11.0
  */
 export function assembleRfc2822(input: AssembleRfc2822Input): Buffer {
   const boundary = `omc_${crypto.randomUUID()}`
@@ -615,7 +616,7 @@ export function normalizeMimeInbound(options: NormalizeMimeInboundOptions): Norm
   return {
     externalMessageId: messageId,
     externalConversationId: conversationId,
-    senderIdentifier: from?.address ?? options.accountIdentifier,
+    senderIdentifier: from?.address?.trim() || options.accountIdentifier,
     senderDisplayName: from?.name?.trim() || undefined,
     subject,
     body,

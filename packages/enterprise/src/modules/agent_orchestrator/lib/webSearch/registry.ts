@@ -2,10 +2,13 @@ import type { AwilixContainer } from 'awilix'
 import {
   createHttpClient,
   createSearchEngine,
+  createUnavailableAdapter,
   instantiateAdapter,
   resolveAdapterModules,
   type AdapterRegistryEntry,
   type EngineAdapterEntry,
+  type InstantiatedAdapter,
+  type LoadedAdapterModule,
   type ResultCache,
   type SearchEngine,
   type SearchEngineResult,
@@ -16,6 +19,15 @@ import { hostnameOf, isHostAllowed, type WebSearchSettings } from './policy'
 
 /** Adapters that need a host capability the stored config cannot express. */
 const MODEL_ADAPTER_ID = 'model-native'
+
+/**
+ * Bounded ceiling for provider API responses (JSON payloads from search
+ * adapters that may embed inline page content across multiple results).
+ * Page fetches (`web_fetch` and `enrichContent`) pass `maxFetchBytes` /
+ * `maxBytesPerPage` explicitly, so keeping this separate prevents the
+ * 128 KiB page-fetch guardrail from truncating provider JSON mid-stream.
+ */
+const DEFAULT_API_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
 
 type CacheLike = {
   get(key: string): Promise<unknown>
@@ -50,6 +62,22 @@ export function hostCapabilitiesFor(adapterId: string, container: AwilixContaine
   return {
     resolveModel: () => createModelFactory(container).resolveModel({ moduleId: 'agent_orchestrator' }),
   }
+}
+
+export function buildWebSearchAdapter(
+  entry: LoadedAdapterModule,
+  settings: WebSearchSettings,
+  container: AwilixContainer,
+): InstantiatedAdapter {
+  const { module: { id }, packageName } = entry
+  if (settings.unreadableSecrets?.adapterIds.has(id)) {
+    const reason = settings.unreadableSecrets.reason
+    return { id, packageName, adapter: createUnavailableAdapter(id, reason), error: reason }
+  }
+  return instantiateAdapter(entry, {
+    ...((settings.adapterOptions[id] as Record<string, unknown> | undefined) ?? {}),
+    ...hostCapabilitiesFor(id, container),
+  })
 }
 
 function resolveCache(container: AwilixContainer, tenantId: string | null): ResultCache<SearchEngineResult> | null {
@@ -120,10 +148,7 @@ export function buildWebSearchEngine(options: BuildEngineOptions): BuiltEngine {
   for (const loaded of registry.loaded) {
     const id = loaded.module.id
     const configured = policyById.get(id)
-    const built = instantiateAdapter(loaded, {
-      ...((settings.adapterOptions[id] as Record<string, unknown> | undefined) ?? {}),
-      ...hostCapabilitiesFor(id, container),
-    })
+    const built = buildWebSearchAdapter(loaded, settings, container)
     if (built.error) {
       problems.push({ id, packageName: loaded.packageName, reason: built.error })
     }
@@ -149,7 +174,7 @@ export function buildWebSearchEngine(options: BuildEngineOptions): BuiltEngine {
   // budget, while this is one HTTP attempt, and an adapter may make several.
   // Adapters that legitimately need longer pass `timeoutMs` per request.
   const http = createHttpClient({
-    maxBytes: settings.guardrails.maxFetchBytes,
+    maxBytes: Math.max(settings.guardrails.maxFetchBytes, DEFAULT_API_RESPONSE_MAX_BYTES),
     // The only way an operator-hosted service on the container network becomes
     // reachable. Empty unless someone named a host.
     allowPrivateHosts: settings.guardrails.allowPrivateHosts,
