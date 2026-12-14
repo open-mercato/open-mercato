@@ -965,18 +965,21 @@
       .start .git-repo-shell #git-repo-action:not(:disabled):hover { --face: var(--icon-hover); }
       .start .git-repo-shell #git-repo-action:not(:disabled):active { --lift: 0px; transform: translateY(2px); }
       .start .git-repo-shell #git-repo-action:disabled { color: var(--muted); cursor: progress; }
-      .git-repo-target {
-        display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 2px 8px;
-        color: var(--muted); font-size: 13px; line-height: 1.5;
-      }
+      .git-repo-target { display: flex; justify-content: center; max-width: 100%; }
       .git-repo-target[hidden] { display: none; }
-      #git-repo-preview { overflow-wrap: anywhere; }
       .git-repo-change {
-        padding: 4px 2px; border: 0; background: transparent; color: var(--ink);
-        font: inherit; cursor: pointer; text-decoration: none;
+        display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 4px 10px;
+        border: 0; border-radius: 8px; background: transparent; color: var(--muted);
+        font: 400 13px/1.4 var(--ui-font); letter-spacing: -.01em; cursor: pointer;
       }
-      .git-repo-change:hover, .git-repo-link:hover span { text-decoration: underline; text-underline-offset: 4px; }
-      .git-repo-change:disabled { color: var(--muted); cursor: not-allowed; text-decoration: none; }
+      .git-repo-change svg { flex: none; }
+      .git-repo-change:not(:disabled):hover { background: var(--hover); }
+      .git-repo-change:disabled { cursor: not-allowed; }
+      #git-repo-preview-icon { display: inline-flex; }
+      #git-repo-preview { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .git-repo-chevron { transition: transform 160ms var(--ease); }
+      .git-repo-change[aria-expanded="true"] .git-repo-chevron { transform: rotate(180deg); }
+      .git-repo-link:hover span { text-decoration: underline; text-underline-offset: 4px; }
       .git-repo-link {
         display: inline-flex; align-items: center; gap: 8px; min-height: 34px;
         color: var(--ink); font-size: 14px; text-decoration: none;
@@ -1202,8 +1205,12 @@
           <a class="git-repo-link" id="git-repo-link" href="#" hidden target="_blank" rel="noreferrer"></a>
         </div>
         <div class="git-repo-target" id="git-repo-target" hidden>
-          <span id="git-repo-preview"></span>
-          <button class="git-repo-change" id="git-repo-toggle" type="button" aria-expanded="false" aria-controls="git-repo-grid"></button>
+          <button class="git-repo-change" id="git-repo-toggle" type="button" aria-expanded="false" aria-controls="git-repo-grid">
+            <span id="git-repo-preview-icon" aria-hidden="true"></span>
+            <span id="git-repo-preview"></span>
+            <span id="git-repo-preview-visibility"></span>
+            <svg class="git-repo-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
         </div>
         <div class="git-repo-message" id="git-repo-message" role="status"></div>
         <div class="git-repo-grid" id="git-repo-grid" hidden>
@@ -1274,6 +1281,8 @@
       const gitRepoToggle = document.getElementById('git-repo-toggle')
       const gitRepoPreview = document.getElementById('git-repo-preview')
       const gitRepoTarget = document.getElementById('git-repo-target')
+      const gitRepoPreviewIcon = document.getElementById('git-repo-preview-icon')
+      const gitRepoPreviewVisibility = document.getElementById('git-repo-preview-visibility')
       const gitRepoSegmentButtons = Array.from(document.querySelectorAll('#git-repo-segment button'))
       const gitRepoLink = document.getElementById('git-repo-link')
       const gitRepoSecondary = document.getElementById('git-repo-secondary')
@@ -2424,9 +2433,16 @@
       function renderGitRepoPreview() {
         const owner = gitRepoOwnerField.hidden ? '' : gitRepoOwner.value.trim()
         const repoName = gitRepoName.value.trim()
-        const visibility = gitRepoVisibility.selectedOptions[0]?.textContent?.toLowerCase() || ''
-        const slug = owner && repoName ? `${owner}/${repoName}` : repoName
-        gitRepoPreview.textContent = [slug, visibility].filter(Boolean).join(', ')
+        const isPublic = gitRepoVisibility.value === 'public'
+        gitRepoPreview.textContent = owner && repoName ? `${owner}/${repoName}` : repoName
+        gitRepoPreviewVisibility.textContent = t(isPublic ? 'gitRepoVisibilityPublic' : 'gitRepoVisibilityPrivate').toLowerCase()
+        const icon = isPublic ? 'public' : 'private'
+        if (gitRepoPreviewIcon.dataset.icon !== icon) {
+          gitRepoPreviewIcon.dataset.icon = icon
+          gitRepoPreviewIcon.innerHTML = gitRepoIconOpen + (isPublic
+            ? '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'
+            : '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>') + '</svg>'
+        }
       }
 
       gitRepoOwner.addEventListener('change', renderGitRepoPreview)
@@ -2588,7 +2604,7 @@
         gitRepoTarget.hidden = !canStart
         gitRepoGrid.hidden = !formOpen
         gitRepoToggle.disabled = busy
-        gitRepoToggle.textContent = t('gitRepoChange')
+        gitRepoToggle.title = t('gitRepoChange')
         gitRepoToggle.setAttribute('aria-expanded', formOpen ? 'true' : 'false')
         gitRepoToggle.onclick = () => {
           gitRepoFormOpen = !formOpen
