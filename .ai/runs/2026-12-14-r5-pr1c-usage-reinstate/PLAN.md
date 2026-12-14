@@ -20,8 +20,8 @@
 | 2 | 2.2 | Reinstate subscribers on sales.order.confirmed and sales.order.revived with the refusal policy | inline | done | a170e0cfda |
 | 3 | 3.1 | Real-Postgres reinstate and refusal lifecycle cases | inline | done | 9522738d1c |
 | 3 | 3.2 | TC-PROM-092 revival reinstates promotion and code usage | inline | done | 60236a4a29 |
-| 3 | 3.3 | TC-PROM-093 blocked revival is cancelled again with one notification | inline | done | pending |
-| 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | todo | — |
+| 3 | 3.3 | TC-PROM-093 blocked revival is cancelled again with one notification | inline | done | 250167ceb0 |
+| 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | pending |
 
 `Exec` is `inline` throughout: every Step builds on the main session's reading of the spec, the reference, PR1b's code on `main` and RL-16; the run is eight Steps.
 
