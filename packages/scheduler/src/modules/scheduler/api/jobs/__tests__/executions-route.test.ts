@@ -8,6 +8,7 @@ const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const findOneMock = jest.fn()
 const executeMock = jest.fn()
 const mockGetActiveProvider = jest.fn()
+const mockResolveSelection = jest.fn()
 const mockListExecutions = jest.fn()
 const mockGetCompleted = jest.fn()
 const mockGetFailed = jest.fn()
@@ -24,6 +25,7 @@ jest.mock('@open-mercato/queue/factory', () => ({
 jest.mock('../../../../../trigger-provider/runtime.js', () => ({
   ...jest.requireActual('../../../../../trigger-provider/runtime.js'),
   getActiveSchedulerTriggerProvider: () => mockGetActiveProvider(),
+  resolveSchedulerTriggerSelection: () => mockResolveSelection(),
   resolveSchedulerTriggerProviderForOperations: async () => null,
 }))
 
@@ -76,6 +78,7 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
     executeMock.mockReset()
     process.env.QUEUE_STRATEGY = 'async'
     mockGetActiveProvider.mockReturnValue(null)
+    mockResolveSelection.mockReturnValue({ providerId: 'open-mercato/bullmq' })
     mockGetCompleted.mockResolvedValue([])
     mockGetFailed.mockResolvedValue([])
     mockGetActive.mockResolvedValue([])
@@ -126,6 +129,19 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
       scheduleId, 'organization', tenantId, organizationId,
       scheduleId, 'organization', tenantId, organizationId, '30 days', 10, 20,
     ])
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it('uses durable history by default for PostgreSQL timing with an async execution queue', async () => {
+    mockResolveSelection.mockReturnValue({ providerId: 'open-mercato/postgres' })
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '12' }])
+
+    const response = await GET(request(scheduleId, '?page=2&pageSize=10'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 12, page: 2, pageSize: 10 })
     expect(mockGetActiveProvider).not.toHaveBeenCalled()
     expect(mockGetFailed).not.toHaveBeenCalled()
   })

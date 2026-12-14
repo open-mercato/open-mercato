@@ -58,7 +58,7 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
       const execRes = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?view=durable&page=1&pageSize=10`, {
         token,
       })
-      expect([200, 400]).toContain(execRes.status())
+      expect(process.env.QUEUE_STRATEGY === 'async' ? [200] : [200, 400]).toContain(execRes.status())
       const execBody = await readJsonSafe<ExecutionsResponse>(execRes)
       expect(Array.isArray(execBody?.items)).toBe(true)
       if (execRes.status() === 200) {
@@ -162,6 +162,7 @@ test('shows a history read error, retries the same page, and loads older runs', 
   }))
   const older = { ...latest[0], id: 'older', triggerType: 'manual', status: 'failed', outcome: 'failed' }
   const requests: string[] = []
+  const firstRead = Promise.withResolvers<void>()
 
   try {
     await login(page, 'superadmin')
@@ -169,6 +170,7 @@ test('shows a history read error, retries the same page, and loads older runs', 
       const pageNumber = new URL(route.request().url()).searchParams.get('page') ?? ''
       requests.push(pageNumber)
       if (requests.length === 1) {
+        await firstRead.promise
         await route.fulfill({ status: 500, json: { error: 'History read unavailable' } })
       } else {
         await route.fulfill({
@@ -176,10 +178,12 @@ test('shows a history read error, retries the same page, and loads older runs', 
         })
       }
     })
-    await page.goto(`${SCHEDULED_JOBS_PAGE}/${scheduleId}`)
+    await page.goto(`${SCHEDULED_JOBS_PAGE}/${scheduleId}`, { waitUntil: 'domcontentloaded' })
 
     const history = page.getByRole('heading', { name: 'Recent Executions' })
     await expect(history).toBeVisible()
+    await expect(page.getByText('Loading execution history…')).toBeVisible()
+    firstRead.resolve()
     await expect(page.getByRole('alert').filter({ hasText: 'Failed to fetch execution history' })).toBeVisible()
     await expect(page.getByText('No executions yet')).toHaveCount(0)
     await maybeCaptureScreenshot(page, 'schedule-history-retry.png')
@@ -190,7 +194,13 @@ test('shows a history read error, retries the same page, and loads older runs', 
     await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(0)
     await maybeCaptureScreenshot(page, 'schedule-history-older-runs.png')
     expect(requests).toEqual(['1', '1', '2'])
+
+    await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Ostatnie wykonania' })).toBeVisible()
+    await maybeCaptureScreenshot(page, 'schedule-history-polish.png')
   } finally {
+    firstRead.resolve()
     await deleteScheduleJob(request, token, scheduleId)
   }
 })

@@ -263,6 +263,14 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
         execution_state: 'attention_required', resolution_outcome: 'confirmed_no_effect', resolved_by_user_id: expect.any(String),
       })
       await maybeCaptureScreenshot(page, 'postgres-incident-resolved.png')
+      await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(panel.getByText('Wstrzymano wykonywanie zadań z kolejki harmonogramu')).toBeVisible()
+      await panel.getByRole('button', { name: 'Sprawdź incydenty harmonogramu' }).click()
+      await expect(panel.getByText('Brak otwartych incydentów w tym zakresie.')).toBeVisible()
+      expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+      await maybeCaptureScreenshot(page, 'postgres-incidents-polish-mobile.png')
     } finally {
       await withClient((client) => client.query('delete from scheduled_job_occurrences where id in ($1, $2)', [incidentId, foreignId]))
       await deleteScheduleJob(request, token, scheduleId)

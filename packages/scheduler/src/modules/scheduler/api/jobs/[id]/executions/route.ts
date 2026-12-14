@@ -61,7 +61,7 @@ export async function GET(
     const externalExecution = isExternalQueueSelected('scheduler-execution')
     const queueStrategy = resolveQueueStrategySetting()
     let usesPostgresOccurrences = externalExecution
-    if (!externalExecution && queueStrategy !== 'async') {
+    if (!externalExecution) {
       try {
         const { providerId } = resolveSchedulerTriggerSelection()
         usesPostgresOccurrences = providerId === 'open-mercato/postgres'
