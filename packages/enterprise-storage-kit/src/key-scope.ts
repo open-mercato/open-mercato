@@ -106,6 +106,8 @@ function validateNamespaceSegment(raw: string | null | undefined): string {
     trimmed === '.' ||
     trimmed === '..' ||
     trimmed === 'public' ||
+    trimmed.startsWith('org_') ||
+    trimmed.startsWith('tenant_') ||
     trimmed.includes('/') ||
     trimmed.includes('\\') ||
     trimmed.includes('..') ||
@@ -320,51 +322,77 @@ export function assertStorageListPrefixScoped(
     options.namespace != null || options.partitionCode != null
       ? validateNamespaceSegment(options.namespace ?? options.partitionCode)
       : null
+  const requireScopeSegments = options.requireScopeSegments !== false
 
   const relativePrefix = stripRequiredPathPrefix(normalizedPrefix, normalizedPathPrefix, true)
+  let effectivePrefix =
+    normalizedPathPrefix && !normalizedPrefix.startsWith(normalizedPathPrefix)
+      ? normalizedPathPrefix
+      : normalizedPrefix
+
   const segments = relativePrefix.split('/').filter(Boolean)
 
-  if (expectedNamespace && segments.length > 0) {
-    const first = segments[0]
-    if (first === 'public') {
-      if (segments.length > 1 && segments[1] !== expectedNamespace) {
+  if (expectedNamespace) {
+    if (segments.length === 0) {
+      if (!validatedScope || !requireScopeSegments) {
+        effectivePrefix = `${normalizedPathPrefix}${expectedNamespace}/`
+      }
+    } else {
+      const first = segments[0]
+      if (first === 'public') {
+        if (segments.length === 1 || segments[1] !== expectedNamespace) {
+          throw new StorageDriverError(
+            'scope_violation',
+            'Storage list prefix does not belong to the requested namespace.',
+          )
+        }
+      } else if (first !== expectedNamespace) {
         throw new StorageDriverError(
           'scope_violation',
           'Storage list prefix does not belong to the requested namespace.',
         )
       }
-    } else if (first !== expectedNamespace) {
-      throw new StorageDriverError(
-        'scope_violation',
-        'Storage list prefix does not belong to the requested namespace.',
-      )
     }
   }
 
+  let orgIndex = -1
+  let tenantIndex = -1
   if (validatedScope) {
-    let foundOrg = false
-    let foundTenant = false
     for (let i = 0; i < segments.length; i += 1) {
       const seg = segments[i]
       if (seg.startsWith('org_')) {
-        if (foundOrg || seg !== validatedScope.orgSegment) {
+        if (orgIndex >= 0 || seg !== validatedScope.orgSegment) {
           throw new StorageDriverError(
             'scope_violation',
             'Storage list prefix targets a different organization scope.',
           )
         }
-        foundOrg = true
+        orgIndex = i
       } else if (seg.startsWith('tenant_')) {
-        if (foundTenant || !foundOrg || segments[i - 1] !== validatedScope.orgSegment || seg !== validatedScope.tenantSegment) {
+        if (
+          tenantIndex >= 0 ||
+          orgIndex < 0 ||
+          i !== orgIndex + 1 ||
+          seg !== validatedScope.tenantSegment
+        ) {
           throw new StorageDriverError(
             'scope_violation',
             'Storage list prefix targets a different tenant scope.',
           )
         }
-        foundTenant = true
+        tenantIndex = i
       }
     }
-    if (options.requireScopeSegments && (!foundOrg || !foundTenant)) {
+    if (expectedNamespace && orgIndex >= 0) {
+      const expectedOrgIndex = segments[0] === 'public' ? 2 : 1
+      if (orgIndex !== expectedOrgIndex) {
+        throw new StorageDriverError(
+          'scope_violation',
+          'Storage list prefix does not match expected namespace/scope layout.',
+        )
+      }
+    }
+    if (requireScopeSegments && (orgIndex < 0 || tenantIndex < 0)) {
       throw new StorageDriverError(
         'scope_violation',
         'Storage list prefix must include the active organization and tenant scope segments.',
@@ -372,7 +400,22 @@ export function assertStorageListPrefixScoped(
     }
   }
 
-  return normalizedPrefix
+  // Clamp boundary-less prefixes ending on namespace, org_*, or tenant_* segments
+  // to a trailing '/' so sibling prefixes (e.g. tenant_t10/ or invoices2/) cannot match.
+  if (effectivePrefix && !effectivePrefix.endsWith('/') && segments.length > 0) {
+    const lastIndex = segments.length - 1
+    const lastSeg = segments[lastIndex]
+    const endsOnNamespace =
+      expectedNamespace !== null &&
+      ((lastIndex === 0 && lastSeg === expectedNamespace) ||
+        (lastIndex === 1 && segments[0] === 'public' && lastSeg === expectedNamespace))
+    const endsOnScope = lastSeg.startsWith('org_') || lastSeg.startsWith('tenant_')
+    if (endsOnNamespace || endsOnScope) {
+      effectivePrefix = `${effectivePrefix}/`
+    }
+  }
+
+  return effectivePrefix
 }
 
 /**

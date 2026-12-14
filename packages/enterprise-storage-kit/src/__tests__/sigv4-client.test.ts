@@ -11,7 +11,9 @@ import {
   SigV4StorageClient,
   assertEnterpriseStorageEnabled,
   assertStorageKeyScoped,
+  buildSigV4Url,
   buildStorageObjectKey,
+  signSigV4Headers,
   signSigV4PresignedUrl,
   toLocalPathFromStream,
 } from '../index'
@@ -562,7 +564,15 @@ describe('SigV4StorageClient (zero-SDK streaming client)', () => {
     const secondPresign = signSigV4PresignedUrl({
       method: 'GET',
       key,
-      config: client.config,
+      config: {
+        bucket,
+        region: 'auto',
+        endpoint: mockServer.baseUrl,
+        accessKeyId: 'AKIA_TEST_KEY',
+        secretAccessKey: 'SENTINEL_SECRET_ACCESS_KEY_999',
+        sessionToken: 'TOK_PRESIGN',
+        forcePathStyle: true,
+      },
       expiresInSeconds: 604800,
       now: fixedNow,
     })
@@ -579,6 +589,235 @@ describe('SigV4StorageClient (zero-SDK streaming client)', () => {
     await expect(client.getObject({ key: 'any/key.txt' })).rejects.toMatchObject({
       code: 'unsafe_endpoint',
     })
+  })
+
+  it('validates bucket syntax to block virtual-hosted authority injection and validates presign origin against SSRF', async () => {
+    for (const badVirtualBucket of [
+      '169.254.169.254#',
+      'evil.com?@',
+      'bad_underscore',
+      'a..b',
+      'UPPERCASE',
+      'bad/slash',
+    ]) {
+      expect(() =>
+        buildSigV4Url(
+          { bucket: badVirtualBucket, endpoint: 'https://s3.example.com', forcePathStyle: false },
+          'k.txt',
+        ),
+      ).toThrow(/bucket/i)
+
+      expect(
+        () =>
+          new SigV4StorageClient({
+            bucket: badVirtualBucket,
+            region: 'auto',
+            endpoint: 'https://s3.example.com',
+            accessKeyId: 'AK',
+            secretAccessKey: 'SK',
+            forcePathStyle: false,
+            env: {},
+          }),
+      ).toThrow(/bucket/i)
+    }
+
+    // Virtual-hosted presign must validate the derived <bucket>.<host> origin, not just config.endpoint
+    const lookedUpHosts: string[] = []
+    const vhostClient = new SigV4StorageClient({
+      bucket: 'tenant-bucket',
+      region: 'auto',
+      endpoint: 'https://s3.storage.example.com',
+      accessKeyId: 'AK',
+      secretAccessKey: 'SK',
+      forcePathStyle: false,
+      env: {},
+      lookupHost: async (hostname) => {
+        lookedUpHosts.push(hostname)
+        if (hostname === 'tenant-bucket.s3.storage.example.com') {
+          return [{ address: '169.254.169.254', family: 4 }]
+        }
+        return [{ address: '93.184.216.34', family: 4 }]
+      },
+    })
+
+    await expect(
+      vhostClient.getSignedUrl({ key: 'k.txt', operation: 'download' }),
+    ).rejects.toMatchObject({ code: 'unsafe_endpoint' })
+    expect(lookedUpHosts).toContain('tenant-bucket.s3.storage.example.com')
+  })
+
+  it('collapses multi-space header values, rejects CR/LF headers, and validates finite expiresInSeconds >= 1', async () => {
+    const fixedNow = new Date('2026-12-14T12:00:00.000Z')
+    const baseCfg = {
+      bucket,
+      region: 'auto',
+      endpoint: mockServer.baseUrl,
+      accessKeyId: 'AK',
+      secretAccessKey: 'SK',
+      forcePathStyle: true,
+    }
+    const built = buildSigV4Url(baseCfg, 'file.txt')
+    const h1 = signSigV4Headers({
+      method: 'PUT',
+      url: built.url,
+      canonicalUri: built.canonicalUri,
+      canonicalQuery: built.canonicalQuery,
+      headers: { 'content-type': '  text/plain;   charset=utf-8  ' },
+      payloadHash: 'UNSIGNED-PAYLOAD',
+      config: baseCfg,
+      now: fixedNow,
+    })
+    const h2 = signSigV4Headers({
+      method: 'PUT',
+      url: built.url,
+      canonicalUri: built.canonicalUri,
+      canonicalQuery: built.canonicalQuery,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      payloadHash: 'UNSIGNED-PAYLOAD',
+      config: baseCfg,
+      now: fixedNow,
+    })
+    expect(h1['content-type']).toBe('text/plain; charset=utf-8')
+    expect(h1.authorization).toBe(h2.authorization)
+
+    expect(() =>
+      signSigV4Headers({
+        method: 'PUT',
+        url: built.url,
+        canonicalUri: built.canonicalUri,
+        canonicalQuery: built.canonicalQuery,
+        headers: { 'x-test': 'bad\r\ninjected: 1' },
+        payloadHash: 'UNSIGNED-PAYLOAD',
+        config: baseCfg,
+      }),
+    ).toThrow(/CR or LF/i)
+
+    for (const badExpiry of [0, -10, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() =>
+        signSigV4PresignedUrl({
+          method: 'GET',
+          key: 'file.txt',
+          config: baseCfg,
+          expiresInSeconds: badExpiry,
+        }),
+      ).toThrow(/expiresInSeconds/i)
+    }
+  })
+
+  it('cancels the underlying Web ReadableStream reader when getStream consumer exits early', async () => {
+    let cancelled = false
+    const webStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]))
+        controller.enqueue(new Uint8Array([5, 6, 7, 8]))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+
+    const client = createClient({
+      fetchImpl: async () => new Response(webStream, { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
+    })
+
+    const { stream } = await client.getStream({ key: 'docs/early-exit.bin' })
+    for await (const chunk of stream) {
+      expect(Buffer.from(chunk).byteLength).toBeGreaterThan(0)
+      break
+    }
+    expect(cancelled).toBe(true)
+  })
+
+  it('does not map NoSuchBucket 404 to object_not_found or silent delete/abort success', async () => {
+    const client = createClient()
+    const noSuchBucketXml = '<Error><Code>NoSuchBucket</Code><Message>Bucket does not exist</Message></Error>'
+
+    mockServer.nextStatusOverride = { method: 'GET', status: 404, body: noSuchBucketXml }
+    await expect(client.getObject({ key: 'docs/a.txt' })).rejects.toMatchObject({
+      code: 'download_failed',
+    })
+
+    mockServer.nextStatusOverride = { method: 'GET', status: 404, body: noSuchBucketXml }
+    await expect(client.getStream({ key: 'docs/a.txt' })).rejects.toMatchObject({
+      code: 'download_failed',
+    })
+
+    mockServer.nextStatusOverride = { method: 'DELETE', status: 404, body: noSuchBucketXml }
+    await expect(client.deleteObject({ key: 'docs/a.txt' })).rejects.toMatchObject({
+      code: 'delete_failed',
+    })
+
+    mockServer.nextStatusOverride = { method: 'DELETE', status: 404, body: noSuchBucketXml }
+    await expect(
+      client.abortMultipartUpload({ key: 'docs/a.txt', uploadId: 'u-1' }),
+    ).rejects.toMatchObject({
+      code: 'delete_failed',
+    })
+
+    // Regular NoSuchKey 404 on DELETE remains idempotent
+    mockServer.nextStatusOverride = {
+      method: 'DELETE',
+      status: 404,
+      body: '<Error><Code>NoSuchKey</Code></Error>',
+    }
+    await expect(client.deleteObject({ key: 'docs/a.txt' })).resolves.toBeUndefined()
+  })
+
+  it('keeps credentials in private fields and scrubs raw credential literals from error messages', async () => {
+    const secretLiteral = 'UNIQUE_RAW_SECRET_VALUE_987654'
+    const tokenLiteral = 'UNIQUE_RAW_SESSION_TOKEN_4321'
+    const client = createClient({
+      accessKeyId: 'UNIQUE_RAW_AK_1122',
+      secretAccessKey: secretLiteral,
+      sessionToken: tokenLiteral,
+    })
+
+    expect('config' in client).toBe(false)
+    const serialized = JSON.stringify(client)
+    expect(serialized).not.toContain(secretLiteral)
+    expect(serialized).not.toContain(tokenLiteral)
+    expect(serialized).not.toContain('UNIQUE_RAW_AK_1122')
+
+    mockServer.nextStatusOverride = {
+      method: 'GET',
+      status: 500,
+      body: `<Error><Code>InternalError</Code><Message>Echoed ${secretLiteral} and ${tokenLiteral}</Message></Error>`,
+    }
+    let caught: unknown
+    try {
+      await client.getObject({ key: 'docs/a.txt' })
+    } catch (err) {
+      caught = err
+    }
+    expect(isStorageDriverError(caught)).toBe(true)
+    if (isStorageDriverError(caught)) {
+      expect(caught.code).toBe('download_failed')
+      expect(caught.message).not.toContain(secretLiteral)
+      expect(caught.message).not.toContain(tokenLiteral)
+    }
+  })
+
+  it('maps aborted multipart stream uploads to timeout and aborts the in-progress multipart upload', async () => {
+    const client = createClient({ partSizeBytes: 32 })
+    const abortController = new AbortController()
+
+    async function* abortingStream(): AsyncGenerator<Buffer> {
+      yield Buffer.alloc(32, 0x41)
+      yield Buffer.alloc(32, 0x42)
+      abortController.abort(new DOMException('User aborted', 'AbortError'))
+      yield Buffer.alloc(32, 0x43)
+    }
+
+    await expect(
+      client.putStream({
+        key: 'exports/org_o1/tenant_t1/1700_aborted.bin',
+        stream: abortingStream(),
+        signal: abortController.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'timeout' })
+
+    expect(mockServer.abortedUploadIds.length).toBeGreaterThanOrEqual(1)
+    expect(mockServer.multipartUploads.size).toBe(0)
   })
 })
 
