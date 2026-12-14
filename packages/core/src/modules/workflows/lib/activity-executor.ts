@@ -88,6 +88,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -1638,6 +1639,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1649,6 +1652,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1756,6 +1761,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }

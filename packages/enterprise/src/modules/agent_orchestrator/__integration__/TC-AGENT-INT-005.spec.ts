@@ -229,11 +229,12 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
       await expect(injectionRow).toBeVisible()
       await expect(injectionRow).toContainText(englishMessage('agent_orchestrator.traces.detail.guardrailPhase.input'))
 
+      const outcomeRow = page.getByTestId('guardrails-integrity-outcome')
       await expect(
-        page.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcomeLabel'), { exact: true }),
+        outcomeRow.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcomeLabel'), { exact: true }),
       ).toBeVisible()
       await expect(
-        page.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcome.needs_review'), {
+        outcomeRow.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcome.needs_review'), {
           exact: true,
         }),
       ).toBeVisible()

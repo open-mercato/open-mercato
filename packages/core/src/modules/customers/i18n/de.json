@@ -2966,6 +2966,7 @@
   "customers.people.list.filters.status": "Status",
   "customers.people.list.filters.tags": "Tags",
   "customers.people.list.noValue": "Nicht gesetzt",
+  "customers.people.list.rowSelectionLabel": "Auswählen: {name}",
   "customers.people.list.searchPlaceholder": "Personen durchsuchen",
   "customers.people.list.title": "Personen",
   "customers.people.mobile.zoneSwitcher.activity": "Aktivität",
