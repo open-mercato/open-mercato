@@ -24,10 +24,20 @@ import { packagesRoot } from './support/moduleSourceDirs'
  * one of several handlers adopted the branch therefore fails, which a plain
  * `source.includes(MAPPER)` check would not catch.
  *
- * It scans module routes in workspace packages and apps. A catch may delegate
- * its error to a statically named local or first-party imported helper. Dynamic
- * calls and routes outside the first-party module trees are outside this guard.
+ * It scans every `route.ts` under `src/modules` in workspace packages and apps
+ * (#5636). A catch may delegate its error to a statically named local or
+ * first-party imported helper. Boundaries this guard does not cover:
  *
+ * - **Route files not named `route.ts`** (for example
+ *   `planner/api/availability-weekly.ts`, `customer_accounts/api/admin/users-invite.ts`)
+ *   are not scanned.
+ * - **A bus call made in another file** is not seen: the bus-call search stays
+ *   inside the route file, so a route whose imported helper calls the bus
+ *   (`devices/api/deviceOps.ts`, `customers/api/entity-roles-factory.ts`,
+ *   `wms/api/inventory/helpers.ts`, `security/api/sudo/_shared.ts`) is not checked.
+ * - **Dynamic calls** (namespace, method or computed calls) and routes outside the
+ *   first-party module trees are not followed. The guard checks that the caught
+ *   error reaches the mapper, not that the catch returns the mapped response.
  * - **A `catch` that swallows rather than rethrows** still satisfies the chain
  *   check as long as an outer clause maps the rejection. That is the case the
  *   batch exemption below exists for; a new route with the same shape has to be

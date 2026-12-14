@@ -93,12 +93,18 @@ route-level one, so moving a bus call up to the handler drops it out of the exem
 [#5636](https://github.com/open-mercato/open-mercato/issues/5636) extends the scan to first-party workspace
 package and app module routes. The guard follows named local and imported helpers that receive the
 caught error, including aliases for imports. Existing module mappers need no exception. The check
-still relies on explicit review for dynamic routing and for nested catches that swallow errors.
+still relies on explicit review for dynamic routing and for nested catches that swallow errors. It
+also does not see route files not named `route.ts` (for example `planner/api/availability-weekly.ts`)
+or a bus call made inside a helper imported from another file (for example
+`devices/api/deviceOps.ts`, `customers/api/entity-roles-factory.ts`); both boundaries are recorded
+in the guard's header comment.
 
 Eleven Agent Orchestrator handlers adopt the existing mapper after their structured CRUD error
 branch. Their success responses, scopes, and statusless error handling are unchanged. Trace ingestion
 continues to use the framework response for an uncaught command error, and its route is included in
 the checked exemption.
+The guided-tours state route (`PUT /api/guided_tours/states/:tourId`), which arrived from the base
+after the scan was widened, maps the rejection after its structured CRUD error branch as well.
 
 ## Non-goals
 
@@ -190,5 +196,5 @@ instead of a generic 500. Omitting `status` keeps the historical behaviour.
 | Direct-`execute` behavior (#5097) | One route test per module family with edited routes: `audit_logs` (redo), `auth` (profile PUT), `customers` (todos), `dictionaries` (entries reorder), `directory` (organization-branding), `feature_toggles` (overrides), `messages` (reply), `resources` (tags assign), `sales` (quotes accept), `staff` (leave-requests accept), `translations` (entity PUT), `warranty_claims` (transition, plus the portal withdraw action), `wms` (warehouse-assignment DELETE) | Each asserts both directions: 422 with the explicit body, and the route's own historical answer for a statusless rejection — generic 400, generic 500, adapter headers preserved (customers), or a rethrow (messages reply and the warranty-claims portal actions, whose catches rethrow unmapped errors). `communication_channels` has no edited route: all nine of its bus call sites are in the uncaught list, and the same is true of the two `auth` ACL routes (`api/roles/acl`, `api/users/acl`) that #5365 added to the base after this change was written. |
 | Batch-route behavior (#5097) | `packages/core/src/modules/eudr/api/plots/import/__tests__/route.interceptor.test.ts` and `packages/core/src/modules/eudr/api/product-mappings/suggestions/apply/__tests__/route.interceptor.test.ts` — one per batch-exempt route, so the exemption rests on observed behavior for both rather than on one route plus an assumption about its twin | Pins what the batch exemption actually buys: an interceptor block on one item — with or without a status — stays a `failed[]` entry on an `HTTP 200` while the rest of the batch proceeds, and a failure raised outside the per-item loop still reaches the route-level generic 500. |
 | Module-level mappers (#5097) | `packages/checkout/src/modules/checkout/api/__tests__/helpers.error-mapping.test.ts`, `packages/enterprise/src/modules/security/api/__tests__/error-mapping.interceptor.test.ts`, `packages/documents/src/modules/documents/api/__tests__/error-mapping.interceptor.test.ts` | Status-carrying rejection, message-derived body, statusless rejection keeping the generic 500, and `CrudHttpError` still mapped first. |
-| Workspace route expansion (#5636) | Static guard and `agent_orchestrator/__tests__/selected-organization-routes.test.ts` | Imported helpers must receive the caught error. A proposal disposition returns the explicit mapped status and response body. A statusless rejection keeps its existing fallback. |
+| Workspace route expansion (#5636) | Static guard, `agent_orchestrator/__tests__/selected-organization-routes.test.ts` and `guided_tours/__tests__/states-route.test.ts` | Imported helpers must receive the caught error. A proposal disposition and a tour-state save return the explicit mapped status and response body. A statusless rejection keeps its existing fallback (rethrow, or the tour route's generic 500). |
 | Discord route (#5097) | `packages/channel-discord/src/modules/channel_discord/api/channels/[id]/ai-auto-reply/__tests__/route.interceptor.test.ts` | A status-carrying rejection is answered verbatim and the route's `afterSuccess` side effect does not run. A statusless rejection keeps the historical rethrow. |
