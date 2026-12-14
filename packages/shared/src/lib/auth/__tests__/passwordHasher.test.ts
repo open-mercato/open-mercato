@@ -397,6 +397,53 @@ describe('createPasswordHasher', () => {
       expect(argon2.hash).toHaveBeenCalledTimes(1)
     })
 
+    it('pads real lower-cost Argon2id hashes and keeps their credentials valid', async () => {
+      const realArgon2 = await import('@node-rs/argon2')
+      const padHash = jest.fn((password: string, params: typeof current) => realArgon2.hash(password, params))
+      const loadArgon2 = async () => ({ hash: padHash, verify: realArgon2.verify })
+      const configured = { memoryCost: 2048, timeCost: 2, parallelism: 1 }
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: configured }), { loadArgon2 })
+      await hasher.equalizeTiming('warm-up')
+
+      for (const historical of [{ ...configured, memoryCost: 1024 }, { ...configured, timeCost: 1 }]) {
+        const stored = await realArgon2.hash('Secret#1', historical)
+        padHash.mockClear()
+        await expect(hasher.verify('Secret#1', stored)).resolves.toBe(true)
+        await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
+        expect(hasher.needsRehash(stored)).toBe(true)
+        expect(padHash.mock.calls.map(([, params]) => params)).toEqual([
+          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
+          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
+        ])
+      }
+    })
+
+    it('pads with whole lane-aligned memory blocks when parallelism is above one', async () => {
+      const configured = { memoryCost: 2048, timeCost: 3, parallelism: 3 }
+      const argon2 = fakeArgon2(argon2Hash(configured, phcBase64(16, 3)))
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: configured }), { loadArgon2: async () => argon2 })
+
+      await expect(hasher.verify('wrong', argon2Hash({ ...configured, memoryCost: 1024 }))).resolves.toBe(false)
+
+      expect(argon2.hash.mock.calls.map(([, params]) => params)).toEqual([
+        configured,
+        { memoryCost: 1524, timeCost: 2, parallelism: 3 },
+      ])
+    })
+
+    it('keeps a correct historical credential valid when padding fails', async () => {
+      const stored = argon2Hash({ ...current, timeCost: 1 })
+      const argon2 = fakeArgon2(timingHash)
+      argon2.verify.mockResolvedValueOnce(true)
+      argon2.hash
+        .mockImplementationOnce(async () => timingHash)
+        .mockRejectedValueOnce(new Error('[internal] Synthetic padding failure'))
+      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
+
+      await expect(hasher.verify('correct', stored)).resolves.toBe(true)
+      expect(argon2.hash).toHaveBeenCalledTimes(2)
+    })
+
     it('uses the configured dummy when the verifier rejects a lower-cost hash', async () => {
       const stored = argon2Hash({ ...current, timeCost: 1 })
       const argon2 = fakeArgon2(timingHash)

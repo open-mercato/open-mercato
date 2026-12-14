@@ -70,6 +70,8 @@ export interface PasswordHasher {
   needsRehash(storedHash: string): boolean
   /**
    * Spend the configured dummy verification work without account data.
+   * Login flows call it on every branch that has no stored hash to compare
+   * against, so response latency does not reveal whether an account exists.
    */
   equalizeTiming(password: string): Promise<void>
 }
@@ -403,7 +405,18 @@ export function createPasswordHasher(
         await argon2.verify(timingHash, password)
         return false
       }
-      if (padding) await argon2.hash(password, padding)
+      if (padding) {
+        try {
+          await argon2.hash(password, padding)
+        } catch {
+          try {
+            getTelemetryRuntime()?.reportError(new Error('[internal] Password verification padding failed'), {
+              module: 'shared',
+              code: 'shared.password_hash_padding_failed',
+            })
+          } catch {}
+        }
+      }
       return matched
     })
   }
