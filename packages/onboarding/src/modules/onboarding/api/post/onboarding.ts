@@ -179,51 +179,7 @@ export async function POST(req: Request) {
           },
         })
       } catch (err) {
-<<<<<<< HEAD
         logger.error('Existing account notice email failed', { err })
-=======
-        if (err instanceof Error && err.message.startsWith('PENDING_REQUEST:')) {
-          // The pending-request window is an anti-spam throttle, not a caller-visible state:
-          // reporting it would let two probes rebuild the enumeration oracle, because the
-          // window only ever exists for an address that has no account.
-          logger.info('Onboarding request throttled by pending verification')
-          return acceptedResponse()
-        }
-        throw err
-      }
-
-      const verifyUrl = `${baseUrl}/api/onboarding/onboarding/verify?token=${token}`
-
-      const firstName = request.firstName || parsed.data.firstName
-      const hasMarketingConsent = request.marketingConsent === true
-      const marketingConsentText = hasMarketingConsent
-        ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
-        : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
-      const subject = translate('onboarding.email.subject', 'Confirm your email to finish onboarding')
-      const emailCopy = {
-        preview: translate('onboarding.email.preview', 'Confirm your email to activate your Open Mercato workspace'),
-        heading: translate('onboarding.email.heading', 'Welcome to Open Mercato'),
-        greeting: translate('onboarding.email.greeting', 'Hi {firstName},', { firstName }),
-        body: translate(
-          'onboarding.email.body',
-          'We just need to confirm your email address to finish setting up the organization {organizationName}.',
-          { organizationName: request.organizationName },
-        ),
-        cta: translate('onboarding.email.cta', 'Confirm email & activate workspace'),
-        expiry: translate(
-          'onboarding.email.expiry',
-          "The link will expire in 24 hours. If you didn't request this, you can safely ignore this message.",
-        ),
-        marketingConsent: marketingConsentText,
-        footer: translate('onboarding.email.footer', 'Open Mercato · Onboarding service'),
-      }
-      const emailReact = VerificationEmail({ verifyUrl, copy: emailCopy })
-      try {
-        await sendEmail({ to: request.email, subject, react: emailReact })
-      } catch (err) {
-        await service.clearLastEmailSent(request)
-        logger.error('Verification email failed', { err })
->>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
         return emailSendFailedResponse()
       }
       return acceptedResponse()
@@ -275,8 +231,7 @@ export async function POST(req: Request) {
     try {
       await sendEmail({ to: request.email, subject, react: emailReact })
     } catch (err) {
-      request.lastEmailSentAt = null
-      await em.flush()
+      await service.clearLastEmailSent(request)
       logger.error('Verification email failed', { err })
       return emailSendFailedResponse()
     }
