@@ -1491,7 +1491,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-http-compat@npm:^2.2.0, @azure/core-http-compat@npm:^2.4.0":
+"@azure/core-http-compat@npm:^2.1.2, @azure/core-http-compat@npm:^2.2.0, @azure/core-http-compat@npm:^2.4.0":
   version: 2.5.0
   resolution: "@azure/core-http-compat@npm:2.5.0"
   dependencies:
@@ -1531,7 +1531,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.19.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0, @azure/core-rest-pipeline@npm:^1.8.0":
+"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.18.0, @azure/core-rest-pipeline@npm:^1.19.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0, @azure/core-rest-pipeline@npm:^1.8.0":
   version: 1.25.1
   resolution: "@azure/core-rest-pipeline@npm:1.25.1"
   dependencies:
@@ -1664,6 +1664,24 @@ __metadata:
     "@azure/msal-common": "npm:16.17.0"
     jsonwebtoken: "npm:^9.0.0"
   checksum: 10/21ed4847535855508af634cf28da865790d3234ab683e9f056dc482139180a832e0239fa36aeb22de2b5511e364fda0c7181e9de50b233dbe5ff2523c0dd19ef
+  languageName: node
+  linkType: hard
+
+"@azure/search-documents@npm:^12.2.0":
+  version: 12.2.0
+  resolution: "@azure/search-documents@npm:12.2.0"
+  dependencies:
+    "@azure/core-auth": "npm:^1.9.0"
+    "@azure/core-client": "npm:^1.9.2"
+    "@azure/core-http-compat": "npm:^2.1.2"
+    "@azure/core-paging": "npm:^1.6.2"
+    "@azure/core-rest-pipeline": "npm:^1.18.0"
+    "@azure/core-tracing": "npm:^1.2.0"
+    "@azure/core-util": "npm:^1.11.0"
+    "@azure/logger": "npm:^1.1.4"
+    events: "npm:^3.0.0"
+    tslib: "npm:^2.8.1"
+  checksum: 10/4113d7cb3079de753cc6b15fad0864bcf7c9fcc0085f1d9893d83cbb26de6a63bc4107e9142280e23337b4d6793e19c6a6f63d52fb272fdcfa941d3b7677082b
   languageName: node
   linkType: hard
 
@@ -12366,6 +12384,24 @@ __metadata:
     "@open-mercato/enterprise-search-kit": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@opensearch-project/opensearch": "npm:^3.10.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/search": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-search-azure-ai-search@workspace:packages/enterprise-search-azure-ai-search":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-search-azure-ai-search@workspace:packages/enterprise-search-azure-ai-search"
+  dependencies:
+    "@azure/identity": "npm:^4.14.1"
+    "@azure/search-documents": "npm:^12.2.0"
+    "@open-mercato/enterprise-search-kit": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.4.0"
     jest: "npm:^30.4.2"

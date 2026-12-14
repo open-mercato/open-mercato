@@ -37,11 +37,11 @@
     "directory": "packages/enterprise-search-azure-ai-search"
   },
   "dependencies": {
-    "@open-mercato/shared": "workspace:*",
-    "zod": "^4.6.6",
-    "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@azure/identity": "^4.14.1",
     "@azure/search-documents": "^12.2.0",
-    "@azure/identity": "^4.14.1"
+    "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
   },
   "private": true,
   "peerDependencies": {
