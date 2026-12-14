@@ -1,5 +1,11 @@
 import { randomBytes, randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
+=======
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> a4b23bcdce (fix(sales): validate organization ownership before initializing document numbers (#10686) (#12110))
 import { SalesSettings } from '../data/entities'
 import {
   DEFAULT_ORDER_NUMBER_FORMAT,
@@ -267,17 +273,35 @@ export class SalesDocumentNumberGenerator {
   private async ensureSequence(kind: SalesDocumentNumberKind, scope: Scope): Promise<void> {
     const rows = await this.em.getConnection().execute<{ id: string }[]>(
       `
+<<<<<<< HEAD
         insert into sales_document_sequences (id, organization_id, tenant_id, document_kind, current_value, created_at, updated_at)
         values (gen_random_uuid(), ?, ?, ?, 0, now(), now())
+=======
+        insert into sales_document_sequences (id, organization_id, tenant_id, document_kind, current_value, uses_counter, created_at, updated_at)
+        select gen_random_uuid(), organization.id, organization.tenant_id, ?, 0, ?, now(), now()
+          from organizations as organization
+         where organization.id = ? and organization.tenant_id = ? and organization.deleted_at is null
+>>>>>>> a4b23bcdce (fix(sales): validate organization ownership before initializing document numbers (#10686) (#12110))
         on conflict (organization_id, tenant_id, document_kind)
         do update set updated_at = now()
         returning id
       `,
+<<<<<<< HEAD
       [scope.organizationId, scope.tenantId, kind]
     )
     const registryId = rows?.[0]?.id
     if (!registryId) {
       throw new Error('[internal] Could not resolve a sales document sequence registry row')
+=======
+      [kind, usesCounter, scope.organizationId, scope.tenantId]
+    )
+    const registry = rows?.[0]
+    if (!registry) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('api.errors.forbidden', 'Forbidden'),
+      })
+>>>>>>> a4b23bcdce (fix(sales): validate organization ownership before initializing document numbers (#10686) (#12110))
     }
     await createDocumentSequence(this.em, registryId)
   }
