@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createContainer } from 'awilix'
 import { getProcessDiRegistrar } from '../../di/process-registrar'
+import { registerTelemetryRuntime } from '../../telemetry/runtime'
 
 const generatedExports: Record<string, string> = {
   // Jest evaluates file-URL imports through its CommonJS runtime in this suite.
@@ -119,14 +120,33 @@ describe('loadBootstrapData esbuild lifecycle', () => {
   })
 
   it('falls back to separate builds when the shared build fails, then rejoins the shared build', async () => {
+    const sharedBuildError = new Error('shared build failed')
     mockBuild.mockImplementationOnce(async () => {
-      throw new Error('shared build failed')
+      throw sharedBuildError
+    })
+    const reportError = jest.fn()
+    const unregisterTelemetry = registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
     })
 
-    const data = await loadBootstrapData(appRoot)
+    let data: Awaited<ReturnType<typeof loadBootstrapData>>
+    try {
+      data = await loadBootstrapData(appRoot)
+    } finally {
+      unregisterTelemetry()
+    }
 
     expect(data.modules).toEqual([])
     expect(mockBuild).toHaveBeenCalledTimes(1 + generatedNames.length)
+    expect(reportError).toHaveBeenCalledWith(sharedBuildError, {
+      module: 'shared',
+      code: 'shared.bootstrap_shared_build_failed',
+    })
     const metadataPath = path.join(appRoot, '.mercato', 'generated', 'modules.cli.generated.mjs.cache.json')
     expect(JSON.parse(fs.readFileSync(metadataPath, 'utf8')).isolated).toBe(true)
 

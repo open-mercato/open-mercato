@@ -6,7 +6,7 @@ import { findAppRoot, type AppRoot } from './appResolver'
 import { registerEntityIds } from '../encryption/entityIds'
 import { createLogger } from '../logger'
 import { parseBooleanWithDefault } from '../boolean'
-import { getTelemetryRuntime } from '../telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
 import {
   CacheProviderError,
   readCacheProviderManifest,
@@ -704,7 +704,7 @@ function pruneStaleChunks(generatedDir: string, currentChunks: Set<string>): voi
   if (!fs.existsSync(chunkDir)) return
   const cutoff = Date.now() - STALE_CHUNK_MIN_AGE_MS
   for (const fileName of fs.readdirSync(chunkDir)) {
-    const chunkPath = path.join(chunkDir, fileName)
+    const chunkPath = path.resolve(chunkDir, fileName)
     if (currentChunks.has(chunkPath)) continue
     try {
       if (fs.statSync(chunkPath).mtimeMs < cutoff) fs.rmSync(chunkPath, { force: true })
@@ -790,7 +790,7 @@ async function buildSharedBootstrapEntries(
 
     const chunkPaths = Object.keys(result.metafile.outputs)
       .map((outputPath) => path.resolve(appDir, outputPath))
-      .filter((outputPath) => !entries.some((entry) => entry.outFile === outputPath))
+      .filter((outputPath) => !builtOutputs.has(outputPath))
     const buildId = crypto.randomUUID()
     const chunks = chunkPaths.map((chunkPath) => path.relative(generatedDir, chunkPath))
     const dependencies = {
@@ -817,6 +817,7 @@ async function buildSharedBootstrapEntries(
       'Shared bootstrap build failed; compiling bootstrap entries separately, so app module state may be duplicated across registries',
       { err },
     )
+    reportTelemetryError(err, { module: 'shared', code: 'shared.bootstrap_shared_build_failed' })
     return null
   }
 }
@@ -952,11 +953,12 @@ function recordBootstrapRegistrationsMissing(): void {
 }
 
 function resolveAppRootOrThrow(appRoot?: string): AppRoot {
-  const resolved: AppRoot | null = appRoot
+  const normalizedAppRoot = appRoot ? path.resolve(appRoot) : null
+  const resolved: AppRoot | null = normalizedAppRoot
     ? {
-        generatedDir: path.join(appRoot, '.mercato', 'generated'),
-        appDir: appRoot,
-        mercatoDir: path.join(appRoot, '.mercato'),
+        generatedDir: path.join(normalizedAppRoot, '.mercato', 'generated'),
+        appDir: normalizedAppRoot,
+        mercatoDir: path.join(normalizedAppRoot, '.mercato'),
       }
     : findAppRoot()
 

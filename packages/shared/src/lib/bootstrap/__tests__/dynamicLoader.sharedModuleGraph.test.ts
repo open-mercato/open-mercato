@@ -123,9 +123,9 @@ function probeInNode(appRoot: string, env: Record<string, string> = {}): ProbeRe
   )) as ProbeResult
 }
 
-function readCacheMetadata(appRoot: string, baseName: string): { isolated?: boolean; buildId?: string } {
+function readCacheMetadata(appRoot: string, baseName: string): { isolated?: boolean; buildId?: string; chunks?: string[] } {
   const metadataPath = path.join(appRoot, '.mercato/generated', `${baseName}.mjs.cache.json`)
-  return JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as { isolated?: boolean; buildId?: string }
+  return JSON.parse(fs.readFileSync(metadataPath, 'utf8')) as { isolated?: boolean; buildId?: string; chunks?: string[] }
 }
 
 function snapshotCompiledOutputs(appRoot: string): Record<string, number> {
@@ -350,5 +350,18 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
 
     expect(switchedOffAgain.evaluations).toBe(3)
     expect(readCacheMetadata(appRoot, 'modules.cli.generated').isolated).toBe(true)
+  })
+
+  it('tracks only chunk outputs when loadBootstrapData receives a relative appRoot', () => {
+    const appRoot = createAppRoot()
+    const relativeAppRoot = path.relative(process.cwd(), appRoot)
+
+    const result = probeInNode(relativeAppRoot)
+
+    expect(result.evaluations).toBe(1)
+    expect(result.sameStore).toBe(true)
+    const chunks = readCacheMetadata(appRoot, 'modules.cli.generated').chunks ?? []
+    expect(chunks.length).toBeGreaterThan(0)
+    expect(chunks.every((chunk) => chunk.startsWith('chunks/'))).toBe(true)
   })
 })
