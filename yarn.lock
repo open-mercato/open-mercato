@@ -11764,6 +11764,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-event-transport-kafka@workspace:packages/enterprise-event-transport-kafka":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-event-transport-kafka@workspace:packages/enterprise-event-transport-kafka"
+  dependencies:
+    "@open-mercato/enterprise-kafka-kit": "workspace:*"
+    "@open-mercato/events": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    pg: "npm:8.23.0"
+    testcontainers: "npm:^12.0.4"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@open-mercato/events": ^0.11.0
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-kafka-kit@workspace:*, @open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-kafka-kit@workspace:packages/enterprise-kafka-kit"
@@ -12302,6 +12322,7 @@ __metadata:
     pg: "npm:8.23.0"
     ts-jest: "npm:^29.4.12"
     typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 

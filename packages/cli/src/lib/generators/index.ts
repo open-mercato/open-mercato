@@ -25,3 +25,4 @@ export {
 export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'
 export { generateSchedulerProviders, type SchedulerProvidersOptions } from './scheduler-providers'
 export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
+export { generateEventTransportProviders, type EventTransportProvidersOptions } from './event-transport-providers'
