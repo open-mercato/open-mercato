@@ -4,6 +4,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('onboarding').child({ component: 'verify' })
 
+export const ONBOARDING_PROCESSING_LOCK_MS = 15 * 60 * 1000
 export const PROVISIONING_LEASE_STALE_MS = 60 * 1000
 export const PROVISIONING_LEASE_HEARTBEAT_MS = 5 * 1000
 
