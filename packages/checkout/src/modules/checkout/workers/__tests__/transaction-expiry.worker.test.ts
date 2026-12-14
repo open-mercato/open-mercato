@@ -267,6 +267,7 @@ describe('checkout transaction-expiry worker', () => {
           { id: 'txn-2', gatewayTransactionId: 'gateway-2', createdAt, ...scope },
         ])
         .mockResolvedValueOnce([{ id: 'txn-3', createdAt, ...scope }])
+        .mockResolvedValueOnce([])
       if (gatewayState === 'unavailable') {
         mockPaymentGatewayService.getPaymentStatus
           .mockRejectedValueOnce(new Error('gateway unavailable'))
@@ -279,13 +280,14 @@ describe('checkout transaction-expiry worker', () => {
 
       await handle({ ...baseJob, payload: { batchSize: 2, ...scope } } as QueuedJob<CheckoutExpiryJob>, mockContext)
 
-      expect(findWithDecryption).toHaveBeenCalledTimes(2)
+      expect(findWithDecryption).toHaveBeenCalledTimes(3)
       expect(findWithDecryption).toHaveBeenNthCalledWith(
         2, mockEm, CheckoutTransaction,
         expect.objectContaining({
-          ...scope,
-          status: 'processing',
-          $or: [{ createdAt: { $gt: createdAt } }, { createdAt, id: { $gt: 'txn-2' } }],
+          $and: expect.arrayContaining([
+            expect.objectContaining(scope),
+            { $or: [{ createdAt: { $gt: createdAt } }, { createdAt, id: { $gt: 'txn-2' } }] },
+          ]),
         }),
         { limit: 2, orderBy: { createdAt: 'ASC', id: 'ASC' } },
         scope,
@@ -337,5 +339,103 @@ describe('checkout transaction-expiry worker', () => {
       }
     },
   )
+
+  describe('dual expiry windows for unpaid reservations vs active processing sessions (#10697)', () => {
+    const originalUnpaidMinutes = process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES
+    const originalProcessingMinutes = process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+      if (originalUnpaidMinutes === undefined) delete process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES
+      else process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES = originalUnpaidMinutes
+      if (originalProcessingMinutes === undefined) delete process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES
+      else process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES = originalProcessingMinutes
+    })
+
+    it('uses 15-minute default cutoff for unpaid pending reservations and 2-hour default cutoff for active processing sessions', async () => {
+      delete process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES
+      delete process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES
+      const fixedNow = new Date('2026-08-01T12:00:00.000Z').getTime()
+      jest.spyOn(Date, 'now').mockReturnValue(fixedNow)
+
+      const { default: handle } = await import('../transaction-expiry.worker')
+      const scope = { tenantId: 'tenant-456', organizationId: 'org-123' }
+
+      // Simulate an in-memory set of transactions at 20 minutes old:
+      // - unpaid pending reservation (20m old) -> should match Pass 1 (15m cutoff)
+      // - unpaid anonymous submit session with paymentStatus='pending' (20m old) -> should match Pass 1
+      // - active processing session with gateway activity (20m old) -> should NOT match Pass 1 or Pass 2 (2h cutoff)
+      const twentyMinutesAgo = new Date(fixedNow - 20 * 60 * 1000)
+      const records = [
+        { id: 'txn-unpaid-pending', status: 'pending', gatewayTransactionId: null, paymentStatus: null, createdAt: twentyMinutesAgo, ...scope },
+        { id: 'txn-unpaid-submit', status: 'processing', gatewayTransactionId: 'gw-unpaid', paymentStatus: 'pending', createdAt: twentyMinutesAgo, ...scope },
+        { id: 'txn-active-processing', status: 'processing', gatewayTransactionId: 'gw-active', paymentStatus: 'processing', createdAt: twentyMinutesAgo, ...scope },
+      ]
+
+      findWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+        const cutoff = (where.createdAt as { $lt: Date }).$lt
+        if (Array.isArray(where.$or) && where.status !== 'processing') {
+          return records.filter((row) =>
+            row.createdAt < cutoff
+            && (row.status === 'pending'
+              || (row.status === 'processing' && (row.gatewayTransactionId === null || row.paymentStatus === 'pending'))),
+          )
+        }
+        return records.filter((row) =>
+          row.createdAt < cutoff
+          && row.status === 'processing'
+          && row.gatewayTransactionId !== null
+          && (row.paymentStatus === null || row.paymentStatus !== 'pending'),
+        )
+      })
+      mockPaymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'pending' })
+      mockPaymentGatewayService.cancelPayment.mockResolvedValue({ status: 'cancelled' })
+
+      await handle({ ...baseJob, payload: scope } satisfies QueuedJob<CheckoutExpiryJob>, mockContext)
+
+      expect(findWithDecryption).toHaveBeenCalledTimes(2)
+      const pass1Where = findWithDecryption.mock.calls[0]?.[2] as Record<string, unknown>
+      const pass2Where = findWithDecryption.mock.calls[1]?.[2] as Record<string, unknown>
+
+      expect(pass1Where.createdAt).toEqual({ $lt: new Date(fixedNow - 15 * 60 * 1000) })
+      expect(pass1Where.$or).toEqual([
+        { status: 'pending' },
+        { status: 'processing', gatewayTransactionId: null },
+        { status: 'processing', paymentStatus: 'pending' },
+      ])
+      expect(pass2Where.createdAt).toEqual({ $lt: new Date(fixedNow - 120 * 60 * 1000) })
+      expect(pass2Where.status).toBe('processing')
+      expect(pass2Where.gatewayTransactionId).toEqual({ $ne: null })
+
+      const expiredIds = mockCommandBus.execute.mock.calls.map((call) => (call[1] as { input: { id: string } }).input.id)
+      expect(expiredIds).toEqual(['txn-unpaid-pending', 'txn-unpaid-submit'])
+      expect(expiredIds).not.toContain('txn-active-processing')
+    })
+
+    it('honors CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES and CHECKOUT_PROCESSING_EXPIRY_MINUTES overrides', async () => {
+      process.env.CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES = '5'
+      process.env.CHECKOUT_PROCESSING_EXPIRY_MINUTES = '180'
+      const fixedNow = new Date('2026-08-01T12:00:00.000Z').getTime()
+      jest.spyOn(Date, 'now').mockReturnValue(fixedNow)
+
+      const { default: handle } = await import('../transaction-expiry.worker')
+      const scope = { tenantId: 'tenant-456', organizationId: 'org-123' }
+
+      await handle({ ...baseJob, payload: scope } satisfies QueuedJob<CheckoutExpiryJob>, mockContext)
+
+      const pass1Where = findWithDecryption.mock.calls[0]?.[2] as Record<string, unknown>
+      const pass2Where = findWithDecryption.mock.calls[1]?.[2] as Record<string, unknown>
+      expect(pass1Where.createdAt).toEqual({ $lt: new Date(fixedNow - 5 * 60 * 1000) })
+      expect(pass2Where.createdAt).toEqual({ $lt: new Date(fixedNow - 180 * 60 * 1000) })
+    })
+
+    it('falls back to default windows when env values are invalid or non-positive', async () => {
+      const { resolveExpiryTimeoutMs, DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES, DEFAULT_PROCESSING_EXPIRY_MINUTES } = await import('../transaction-expiry.worker')
+      expect(resolveExpiryTimeoutMs(undefined, DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES)).toBe(15 * 60 * 1000)
+      expect(resolveExpiryTimeoutMs('0', DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES)).toBe(15 * 60 * 1000)
+      expect(resolveExpiryTimeoutMs('-10', DEFAULT_UNPAID_RESERVATION_EXPIRY_MINUTES)).toBe(15 * 60 * 1000)
+      expect(resolveExpiryTimeoutMs('not-a-number', DEFAULT_PROCESSING_EXPIRY_MINUTES)).toBe(120 * 60 * 1000)
+    })
+  })
 
 })
