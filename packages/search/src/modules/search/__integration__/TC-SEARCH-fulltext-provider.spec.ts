@@ -16,7 +16,7 @@ test('full-text diagnostics and search routes agree on the active provider', asy
   expect(detail.ok()).toBe(true)
   expect(aggregate.ok()).toBe(true)
   const diagnostics = await detail.json()
-  expect((await aggregate.json()).fulltextConfigured).toBe(diagnostics.configured)
+  expect((await aggregate.json()).settings.fulltextConfigured).toBe(diagnostics.configured)
   expect(['legacy', 'explicit', 'none']).toContain(diagnostics.selection.source)
   if (diagnostics.configured) {
     expect(diagnostics.activeDriver.id).toBeTruthy()
