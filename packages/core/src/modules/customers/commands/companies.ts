@@ -1046,7 +1046,7 @@ const updateCompanyCommand = {
     let relationshipTypes: CompanyRelationshipTypeChange | undefined
     let relationshipTypesChanged = false
     let prepared: PreparedLegacyUpdate | undefined
-    let contactPoints: LegacyUpdateLog = { version: 1, kinds: {} }
+    let contactPoints: LegacyUpdateLog | undefined
     await withAtomicFlush(em, [
       ...(hasProjection || requested !== undefined ? [async () => {
         let version: Date | string
@@ -1154,7 +1154,8 @@ const updateCompanyCommand = {
 
     // Expose the freshly-bumped updatedAt so the CRUD update response can hand it to
     // inline-edit detail pages for sequential-save lock-token refresh (#2055).
-    return rememberParentContactLog({ entityId: record.id, updatedAt: record.updatedAt, ...(relationshipTypes ? { relationshipTypes } : {}) }, contactPoints)
+    const result = { entityId: record.id, updatedAt: record.updatedAt, ...(relationshipTypes ? { relationshipTypes } : {}) }
+    return contactPoints ? rememberParentContactLog(result, contactPoints) : result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1184,7 +1185,7 @@ const updateCompanyCommand = {
         undo: {
           before,
           after: afterSnapshot ?? null,
-          contactPoints,
+          ...(contactPoints ? { contactPoints } : {}),
           ...(relationshipTypes ? { relationshipTypes } : {}),
         } satisfies CompanyUpdateUndoPayload,
       },

@@ -1209,7 +1209,7 @@ const updatePersonCommand = {
     let record!: CustomerEntity
     let profile!: CustomerPersonProfile
     let preparedContacts: Awaited<ReturnType<typeof prepareLegacyUpdate>> | undefined
-    let contactPoints: LegacyUpdateLog = { version: 1, kinds: {} }
+    let contactPoints: LegacyUpdateLog | undefined
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       async () => {
@@ -1375,7 +1375,8 @@ const updatePersonCommand = {
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(record)])
 
     // Expose the freshly-bumped updatedAt for inline-edit sequential-save lock refresh (#2055).
-    return rememberParentContactLog({ entityId: record.id, updatedAt: record.updatedAt }, contactPoints)
+    const result = { entityId: record.id, updatedAt: record.updatedAt }
+    return contactPoints ? rememberParentContactLog(result, contactPoints) : result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1404,7 +1405,7 @@ const updatePersonCommand = {
         undo: {
           before,
           after: afterSnapshot ?? null,
-          contactPoints,
+          ...(contactPoints ? { contactPoints } : {}),
         } satisfies PersonUpdateUndoPayload,
       },
     }

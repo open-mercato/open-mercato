@@ -5,6 +5,7 @@ import { asValue, createContainer } from 'awilix'
 import { commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { answerMissingWriteDek } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerContactPoint, CustomerEntity, CustomerPersonProfile } from '../../data/entities'
 import { emitCustomersEvent } from '../../events'
 import '../people'
@@ -26,17 +27,19 @@ const privateSource = 'private delivery provenance'
 const ciphertext = 'AAAAAAAAAAAAAAAA:AQ==:AAAAAAAAAAAAAAAAAAAAAA==:v1'
 type Op = 'create' | 'update' | 'delete'
 type Input = Record<string, unknown>
-type Row = CustomerEntity | CustomerPersonProfile | CustomerContactPoint
+type Row = CustomerEntity | CustomerPersonProfile | CustomerContactPoint | Organization
 type RowClass = new () => Row
 const command = (op: Op) => commandRegistry.get<Input, { entityId: string }>(`customers.people.${op}`)!
 
-function fixture() {
+function fixture(organizationTenantId = scope.tenantId) {
   const parent: CustomerEntity = Object.assign(new CustomerEntity(), {
     ...scope, id: personId, kind: 'person' as const, displayName: 'Ada Hill', updatedAt: clock,
     deletedAt: null, primaryEmail: original, primaryPhone: null,
   })
   const profile = Object.assign(new CustomerPersonProfile(), { ...scope, id: randomUUID(), entity: parent, firstName: 'Ada', lastName: 'Hill' })
-  const records = new Map<string, Row>([[parent.id, parent], [profile.id, profile]])
+  const tenant = Object.assign(new Tenant(), { id: organizationTenantId })
+  const organization = Object.assign(new Organization(), { id: scope.organizationId, tenant, deletedAt: null })
+  const records = new Map<string, Row>([[parent.id, parent], [profile.id, profile], [organization.id, organization]])
   const points = () => [...records.values()].filter((row): row is CustomerContactPoint => row instanceof CustomerContactPoint)
   function seed(value: string, props: Partial<CustomerContactPoint> = {}) {
     const row = Object.assign(new CustomerContactPoint(), {
@@ -232,6 +235,16 @@ it('requires readable provenance for a touched row and skips it when the profile
   await setup.update({ primaryEmail: original, displayName: 'Already reconciled' })
   await expect(setup.update({ primaryEmail: updated })).rejects.toMatchObject({ status: 500, body: { code: 'CONTACT_POINT_UNREADABLE' } })
   expect(setup.parent.primaryEmail).toBe(original)
+})
+
+it('refuses to create a person and contact points in an organization belonging to another tenant', async () => {
+  const setup = fixture(randomUUID())
+  const originalIds = Array.from(setup.records.keys())
+  await expect(setup.run('create', { ...scope, firstName: 'Ada', lastName: 'Hill', primaryEmail: updated }))
+    .rejects.toMatchObject({ status: 403 })
+  expect(Array.from(setup.records.keys())).toEqual(originalIds)
+  expect(setup.points()).toEqual([])
+  expect(emitCustomersEvent).not.toHaveBeenCalled()
 })
 
 it('create undo rejects new tombstones and create redo restores the original ids', async () => {
