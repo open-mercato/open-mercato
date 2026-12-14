@@ -18,19 +18,19 @@ Every route below resolves "the current cart" from the `X-Cart-Token` header —
 A guest cart needs nothing else. An **identified** cart — one that belongs to a signed-in buyer, because it was created or read with that buyer's customer session — answers only when the request also carries **that buyer's own customer session**: the `customer_auth_token` cookie or an `Authorization: Bearer <customer JWT>` header. Without it, with another buyer's session, or with a staff JWT, every `/api/cart/current/*` route answers the same `404` as an unknown token and changes nothing. Forward the session with the token on every call for a signed-in buyer, and start a new guest cart after logout instead of reusing the old token; a later login merges the guest cart into the buyer's cart as before.
 
 ```bash
-curl -s "$BASE_URL/cart/current" \
-  -H "X-Cart-Token: $CART_TOKEN" \
-  -H "Authorization: Bearer $CUSTOMER_JWT"
-```
-
-```bash
 export BASE_URL="http://localhost:3000/api"
 export CART_TOKEN="<token from POST /cart/current>"
+export CUSTOMER_JWT="<the signed-in buyer's customer JWT>"
 
 curl -s -X POST "$BASE_URL/cart/current" \
   -H "Content-Type: application/json" -d '{}'
 
 curl -s "$BASE_URL/cart/current" -H "X-Cart-Token: $CART_TOKEN"
+
+# an identified cart: the token plus that buyer's customer session
+curl -s "$BASE_URL/cart/current" \
+  -H "X-Cart-Token: $CART_TOKEN" \
+  -H "Authorization: Bearer $CUSTOMER_JWT"
 ```
 
 All routes below are anonymous/storefront-only (`requireAuth: false` — scope, channel and store are resolved server-side via `storeContextService`, never accepted as caller input). A request body of `{}` where none of the fields are optional is still required and validated with `.strict()`: an unrecognized field is rejected, not ignored.

@@ -22,7 +22,7 @@
 | 1 | 1.5 | Real-PostgreSQL merge identity race on the CA0b harness | inline | done | 6264d1a737 |
 | 2 | 2.1 | OpenAPI 404 descriptions and the storefront cart API docs | inline | done | d7748a69c1 |
 | 2 | 2.2 | TC-CART-BIND-01-06 Playwright suite | inline | done | 76a7394767 |
-| 2 | 2.3 | Upgrade note, security-exception record and spec rev 10.11 | inline | todo | — |
+| 2 | 2.3 | Upgrade note, security-exception record and spec rev 10.11 | inline | done | 9acec0515b |
 | 3 | 3.1 | Name the core-team waiver signer in the security-exception record (RL-17) | inline | todo | — |
 
 `Exec` is `inline` for every Step: Steps 1.2–1.4 share one design (the session read of 1.1, the uniform `404`), and this run is itself a delegated session. Step 3.1 waits for the owner (RL-17): it stays `todo` until a core-team member is named, so the PR stays a draft (see Risks).
