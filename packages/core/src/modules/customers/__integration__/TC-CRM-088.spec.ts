@@ -272,7 +272,7 @@ test.describe('TC-CRM-088 deal linked-people parity', () => {
       await dialog.getByRole('button', { name: /^Link person$/i }).click()
       await expect(dialog).toBeHidden({ timeout: 30_000 })
       await expect(
-        page.getByText(unlinkedName, { exact: false }).first(),
+        personRow(unlinkedName),
         'the newly linked person should appear in the list',
       ).toBeVisible({ timeout: 30_000 })
 
@@ -283,11 +283,13 @@ test.describe('TC-CRM-088 deal linked-people parity', () => {
         page.getByRole('button', { name: /search and sort/i }),
         'there is no disclosure hiding the search box any more (#7493)',
       ).toHaveCount(0)
+      await expect(personRow(decoyName), 'the non-matching person should be listed before filtering')
+        .toBeVisible({ timeout: 30_000 })
       await search.fill(unlinkedName)
       await expect(search).toHaveValue(unlinkedName)
-      await expect(page.getByText(unlinkedName, { exact: false }).first()).toBeVisible({ timeout: 30_000 })
+      await expect(personRow(unlinkedName)).toBeVisible({ timeout: 30_000 })
       await expect(
-        page.getByText(decoyName, { exact: false }),
+        personRow(decoyName),
         'search should exclude the non-matching linked person',
       ).toHaveCount(0, { timeout: 30_000 })
 
@@ -310,7 +312,7 @@ test.describe('TC-CRM-088 deal linked-people parity', () => {
       // --- Step 3: unlink from the card ---
       await unlinkPerson(decoyName)
       await expect(
-        page.getByText(decoyName, { exact: false }),
+        personRow(decoyName),
         'the unlinked person should leave the list',
       ).toHaveCount(0, { timeout: 30_000 })
       await expect(recencyRows).toContainText([unlinkedName, linkedName])
