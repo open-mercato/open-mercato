@@ -3,10 +3,11 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CustomerUser, CustomerUserRole, CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerRoleAcl, CustomerUser, CustomerUserRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { assignRolesSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -27,6 +28,22 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   if (!auth.customerEntityId) {
     return NextResponse.json({ ok: false, error: 'No company association' }, { status: 403 })
+  }
+
+  const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  let callerAclPromise: ReturnType<CustomerRbacService['loadAcl']> | null = null
+  const getCallerAcl = () => {
+    if (!callerAclPromise) {
+      callerAclPromise = customerRbacService.loadAcl(auth.sub, rbacScope)
+    }
+    return callerAclPromise
+  }
+
+  if (params.id === auth.sub) {
+    const callerAcl = await getCallerAcl()
+    if (!callerAcl.isPortalAdmin) {
+      return NextResponse.json({ ok: false, error: 'Cannot modify your own roles' }, { status: 403 })
+    }
   }
 
   let body: unknown
@@ -72,20 +89,91 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     : []
   const fetchedRolesById = new Map(fetchedRoles.map((role) => [role.id, role]))
   const validatedRoles: InstanceType<typeof CustomerRole>[] = []
+  const seenRoleIds = new Set<string>()
   for (const roleId of requestedRoleIds) {
     const role = fetchedRolesById.get(roleId)
     if (!role || !role.customerAssignable) {
       return NextResponse.json({ ok: false, error: 'Role not found or not assignable' }, { status: 400 })
     }
-    validatedRoles.push(role)
+    if (!seenRoleIds.has(role.id)) {
+      seenRoleIds.add(role.id)
+      validatedRoles.push(role)
+    }
   }
 
-  // Replace the role set atomically: deleting the old roles and inserting the new
-  // ones in one transaction prevents a flush failure from leaving the user with
-  // zero roles (portal lockout / privilege loss) (#2337).
+  const existingUserRoles = await em.find(
+    CustomerUserRole,
+    {
+      user: targetUser.id as any,
+      role: {
+        tenantId: auth.tenantId,
+        deletedAt: null,
+      },
+      deletedAt: null,
+    } as any,
+    { populate: ['role'] },
+  )
+  const preservedRoleIds = new Set<string>()
+  let targetHasProtectedRole = false
+  for (const link of existingUserRoles) {
+    const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
+    if (!role) continue
+    if (!role.customerAssignable) {
+      preservedRoleIds.add(role.id)
+      targetHasProtectedRole = true
+    } else if (role.slug === 'portal_admin') {
+      targetHasProtectedRole = true
+    }
+  }
+
+  const callerAcl = await getCallerAcl()
+  if (!callerAcl.isPortalAdmin) {
+    if (targetHasProtectedRole) {
+      return NextResponse.json({ ok: false, error: 'Cannot modify roles of a user with protected roles' }, { status: 403 })
+    }
+    const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
+    if (targetAcl.isPortalAdmin) {
+      return NextResponse.json({ ok: false, error: 'Cannot modify roles of a Portal Admin' }, { status: 403 })
+    }
+    if (validatedRoles.length > 0) {
+      const requestedRoleAcls = await em.find(CustomerRoleAcl, {
+        tenantId: auth.tenantId,
+        role: { $in: validatedRoles.map((role) => role.id) as any },
+        deletedAt: null,
+      } as any)
+      for (const roleAcl of requestedRoleAcls) {
+        if (roleAcl.isPortalAdmin) {
+          return NextResponse.json({ ok: false, error: 'Cannot assign a Portal Admin role' }, { status: 403 })
+        }
+        const roleFeatures = Array.isArray(roleAcl.featuresJson)
+          ? roleAcl.featuresJson.filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
+          : []
+        if (
+          roleFeatures.length > 0 &&
+          !authorizeFeatures(roleFeatures, {
+            grantedFeatures: callerAcl.features,
+            unrestricted: false,
+          })
+        ) {
+          return NextResponse.json({ ok: false, error: 'Cannot assign a role with permissions you do not hold' }, { status: 403 })
+        }
+      }
+    }
+  }
+
+  // Replace assignable roles atomically while preserving any non-assignable roles
+  // (customerAssignable === false) so portal role updates cannot strip Portal Admin
+  // or staff-managed roles (#2337, #9121).
+  const preservedIds = Array.from(preservedRoleIds)
   await em.transactional(async (tx) => {
-    await tx.nativeDelete(CustomerUserRole, { user: targetUser.id as any })
+    await tx.nativeDelete(
+      CustomerUserRole,
+      preservedIds.length > 0
+        ? ({ user: targetUser.id as any, role: { $nin: preservedIds as any } } as any)
+        : { user: targetUser.id as any },
+    )
     for (const role of validatedRoles) {
+      if (preservedRoleIds.has(role.id)) continue
       const userRole = tx.create(CustomerUserRole, {
         user: targetUser,
         role,
