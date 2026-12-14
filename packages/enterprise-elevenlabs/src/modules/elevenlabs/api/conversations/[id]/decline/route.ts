@@ -10,15 +10,17 @@ export const metadata = {
   POST: { requireAuth: false },
 }
 
-/** The invitee declines: the conversation becomes `declined` and the AO run completes with outcome `declined`. */
+/**
+ * The invitee declines: the conversation becomes `declined` and the AO run completes with outcome
+ * `declined`. The decline itself is what the user asked for, so it answers 200 once the conversation is
+ * `declined` even when the AO settlement failed transiently: that settlement is retried by the
+ * `elevenlabs-run-settlement` queue (and by a repeated decline), never left parked.
+ */
 export async function POST(req: Request, routeCtx: RouteParams) {
   const gate = await resolveInviteeRoute(req, routeCtx)
   if (!gate.ok) return gate.response
   const { container, conversation, translate } = gate.ctx
   try {
-    if (conversation.status === 'declined') {
-      return NextResponse.json({ ok: true, conversationId: conversation.id, status: 'declined' })
-    }
     if (conversation.status === 'requested' && conversation.deadlineAt.getTime() <= Date.now()) {
       await markMissed(container, conversation)
       return jsonError(409, 'conversation_missed', translate('elevenlabs.errors.conversationMissed', 'The call was not answered in time.'))

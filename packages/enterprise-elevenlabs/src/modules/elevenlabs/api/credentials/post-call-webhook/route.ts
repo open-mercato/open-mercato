@@ -11,6 +11,7 @@ import {
   writeRuntimeState,
 } from '../../../lib/credentials'
 import { resolvePublicBaseUrl } from '../../../lib/preset'
+import { registerPostCallRouteKeys, syncPostCallRouteKeys } from '../../../lib/postCall/route-key-registry'
 import { handleElevenLabsRouteError, jsonError, resolveElevenLabsRouteContext } from '../../../lib/route-context'
 import { ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../../openapi'
 
@@ -35,7 +36,10 @@ export async function POST(req: Request) {
   if (!guarded.ok) return guarded.response
   try {
     const runtime = await readRuntimeState(ctx.credentialsService, ctx.scope)
-    if (runtime.postCallWebhookId) return NextResponse.json({ ok: true, created: false })
+    if (runtime.postCallWebhookId) {
+      await syncPostCallRouteKeys(ctx.em, ctx.credentialsService, ctx.scope)
+      return NextResponse.json({ ok: true, created: false })
+    }
     const publicBaseUrl = resolvePublicBaseUrl()
     if (!publicBaseUrl) {
       return jsonError(409, 'public_url_missing', ctx.translate('elevenlabs.errors.publicUrlMissing', 'Set OM_ELEVENLABS_PUBLIC_BASE_URL (or APP_URL) so ElevenLabs can reach Open Mercato.'))
@@ -45,6 +49,7 @@ export async function POST(req: Request) {
     if (!routeKey) {
       return jsonError(409, 'not_configured', ctx.translate('elevenlabs.errors.notConfigured', 'Add the ElevenLabs API key in the Credentials tab first.'))
     }
+    await registerPostCallRouteKeys(ctx.em, [routeKey], ctx.scope)
     const client = await ctx.clientFactory(ctx.scope)
     const created = await client.createWorkspaceWebhook({
       name: 'Open Mercato post-call',

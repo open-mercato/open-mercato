@@ -1,5 +1,5 @@
 import { checkInvitee, generateLinkToken, hashLinkToken, resolveInvitee } from '../lib/invitee'
-import { buildToolIdempotencyKey, canonicalJson, mapGatewayError, parseToolBody } from '../lib/tool-call'
+import { buildToolIdempotencyKey, canonicalJson, mapGatewayError, parseToolBody, TOOL_IDEMPOTENCY_WINDOW_MS } from '../lib/tool-call'
 import { resolveDynamicVariables } from '../lib/variables'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -75,6 +75,16 @@ describe('server-tool call helpers', () => {
     expect(buildToolIdempotencyKey('conv_1', 'bookings.cancel', { slot: '10:00', customer: { last: 'L', first: 'F' } })).not.toBe(first)
     expect(buildToolIdempotencyKey('conv_1', 'bookings.book', { slot: '11:00', customer: { last: 'L', first: 'F' } })).not.toBe(first)
     expect(buildToolIdempotencyKey('conv_1', 'bookings.book', { slot: '10:00', extra: undefined, customer: { last: 'L', first: 'F' } })).toBe(first)
+  })
+
+  it('bounds replays to one 120 s bucket', () => {
+    const start = new Date(Math.floor(Date.UTC(2026, 11, 15, 12) / TOOL_IDEMPOTENCY_WINDOW_MS) * TOOL_IDEMPOTENCY_WINDOW_MS)
+    const at = (offsetMs: number) => buildToolIdempotencyKey('conv_1', 'bookings.book', { slot: '10:00' }, new Date(start.getTime() + offsetMs))
+    expect(TOOL_IDEMPOTENCY_WINDOW_MS).toBe(120_000)
+    expect(at(5_000)).toBe(at(0))
+    expect(at(119_999)).toBe(at(0))
+    expect(at(120_000)).not.toBe(at(0))
+    expect(at(10 * 60_000)).not.toBe(at(0))
   })
 
   it('splits the server-set conversation id from the arguments', () => {

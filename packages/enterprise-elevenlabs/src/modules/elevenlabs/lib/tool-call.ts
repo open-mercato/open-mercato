@@ -27,16 +27,34 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
- * Gateway idempotency key (spec Flow 2, Phase 0): ElevenLabs sends no tool call id, so a repeated
- * call is recognised by `sha256(conversation_id + toolName + canonical args)`.
+ * Width of the replay window. A tool call that times out on the ElevenLabs side (`response_timeout_secs`,
+ * 5-300 s, provisioned at the OM budget + 1 s) is typically re-issued by the LLM within seconds, so a
+ * repeat inside this window replays the stored result. A later identical call (the caller asking again
+ * minutes on) executes afresh instead of replaying a stale answer for the rest of the conversation.
  */
-export function buildToolIdempotencyKey(remoteConversationId: string, toolName: string, args: unknown): string {
+export const TOOL_IDEMPOTENCY_WINDOW_MS = 120_000
+
+export function toolIdempotencyBucket(now: Date): number {
+  return Math.floor(now.getTime() / TOOL_IDEMPOTENCY_WINDOW_MS)
+}
+
+/**
+ * Gateway idempotency key (spec Flow 2, Phase 0): ElevenLabs sends no tool call id, so a repeated
+ * call is recognised by `sha256(conversation_id + toolName + canonical args + time bucket)`. The bucket
+ * (fixed 120 s, epoch-aligned) bounds replays without any gateway support: two identical calls replay
+ * only when they fall in the same bucket, so never more than 120 s apart. A retry that straddles a
+ * bucket boundary executes again, which is the pre-idempotency behaviour (tools stay idempotent per
+ * conversation where they write).
+ */
+export function buildToolIdempotencyKey(remoteConversationId: string, toolName: string, args: unknown, now: Date = new Date()): string {
   return createHash('sha256')
     .update(remoteConversationId, 'utf8')
     .update('\u0000', 'utf8')
     .update(toolName, 'utf8')
     .update('\u0000', 'utf8')
     .update(canonicalJson(args), 'utf8')
+    .update('\u0000', 'utf8')
+    .update(String(toolIdempotencyBucket(now)), 'utf8')
     .digest('hex')
 }
 

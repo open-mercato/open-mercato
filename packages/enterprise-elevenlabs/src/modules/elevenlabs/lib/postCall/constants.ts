@@ -15,5 +15,13 @@ export const AO_EXTERNAL_RUNTIME = 'external'
 export const PHONE_CALLS_CALL_INGEST_COMMAND_ID = 'phone_calls.call.ingest'
 export const PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID = 'phone_calls.transcript.record'
 
-/** Largest post-call body the route accepts (long conversations carry the whole transcript). */
-export const POST_CALL_MAX_BODY_BYTES = 10 * 1024 * 1024
+/**
+ * Largest post-call body the route reads before the signature is checked (only after the route key
+ * matched a registered key). A `post_call_transcription` payload carries transcript turns, analysis and
+ * metadata but no audio: audio is the separate `post_call_audio` event (base64 MP3, chunked), which OM
+ * does not subscribe to. A transcript turn with its metrics is roughly 1-2 KB, so even a call at the
+ * 2 h duration cap (`MAX_DURATION_MAX`, about 1-2k turns) stays near 2 MB; 4 MB keeps headroom for
+ * that worst case while cutting what a sender holding a route key can make the route buffer from the
+ * previous 10 MB. An oversized delivery gets 413; the post-call fallback fetch still finalizes it.
+ */
+export const POST_CALL_MAX_BODY_BYTES = 4 * 1024 * 1024

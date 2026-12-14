@@ -452,6 +452,17 @@ The per-tenant concurrency limit counts rows in `requested | in_progress | endin
 `(remote_conversation_id, event_type)` for dedupe. Tenant columns filled after the conversation is resolved;
 receipts for unknown conversations keep null tenant and are purged after 7 days.
 
+### ElevenLabsWebhookRouteKey (`elevenlabs_webhook_route_keys`)
+
+`route_key` (unique), `tenant_id`, `organization_id`, `created_at`. The post-call route keys this installation
+issued: the key derived from the stored API key and the key stored as `postCallWebhookRouteKey` when the workspace
+webhook was registered. Written idempotently (`on conflict do nothing`, first registrant kept) by the
+`integrations.credentials.updated` subscriber, webhook creation (`POST /api/elevenlabs/credentials/post-call-webhook`,
+also on its idempotent re-run), provisioning, and the env preset (`seedDefaults`, `configure-from-env`). The public
+webhook route rejects a key that is not here before it reads the body. Tenants sharing a workspace share one row; the
+row's scope is the credential set that verifies deliveries for conversations OM does not know. No personal data
+(privacy exemption). Migration `Migration20261215120000_elevenlabs_route_keys` (hand-written, module-scoped).
+
 ### Encryption (`encryption.ts`, `defaultEncryptionMaps`)
 
 `elevenlabs_conversations.context`, `elevenlabs_agent_bindings.config_snapshot`. Credentials are encrypted by
@@ -508,7 +519,7 @@ conversation - never from request arguments.
 | `POST /api/elevenlabs/conversations/{id}/client-ended` | invitee | Fast path → `ending` |
 | `GET /api/elevenlabs/conversations[/{id}]` | `elevenlabs.conversations.view` | List and detail, incl. tool calls (from AO) and call link |
 | `POST /api/elevenlabs/b/{bindingRouteKey}/tools/{toolName}` | binding's tool secret + stored conversation | Synchronous server-tool execution (Flow 2) |
-| `POST /api/elevenlabs/webhooks/post-call/{credentialRouteKey}` | ElevenLabs HMAC | Post-call intake (Flow 3); 200 on unknown conversation (logged, ignored) |
+| `POST /api/elevenlabs/webhooks/post-call/{credentialRouteKey}` | registered route key + ElevenLabs HMAC | Post-call intake (Flow 3); unknown route key → 401 before the body is read; 200 on an unknown conversation only once the signature verified (logged, ignored), else 401 |
 
 Tool route response contract: always HTTP 200 with `{ ok: true, result }` or `{ ok: false, error: 'not_allowed' |
 'expired' | 'invalid_arguments' | 'conflict' | 'unavailable' }` so the agent can speak a graceful answer; 401 only
@@ -745,6 +756,42 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 5.1 - outcome mapping for `INVOKE_AGENT` branches | Done (configuration + docs, no engine change) | 2026-12-15 | Routing already worked: the deferred completion delivers `research` with `data = { outcome, summary, data }`; `outputMapping` `callOutcome: data.outcome` (+ `data.summary`, `data.data`) and conditional transitions branch on it. Documented and covered by a unit test and `TC-ELEVENLABS-007` |
 | Phase 5.1 - live `ringing` / `on_call` / `ending` in the workflow run panel | Done | 2026-12-15 | Package emits `run.progress` `{ phase, status, externalRunner, conversationId }`; new workflows spot `workflows.instance.step:deferred-agent` (additive, no AO import) hosts the package widget `elevenlabs.injection.workflow-call-status`; conversations list gains the `agentRunId` filter |
 | Phase 5.2 - user guide, waitlist-recovery sample, booking tool stub | Done | 2026-12-15 | `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`; `src/modules/elevenlabs/examples/waitlist-recovery.workflow.json` and `booking-tool.stub.ts` (not registered) |
+| Review hardening - settlement retries, public-route limits, oracles, replay window, invitee privacy | Done | 2026-12-15 | See "Implementation notes (review hardening)" below |
+
+**Implementation notes (review hardening, 2026-12-15).**
+- Settlement retries: `completeRun` / `failRun` rethrow retryable AO errors (structural: `retryable === true`, or code
+  `external_run_delivery_failed` / `external_run_not_waiting`; no AO import) and still report-and-swallow the rest.
+  The ring-timeout worker lets the error fail the job (queue retry); a retried job finds the conversation `missed`
+  and calls `complete()` again (idempotent per run). The synchronous decline (and a miss noticed by accept/decline)
+  answers 200 because the conversation transition committed, and hands the settlement to the new queue
+  `elevenlabs-run-settlement` (worker `workers/run-settlement.ts`, 5 attempts, first retry after 5 s), which settles
+  from the stored status (`declined` / `missed`). A repeated decline also re-attempts the settlement. If even the
+  enqueue fails, the failure is reported and the AO expiry sweeper is the bound. Chosen over 202/5xx because the
+  user's decline is already durable and the AO delivery is a backend concern.
+- Post-call webhook: rate limit per client IP (300/min) and global (1200/min), no longer keyed by the
+  attacker-chosen route key; then the route key must exist in `elevenlabs_webhook_route_keys`, otherwise 401 without
+  reading the body. Body cap lowered from 10 MB to 4 MB (transcription payloads carry no audio; `post_call_audio` is a
+  separate, unsubscribed event; a 2 h call at ~1-2 KB per turn stays near 2 MB). Verify-first ordering: the
+  delivery is verified against the route key's registered credential set before the conversation lookup, so an
+  unknown conversation, an unsupported event, an unparsable body and a bad signature all answer 401 to an unsigned
+  sender; a signed delivery for an unknown conversation still answers 200 `ignored`, so ElevenLabs does not retry
+  it or auto-disable the webhook (10+ consecutive failures). A conversation of another credential set sharing the
+  route key must also verify against its own secret.
+- Invitee routes (accept / decline / client-ended): per-IP limit (60/min, also on `link`), body read with
+  `readBoundedRequestBody` (4 KB, 413 above), and unknown conversation, missing credential and wrong invitee all
+  answer the same 404 `conversation_not_found` (was 404 / 401 / 403).
+- Server-tool route: per-IP (600/min; ElevenLabs egress IPs are shared) and per-route-key (240/min) limits before
+  the binding lookup and secret check. All limits fail open (no limiter registered or store unreachable) and share
+  the fallback bucket when the client IP is not trusted (`trustProxyDepth` 0).
+- Tool idempotency: the key now includes a 120 s epoch-aligned bucket
+  (`sha256(conversation_id, tool, args, bucket)`), so identical calls replay only within one bucket (never more than
+  120 s apart), covering the Phase 0 timeout-then-LLM-retry case; a retry that straddles a bucket boundary executes
+  again. Implemented EL-side; the AO gateway is unchanged.
+- Privacy: the conversations data class also covers `auth:user` / `user_id`: conversations where the user is the
+  invitee (`invitee_kind = 'user'`, `invitee_ref`). Erasure clears context and error, plus the subject link for a
+  subject match and the invitee reference (set to `erased`) for an invitee match. Remaining limit: people named only
+  inside the encrypted context (subject `fields`, input variables), e.g. by email or phone, are not found; that
+  would need decrypting every conversation of the tenant. Link invitees have no identity stored (hash only).
 
 **Implementation notes (Part A).**
 - The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
@@ -905,8 +952,11 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `credentialRouteKeyFor(credentials)` or the stored `runtime.postCallWebhookRouteKey` (constant time), then the HMAC
   is checked. Tenant and organization never come from the payload. Unknown conversations return `200 ignored`
   without a receipt (ElevenLabs stops retrying; nothing is stored for data we do not own). No migration.
+  *Superseded 2026-12-15 (review hardening):* known route keys are stored in `elevenlabs_webhook_route_keys` and
+  checked before the body is read, the delivery is verified against the route key's registered credential set
+  first, and `200 ignored` for an unknown conversation is returned only to a verified sender (otherwise 401).
 - **Route**: public (`requireAuth: false`), enterprise gate (404), route key format check, rate limit 120/60 s per
-  key + IP, body cap 10 MB (413). `401 verification_failed` for every signature/route-key failure, `400` for a body
+  key + IP, body cap 10 MB (413) (*2026-12-15:* per IP 300/min + global 1200/min, registered-key check, 4 MB). `401 verification_failed` for every signature/route-key failure, `400` for a body
   that is not a post-call event, `200 { ok, status: accepted|duplicate|ignored }` otherwise.
 - **Receipts and dedupe**: one `elevenlabs_webhook_receipts` row per `(remote_conversation_id, event_type)`, always
   with tenant and organization. A replay of a processed/ignored/failed receipt is `duplicate`; a receipt still
@@ -1068,3 +1118,10 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - 2026-12-15 - Part A review fixes: settlement uses a claim token (a superseded settler writes and delivers
   nothing), `external_delivery_pending` with sweeper redelivery, start stamps plus `external_start_interrupted` and
   retryable `external_run_not_waiting`, and the gateway uses the stored on-behalf-of identity.
+- 2026-12-15 - Review hardening: retryable AO settlement errors propagate (ring-timeout queue retry, new
+  `elevenlabs-run-settlement` queue for decline/miss on request paths); post-call route keys registered in
+  `elevenlabs_webhook_route_keys` and checked before the body is read, per-IP + global webhook limits, 4 MB cap,
+  verify-first ordering (unknown conversation indistinguishable from a bad signature for unsigned senders); bounded
+  4 KB invitee bodies, per-IP invitee/link limits and a uniform 404 for unknown / unauthenticated / wrong invitee;
+  per-IP + per-route-key server-tool limits; 120 s replay window in the tool idempotency key; invitee users covered
+  by the conversations privacy handler.

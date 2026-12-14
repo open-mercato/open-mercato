@@ -184,6 +184,7 @@
   "elevenlabs.errors.remoteError": "ElevenLabs 요청에 실패했습니다. 나중에 다시 시도하세요.",
   "elevenlabs.errors.remoteNotFound": "ElevenLabs 에이전트 또는 리소스가 더 이상 존재하지 않습니다.",
   "elevenlabs.errors.remoteUnauthorized": "ElevenLabs에서 API 키를 거부했습니다.",
+  "elevenlabs.errors.requestTooLarge": "요청 본문이 너무 큽니다.",
   "elevenlabs.errors.toolNotAvailable": "일부 도구를 외부 런타임에서 사용할 수 없습니다: {tools}",
   "elevenlabs.errors.toolNotAvailableShort": "선택한 일부 도구를 외부 런타임에서 사용할 수 없습니다.",
   "elevenlabs.errors.unauthorized": "권한이 없습니다",

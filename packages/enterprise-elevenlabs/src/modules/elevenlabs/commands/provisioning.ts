@@ -18,6 +18,7 @@ import {
   type ElevenLabsClientFactory,
   type ElevenLabsCredentialsStore,
 } from '../lib/credentials'
+import { registerPostCallRouteKeys } from '../lib/postCall/route-key-registry'
 import { buildConfigSnapshot, computeDrift, remoteUpdatedAt, type DriftReport } from '../lib/mirror'
 import {
   buildDeprovisionPatch,
@@ -174,6 +175,7 @@ const provisionToolsCommand: CommandHandler<ProvisionToolsInput, ProvisionResult
     if (webhook.plan === 'create' && publicBaseUrl) {
       const routeKey = credentialRouteKeyFor(credentials)
       if (routeKey) {
+        await registerPostCallRouteKeys(em, [routeKey], scope)
         const created = await client.createWorkspaceWebhook({
           name: 'Open Mercato post-call',
           webhookUrl: `${publicBaseUrl}${buildPostCallWebhookPath(routeKey)}`,

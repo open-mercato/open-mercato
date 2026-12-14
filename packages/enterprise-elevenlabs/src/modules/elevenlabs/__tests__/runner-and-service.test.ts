@@ -4,9 +4,27 @@ import type { AgentRunnerStartCtx, ExternalRunRef } from '@open-mercato/enterpri
 import { voiceConversationResultSchema } from '../data/validators'
 import { ElevenLabsAgentBinding, ElevenLabsConversation, type ElevenLabsConversationStatus } from '../data/entities'
 import { setConversationJobEnqueuer } from '../commands/conversations'
-import { acceptConversation, declineConversation, reportClientEnded, type ServiceResolver } from '../lib/conversation-service'
+import {
+  acceptConversation,
+  completeRun,
+  declineConversation,
+  failRun,
+  isRetryableSettlementError,
+  reportClientEnded,
+  type ServiceResolver,
+} from '../lib/conversation-service'
 import { createElevenLabsRuntimeRunner, ElevenLabsRunnerError } from '../lib/runtime-runner'
 import { runRingTimeout } from '../workers/ring-timeout'
+import { runRunSettlement } from '../workers/run-settlement'
+
+class FakeDeliveryError extends Error {
+  readonly code = 'external_run_delivery_failed'
+  readonly retryable = true
+}
+
+function notWaitingError(): Error {
+  return Object.assign(new Error('[internal] not waiting'), { code: 'external_run_not_waiting' })
+}
 
 const mockFindOne = jest.fn()
 
@@ -76,7 +94,11 @@ function harness(options: { binding?: ElevenLabsAgentBinding | null; conversatio
     progress: jest.fn(async () => undefined),
   }
   const getConversationToken = jest.fn(async () => ({ token: 'conv_token', conversationId: 'conv_remote_new' }))
-  const enqueuer = { enqueueRingTimeout: jest.fn(async () => undefined), enqueuePostCallFallback: jest.fn(async () => undefined) }
+  const enqueuer = {
+    enqueueRingTimeout: jest.fn(async () => undefined),
+    enqueuePostCallFallback: jest.fn(async () => undefined),
+    enqueueRunSettlement: jest.fn(async () => undefined),
+  }
   const restore = setConversationJobEnqueuer(enqueuer)
   mockFindOne.mockReset()
   mockFindOne.mockImplementation(async (_em: unknown, entity: unknown) => {
@@ -218,6 +240,25 @@ describe('conversation lifecycle', () => {
     h.restore()
   })
 
+  it('decline answers ok and schedules a settlement retry when AO fails retryably', async () => {
+    const h = harness()
+    h.runService.complete.mockRejectedValueOnce(new FakeDeliveryError('delivery failed'))
+    expect(await declineConversation(h.container, conversation())).toEqual({ ok: true })
+    expect(h.enqueuer.enqueueRunSettlement).toHaveBeenCalledWith(
+      { conversationId: CONVERSATION_ID, tenantId: TENANT, organizationId: ORG },
+      expect.any(Number),
+    )
+    h.restore()
+  })
+
+  it('a repeated decline re-attempts the settlement without a transition', async () => {
+    const h = harness()
+    expect(await declineConversation(h.container, conversation('declined'))).toEqual({ ok: true })
+    expect(h.commands).toHaveLength(0)
+    expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ output: expect.objectContaining({ outcome: 'declined' }) }))
+    h.restore()
+  })
+
   it('client-ended moves the conversation to ending and schedules the post-call fallback', async () => {
     const h = harness()
     expect(await reportClientEnded(h.container, conversation('in_progress'))).toEqual({ ok: true, status: 'ending' })
@@ -242,6 +283,19 @@ describe('ring timeout worker', () => {
     h.restore()
   })
 
+  it('fails the job on a retryable AO error and re-settles a missed conversation on retry', async () => {
+    const h = harness({ conversation: conversation('requested', { deadlineAt: new Date(Date.now() - 10) }) })
+    h.runService.complete.mockRejectedValueOnce(notWaitingError())
+    await expect(runRingTimeout(h.container, payload)).rejects.toThrow('not waiting')
+    expect(h.enqueuer.enqueueRunSettlement).not.toHaveBeenCalled()
+    h.restore()
+    const retry = harness({ conversation: conversation('missed') })
+    expect(await runRingTimeout(retry.container, payload)).toBe('resettled')
+    expect(retry.runService.complete).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ output: expect.objectContaining({ outcome: 'missed' }) }))
+    expect(retry.commands).toHaveLength(0)
+    retry.restore()
+  })
+
   it('skips an answered conversation and re-schedules an early job', async () => {
     const answered = harness({ conversation: conversation('in_progress') })
     expect(await runRingTimeout(answered.container, payload)).toBe('skipped')
@@ -252,5 +306,43 @@ describe('ring timeout worker', () => {
     const gone = harness({ conversation: null })
     expect(await runRingTimeout(gone.container, payload)).toBe('not_found')
     gone.restore()
+  })
+})
+
+describe('run settlement retries', () => {
+  const payload = { conversationId: CONVERSATION_ID, tenantId: TENANT, organizationId: ORG }
+
+  it('classifies retryable AO errors structurally', () => {
+    expect(isRetryableSettlementError(new FakeDeliveryError('x'))).toBe(true)
+    expect(isRetryableSettlementError(notWaitingError())).toBe(true)
+    expect(isRetryableSettlementError(Object.assign(new Error('x'), { retryable: true }))).toBe(true)
+    expect(isRetryableSettlementError(new Error('run not found'))).toBe(false)
+    expect(isRetryableSettlementError(null)).toBe(false)
+  })
+
+  it('completeRun and failRun rethrow retryable errors and swallow the rest', async () => {
+    const h = harness()
+    h.runService.complete.mockRejectedValueOnce(new FakeDeliveryError('x'))
+    await expect(completeRun(h.container, RUN_ID, 'declined')).rejects.toBeInstanceOf(FakeDeliveryError)
+    h.runService.complete.mockRejectedValueOnce(new Error('[internal] agent run not found'))
+    await expect(completeRun(h.container, RUN_ID, 'declined')).resolves.toBeUndefined()
+    h.runService.complete.mockRejectedValueOnce(notWaitingError())
+    await expect(failRun(h.container, RUN_ID, 'boom')).rejects.toThrow('not waiting')
+    h.restore()
+  })
+
+  it('the settlement worker settles declined and missed conversations from their stored status', async () => {
+    const declined = harness({ conversation: conversation('declined') })
+    expect(await runRunSettlement(declined.container, payload)).toBe('settled')
+    expect(declined.runService.complete).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ output: expect.objectContaining({ outcome: 'declined' }) }))
+    declined.restore()
+    const active = harness({ conversation: conversation('in_progress') })
+    expect(await runRunSettlement(active.container, payload)).toBe('skipped')
+    expect(active.runService.complete).not.toHaveBeenCalled()
+    active.restore()
+    const failing = harness({ conversation: conversation('missed') })
+    failing.runService.complete.mockRejectedValueOnce(new FakeDeliveryError('x'))
+    await expect(runRunSettlement(failing.container, payload)).rejects.toBeInstanceOf(FakeDeliveryError)
+    failing.restore()
   })
 })

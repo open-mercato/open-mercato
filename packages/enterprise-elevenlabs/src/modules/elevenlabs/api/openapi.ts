@@ -101,10 +101,10 @@ export const conversationInviteeRequestSchema = z.object({
 
 export const conversationInviteeErrors: OpenApiResponseDoc[] = [
   { status: 400, description: 'Invalid conversation id', schema: errorResponseSchema },
-  { status: 401, description: 'No session, API key or link token presented', schema: errorResponseSchema },
-  { status: 403, description: 'The caller is not the bound invitee (another user, another API key, or a wrong, reused or rotated link)', schema: errorResponseSchema },
-  { status: 404, description: 'Enterprise modules disabled or conversation not found', schema: errorResponseSchema },
+  { status: 404, description: 'Enterprise modules disabled, or `conversation_not_found`: the conversation does not exist, no session, API key or link token was presented, or the caller is not the bound invitee (indistinguishable by design)', schema: errorResponseSchema },
   { status: 409, description: 'Integration disabled, conversation no longer in a state that allows the action, or missed', schema: errorResponseSchema },
+  { status: 413, description: 'Request body larger than 4 KB', schema: errorResponseSchema },
+  { status: 429, description: 'Too many requests from this client', schema: errorResponseSchema },
   { status: 502, description: 'ElevenLabs rejected or failed the token request', schema: errorResponseSchema },
 ]
 

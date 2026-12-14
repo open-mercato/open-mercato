@@ -80,9 +80,11 @@ test.describe('TC-ELEVENLABS-005: ElevenLabs post-call webhook', () => {
         data: rawBody,
         headers: { 'content-type': 'application/json', 'elevenlabs-signature': signPostCallPayload(secret, rawBody, nowSecs) },
       })
-      expect(otherRoute.status(), 'a route key of another credential set is rejected').toBe(401)
+      expect(otherRoute.status(), 'a route key that was never registered is rejected before the body is read').toBe(401)
 
       const unknownBody = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: `conv_unknown_${stamp}` } })
+      const unsignedUnknown = await post(unknownBody, signPostCallPayload('whsec_wrong', unknownBody, nowSecs))
+      expect(unsignedUnknown.status(), 'an unknown conversation is no oracle for an unverified sender').toBe(401)
       const unknown = await post(unknownBody, signPostCallPayload(secret, unknownBody, nowSecs))
       expect(unknown.status()).toBe(200)
       expect((await readJsonSafe<{ status?: string }>(unknown))?.status).toBe('ignored')

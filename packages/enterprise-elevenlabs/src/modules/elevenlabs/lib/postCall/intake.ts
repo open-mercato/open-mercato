@@ -67,39 +67,25 @@ export function matchesCredentialRouteKey(routeKey: string, candidates: Array<st
   return matched
 }
 
+type SignatureRejection = { ok: false; reason: PostCallSignatureFailure | 'route_key_mismatch' }
+type SignatureCheck = { ok: true } | SignatureRejection
+
 /**
- * Post-call intake. The body is untrusted until the signature verifies; before that it is used only to
- * look up the stored conversation by its ElevenLabs id (unique, indexed). That conversation fixes the
- * tenant and organization, so exactly one credential set is read and decrypted per request — no scan of
- * other tenants' credentials, and no extra route-key index table. The route key must belong to that
- * credential set, then the HMAC is checked against its current and previous secret.
+ * Verifies a delivery against one credential set: the route key must belong to it (derived from its
+ * current API key or stored at webhook registration), then the HMAC must match its current secret or
+ * the previous one within the rotation grace window.
  */
-export async function receivePostCallWebhook(
+async function verifyForScope(
   deps: PostCallIntakeDeps,
-  request: { routeKey: string; rawBody: string; signatureHeader: string | null },
-): Promise<PostCallIntakeOutcome> {
-  if (!request.signatureHeader?.trim()) return { kind: 'unverified', reason: 'missing' }
-  const envelope = postCallEnvelopeSchema.safeParse(parseJson(request.rawBody))
-  if (!envelope.success) return { kind: 'invalid_payload' }
-  const eventType = envelope.data.type
-  if (!isHandledPostCallEvent(eventType)) return { kind: 'ignored', reason: 'unsupported_event' }
-  const remoteConversationId = envelope.data.data.conversation_id.trim()
-
-  const conversation = await findOneWithDecryption(
-    deps.em,
-    ElevenLabsConversation,
-    { remoteConversationId },
-    { fields: ['id', 'tenantId', 'organizationId', 'remoteConversationId'] },
-  )
-  if (!conversation) return { kind: 'ignored', reason: 'unknown_conversation' }
-  const scope: IntegrationScope = { tenantId: conversation.tenantId, organizationId: conversation.organizationId }
-
+  scope: IntegrationScope,
+  request: { routeKey: string; rawBody: string; signatureHeader: string },
+  now: Date,
+): Promise<SignatureCheck> {
   const credentials = await readElevenLabsCredentials(deps.credentialsService, scope)
   const runtime = await readRuntimeState(deps.credentialsService, scope)
   if (!matchesCredentialRouteKey(request.routeKey, [credentialRouteKeyFor(credentials), runtime.postCallWebhookRouteKey])) {
-    return { kind: 'unverified', reason: 'route_key_mismatch' }
+    return { ok: false, reason: 'route_key_mismatch' }
   }
-  const now = deps.now?.() ?? new Date()
   const verification = verifyPostCallSignature({
     rawBody: request.rawBody,
     header: request.signatureHeader,
@@ -111,7 +97,52 @@ export async function receivePostCallWebhook(
     ),
     now,
   })
-  if (!verification.ok) return { kind: 'unverified', reason: verification.reason }
+  return verification.ok ? { ok: true } : { ok: false, reason: verification.reason }
+}
+
+function sameScope(left: IntegrationScope, right: IntegrationScope): boolean {
+  return left.tenantId === right.tenantId && left.organizationId === right.organizationId
+}
+
+/**
+ * Post-call intake. The route already matched the route key against `elevenlabs_webhook_route_keys`
+ * (`routeScope` = the credential set registered for it) before reading the body. The delivery is
+ * verified against that credential set first, so nothing about stored conversations is revealed to an
+ * unsigned caller: an unknown conversation, an unsupported event and a bad signature all answer
+ * `unverified` unless the signature verified. Only then does the stored conversation fix the tenant and
+ * organization; when it belongs to another credential set sharing the route key (tenants on one
+ * ElevenLabs workspace), the delivery must also verify against that conversation's own credential set.
+ * At most two credential sets are read per request.
+ */
+export async function receivePostCallWebhook(
+  deps: PostCallIntakeDeps,
+  request: { routeKey: string; routeScope: IntegrationScope; rawBody: string; signatureHeader: string | null },
+): Promise<PostCallIntakeOutcome> {
+  const signatureHeader = request.signatureHeader?.trim()
+  if (!signatureHeader) return { kind: 'unverified', reason: 'missing' }
+  const now = deps.now?.() ?? new Date()
+  const signed = { routeKey: request.routeKey, rawBody: request.rawBody, signatureHeader }
+  const routeCheck = await verifyForScope(deps, request.routeScope, signed, now)
+  const unverified = (check: SignatureRejection): PostCallIntakeOutcome => ({ kind: 'unverified', reason: check.reason })
+
+  const envelope = postCallEnvelopeSchema.safeParse(parseJson(request.rawBody))
+  if (!envelope.success) return routeCheck.ok ? { kind: 'invalid_payload' } : unverified(routeCheck)
+  const eventType = envelope.data.type
+  if (!isHandledPostCallEvent(eventType)) {
+    return routeCheck.ok ? { kind: 'ignored', reason: 'unsupported_event' } : unverified(routeCheck)
+  }
+  const remoteConversationId = envelope.data.data.conversation_id.trim()
+
+  const conversation = await findOneWithDecryption(
+    deps.em,
+    ElevenLabsConversation,
+    { remoteConversationId },
+    { fields: ['id', 'tenantId', 'organizationId', 'remoteConversationId'] },
+  )
+  if (!conversation) return routeCheck.ok ? { kind: 'ignored', reason: 'unknown_conversation' } : unverified(routeCheck)
+  const scope: IntegrationScope = { tenantId: conversation.tenantId, organizationId: conversation.organizationId }
+  const check = sameScope(scope, request.routeScope) ? routeCheck : await verifyForScope(deps, scope, signed, now)
+  if (!check.ok) return unverified(check)
   if (!(await deps.isIntegrationEnabled(scope))) return { kind: 'ignored', reason: 'integration_disabled' }
 
   const failureReason = eventType === 'call_initiation_failure' ? safeFailureReason(envelope.data.data.failure_reason) : null

@@ -57,6 +57,8 @@ export type ApplyElevenLabsEnvPresetParams = {
   scope: IntegrationScope
   force?: boolean
   env?: Record<string, string | undefined>
+  /** Records the post-call route key of the applied API key as known (`elevenlabs_webhook_route_keys`). */
+  registerRouteKey?: (apiKey: string, scope: IntegrationScope) => Promise<void>
 }
 
 function readValue(env: Record<string, string | undefined>, key: string): string | null {
@@ -120,6 +122,14 @@ export async function applyElevenLabsEnvPreset(params: ApplyElevenLabsEnvPresetP
   const credentialsAction: 'saved' | 'kept' = hasExistingKey && !params.force ? 'kept' : 'saved'
   if (credentialsAction === 'saved') {
     await params.credentialsService.save(ELEVENLABS_INTEGRATION_ID, buildPresetCredentials(preset.credentials, existing), params.scope)
+  }
+  if (params.registerRouteKey) {
+    const activeApiKey = credentialsAction === 'saved' ? preset.credentials.apiKey : String(existing?.apiKey ?? '')
+    try {
+      await params.registerRouteKey(activeApiKey, params.scope)
+    } catch (err) {
+      logger.warn('post-call route key registration after env preset failed', { err })
+    }
   }
 
   await params.integrationStateService.upsert(ELEVENLABS_INTEGRATION_ID, { isEnabled: true }, params.scope)

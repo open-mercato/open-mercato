@@ -83,8 +83,9 @@ function setup(options: {
   return { container, execute }
 }
 
-async function call(container: { resolve: <T>(name: string) => T }, overrides: { secret?: string | null; body?: unknown; routeKey?: string | null; toolName?: string } = {}) {
+async function call(container: { resolve: <T>(name: string) => T }, overrides: { secret?: string | null; body?: unknown; routeKey?: string | null; toolName?: string; now?: Date } = {}) {
   return handleToolCall({
+    now: overrides.now,
     container,
     routeKey: overrides.routeKey === undefined ? ROUTE_KEY : overrides.routeKey,
     toolName: overrides.toolName ?? 'customers.search',
@@ -106,14 +107,15 @@ describe('verifyToolSecret', () => {
 describe('server-tool route', () => {
   it('executes the tool through the AO gateway with the stored scope and subject', async () => {
     const { container, execute } = setup()
-    const outcome = await call(container)
+    const now = new Date()
+    const outcome = await call(container, { now })
     expect(outcome).toEqual({ status: 200, body: { ok: true, result: { found: 1 } } })
     expect(execute).toHaveBeenCalledWith({
       runId: RUN_ID,
       toolName: 'customers.search',
       args: { query: 'ada' },
       allowedTools: ['customers.search'],
-      idempotencyKey: buildToolIdempotencyKey('conv_remote', 'customers.search', { query: 'ada' }),
+      idempotencyKey: buildToolIdempotencyKey('conv_remote', 'customers.search', { query: 'ada' }, now),
       scope: { tenantId: TENANT, organizationId: ORG, subject: { entityType: 'customers:person', id: SUBJECT_ID } },
     })
   })

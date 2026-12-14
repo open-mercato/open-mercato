@@ -34,9 +34,14 @@ test.describe('TC-ELEVENLABS-003: ElevenLabs conversations', () => {
       expect(conversation.linkToken).toBeUndefined()
 
       const notInvitee = await apiRequest(request, 'POST', `/api/elevenlabs/conversations/${conversation.id}/accept`, { token: employeeToken, data: {} })
-      expect(notInvitee.status(), 'another user cannot answer').toBe(403)
+      expect(notInvitee.status(), 'another user cannot answer').toBe(404)
       const anonymous = await anonymousPost(request, `/api/elevenlabs/conversations/${conversation.id}/accept`)
-      expect(anonymous.status(), 'an anonymous caller cannot answer a user conversation').toBe(401)
+      expect(anonymous.status(), 'an anonymous caller cannot answer a user conversation').toBe(404)
+      const missing = await anonymousPost(request, `/api/elevenlabs/conversations/00000000-0000-4000-8000-000000000000/accept`)
+      expect(
+        { status: missing.status(), body: await readJsonSafe<unknown>(missing) },
+        'an unknown conversation is indistinguishable from a refused one',
+      ).toEqual({ status: anonymous.status(), body: await readJsonSafe<unknown>(anonymous) })
 
       const accepted = await apiRequest(request, 'POST', `/api/elevenlabs/conversations/${conversation.id}/accept`, { token, data: {} })
       expect(accepted.status(), await accepted.text()).toBe(200)
@@ -62,8 +67,8 @@ test.describe('TC-ELEVENLABS-003: ElevenLabs conversations', () => {
       expect(linkConversation.linkToken).toBeTruthy()
       const acceptPath = `/api/elevenlabs/conversations/${linkConversation.id}/accept`
 
-      expect((await anonymousPost(request, acceptPath)).status(), 'a link conversation needs its token').toBe(401)
-      expect((await anonymousPost(request, acceptPath, { headers: { 'X-OM-Conversation-Link': 'not-the-token' } })).status()).toBe(403)
+      expect((await anonymousPost(request, acceptPath)).status(), 'a link conversation needs its token').toBe(404)
+      expect((await anonymousPost(request, acceptPath, { headers: { 'X-OM-Conversation-Link': 'not-the-token' } })).status()).toBe(404)
 
       const reissued = await apiRequest(request, 'POST', `/api/elevenlabs/conversations/${linkConversation.id}/link`, { token, data: {} })
       expect(reissued.status(), await reissued.text()).toBe(200)
@@ -72,7 +77,7 @@ test.describe('TC-ELEVENLABS-003: ElevenLabs conversations', () => {
       expect(
         (await anonymousPost(request, acceptPath, { headers: { 'X-OM-Conversation-Link': linkConversation.linkToken! } })).status(),
         'the previous link stops working once a new one is issued',
-      ).toBe(403)
+      ).toBe(404)
 
       const declined = await anonymousPost(request, `/api/elevenlabs/conversations/${linkConversation.id}/decline`, {
         headers: { 'X-OM-Conversation-Link': freshToken! },

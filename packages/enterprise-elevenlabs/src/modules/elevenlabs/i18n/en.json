@@ -184,6 +184,7 @@
   "elevenlabs.errors.remoteError": "ElevenLabs request failed. Try again later.",
   "elevenlabs.errors.remoteNotFound": "The ElevenLabs agent or resource no longer exists.",
   "elevenlabs.errors.remoteUnauthorized": "ElevenLabs rejected the API key.",
+  "elevenlabs.errors.requestTooLarge": "Request body too large.",
   "elevenlabs.errors.toolNotAvailable": "Some tools are not available to external runtimes: {tools}",
   "elevenlabs.errors.toolNotAvailableShort": "Some selected tools are not available to external runtimes.",
   "elevenlabs.errors.unauthorized": "Unauthorized",

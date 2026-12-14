@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { ElevenLabsConversation } from '../../../../data/entities'
+import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../../../../lib/rate-limit'
 import { reissueLink, type ServiceResolver } from '../../../../lib/conversation-service'
 import {
   handleElevenLabsRouteError,
@@ -25,6 +27,13 @@ export async function POST(req: Request, routeCtx: RouteParams) {
   const gate = await resolveElevenLabsRouteContext(req)
   if (!gate.ok) return gate.response
   const { ctx } = gate
+  const limited = await enforceElevenLabsRateLimits(
+    ctx.container as unknown as ServiceResolver,
+    req,
+    [{ config: ELEVENLABS_RATE_LIMITS.inviteePerIp, key: 'ip' }],
+    ctx.translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+  )
+  if (limited) return limited
   const id = await readRouteParam(routeCtx, 'id')
   if (!id || !z.uuid().safeParse(id).success) {
     return jsonError(400, 'invalid_id', ctx.translate('elevenlabs.errors.invalidConversationId', 'Invalid conversation id.'))

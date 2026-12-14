@@ -1,3 +1,4 @@
+import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -36,29 +37,56 @@ export function resolveSubjectIds(request: PrivacyRequest): string[] {
   return [...ids]
 }
 
-async function loadConversations(em: EntityManager, request: PrivacyRequest): Promise<ElevenLabsConversation[]> {
+/** A staff user is the data subject of the conversations they were invited to (`invitee_kind = 'user'`). */
+export function resolveInviteeUserIds(request: PrivacyRequest): string[] {
+  const ids = new Set(getLookupValuesByKind(request.lookup, 'user_id').filter((id) => UUID_RE.test(id)))
+  if (request.subject?.kind === 'auth:user' && UUID_RE.test(request.subject.id)) ids.add(request.subject.id)
+  return [...ids]
+}
+
+type MatchedConversation = { row: ElevenLabsConversation; asSubject: boolean; asInvitee: boolean }
+
+async function loadConversations(em: EntityManager, request: PrivacyRequest): Promise<MatchedConversation[]> {
   const subjectIds = resolveSubjectIds(request)
-  if (!request.scope.tenantId || subjectIds.length === 0) return []
-  return findWithDecryption(
+  const inviteeIds = resolveInviteeUserIds(request)
+  if (!request.scope.tenantId || (subjectIds.length === 0 && inviteeIds.length === 0)) return []
+  const matchers: FilterQuery<ElevenLabsConversation>[] = []
+  if (subjectIds.length > 0) matchers.push({ subjectId: { $in: subjectIds } })
+  if (inviteeIds.length > 0) matchers.push({ inviteeKind: 'user', inviteeRef: { $in: inviteeIds } })
+  const rows = await findWithDecryption<ElevenLabsConversation>(
     em,
     ElevenLabsConversation,
-    { ...scopeWhere(request.scope), subjectId: { $in: subjectIds } },
+    { ...scopeWhere(request.scope), $or: matchers },
     { orderBy: { createdAt: 'asc' } },
     { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId ?? null },
   )
+  const subjectSet = new Set(subjectIds)
+  const inviteeSet = new Set(inviteeIds)
+  return rows.map((row) => ({
+    row,
+    asSubject: !!row.subjectId && subjectSet.has(row.subjectId),
+    asInvitee: row.inviteeKind === 'user' && inviteeSet.has(row.inviteeRef),
+  }))
 }
 
-function isActive(conversation: ElevenLabsConversation): boolean {
-  return isActiveConversationStatus(conversation.status)
+/** Placeholder left in `invitee_ref` (NOT NULL) when the invitee user is erased; it matches no principal. */
+export const ERASED_INVITEE_REF = 'erased'
+
+function isActive(match: MatchedConversation): boolean {
+  return isActiveConversationStatus(match.row.status)
 }
 
 /**
- * Privacy handler for `elevenlabs_conversations` (`elevenLabsConversationsPrivacyHandler`). Export returns
- * the conversation ledger including the decrypted context (names, variables passed into the call).
- * Erasure anonymizes by default (context, subject link and error cleared; status/outcome kept as
- * non-personal operational facts) or hard-deletes. A conversation still in progress is retained
- * (`open_case`) because the live call and its tools read the stored context. The call record and
- * transcript are erased by the `phone_calls` handlers (participants carry the subject's `personId`).
+ * Privacy handler for `elevenlabs_conversations` (`elevenLabsConversationsPrivacyHandler`). The data
+ * subject is either the conversation's subject (`customers:person`, `subject_id`) or its invitee
+ * (`auth:user`, `invitee_kind = 'user'` + `invitee_ref`). Export returns the conversation ledger including
+ * the decrypted context (names, variables passed into the call). Erasure anonymizes by default (context
+ * and error cleared, plus the subject link for a subject match and the invitee reference for an invitee
+ * match; status/outcome kept as non-personal operational facts) or hard-deletes. A conversation still in
+ * progress is retained (`open_case`) because the live call and its tools read the stored context. The
+ * call record and transcript are erased by the `phone_calls` handlers (participants carry the subject's
+ * `personId`). Not found: people named only inside the encrypted context (subject `fields`, variables),
+ * e.g. by email or phone, since that would need decrypting every conversation of the tenant.
  */
 export function createElevenLabsConversationsPrivacyHandler(em: EntityManager): PrivacyHandler {
   return {
@@ -73,7 +101,7 @@ export function createElevenLabsConversationsPrivacyHandler(em: EntityManager): 
         sections: rows.length > 0
           ? [{
               key: SECTION,
-              records: rows.map((row) => ({
+              records: rows.map(({ row, asSubject, asInvitee }) => ({
                 id: row.id,
                 bindingId: row.bindingId,
                 channel: row.channel,
@@ -84,6 +112,8 @@ export function createElevenLabsConversationsPrivacyHandler(em: EntityManager): 
                 context: row.context ?? null,
                 phoneCallId: row.phoneCallId ?? null,
                 agentRunId: row.agentRunId ?? null,
+                inviteeKind: row.inviteeKind,
+                matchedAs: [...(asSubject ? ['subject'] : []), ...(asInvitee ? ['invitee'] : [])],
                 requestedAt: toIso(row.requestedAt),
                 answeredAt: toIso(row.answeredAt),
                 endedAt: toIso(row.endedAt),
@@ -99,7 +129,7 @@ export function createElevenLabsConversationsPrivacyHandler(em: EntityManager): 
         const rows = await loadConversations(ownerEm, request)
         const active = rows.filter(isActive)
         const eligible = rows.filter((row) => !isActive(row))
-        const refs: PrivacyRecordRef[] = eligible.map((row) => ({
+        const refs: PrivacyRecordRef[] = eligible.map(({ row }) => ({
           entityType: ELEVENLABS_ENTITY_IDS.conversation,
           recordId: row.id,
           organizationId: row.organizationId,
@@ -115,14 +145,17 @@ export function createElevenLabsConversationsPrivacyHandler(em: EntityManager): 
           if (hardDelete) {
             await ownerEm.nativeDelete(ElevenLabsConversation, {
               ...scopeWhere(request.scope),
-              id: { $in: eligible.map((row) => row.id) },
+              id: { $in: eligible.map(({ row }) => row.id) },
             })
           } else {
-            for (const row of eligible) {
+            for (const { row, asSubject, asInvitee } of eligible) {
               row.context = null
-              row.subjectId = null
-              row.subjectEntityType = null
               row.lastError = null
+              if (asSubject) {
+                row.subjectId = null
+                row.subjectEntityType = null
+              }
+              if (asInvitee) row.inviteeRef = ERASED_INVITEE_REF
               row.updatedAt = new Date()
             }
             await ownerEm.flush()

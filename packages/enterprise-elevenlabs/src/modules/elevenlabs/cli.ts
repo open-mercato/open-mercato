@@ -1,9 +1,11 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { applyElevenLabsEnvPreset, ELEVENLABS_ENV_VARS } from './lib/preset'
 import type { ElevenLabsCredentialsStore } from './lib/credentials'
 import { isElevenLabsEnterpriseEnabled } from './lib/enterprise'
+import { registerApiKeyRouteKey } from './lib/postCall/route-key-registry'
 
 const USAGE = [
   'Usage: yarn mercato elevenlabs configure-from-env --tenant <tenantId> --org <organizationId> [--force]',
@@ -46,6 +48,7 @@ const configureFromEnv: ModuleCli = {
         integrationLogService: container.resolve('integrationLogService'),
         scope: { tenantId, organizationId },
         force,
+        registerRouteKey: (apiKey, scope) => registerApiKeyRouteKey((container.resolve('em') as EntityManager).fork(), apiKey, scope),
       })
       if (result.status === 'skipped') {
         console.log(`[elevenlabs] Skipped: ${result.reason}`)

@@ -22,6 +22,7 @@ export const ELEVENLABS_ENTITY_IDS = {
   binding: 'elevenlabs:eleven_labs_agent_binding',
   conversation: 'elevenlabs:eleven_labs_conversation',
   webhookReceipt: 'elevenlabs:eleven_labs_webhook_receipt',
+  webhookRouteKey: 'elevenlabs:eleven_labs_webhook_route_key',
 } as const
 
 export const ELEVENLABS_BINDING_RESOURCE_KIND = 'elevenlabs.binding'

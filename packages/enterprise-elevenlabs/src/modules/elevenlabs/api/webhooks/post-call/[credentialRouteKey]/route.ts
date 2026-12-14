@@ -4,11 +4,9 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
@@ -18,6 +16,9 @@ import { isElevenLabsEnterpriseEnabled } from '../../../../lib/enterprise'
 import { jsonError, readRouteParam, type RouteParams } from '../../../../lib/route-context'
 import { POST_CALL_MAX_BODY_BYTES } from '../../../../lib/postCall/constants'
 import { receivePostCallWebhook } from '../../../../lib/postCall/intake'
+import { findPostCallRouteKey, POST_CALL_ROUTE_KEY_PATTERN } from '../../../../lib/postCall/route-key-registry'
+import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../../../../lib/rate-limit'
+import type { ServiceResolver } from '../../../../lib/conversation-service'
 import { enqueuePostCallJob } from '../../../../lib/postCall/queue'
 import { ELEVENLABS_SIGNATURE_HEADER } from '../../../../lib/postCall/signature'
 import { ELEVENLABS_OPENAPI_TAG, errorResponseSchema } from '../../../openapi'
@@ -29,10 +30,6 @@ export const metadata = {
   POST: { requireAuth: false },
 }
 
-const ROUTE_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
-
-const rateLimitConfig = { points: 120, duration: 60, keyPrefix: 'elevenlabs:post-call' }
-
 type IntegrationStateServiceLike = { isEnabled: (integrationId: string, scope: IntegrationScope) => Promise<boolean> }
 
 export async function POST(req: Request, routeCtx: RouteParams) {
@@ -42,18 +39,35 @@ export async function POST(req: Request, routeCtx: RouteParams) {
   }
   const routeKey = await readRouteParam(routeCtx, 'credentialRouteKey')
   const unverified = () => jsonError(401, 'verification_failed', translate('elevenlabs.errors.webhookVerificationFailed', 'Webhook verification failed.'))
-  if (!routeKey || !ROUTE_KEY_PATTERN.test(routeKey)) return unverified()
+  if (!routeKey || !POST_CALL_ROUTE_KEY_PATTERN.test(routeKey)) return unverified()
 
   const container = (await createRequestContainer()) as AwilixContainer
-  const rateLimiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-  if (rateLimiter) {
-    const limited = await checkRateLimit(
-      rateLimiter,
-      rateLimitConfig,
-      `${routeKey}:${getClientIp(req, rateLimiter.trustProxyDepth) ?? 'unknown'}`,
-      RATE_LIMIT_ERROR_FALLBACK,
-    )
-    if (limited) return limited
+  const limited = await enforceElevenLabsRateLimits(
+    container as unknown as ServiceResolver,
+    req,
+    [
+      { config: ELEVENLABS_RATE_LIMITS.postCallPerIp, key: 'ip' },
+      { config: ELEVENLABS_RATE_LIMITS.postCallGlobal, key: 'global' },
+    ],
+    translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+  )
+  if (limited) return limited
+
+  const failed = (error: unknown) => {
+    logger.error('post-call webhook failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.post_call_webhook_failed' })
+    return jsonError(500, 'internal_error', translate('elevenlabs.errors.internal', 'Something went wrong. Try again.'))
+  }
+  const em = (container.resolve('em') as EntityManager).fork()
+  let registration: Awaited<ReturnType<typeof findPostCallRouteKey>>
+  try {
+    registration = await findPostCallRouteKey(em, routeKey)
+  } catch (error) {
+    return failed(error)
+  }
+  if (!registration) {
+    logger.warn('post-call webhook rejected', { reason: 'unknown_route_key' })
+    return unverified()
   }
 
   let rawBody: string
@@ -70,12 +84,17 @@ export async function POST(req: Request, routeCtx: RouteParams) {
     const stateService = container.resolve('integrationStateService') as IntegrationStateServiceLike
     const outcome = await receivePostCallWebhook(
       {
-        em: (container.resolve('em') as EntityManager).fork(),
+        em,
         credentialsService: container.resolve('integrationCredentialsService') as ElevenLabsCredentialsStore,
         isIntegrationEnabled: (scope) => stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, scope),
         enqueue: enqueuePostCallJob,
       },
-      { routeKey, rawBody, signatureHeader: req.headers.get(ELEVENLABS_SIGNATURE_HEADER) },
+      {
+        routeKey,
+        routeScope: { tenantId: registration.tenantId, organizationId: registration.organizationId },
+        rawBody,
+        signatureHeader: req.headers.get(ELEVENLABS_SIGNATURE_HEADER),
+      },
     )
     switch (outcome.kind) {
       case 'accepted':
@@ -92,9 +111,7 @@ export async function POST(req: Request, routeCtx: RouteParams) {
         return unverified()
     }
   } catch (error) {
-    logger.error('post-call webhook failed', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.post_call_webhook_failed' })
-    return jsonError(500, 'internal_error', translate('elevenlabs.errors.internal', 'Something went wrong. Try again.'))
+    return failed(error)
   }
 }
 
@@ -107,13 +124,13 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive an ElevenLabs post-call webhook',
       description:
-        'Verifies `ElevenLabs-Signature` (HMAC-SHA256 of `<t>.<raw body>`, 30 min window, current or previous secret) for the credential set of the stored conversation, records a receipt (dedupe on conversation + event type) and enqueues `elevenlabs-post-call`. Handles `post_call_transcription` and `call_initiation_failure`; other events and unknown conversations are acknowledged and ignored.',
+        'Rejects an unknown route key (not in `elevenlabs_webhook_route_keys`) before reading the body. Verifies `ElevenLabs-Signature` (HMAC-SHA256 of `<t>.<raw body>`, 30 min window, current or previous secret) for the credential set registered for the route key and, when the stored conversation belongs to another credential set, for that one too; records a receipt (dedupe on conversation + event type) and enqueues `elevenlabs-post-call`. Handles `post_call_transcription` and `call_initiation_failure`; other events and unknown conversations are acknowledged and ignored only after the signature verified, otherwise they answer 401 like any verification failure.',
       responses: [{ status: 200, description: 'Accepted, duplicate or ignored', schema: okSchema }],
       errors: [
         { status: 400, description: 'Body is not a post-call event', schema: errorResponseSchema },
-        { status: 401, description: 'Signature, timestamp or route key did not verify', schema: errorResponseSchema },
+        { status: 401, description: 'Unknown route key, or signature, timestamp or route key did not verify', schema: errorResponseSchema },
         { status: 404, description: 'Enterprise modules disabled', schema: errorResponseSchema },
-        { status: 413, description: 'Body larger than 10 MB', schema: errorResponseSchema },
+        { status: 413, description: 'Body larger than 4 MB', schema: errorResponseSchema },
         { status: 429, description: 'Too many requests', schema: errorResponseSchema },
       ],
     },

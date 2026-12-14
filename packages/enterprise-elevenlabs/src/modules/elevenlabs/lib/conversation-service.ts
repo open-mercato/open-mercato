@@ -10,6 +10,7 @@ import type { TransitionConversationInput, TransitionConversationResult } from '
 import { CONVERSATION_INVALID_TRANSITION_CODE, getConversationJobEnqueuer } from '../commands/conversations'
 import { buildCallPhaseProgress, computeAnsweredDeadline, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS } from './conversation-settings'
 import { generateLinkToken, hashLinkToken } from './invitee'
+import { RUN_SETTLEMENT_RETRY_DELAY_MS } from './queue'
 import type { ElevenLabsClientFactory } from './credentials'
 import type { DynamicVariables } from './variables'
 import type { VoiceConversationResult } from '../data/validators'
@@ -157,11 +158,31 @@ export async function settleExternalRun(
   return 'settled'
 }
 
-/** Settles the AO run `ok` with a provider-neutral outcome. Failures are reported; the conversation state stands. */
+/**
+ * AO codes whose settlement failure is transient: the run was settled but the workflow step was not
+ * resumed (`external_run_delivery_failed`), or the run is not (yet) waiting (`external_run_not_waiting`).
+ * Matched structurally (`retryable === true` or one of these codes) so this package never imports AO
+ * error classes.
+ */
+const RETRYABLE_SETTLEMENT_CODES = new Set(['external_run_delivery_failed', 'external_run_not_waiting'])
+
+export function isRetryableSettlementError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { retryable?: unknown; code?: unknown }
+  if (candidate.retryable === true) return true
+  return typeof candidate.code === 'string' && RETRYABLE_SETTLEMENT_CODES.has(candidate.code)
+}
+
+/**
+ * Settles the AO run `ok` with a provider-neutral outcome. A retryable failure propagates so the caller
+ * retries (a worker through its queue, a route through `settleRunOrScheduleRetry`); any other failure is
+ * reported and the conversation state stands (the AO expiry sweeper bounds the wait).
+ */
 export async function completeRun(container: ServiceResolver, runId: string | null | undefined, outcome: ConversationOutcome): Promise<void> {
   try {
     await settleExternalRun(resolveRunService(container), runId, { status: 'ok', output: { outcome, summary: null, data: {} } })
   } catch (error) {
+    if (isRetryableSettlementError(error)) throw error
     reportFailure(error, 'elevenlabs.run_complete_failed', { runId: runId ?? '', outcome })
   }
 }
@@ -170,8 +191,49 @@ export async function failRun(container: ServiceResolver, runId: string | null |
   try {
     await settleExternalRun(resolveRunService(container), runId, { status: 'error', errorCode: code })
   } catch (error) {
+    if (isRetryableSettlementError(error)) throw error
     reportFailure(error, 'elevenlabs.run_fail_failed', { runId: runId ?? '' })
   }
+}
+
+export type SettleOrRetryOutcome = 'settled' | 'retry_scheduled' | 'retry_unavailable'
+
+/**
+ * Settlement for synchronous paths (the invitee's decline, a miss noticed by accept or decline). The
+ * conversation transition already committed, so the user's request succeeds either way: a retryable AO
+ * failure becomes an `elevenlabs-run-settlement` job that re-settles from the stored conversation status
+ * (`complete()` is idempotent per run). If even the enqueue fails, the failure is reported and the AO
+ * expiry sweeper remains the bound.
+ */
+export async function settleRunOrScheduleRetry(
+  container: ServiceResolver,
+  conversation: Pick<ElevenLabsConversation, 'id' | 'tenantId' | 'organizationId'>,
+  runId: string | null | undefined,
+  outcome: 'declined' | 'missed',
+): Promise<SettleOrRetryOutcome> {
+  try {
+    await completeRun(container, runId, outcome)
+    return 'settled'
+  } catch (error) {
+    reportFailure(error, 'elevenlabs.run_settle_retry_scheduled', { runId: runId ?? '', outcome })
+    try {
+      await getConversationJobEnqueuer().enqueueRunSettlement(
+        { conversationId: conversation.id, tenantId: conversation.tenantId, organizationId: conversation.organizationId },
+        RUN_SETTLEMENT_RETRY_DELAY_MS,
+      )
+      return 'retry_scheduled'
+    } catch (enqueueError) {
+      reportFailure(enqueueError, 'elevenlabs.run_settlement_enqueue_failed', { conversationId: conversation.id })
+      return 'retry_unavailable'
+    }
+  }
+}
+
+/** Outcome a terminal, not-answered conversation settles its run with; null for every other status. */
+export function settlementOutcomeOf(status: ElevenLabsConversationStatus): 'declined' | 'missed' | null {
+  if (status === 'declined') return 'declined'
+  if (status === 'missed') return 'missed'
+  return null
 }
 
 export async function reportRunProgress(container: ServiceResolver, runId: string | null | undefined, data: Record<string, unknown>): Promise<void> {
@@ -206,9 +268,14 @@ function scopeOf(conversation: ElevenLabsConversation): { id: string; tenantId: 
 /**
  * Ring timeout: a conversation still `requested` at its ring deadline is `missed`, and the run
  * completes with outcome `missed`. Idempotent and safe against a concurrent accept (the transition
- * expects `requested`).
+ * expects `requested`). `settlement: 'throw'` (the ring-timeout worker) lets a retryable AO failure
+ * fail the job so the queue retries it; `'schedule'` (request paths) hands it to the settlement queue.
  */
-export async function markMissed(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<'missed' | 'skipped'> {
+export async function markMissed(
+  container: ServiceResolver,
+  conversation: ElevenLabsConversation,
+  options: { settlement?: 'throw' | 'schedule' } = {},
+): Promise<'missed' | 'skipped'> {
   if (conversation.status !== 'requested') return 'skipped'
   try {
     const result = await transitionConversation(container, {
@@ -219,7 +286,8 @@ export async function markMissed(container: ServiceResolver, conversation: Eleve
       endedAt: new Date(),
     })
     if (!result.changed) return 'skipped'
-    await completeRun(container, result.agentRunId, 'missed')
+    if (options.settlement === 'throw') await completeRun(container, result.agentRunId, 'missed')
+    else await settleRunOrScheduleRetry(container, conversation, result.agentRunId, 'missed')
     return 'missed'
   } catch (error) {
     if (isInvalidTransitionError(error)) return 'skipped'
@@ -282,7 +350,15 @@ export async function acceptConversation(params: {
   }
 }
 
+/**
+ * The invitee declines. A repeated decline re-attempts the run settlement (idempotent per run), so a
+ * settlement that failed earlier is retried by the invitee as well as by the settlement queue.
+ */
 export async function declineConversation(container: ServiceResolver, conversation: ElevenLabsConversation): Promise<{ ok: boolean }> {
+  if (conversation.status === 'declined') {
+    await settleRunOrScheduleRetry(container, conversation, conversation.agentRunId, 'declined')
+    return { ok: true }
+  }
   try {
     const result = await transitionConversation(container, {
       ...scopeOf(conversation),
@@ -291,7 +367,7 @@ export async function declineConversation(container: ServiceResolver, conversati
       outcome: 'declined',
       endedAt: new Date(),
     })
-    if (result.changed) await completeRun(container, result.agentRunId, 'declined')
+    if (result.changed) await settleRunOrScheduleRetry(container, conversation, result.agentRunId, 'declined')
     return { ok: true }
   } catch (error) {
     if (isInvalidTransitionError(error)) return { ok: false }

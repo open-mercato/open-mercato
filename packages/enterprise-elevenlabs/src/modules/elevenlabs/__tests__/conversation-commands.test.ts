@@ -157,7 +157,11 @@ describe('elevenlabs.conversation.create', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    restore = setConversationJobEnqueuer({ enqueueRingTimeout, enqueuePostCallFallback: jest.fn(async () => undefined) })
+    restore = setConversationJobEnqueuer({
+      enqueueRingTimeout,
+      enqueuePostCallFallback: jest.fn(async () => undefined),
+      enqueueRunSettlement: jest.fn(async () => undefined),
+    })
   })
 
   afterEach(() => restore())

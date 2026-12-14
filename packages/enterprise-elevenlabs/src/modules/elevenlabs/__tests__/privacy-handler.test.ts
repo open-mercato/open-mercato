@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { PrivacyRequest } from '@open-mercato/shared/modules/privacy'
-import { createElevenLabsConversationsPrivacyHandler, resolveSubjectIds } from '../lib/privacy'
+import { createElevenLabsConversationsPrivacyHandler, ERASED_INVITEE_REF, resolveInviteeUserIds, resolveSubjectIds } from '../lib/privacy'
 
 type Row = Record<string, unknown>
 let rows: Row[] = []
@@ -13,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const PERSON_ID = '55555555-5555-4555-8555-555555555555'
+const USER_ID = '77777777-7777-4777-8777-777777777777'
 
 type FakeEm = {
   fork: () => FakeEm
@@ -41,12 +42,12 @@ function request(): PrivacyRequest {
 
 beforeEach(() => {
   rows = [
-    { id: 'a', bindingId: 'b', organizationId: ORG, channel: 'web', status: 'completed', subjectId: PERSON_ID, subjectEntityType: 'customers:person', context: { subject: { displayName: 'Ada' } }, lastError: null, requestedAt: new Date(0) },
-    { id: 'c', bindingId: 'b', organizationId: ORG, channel: 'web', status: 'in_progress', subjectId: PERSON_ID, subjectEntityType: 'customers:person', context: { subject: { displayName: 'Ada' } }, lastError: null, requestedAt: new Date(0) },
+    { id: 'a', bindingId: 'b', organizationId: ORG, channel: 'web', status: 'completed', subjectId: PERSON_ID, subjectEntityType: 'customers:person', inviteeKind: 'user', inviteeRef: USER_ID, context: { subject: { displayName: 'Ada' } }, lastError: null, requestedAt: new Date(0) },
+    { id: 'c', bindingId: 'b', organizationId: ORG, channel: 'web', status: 'in_progress', subjectId: PERSON_ID, subjectEntityType: 'customers:person', inviteeKind: 'link', inviteeRef: 'hash', context: { subject: { displayName: 'Ada' } }, lastError: null, requestedAt: new Date(0) },
   ]
   mockFind.mockReset()
   mockFind.mockImplementation(async (_em: unknown, _entity: unknown, where: Row) => {
-    expect(where).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG, subjectId: { $in: [PERSON_ID] } }))
+    expect(where).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG, $or: [{ subjectId: { $in: [PERSON_ID] } }] }))
     return rows
   })
 })
@@ -80,6 +81,26 @@ describe('elevenLabsConversationsPrivacyHandler', () => {
     const result = await handler.eraseSubject!(request(), { dryRun: false, mode: 'hard_delete' } as never)
     expect(result.deleted).toBe(1)
     expect(em.nativeDelete).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT, organizationId: ORG, id: { $in: ['a'] } })
+  })
+
+  it('finds and anonymizes conversations where the user is the invitee, keeping the customer subject link', async () => {
+    mockFind.mockImplementation(async (_em: unknown, _entity: unknown, where: Row) => {
+      expect(where).toEqual(expect.objectContaining({ tenantId: TENANT, $or: [{ inviteeKind: 'user', inviteeRef: { $in: [USER_ID] } }] }))
+      return [rows[0]]
+    })
+    const userRequest = {
+      scope: { tenantId: TENANT, organizationId: ORG },
+      subject: { kind: 'auth:user', id: USER_ID },
+      lookup: { identifiers: [{ kind: 'user_id', value: USER_ID }] },
+    } as unknown as PrivacyRequest
+    expect(resolveInviteeUserIds(userRequest)).toEqual([USER_ID])
+    const em = makeEm()
+    const handler = createElevenLabsConversationsPrivacyHandler(em as unknown as EntityManager)
+    const exported = await handler.exportSubject!(userRequest)
+    expect(exported.sections[0].records[0]).toEqual(expect.objectContaining({ id: 'a', matchedAs: ['invitee'] }))
+    const result = await handler.eraseSubject!(userRequest, { dryRun: false } as never)
+    expect(result.anonymized).toBe(1)
+    expect(rows[0]).toEqual(expect.objectContaining({ inviteeRef: ERASED_INVITEE_REF, context: null, subjectId: PERSON_ID }))
   })
 
   it('changes nothing on a dry run and returns nothing without a subject id', async () => {

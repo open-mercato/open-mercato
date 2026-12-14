@@ -184,6 +184,7 @@
   "elevenlabs.errors.remoteError": "Żądanie do ElevenLabs nie powiodło się. Spróbuj ponownie później.",
   "elevenlabs.errors.remoteNotFound": "Agent lub zasób ElevenLabs już nie istnieje.",
   "elevenlabs.errors.remoteUnauthorized": "ElevenLabs odrzucił klucz API.",
+  "elevenlabs.errors.requestTooLarge": "Treść żądania jest zbyt duża.",
   "elevenlabs.errors.toolNotAvailable": "Niektóre narzędzia są niedostępne dla zewnętrznych środowisk wykonawczych: {tools}",
   "elevenlabs.errors.toolNotAvailableShort": "Niektóre wybrane narzędzia są niedostępne dla zewnętrznych środowisk wykonawczych.",
   "elevenlabs.errors.unauthorized": "Brak autoryzacji",

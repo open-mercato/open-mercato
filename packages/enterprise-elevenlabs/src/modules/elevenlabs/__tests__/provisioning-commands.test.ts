@@ -4,6 +4,7 @@ import { ElevenLabsAgentBinding } from '../data/entities'
 import { ELEVENLABS_INTEGRATION_ID, ELEVENLABS_RUNTIME_STATE_ID } from '../lib/constants'
 import { deprovisionToolsCommand, provisionToolsCommand } from '../commands/provisioning'
 
+const mockExecute = jest.fn(async () => [])
 const mockFindOne = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -70,7 +71,7 @@ function makeStore(initial: Record<string, Record<string, unknown>>) {
 }
 
 function makeCtx(client: ReturnType<typeof makeClient>, store: ReturnType<typeof makeStore>): CommandRuntimeContext {
-  const em = { fork: () => em, flush: jest.fn(async () => undefined) }
+  const em = { fork: () => em, flush: jest.fn(async () => undefined), execute: mockExecute }
   const services: Record<string, unknown> = {
     em,
     dataEngine: {},
@@ -151,6 +152,8 @@ describe('elevenlabs.binding.provision_tools', () => {
     expect(webhookInput.webhookUrl).toMatch(/^https:\/\/om\.example\.com\/api\/elevenlabs\/webhooks\/post-call\/[A-Za-z0-9_-]{32}$/)
     expect(store.data.get(ELEVENLABS_INTEGRATION_ID)).toEqual({ apiKey: 'xi_key', region: 'eu', toolSecret: 'omts_secret', postCallWebhookSecret: 'whsec_generated' })
     expect(store.data.get(ELEVENLABS_RUNTIME_STATE_ID)).toMatchObject({ postCallWebhookId: 'wh_1' })
+    const routeKey = webhookInput.webhookUrl.split('/').pop()
+    expect(mockExecute).toHaveBeenCalledWith(expect.stringContaining('insert into "elevenlabs_webhook_route_keys"'), [routeKey, expect.any(String), expect.any(String)])
 
     const toolConfig = client.createTool.mock.calls[0][0] as { api_schema: { url: string; request_headers: Record<string, string> } }
     expect(toolConfig.api_schema.url).toBe('https://om.example.com/api/elevenlabs/b/route_key_1/tools/customers.search')

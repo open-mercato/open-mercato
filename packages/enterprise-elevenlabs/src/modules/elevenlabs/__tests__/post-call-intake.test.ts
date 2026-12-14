@@ -28,6 +28,8 @@ const API_KEY = 'xi_test_key'
 const SECRET = 'whsec_current'
 const ROUTE_KEY = computeCredentialRouteKey(API_KEY)
 const NOW = new Date('2026-12-14T12:00:00.000Z')
+const SCOPE = { tenantId: TENANT, organizationId: ORG }
+const OTHER_ORG = '88888888-8888-4888-8888-888888888888'
 
 type FakeEm = {
   create: jest.Mock
@@ -103,7 +105,7 @@ describe('receivePostCallWebhook', () => {
   it('resolves the tenant from the stored conversation, never from the payload, and enqueues ids only', async () => {
     const { deps, jobs, credentialsService } = makeDeps()
     const raw = body('post_call_transcription', { transcript: [{ role: 'user', message: 'secret words' }] })
-    const outcome = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })
+    const outcome = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })
     expect(outcome.kind).toBe('accepted')
     expect(jobs).toHaveLength(1)
     expect(jobs[0]).toEqual(expect.objectContaining({
@@ -115,18 +117,18 @@ describe('receivePostCallWebhook', () => {
       failureReason: null,
     }))
     expect(JSON.stringify(jobs[0])).not.toContain('secret words')
-    for (const call of credentialsService.getRaw.mock.calls) expect(call[1]).toEqual({ tenantId: TENANT, organizationId: ORG })
+    for (const call of credentialsService.getRaw.mock.calls) expect(call[1]).toEqual(SCOPE)
     expect(store.receipts[0]).toEqual(expect.objectContaining({ tenantId: TENANT, eventType: 'post_call_transcription', status: 'received' }))
   })
 
   it('rejects a wrong signature, a missing header and a route key of another credential set', async () => {
     const { deps, jobs } = makeDeps()
     const raw = body('post_call_transcription')
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw, 'wrong') }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw, 'wrong') }))
       .toEqual({ kind: 'unverified', reason: 'mismatch' })
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: null }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: null }))
       .toEqual({ kind: 'unverified', reason: 'missing' })
-    expect(await receivePostCallWebhook(deps, { routeKey: computeCredentialRouteKey('another_key'), rawBody: raw, signatureHeader: signed(raw) }))
+    expect(await receivePostCallWebhook(deps, { routeKey: computeCredentialRouteKey('another_key'), routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) }))
       .toEqual({ kind: 'unverified', reason: 'route_key_mismatch' })
     expect(jobs).toHaveLength(0)
     expect(store.receipts).toHaveLength(0)
@@ -137,7 +139,7 @@ describe('receivePostCallWebhook', () => {
     credentials.set(`${ELEVENLABS_INTEGRATION_ID}:${TENANT}`, { apiKey: 'xi_rotated', postCallWebhookSecret: SECRET })
     credentials.set(`${ELEVENLABS_RUNTIME_STATE_ID}:${TENANT}`, { postCallWebhookRouteKey: ROUTE_KEY })
     const raw = body('post_call_transcription')
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
   })
 
   it('verifies with the previous secret during rotation', async () => {
@@ -148,14 +150,14 @@ describe('receivePostCallWebhook', () => {
       postCallWebhookSecretRotatedAt: new Date(NOW.getTime() - 60_000).toISOString(),
     })
     const raw = body('post_call_transcription')
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
   })
 
   it('rejects a stale timestamp', async () => {
     const { deps } = makeDeps()
     const raw = body('post_call_transcription')
     const stale = signPostCallPayload(SECRET, raw, Math.floor(NOW.getTime() / 1000) - 3600)
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: stale }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: stale }))
       .toEqual({ kind: 'unverified', reason: 'stale' })
   })
 
@@ -163,9 +165,9 @@ describe('receivePostCallWebhook', () => {
     const { deps, jobs } = makeDeps()
     const raw = body('post_call_transcription')
     const header = signed(raw)
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: header })).kind).toBe('accepted')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: header })).kind).toBe('accepted')
     store.receipts[0].status = 'processed'
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: header })).kind).toBe('duplicate')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: header })).kind).toBe('duplicate')
     expect(jobs).toHaveLength(1)
     expect(store.receipts).toHaveLength(1)
   })
@@ -173,8 +175,8 @@ describe('receivePostCallWebhook', () => {
   it('re-enqueues a delivery whose receipt was never processed', async () => {
     const { deps, jobs } = makeDeps()
     const raw = body('post_call_transcription')
-    await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })
-    const second = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })
+    await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })
+    const second = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })
     expect(second).toEqual(expect.objectContaining({ kind: 'accepted', requeued: true }))
     expect(jobs).toHaveLength(2)
     expect(store.receipts).toHaveLength(1)
@@ -184,46 +186,75 @@ describe('receivePostCallWebhook', () => {
     const em = makeEm({ failFlushWith: new UniqueConstraintViolationException(new Error('duplicate key')) })
     const { deps, jobs } = makeDeps({}, em)
     const raw = body('post_call_transcription')
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('duplicate')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('duplicate')
     expect(jobs).toHaveLength(0)
   })
 
   it('removes the receipt when enqueueing fails so ElevenLabs can retry', async () => {
     const { deps } = makeDeps({ enqueue: jest.fn(async () => { throw new Error('queue down') }) })
     const raw = body('post_call_transcription')
-    await expect(receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })).rejects.toThrow('queue down')
+    await expect(receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })).rejects.toThrow('queue down')
     expect(store.receipts).toHaveLength(0)
   })
 
   it('ignores unknown conversations, unsupported events and disabled integrations', async () => {
     const { deps, jobs } = makeDeps()
     const unknown = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: 'conv_unknown' } })
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: unknown, signatureHeader: signed(unknown) }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: unknown, signatureHeader: signed(unknown) }))
       .toEqual({ kind: 'ignored', reason: 'unknown_conversation' })
     const audio = body('post_call_audio')
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: audio, signatureHeader: signed(audio) }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: audio, signatureHeader: signed(audio) }))
       .toEqual({ kind: 'ignored', reason: 'unsupported_event' })
     const disabled = makeDeps({ isIntegrationEnabled: jest.fn(async () => false) })
     const raw = body('post_call_transcription')
-    expect(await receivePostCallWebhook(disabled.deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) }))
+    expect(await receivePostCallWebhook(disabled.deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) }))
       .toEqual({ kind: 'ignored', reason: 'integration_disabled' })
     expect(jobs).toHaveLength(0)
   })
 
-  it('rejects a body that is not a post-call event', async () => {
+  it('rejects a body that is not a post-call event: 400 only once signed, otherwise unverified', async () => {
     const { deps } = makeDeps()
-    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: 'not json', signatureHeader: 't=1,v0=' + 'a'.repeat(64) }))
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: 'not json', signatureHeader: signed('not json') }))
       .toEqual({ kind: 'invalid_payload' })
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: 'not json', signatureHeader: signed('not json', 'wrong') })).kind)
+      .toBe('unverified')
+  })
+
+  it('answers an unsigned probe for an unknown and a known conversation identically', async () => {
+    const { deps, jobs } = makeDeps()
+    const unknown = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: 'conv_unknown' } })
+    const known = body('post_call_transcription')
+    const unknownOutcome = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: unknown, signatureHeader: signed(unknown, 'wrong') })
+    const knownOutcome = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: known, signatureHeader: signed(known, 'wrong') })
+    expect(unknownOutcome).toEqual({ kind: 'unverified', reason: 'mismatch' })
+    expect(knownOutcome).toEqual(unknownOutcome)
+    const audio = body('post_call_audio')
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: audio, signatureHeader: signed(audio, 'wrong') }))
+      .toEqual({ kind: 'unverified', reason: 'mismatch' })
+    expect(jobs).toHaveLength(0)
+  })
+
+  it('verifies a conversation of another credential set sharing the route key against that set too', async () => {
+    const { deps, credentials, jobs } = makeDeps()
+    store.conversations.push({ id: '66666666-6666-4666-8666-666666666666', tenantId: OTHER_TENANT, organizationId: OTHER_ORG, remoteConversationId: 'conv_other' })
+    credentials.set(`${ELEVENLABS_INTEGRATION_ID}:${OTHER_TENANT}`, { apiKey: API_KEY, postCallWebhookSecret: 'whsec_other' })
+    credentials.set(`${ELEVENLABS_RUNTIME_STATE_ID}:${OTHER_TENANT}`, {})
+    const raw = JSON.stringify({ type: 'post_call_transcription', data: { conversation_id: 'conv_other' } })
+    expect(await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) }))
+      .toEqual({ kind: 'unverified', reason: 'mismatch' })
+    const accepted = await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw, 'whsec_other') })
+    expect(accepted.kind).toBe('accepted')
+    expect(jobs[0]).toEqual(expect.objectContaining({ tenantId: OTHER_TENANT, organizationId: OTHER_ORG }))
   })
 
   it('passes a sanitized failure reason for call_initiation_failure', async () => {
     const { deps, jobs } = makeDeps()
     const raw = body('call_initiation_failure', { failure_reason: 'no-answer' })
-    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
+    expect((await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: raw, signatureHeader: signed(raw) })).kind).toBe('accepted')
     expect(jobs[0]).toEqual(expect.objectContaining({ eventType: 'call_initiation_failure', failureReason: 'no-answer' }))
     const weird = body('call_initiation_failure', { failure_reason: '<script>' })
     store.receipts = []
-    await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, rawBody: weird, signatureHeader: signed(weird) })
+    await receivePostCallWebhook(deps, { routeKey: ROUTE_KEY, routeScope: SCOPE, rawBody: weird, signatureHeader: signed(weird) })
     expect(jobs[1].failureReason).toBeNull()
   })
 })

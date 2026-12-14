@@ -260,3 +260,31 @@ export class ElevenLabsWebhookReceipt {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 }
+
+/**
+ * Post-call webhook route keys this installation issued (`/api/elevenlabs/webhooks/post-call/{routeKey}`):
+ * the key derived from the stored API key and the key stored when the workspace webhook was registered.
+ * The public webhook route checks the key here before it reads the request body. One row per key: tenants
+ * that share an ElevenLabs workspace (env preset) share the key; the row keeps the first registrant's
+ * scope, whose credential set verifies signatures of deliveries for conversations OM does not know.
+ */
+@Entity({ tableName: 'elevenlabs_webhook_route_keys' })
+@Unique({ name: 'elevenlabs_webhook_route_keys_route_key_unique', properties: ['routeKey'] })
+export class ElevenLabsWebhookRouteKey {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'route_key', type: 'text' })
+  routeKey!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}

@@ -124,7 +124,7 @@ export async function handleToolCall(params: {
       toolName,
       args: body.args,
       allowedTools: [...(binding.allowedTools ?? [])],
-      idempotencyKey: buildToolIdempotencyKey(body.remoteConversationId, toolName, body.args),
+      idempotencyKey: buildToolIdempotencyKey(body.remoteConversationId, toolName, body.args, now),
       scope: { tenantId: conversation.tenantId, organizationId: conversation.organizationId, subject },
     })
   } catch (error) {
