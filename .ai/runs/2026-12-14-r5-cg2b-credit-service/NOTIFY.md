@@ -10,3 +10,12 @@
 - Decision: spec wins over the card (R4); differences D1–D13 logged in PLAN.md. The spec audit's no-go predates the spec remediation of 2026-11-19 and does not stop this step.
 - Decision: every Step runs inline (no executor dispatch).
 - Size target: ~1,300 code / ~2,400 test lines; split proposal CG2b-1/CG2b-2 only if the diff passes about twice that.
+
+## 2026-12-14T15:25:30Z — draft PR opened and claimed
+- PR #12565 opened as a draft; atomic lock `refs/om-locks/pr-12565` (c7188d6d40), claim comment 7704081216, assignee and `in-progress` verified.
+
+## 2026-12-14T15:39:33Z — checkpoint 1
+- Steps 1.1–1.5 landed (64ecc84251, 2259a3ed63, ec02bddd9d, a647172d90, 90f86aa19e); targeted validation green (checkpoint-1-checks.md).
+- Decision: `getAccountExposure` answers `no_account` for an account the scope cannot see (D13); a `Money` exposure needs the account currency.
+- Decision: a reserve replay whose entry sits on another account of the same organization and currency is still a replay (reference behaviour, R1); its `check` describes that entry's account.
+- UI pass skipped: no UI in this step.
