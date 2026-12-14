@@ -22,6 +22,16 @@ import { UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { computeConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import { resolveConsentClientIp } from '@open-mercato/onboarding/modules/onboarding/lib/consentClientIp'
 import { runBestEffortProvisioningStep } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning'
+<<<<<<< HEAD
+=======
+import {
+  ProvisioningLeaseLostError,
+  isProvisioningLeaseActive,
+  startProvisioningLeaseHeartbeat,
+  type ProvisioningLease,
+  ONBOARDING_PROCESSING_LOCK_MS,
+} from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
+>>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -160,9 +170,8 @@ export async function GET(req: Request) {
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
-  const lockWindowMs = 15 * 60 * 1000
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
-  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
+  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
     const recovered = await completeProvisionedRequest({ service, request })
     if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
@@ -184,6 +193,10 @@ export async function GET(req: Request) {
     // provisioning, which would throw USER_EXISTS and could strand the request (#2742).
     const currentService = new OnboardingService(em.fork())
     const current = await currentService.findById(request.id)
+    if (current && (
+      current.tokenHash !== request.tokenHash ||
+      (current.status === 'pending' && current.expiresAt <= new Date())
+    )) return redirectWithStatus(baseUrl, 'invalid')
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
