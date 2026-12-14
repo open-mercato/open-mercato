@@ -165,7 +165,7 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
   React.useEffect(() => {
     const resolvers = new Map<string, (id: string) => Promise<string | null>>()
     if (asn?.warehouse_id) resolvers.set(asn.warehouse_id, resolveWarehouseLabel)
-    for (const line of lines) {
+    for (const line of linesQuery.data ?? []) {
       if (line.catalog_variant_id) resolvers.set(line.catalog_variant_id, resolveCatalogVariantLabel)
       if (line.target_staging_location_id) resolvers.set(line.target_staging_location_id, resolveLocationLabel)
     }
@@ -194,7 +194,7 @@ export default function WmsAsnDetailPage({ asnId }: { asnId: string }) {
         return next
       })
     })
-  }, [asn?.warehouse_id, lines])
+  }, [asn?.warehouse_id, linesQuery.data])
 
   const discrepancyLines = lines.filter((line) =>
     lineHasDiscrepancy(line.expected_qty, line.received_qty),
