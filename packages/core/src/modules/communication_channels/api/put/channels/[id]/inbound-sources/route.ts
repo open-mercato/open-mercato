@@ -85,7 +85,8 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
   const auth = context.auth ?? null
   if (!auth?.sub || !auth?.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const parsed = inboundSourcesBodySchema.safeParse(await readJsonSafe(req, null))
   if (!parsed.success) {
