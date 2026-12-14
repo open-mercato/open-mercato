@@ -53,7 +53,7 @@ There is no data migration or purge. To disable in an existing compatible app, f
 
 ### Phase 2 — Change the fresh Empty scaffold
 
-- Update [preset composition](../../packages/create-app/src/lib/starter-presets.ts) and [preset tests](../../packages/create-app/src/__tests__/apply-starter-preset.test.ts). Assert that Empty has zero Attachments entries and CRM, WMS and WMS Inventory each have exactly one. Verify Classic's module list remains intact. Run generation for each selection to catch missing or duplicate dependencies.
+- Update [preset composition](../../packages/create-app/src/lib/starter-presets.ts) and [preset tests](../../packages/create-app/src/lib/apply-starter-preset.test.ts). Assert that Empty has zero Attachments entries and CRM, WMS and WMS Inventory each have exactly one. Verify Classic's module list remains intact. Run generation for each selection to catch missing or duplicate dependencies.
 - Verify a fresh standalone Empty scaffold with the normal generator, package/build flow and isolated initialization. Document opt-in, opt-out and rollback. Extend the existing disabled-module and standalone smoke harnesses where applicable.
 
 ## Integration coverage
