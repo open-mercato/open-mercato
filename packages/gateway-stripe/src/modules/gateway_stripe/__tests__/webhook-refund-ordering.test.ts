@@ -250,7 +250,10 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(await deliver(stripeEvent('charge.refunded', charge({ amount_refunded: 1000, refunded: true })).request)).toBe(202)
 
     expect(transaction.unifiedStatus).toBe('refunded')
-    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' }])
+    expect(emitted).toEqual([
+      { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
+      { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
+    ])
   })
 
   it('keeps the full refund when an earlier partial refund event arrives after it', async () => {
@@ -298,6 +301,7 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
       expect(transaction.unifiedStatus).toBe('refunded')
       expect(emitted).toEqual([
         { eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus },
+        { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
         { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
       ])
     },
@@ -314,6 +318,37 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
       { eventId: 'payment_gateways.payment.captured', previousStatus: 'pending' },
       { eventId: 'payment_gateways.payment.refunded', previousStatus: 'captured' },
     ])
+  })
+
+  describe.each(['cancelled', 'expired', 'failed'])('terminal %s payment', (initialStatus) => {
+    it.each([
+      ['refund first', true, 'refunded'],
+      ['capture first', false, 'refunded'],
+      ['partial refund first', true, 'partially_refunded'],
+      ['capture before partial refund', false, 'partially_refunded'],
+    ] as const)('settles duplicate deliveries with %s', async (_order, refundFirst, refundStatus) => {
+      const transaction = seedTransaction(initialStatus)
+      const capture = stripeEvent('payment_intent.succeeded', paymentIntent('succeeded'))
+      const fullRefund = refundStatus === 'refunded'
+      const refund = stripeEvent('charge.refunded', charge({
+        amount_refunded: fullRefund ? 1000 : 400,
+        refunded: fullRefund,
+      }))
+      const deliveries = refundFirst ? [refund, capture] : [capture, refund]
+
+      for (const delivery of deliveries) {
+        expect(await deliver(delivery.request)).toBe(202)
+        expect(await deliver(delivery.replay())).toBe(202)
+      }
+
+      expect(transaction).toMatchObject({ unifiedStatus: refundStatus, capturedAmount: '10' })
+      expect(transaction.webhookLog).toHaveLength(2)
+      expect(store.claims).toHaveLength(2)
+      expect(emitted).toEqual([
+        { eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus },
+        { eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured' },
+      ])
+    })
   })
 
   it('does not invent a capture for a released authorization', async () => {

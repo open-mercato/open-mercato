@@ -8,13 +8,10 @@ test.beforeAll(async () => {
 })
 
 test('TC-STAFF-055: My work fits 390 px while Today’s entries scrolls within its card', async ({ page }) => {
-  const { card, table } = await mountMyWorkBrowserFixture(page, fixture, 390)
+  const { card, table, tableScroller } = await mountMyWorkBrowserFixture(page, fixture, 390)
   await expect(table.getByText('Review implementation', { exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
 
-  // An embedded DataTable scrolls horizontally inside its own wrapper, the
-  // table's parent, so that is the element that overflows and scrolls.
-  const tableScroller = table.locator('xpath=..')
   const geometry = await tableScroller.evaluate((element) => ({
     viewportWidth: element.clientWidth,
     contentWidth: element.scrollWidth,

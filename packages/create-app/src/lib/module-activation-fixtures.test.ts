@@ -4,16 +4,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { after, before } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildSync } from 'esbuild'
 import {
   DESIGN_SYSTEM_ACTIVATION_ENTRY,
   EXAMPLE_ACTIVATION_ENTRY,
-  EXAMPLE_INTEGRATION_ACTIVATION_ENTRY,
   assertDesignSystemActivation,
   assertExampleActivation,
   assertModulesUnregistered,
-  enableModuleEntry,
   runActivationFixture,
   type ModuleActivationEntry,
 } from '../../../../scripts/lib/module-activation-fixtures.ts'
@@ -201,6 +199,26 @@ after(() => {
   if (fixtureRoot) fs.rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
+test('native Node can load the built Messages process DI registrar', () => {
+  const registrar = pathToFileURL(path.join(
+    fixtureApp.appDir, 'node_modules', '@open-mercato', 'core', 'dist', 'modules', 'messages', 'di.js',
+  )).href
+  const result = spawnSync(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    `import assert from 'node:assert/strict'
+     import { register } from ${JSON.stringify(registrar)}
+     const services = {}
+     register({ register(entries) { Object.assign(services, entries) } })
+     assert.equal(typeof services.externalEmailBudget?.resolve, 'function')`,
+  ], {
+    cwd: fixtureApp.appDir,
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  assert.equal(result.status, 0, result.stderr || result.error?.message)
+})
+
 test('enabling the example module in a generated app registers the Todo surface only', async () => {
   await runFixture(EXAMPLE_ACTIVATION_ENTRY, async (appDir) => {
     await assertExampleActivation(appDir)
@@ -223,13 +241,17 @@ test('enabling the design_system module in a generated app registers the gallery
   await runFixture(DESIGN_SYSTEM_ACTIVATION_ENTRY, assertDesignSystemActivation)
 })
 
-test('standalone integration activation evaluates the example overrides with design_system', async () => {
+test('standalone integration preparation registers the example and test-app component overrides', async () => {
   const { appDir, generate } = fixtureApp
   const modulesPath = path.join(appDir, 'src', 'modules.ts')
   const baselineSource = fs.readFileSync(modulesPath, 'utf8')
+  const cardFixturePath = path.join(appDir, 'src', 'modules', 'deal_card_reference')
+  assert.ok(!fs.existsSync(cardFixturePath), 'The scaffold should omit the test-app component fixture')
   try {
-    enableModuleEntry(modulesPath, EXAMPLE_INTEGRATION_ACTIVATION_ENTRY)
-    enableModuleEntry(modulesPath, DESIGN_SYSTEM_ACTIVATION_ENTRY)
+    const prepared = spawnSync(process.execPath, [
+      '--import', 'tsx', 'scripts/prepare-standalone-example-integration.ts', appDir,
+    ], { cwd: REPO_ROOT, encoding: 'utf8' })
+    assert.equal(prepared.status, 0, prepared.stderr)
     await generate()
     assertAppModulesEvaluate(appDir)
 
@@ -240,8 +262,11 @@ test('standalone integration activation evaluates the example overrides with des
     assert.match(source, /injection: \{ 'example:override-probe:widget': null \}/)
     assert.match(source, /'GET \/api\/example\/override-probe'/)
     assert.match(source, /source: 'modules\.ts override'/)
+    const registry = fs.readFileSync(path.join(appDir, '.mercato/generated/component-overrides.generated.ts'), 'utf8')
+    assert.match(registry, /modules\/deal_card_reference\/widgets\/components["']/)
   } finally {
     fs.writeFileSync(modulesPath, baselineSource)
+    fs.rmSync(cardFixturePath, { recursive: true, force: true })
     await generate()
   }
 })

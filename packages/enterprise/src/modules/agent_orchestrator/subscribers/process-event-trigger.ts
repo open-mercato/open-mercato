@@ -1,3 +1,5 @@
+import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
@@ -75,6 +77,7 @@ export default async function handle(
   payload: unknown,
   ctx: {
     resolve: <T = unknown>(name: string) => T
+    container?: ScopedResolveContainer
     eventName?: string
     tenantId?: string | null
     organizationId?: string | null
@@ -135,6 +138,8 @@ export default async function handle(
     )
     .sort((left, right) => right.trigger.priority - left.trigger.priority)
 
+  if (matches.length === 0) return
+
   const now = Date.now()
   for (const { definition, trigger } of matches) {
     const config = trigger.config ?? {}
@@ -166,12 +171,21 @@ export default async function handle(
       if (runningCount >= config.maxConcurrentInstances) continue
     }
 
+    const commandContainer = ctx.container as CommandRuntimeContext['container'] | undefined
+    if (!commandContainer || typeof commandContainer.hasRegistration !== 'function') {
+      const error = new Error('[internal] Process event trigger requires its backing DI container')
+      reportTelemetryError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.event_trigger_container_unavailable',
+        attributes: { eventName, tenantId, organizationId },
+      })
+      throw error
+    }
+
     const commandCtx: CommandRuntimeContext = {
-      container: {
-        resolve: ctx.resolve,
-        cradle: new Proxy({}, { get: (_target, prop: string) => ctx.resolve(prop) }),
-      } as unknown as CommandRuntimeContext['container'],
+      container: commandContainer,
       auth: null,
+      tenantId,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],
@@ -188,6 +202,11 @@ export default async function handle(
         ctx: commandCtx,
       })
     } catch (error) {
+      reportTelemetryError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.event_trigger_start_failed',
+        attributes: { eventName, tenantId, organizationId, processDefinitionId: definition.id },
+      })
       logger.error('event-triggered process start failed', {
         processDefinitionId: definition.id,
         eventPattern: trigger.eventPattern,

@@ -157,7 +157,7 @@ async function main() {
       await verifyMaintenanceBatch(connection, '"public"."bench_records"', ['id'], writes, { tenantId, organizationId: null })
       await checkpointBatch?.({ operationId, cursor: [String(rows[rows.length - 1]!.id)], readRows: rows.length, writtenRows: writes.length })
     }
-    await rotateCustomEntityDocuments(em, { encryptionService: new TenantDataEncryptionService(em, { kms: providers.kms }), oldKms: providers.previousKms, tenantId, organizationId: null, dryRun: false, batchSize: providers.batchSize, timestampForBatchWrite: providers.timestampForBatchWrite ? async (intents) => { const started = performance.now(); try { return await providers.timestampForBatchWrite!(intents) } finally { intentMs += performance.now() - started } } : undefined, timestampForWrite: providers.timestampForWrite, resumeCursor: providers.resumeCursor, checkpointBatch })
+    await rotateCustomEntityDocuments(em, { encryptionService: new TenantDataEncryptionService(em, { kms: providers.kms, strictProvider: true }), oldKms: providers.previousKms, tenantId, organizationId: null, dryRun: false, batchSize: providers.batchSize, timestampForBatchWrite: providers.timestampForBatchWrite ? async (intents) => { const started = performance.now(); try { return await providers.timestampForBatchWrite!(intents) } finally { intentMs += performance.now() - started } } : undefined, timestampForWrite: providers.timestampForWrite, resumeCursor: providers.resumeCursor, checkpointBatch })
     rotationMs = performance.now() - start
     console.log(JSON.stringify({ phase: 'rotated', gib, elapsedMs: Math.round(rotationMs), rssMiB: Math.round(peak / 1024 / 1024) }))
   })

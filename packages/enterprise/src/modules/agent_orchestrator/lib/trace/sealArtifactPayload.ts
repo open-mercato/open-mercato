@@ -1,5 +1,6 @@
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 export type ArtifactSealingService = {
   encryptEntityPayload(
@@ -22,9 +23,10 @@ export type ArtifactSealScope = { tenantId: string; organizationId: string }
  * encrypted column is stored in that mode. When encryption is on, the wrapper
  * is encrypted under the tenant DEK and returned only if the field came back as
  * an AES-GCM envelope; otherwise `null`. `TenantDataEncryptionService` passes
- * the payload through unchanged when the KMS is unhealthy, no map covers the
- * entity, or no DEK can be resolved, so with encryption on such a payload must
- * never be uploaded and callers skip the upload on `null`.
+ * the payload through unchanged when no map covers the entity or no key is
+ * available under the `plaintext` policy, and refuses with
+ * `EncryptionUnavailableError` under `reject`; with encryption on, neither
+ * payload is ever uploaded and callers skip the upload on `null`.
  */
 export async function sealArtifactPayload(
   service: ArtifactSealingService | null,
@@ -34,12 +36,18 @@ export async function sealArtifactPayload(
 ): Promise<Record<string, unknown> | null> {
   if (!isTenantDataEncryptionEnabled()) return { [ref.field]: plaintext }
   if (!service || typeof service.encryptEntityPayload !== 'function') return null
-  const sealed = await service.encryptEntityPayload(
-    ref.entityId,
-    { [ref.field]: plaintext },
-    scope.tenantId,
-    scope.organizationId,
-  )
+  let sealed: Record<string, unknown> | null
+  try {
+    sealed = await service.encryptEntityPayload(
+      ref.entityId,
+      { [ref.field]: plaintext },
+      scope.tenantId,
+      scope.organizationId,
+    )
+  } catch (err) {
+    if (isEncryptionUnavailableError(err)) return null
+    throw err
+  }
   const value = sealed?.[ref.field]
   if (value === plaintext || !isEncryptedPayloadShape(value)) return null
   return sealed

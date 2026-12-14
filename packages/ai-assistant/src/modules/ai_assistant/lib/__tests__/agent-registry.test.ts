@@ -1,4 +1,5 @@
 import type { AiAgentDefinition } from '../ai-agent-definition'
+import * as generatedRegistryLoader from '../generated-registry-loader'
 import {
   applyAgentExtensionEntriesForTests,
   applyAgentOverrideEntriesForTests,
@@ -303,15 +304,22 @@ describe('agent-registry', () => {
   it('loadAgentRegistry is idempotent — repeat calls do not duplicate entries', async () => {
     const errorSpy = testLogger.error
     errorSpy.mockClear()
+    const findGenerated = jest.spyOn(generatedRegistryLoader, 'findGeneratedFile')
+      .mockReturnValue('/app/.mercato/generated/ai-agents.generated.ts')
+    const compileGenerated = jest.spyOn(generatedRegistryLoader, 'compileAndImportGenerated')
+      .mockResolvedValue({ allAiAgents: [makeAgent({ id: 'example.agent', moduleId: 'example' })] })
+    try {
+      await loadAgentRegistry()
+      await loadAgentRegistry()
+      await loadAgentRegistry()
 
-    await loadAgentRegistry()
-    const firstIds = listAgents().map((agent) => agent.id)
-    await loadAgentRegistry()
-    await loadAgentRegistry()
-
-    expect(listAgents().map((agent) => agent.id)).toEqual(firstIds)
-    expect(errorSpy).toHaveBeenCalledTimes(firstIds.length === 0 ? 1 : 0)
-    errorSpy.mockRestore()
+      expect(listAgents().map((agent) => agent.id)).toEqual(['example.agent'])
+      expect(compileGenerated).toHaveBeenCalledTimes(1)
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      findGenerated.mockRestore()
+      compileGenerated.mockRestore()
+    }
   })
 
   describe('registerRuntimeAiAgents', () => {

@@ -387,6 +387,7 @@ describe('SchedulerService', () => {
         scheduleValue: '0 0 * * *',
         timezone: 'UTC',
         isEnabled: true,
+        triggerRevision: 7,
       } as ScheduledJob
 
       mockForkedEm.findOne.mockResolvedValue(schedule)
@@ -399,7 +400,30 @@ describe('SchedulerService', () => {
 
       expect(schedule.name).toBe('New Name')
       expect(schedule.description).toBe('New Description')
+      expect(schedule.triggerRevision).toBe(7)
       expect(mockForkedEm.flush).toHaveBeenCalled()
+    })
+
+    it('fences reserved occurrences when execution settings change', async () => {
+      const schedule = {
+        id: 'test-1',
+        targetType: 'queue',
+        targetQueue: 'existing-queue',
+        targetPayload: { count: 1 },
+        isEnabled: true,
+        triggerRevision: 7,
+      } as ScheduledJob
+      mockForkedEm.findOne.mockResolvedValue(schedule)
+
+      await service.update(schedule.id, { targetPayload: { count: 1 } })
+      expect(schedule.triggerRevision).toBe(7)
+
+      await service.update(schedule.id, { targetPayload: { count: 2 } })
+      expect(schedule.triggerRevision).toBe(8)
+
+      await service.disable(schedule.id)
+      await service.enable(schedule.id)
+      expect(schedule.triggerRevision).toBe(10)
     })
 
     it('should throw if schedule not found', async () => {

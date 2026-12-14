@@ -16,6 +16,7 @@ Specs awaiting implementation or in design phase.
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Enterprise Full-Text Search Providers](2026-12-09-enterprise-fulltext-search-providers.md) | 2026-12-09 | Enterprise Full-Text Search Provider Packages | Commercial `enterprise-search-*` packages for Algolia Search, Amazon OpenSearch Service (Managed & Serverless), Azure AI Search, and Google Cloud Vertex AI Search on top of the OSS app-owned full-text provider contract |
 | [SSO Authority Ceiling](2026-11-15-sso-authority-ceiling.md) | 2026-11-15 | SSO Authority Ceiling | Records config and SCIM token authors and checks live grant authority during linking, provisioning, role synchronization, and final session issuance. Fixes #9014; rollout and human QA pending |
 | [Record Locks — Unified Coverage](2026-06-09-record-locks-unified-coverage.md) | 2026-06-09 | Record Locks Unified Coverage (CRM v2 + all OSS lock sites) | Extend enterprise `record_locks` (presence, pessimistic/optimistic, merge dialog) to every place the OSS `updated_at` guard is wired — Phase 1 CRM v2 (deal/company/person), Phases 2–7 every module with editable entities; single-guard via DI seam. Tracks #2187 |
 | [Customer Portal MFA](2026-11-13-customer-portal-mfa.md) | 2026-11-13 | Customer Portal Multi-Factor Authentication | Portal (`customer_accounts`) MFA on the security module's provider registry — TOTP, passkeys, recovery codes; portal enforcement audience, enrolment + challenge pages, admin reset; OSS pre-session DI gate inert without enterprise. Tracks #7345 |

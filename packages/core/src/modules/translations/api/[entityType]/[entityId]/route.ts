@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '@open-mercato/core/modules/translations/lib/editor-version'
 import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
@@ -54,6 +56,11 @@ async function loadTranslationRowVersion(
   return { id: row.id, updatedAt: row.updated_at ?? null }
 }
 
+function editorPrecondition(req: Request, allowedFields: ReadonlySet<string>) {
+  const editorVersion = req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)
+  return editorVersion === null ? {} : { editorVersion, editableFields: [...allowedFields] }
+}
+
 const paramsSchema = z.object({
   entityType: entityTypeParamSchema,
   entityId: entityIdParamSchema,
@@ -88,10 +95,13 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    const visible = filterTargetTranslations(row.translations, allowedFields)
     return NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: filterTargetTranslations(row.translations, allowedFields),
+      translations: visible,
+      editorVersion: translationEditorVersion({ id: row.id, updated_at: row.updated_at, translations: row.translations }),
+      hasHiddenFields: !isDeepStrictEqual(visible, row.translations),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -177,10 +187,11 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { result, logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
       { rowId: string }
     >('translations.translation.save', {
       input: {
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         translations,
@@ -201,7 +212,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     const response = NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: row.translations,
+      translations: filterTargetTranslations(row.translations, allowedFields),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -251,7 +262,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       entityId: ctx.params?.entityId,
     })
 
-    await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
+    const allowedFields = await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
     const guardUserId = resolveTranslationsActorId(context.auth)
     const guardResult = await runRouteMutationGuards({
       container: context.container,
@@ -292,10 +303,11 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; organizationId: string | null; tenantId: string },
       { deleted: boolean }
     >('translations.translation.delete', {
       input: {
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         organizationId: context.organizationId,
@@ -348,7 +360,7 @@ const translationsTag = 'Translations'
 
 const getDoc: OpenApiMethodDoc = {
   summary: 'Get entity translations',
-  description: 'Returns registered translations for a record accessible to the caller.',
+  description: 'Returns registered translations and an opaque editorVersion for conditional changes. hasHiddenFields indicates that a full deletion would also remove fields outside this view.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translation record found.' },
@@ -361,14 +373,18 @@ const getDoc: OpenApiMethodDoc = {
   ],
 }
 
+const editorHeaders = z.object({ [TRANSLATION_EDITOR_VERSION_HEADER]: z.string().optional() })
+
 const putDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Create or update entity translations',
-  description: 'Replaces translations for registered fields on a record the caller can manage.',
+  description: 'Replaces translations for a record the caller can manage. Supplying x-om-translation-editor-version preserves hidden fields and rejects a stale draft with HTTP 409. Use absent for a new record.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translations saved.' },
   ],
   errors: [
+    { status: 409, description: 'Editor version or field visibility changed' },
     { status: 400, description: 'Invalid payload, unregistered type, or unregistered field' },
     { status: 401, description: 'Authentication required' },
     { status: 403, description: 'Target record manage feature required' },
@@ -377,13 +393,15 @@ const putDoc: OpenApiMethodDoc = {
 }
 
 const deleteDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Delete entity translations',
-  description: 'Removes all translations for an entity.',
+  description: 'Removes all translations for an entity. With x-om-translation-editor-version, stale drafts and deletes that include hidden fields return HTTP 409.',
   tags: [translationsTag],
   responses: [
     { status: 204, description: 'Translations deleted.' },
   ],
   errors: [
+    { status: 409, description: 'Editor version changed or full deletion would remove hidden fields' },
     { status: 400, description: 'Entity type is not registered for translation' },
     { status: 401, description: 'Authentication required' },
     { status: 403, description: 'Target record manage feature required' },

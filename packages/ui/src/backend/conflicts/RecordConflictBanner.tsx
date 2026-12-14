@@ -51,11 +51,12 @@ function useTopmostOpenModalContent(active: boolean): HTMLElement | null {
 
 /**
  * Persistent, error-styled bar that surfaces an optimistic-lock conflict
- * ("this record was modified by someone else"). Rendered once in `AppShell`
- * next to the undo `LastOperationBanner`, it is the unified, clearly-visible
+ * ("this record was modified by someone else"). Rendered once in `AppShell`'s
+ * sticky top stack below `<header>`, it is the unified, clearly-visible
  * surface for the conflict across every form (CrudForm, useGuardedMutation,
- * and custom pages all push through `conflicts/store`). Unlike the undo bar it
- * does NOT auto-dismiss — the user resolves it by refreshing or dismissing.
+ * and custom pages all push through `conflicts/store`) — staying in view even
+ * when scrolled down on a long page. Unlike the undo bar it does NOT
+ * auto-dismiss — the user resolves it by refreshing or dismissing.
  *
  * While a modal dialog, drawer or sheet is open the inline bar sits under its
  * overlay (blurred and outside the focus/pointer trap), so the bar is portaled
@@ -95,7 +96,7 @@ export function RecordConflictBanner() {
       className={cn(
         modalContainer
           ? cn('sticky top-0 z-sticky order-first shrink-0', MODAL_PLACEMENT_CLASS[modalContainer.dataset.slot ?? ''])
-          : 'mb-4',
+          : 'pointer-events-auto',
         'flex items-center justify-between gap-3 rounded-md border border-status-error-border bg-status-error-bg pl-3 pr-2 py-2 text-sm text-status-error-text shadow-xs sm:pr-3',
       )}
     >

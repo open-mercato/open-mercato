@@ -12,7 +12,7 @@ import { agentRunRequestSchema } from '../../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../../lib/runtime/agentRuntime'
 import { invokeDeniedBody, invokeDeniedErrorSchema } from '../../../../../lib/access/invokeDenial'
 import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/publicEndpointRateLimit'
-import { verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
   agentRunErrorResponse,
   agentRunErrorSchema,
@@ -79,10 +79,16 @@ export async function POST(req: Request, ctx: RouteContext) {
   if (!isAgentApiEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const container = await createRequestContainer()
-  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig)
+  const token = readBearerToken(req)
+  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig, {
+    resolveFallbackKey: () => {
+      if (!token || token.length > 8192) return null
+      const claims = readVerifiedAgentTokenClaims(token)
+      return claims ? `principal:${claims.tenantId}:${claims.organizationId}:${claims.sub}` : null
+    },
+  })
   if (rateLimited) return rateLimited
 
-  const token = readBearerToken(req)
   if (!token) return unauthorized()
   const verified = await verifyAgentToken(container, token)
   if (!verified) return unauthorized()

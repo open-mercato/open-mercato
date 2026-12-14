@@ -2,6 +2,18 @@ import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/
 
 export const injectionTable: ModuleInjectionTable = {
   'security.profile.sections': [{ widgetId: 'security.injection.profile-recent-sign-ins', priority: 500 }],
+  'portal:dashboard:before': [
+    {
+      widgetId: 'security.injection.portal-mfa-grace-notice',
+      priority: 100,
+    },
+  ],
+  'customer_accounts.portal-user.detail:sections': [
+    {
+      widgetId: 'security.injection.portal-user-mfa-section',
+      priority: 100,
+    },
+  ],
 }
 
 export default injectionTable
