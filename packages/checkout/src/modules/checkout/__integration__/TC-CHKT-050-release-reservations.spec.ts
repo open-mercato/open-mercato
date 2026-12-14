@@ -43,13 +43,14 @@ async function seedPendingUnpaidReservation(params: {
   amount: number
 }): Promise<string> {
   const txId = randomUUID()
+  const idempotencyKey = `tc-chkt-050-${txId}`
   await withClient(async (client) => {
     await client.query(
       `INSERT INTO checkout_transactions
          (id, link_id, amount, currency_code, status, payment_status, gateway_transaction_id,
-          organization_id, tenant_id, created_at, updated_at)
-       VALUES ($1, $2, $3, 'USD', 'pending', 'pending', NULL, $4, $5, now(), now())`,
-      [txId, params.linkId, params.amount, params.organizationId, params.tenantId],
+          idempotency_key, organization_id, tenant_id, created_at, updated_at)
+       VALUES ($1, $2, $3, 'USD', 'pending', 'pending', NULL, $4, $5, $6, now(), now())`,
+      [txId, params.linkId, params.amount, idempotencyKey, params.organizationId, params.tenantId],
     )
     await client.query(
       `UPDATE checkout_links
