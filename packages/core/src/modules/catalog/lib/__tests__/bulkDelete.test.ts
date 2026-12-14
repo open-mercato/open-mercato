@@ -269,6 +269,7 @@ describe('deleteCatalogProductsWithProgress', () => {
   it.each([
     ['completed', 3],
     ['cancelled', 1],
+    ['failed', 0],
   ])('does no work when a %s job is delivered again', async (status, processedCount) => {
     const execute = jest.fn()
     const { container, progressService } = buildContainer(execute)

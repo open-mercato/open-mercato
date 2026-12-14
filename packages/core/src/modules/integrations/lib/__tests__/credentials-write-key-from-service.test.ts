@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -65,8 +65,13 @@ function vaultDown() {
   return jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('[internal] vault unreachable'))
 }
 
-/** One simulated request: like the default runtime's `bootstrap()`, it builds a new `KmsService`. */
+/**
+ * One simulated request with a cold `KmsService` (empty key cache, closed breaker), as the default
+ * runtime built per request before the process-wide KMS (#11821), so the case tests the service's
+ * process-wide key maps without help from the KMS cache.
+ */
 function requestScopedService(): TenantDataEncryptionService {
+  resetKmsServiceForTests()
   return new TenantDataEncryptionService({} as never, { kms: createKmsService(), defaultEncryptionMaps: [] })
 }
 

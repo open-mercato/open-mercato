@@ -268,7 +268,7 @@ Three findings shape that row and each of them is a reason the Portal Event Brid
 
 ### 4.5 Client boundary
 
-The rep console is a backoffice surface under `packages/core/src/modules/assisted_selling/backend/`, composed from `@open-mercato/ui/backend/{messages,detail}` and reached through the standard page-metadata guards. It introduces no new provider and no new client bootstrap. The buyer-facing surfaces live in `apps/storefront` and are governed by [`storefront-app.md`](./2026-08-14-storefront-app.md) §3.1–§3.3 and §9 — the full Frontend Architecture Contract for that application is that spec's, and duplicating its budgets here would create a second copy to drift. **Release 5 has no first-party storefront** (D-R5-15): the buyer half is the §6.2 API, consumed by an integrator's storefront, and the storefront tray (Phase 2 item 4) is out.
+The rep console is a backoffice surface under `packages/assisted-selling/src/modules/assisted_selling/backend/`, composed from `@open-mercato/ui/backend/{messages,detail}` and reached through the standard page-metadata guards. It introduces no new provider and no new client bootstrap. The buyer-facing surfaces live in `apps/storefront` and are governed by [`storefront-app.md`](./2026-08-14-storefront-app.md) §3.1–§3.3 and §9 — the full Frontend Architecture Contract for that application is that spec's, and duplicating its budgets here would create a second copy to drift. **Release 5 has no first-party storefront** (D-R5-15): the buyer half is the §6.2 API, consumed by an integrator's storefront, and the storefront tray (Phase 2 item 4) is out.
 
 ---
 
@@ -858,7 +858,7 @@ Not in Release 5: the AI draft list (Phase 3), presence (Phase 5).
 
 ### 7.1 The rep console is assembled, not built
 
-Under `packages/core/src/modules/assisted_selling/backend/assisted-selling/`, composed from what exists:
+Under `packages/assisted-selling/src/modules/assisted_selling/backend/assisted-selling/`, composed from what exists:
 
 | Need | Component | Source |
 |---|---|---|
@@ -1328,6 +1328,10 @@ Surfaces it consumes or helps freeze elsewhere:
 ---
 
 ## 13) Changelog
+
+### 2026-12-07 (eCommerce package move)
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-11-23 (rev 6.5 — one visibility event per call)
 

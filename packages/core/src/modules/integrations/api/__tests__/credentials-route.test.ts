@@ -15,6 +15,7 @@ import {
 import { GET, PUT, openApi } from '../[id]/credentials/route'
 import { MASKED_SECRET_VALUE } from '../../lib/credentials-masking'
 import { CredentialsEncryptionUnavailableError } from '../../lib/credentials-service'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -30,7 +31,10 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+  resolveTranslations: jest.fn(async () => ({
+    t: (key: string) => key,
+    translate: (key: string, fallback?: string) => fallback ?? key,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -370,6 +374,106 @@ describe('integrations credentials route — credentials sealed before the encry
     )
     expect(response.status).toBe(503)
     expect(saveMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * A key outage answers one 503 on every credentials path: the translated message, the
+ * `ENCRYPTION_UNAVAILABLE` code and `Retry-After`, including on the optimistic-lock read, where the
+ * generic CRUD-error branch used to return the raw i18n key without headers (QA N2).
+ */
+describe('integrations credentials route — key outage answer (QA N2)', () => {
+  const saveMock = jest.fn()
+  const resolveMock = jest.fn()
+  const resolveUpdatedAtMock = jest.fn()
+  const savedEnv = { ...process.env }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    resolveMock.mockReset().mockResolvedValue(null)
+    resolveUpdatedAtMock.mockReset().mockResolvedValue(null)
+    process.env.VAULT_ADDR = 'http://vault.test'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '5000'
+    delete process.env.OM_KMS_DRIVER
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'sync_akeneo', title: 'Akeneo PIM' })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => secretSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: resolveUpdatedAtMock }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  })
+
+  afterEach(() => {
+    process.env = { ...savedEnv }
+  })
+
+  async function expectOutageAnswer(response: Response) {
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('5')
+    expect(await response.json()).toEqual({
+      error: 'integrations.credentials.errors.unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+  }
+
+  it.each([
+    ['CredentialsEncryptionUnavailableError', () => new CredentialsEncryptionUnavailableError('t1', 'no-dek')],
+    ['EncryptionUnavailableError', () => new EncryptionUnavailableError({ retryAfterSeconds: 5 })],
+  ])('PUT answers the outage from the optimistic-lock read (%s), not the generic CRUD error body', async (_label, error) => {
+    resolveUpdatedAtMock.mockRejectedValue(error())
+    const response = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' }),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('PUT answers the outage from the save', async () => {
+    saveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' }),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('GET answers the outage from the read', async () => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('GET answers the outage when the version read after an unreadable blob hits it', async () => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'sealed-while-disabled'))
+    resolveUpdatedAtMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('omits Retry-After when no remote key store is configured', async () => {
+    delete process.env.VAULT_ADDR
+    delete process.env.VAULT_TOKEN
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBeNull()
   })
 })
 
@@ -728,6 +832,7 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
   const saveMock = jest.fn()
   const resolveMock = jest.fn()
   const reservedIds = ['test_oauth_grant__oauth_grant', 'rogue__oauth_grant']
+  const containerResolve = jest.fn()
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -737,14 +842,13 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
     ;(getIntegration as jest.Mock).mockImplementation((id: string) => ({ id, title: 'Registered' }))
     ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({
-      resolve: (key: string) => {
-        if (key === 'integrationCredentialsService') {
-          return { getSchema: () => akeneoSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
-        }
-        throw new Error(`unexpected resolve(${key})`)
-      },
+    containerResolve.mockReset().mockImplementation((key: string) => {
+      if (key === 'integrationCredentialsService') {
+        return { getSchema: () => akeneoSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+      }
+      throw new Error(`unexpected resolve(${key})`)
     })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: containerResolve })
   })
 
   it.each(reservedIds)('GET answers 404 for %s, even when it is registered, without reading credentials', async (id) => {
@@ -756,7 +860,7 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Integration not found' })
     expect(getIntegration).not.toHaveBeenCalled()
-    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(containerResolve).not.toHaveBeenCalledWith('integrationCredentialsService')
     expect(resolveMock).not.toHaveBeenCalled()
   })
 
@@ -790,5 +894,106 @@ describe('integrations credentials route — reserved __oauth_grant ids', () => 
 
     expect(routeModule.DELETE).toBeUndefined()
     expect(Object.keys(routeModule.metadata as Record<string, unknown>).sort()).toEqual(['GET', 'PUT'])
+  })
+})
+
+describe('integrations credentials route — organization the route acts in (#12014)', () => {
+  const HOME_ORG_ID = '00000000-0000-4000-8000-0000000000a1'
+  const ORG_B_ID = '00000000-0000-4000-8000-0000000000b2'
+  const saveMock = jest.fn()
+
+  function useScopedContainer(accessibleOrganizationIds: string[]) {
+    const em = {
+      find: jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] } }) =>
+        (where.id?.$in ?? []).map((id) => ({ id, descendantIds: [] }))),
+    }
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({
+        isSuperAdmin: false,
+        features: ['integrations.credentials.manage'],
+        organizations: accessibleOrganizationIds,
+      })),
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return rbacService
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => akeneoSchema, save: saveMock, resolve: jest.fn().mockResolvedValue(null), resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  }
+
+  function scopedPutRequest(selectedOrganizationId?: string): Request {
+    return new Request('http://localhost/api/integrations/sync_akeneo/credentials', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        ...(selectedOrganizationId ? { cookie: `om_selected_org=${selectedOrganizationId}` } : {}),
+      },
+      body: JSON.stringify({ credentials: { apiUrl: 'https://akeneo.example', clientId: 'abc' } }),
+    })
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: HOME_ORG_ID, sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'sync_akeneo', title: 'Akeneo PIM' })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+  })
+
+  it('replaces the credentials of the selected organization, not the home organization', async () => {
+    useScopedContainer([HOME_ORG_ID, ORG_B_ID])
+
+    const response = await PUT(scopedPutRequest(ORG_B_ID), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'sync_akeneo',
+      { apiUrl: 'https://akeneo.example', clientId: 'abc' },
+      { organizationId: ORG_B_ID, tenantId: 't1' },
+    )
+    expect(saveMock).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ organizationId: HOME_ORG_ID }))
+  })
+
+  it('writes to the only allowed organization when the home organization is not accessible', async () => {
+    useScopedContainer([ORG_B_ID])
+
+    const response = await PUT(scopedPutRequest(), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'sync_akeneo',
+      { apiUrl: 'https://akeneo.example', clientId: 'abc' },
+      { organizationId: ORG_B_ID, tenantId: 't1' },
+    )
+  })
+
+  it('refuses with 422 and writes nothing when the selected organization is not accessible', async () => {
+    useScopedContainer([ORG_B_ID])
+
+    await expect(PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: 'sync_akeneo' } }))
+      .rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
+    expect(runIntegrationMutationGuards).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 for a reserved __oauth_grant id before resolving the organization', async () => {
+    useScopedContainer([ORG_B_ID])
+    const reservedId = 'sync_akeneo__oauth_grant'
+
+    const getResponse = await GET(
+      new Request(`http://localhost/api/integrations/${reservedId}/credentials`, { headers: { cookie: `om_selected_org=${HOME_ORG_ID}` } }),
+      { params: { id: reservedId } },
+    )
+    const putResponse = await PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: reservedId } })
+
+    expect(getResponse.status).toBe(404)
+    expect(putResponse.status).toBe(404)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
   })
 })

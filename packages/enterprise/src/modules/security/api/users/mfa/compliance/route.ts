@@ -21,6 +21,8 @@ const complianceItemSchema = z.object({
   enrolled: z.boolean(),
   methodCount: z.number().int().nonnegative(),
   compliant: z.boolean(),
+  enforced: z.boolean().optional(),
+  deadline: z.string().datetime().nullable().optional(),
   lastLoginAt: z.string().datetime().optional(),
 })
 

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -43,6 +44,15 @@ const issueSchema = z.object({ code: z.string(), path: z.string(), message: z.st
 const invalidFileSchema = z.object({ error: z.string(), code: z.string(), issues: z.array(issueSchema) })
 const countsSchema = z.object({ cases: z.number().int(), assertions: z.number().int() })
 const changeSchema = z.enum(['created', 'updated', 'unchanged'])
+const omittedSchema = z.object({
+  fixtures: z.array(z.string()),
+  mocks: z.array(z.string()),
+})
+const warningSchema = z.object({
+  code: z.enum(['fixtures_omitted', 'mocks_omitted']),
+  caseKeys: z.array(z.string()),
+  message: z.string(),
+})
 
 const importResponseSchema = z.object({
   version: z.string(),
@@ -60,6 +70,8 @@ const importResponseSchema = z.object({
     }),
   ),
   assertions: z.array(z.object({ key: z.string(), id: z.string().uuid(), change: changeSchema })),
+  omitted: omittedSchema,
+  warnings: z.array(warningSchema),
 })
 
 function invalidFileResponse(issues: Array<z.infer<typeof issueSchema>>) {
@@ -75,12 +87,16 @@ function resolveFile(input: z.infer<typeof evalSetImportRequestSchema>, maxBytes
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
+  const scope = { tenantId: auth.tenantId, organizationId }
+
   if (!(await hasEvalSetFeatures(container, auth, scope, EVAL_SET_IMPORT_FEATURES))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -115,18 +131,18 @@ export async function POST(req: Request) {
   const guarded = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: auth.orgId },
-    input: { resourceKind: EVAL_SET_RESOURCE_KIND, resourceId: auth.orgId, operation: 'custom' },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId },
+    input: { resourceKind: EVAL_SET_RESOURCE_KIND, resourceId: organizationId, operation: 'custom' },
   })
   if (!guarded.ok) return guarded.response
 
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: { ...auth, orgId: organizationId },
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 
@@ -148,6 +164,8 @@ export async function POST(req: Request) {
       unchanged: result.unchanged,
       cases: result.cases,
       assertions: result.assertions,
+      omitted: result.omitted,
+      warnings: result.warnings,
     })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
@@ -166,7 +184,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Import an eval-set file into eval cases and assertions',
       description:
-        'Materializes an `open-mercato.agent-eval-set` file (sent parsed as `file`, or as JSON/YAML `text`) into rows through the undoable agent_orchestrator.evalSets.import command. Assertions are upserted by (organization, appliesTo = agentId, key); cases are written with sourceType `file` and matched by their deterministic case id, so re-importing the same file changes nothing. A case key that is the id of one of the agent\'s existing cases (as GET /eval-sets/current/export emits) updates that case. Cases are drafts unless `approve` is true; a content change demotes an approved case unless the same import approves it. Undo soft-deletes created rows and restores overwritten ones. The file must fit OM_AGENT_EVAL_SET_MAX_BYTES; the request body may be up to twice that. Gated by agent_orchestrator.eval.manage.',
+        'Materializes an `open-mercato.agent-eval-set` file (sent parsed as `file`, or as JSON/YAML `text`) into rows through the undoable agent_orchestrator.evalSets.import command. Assertions are upserted by (organization, appliesTo = agentId, key); cases are written with sourceType `file` and matched by their deterministic case id, so re-importing the same file changes nothing. A case key that is the id of one of the agent\'s existing cases (as GET /eval-sets/current/export emits) updates that case. Cases are drafts unless `approve` is true; a content change demotes an approved case unless the same import approves it. Undo soft-deletes created rows and restores overwritten ones. File-only case `fixtures` and `mocks` are not persisted on database rows and are reported in `omitted` and `warnings`. The file must fit OM_AGENT_EVAL_SET_MAX_BYTES; the request body may be up to twice that. Gated by agent_orchestrator.eval.manage.',
       requestBody: { contentType: 'application/json', schema: evalSetImportRequestSchema },
       responses: [{ status: 200, description: 'Import summary', schema: importResponseSchema }],
       errors: [

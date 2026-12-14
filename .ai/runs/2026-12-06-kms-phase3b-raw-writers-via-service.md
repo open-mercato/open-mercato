@@ -1,6 +1,6 @@
 # Execution plan — KMS-unavailable Phase 3b: raw writers through the encryption service
 
-Source doc: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 3, step 3b; D55 revised, D56)
+Source doc: .ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 3, step 3b; D55 revised, D56)
 
 ## Goal
 

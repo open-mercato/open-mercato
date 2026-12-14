@@ -17,7 +17,7 @@ fallback key when Vault has none, so provisioning (`kms.createTenantDek`) never 
   pass `{ provisionFirst: true }` for the brand-new tenant id.
 - Tests in shared and core.
 
-Non-goals: Phase 3 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`; no spec edits.
+Non-goals: Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`; no spec edits.
 
 ## Implementation Plan
 

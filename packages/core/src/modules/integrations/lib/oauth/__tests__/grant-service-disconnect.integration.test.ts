@@ -692,6 +692,21 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       expect(mockWithAdvisoryXactLock).toHaveBeenCalledTimes(1)
       expect(await readTombstoneCredentials(owner)).toEqual({})
     }, CASE_TIMEOUT_MS)
+    it('erases with force while the field-level KMS is down for the row load and for the erase itself', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      harness().setKms({ isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null })
+      mockReadCredentialRowLayered.mockClear()
+
+      await expectGrantError(disconnect(owner, { deps: { kms: createTestKms({ behavior: 'no_dek' }) } }), 'disconnect_tokens_unreadable')
+
+      const result = expectErased(await disconnect(owner, { deps: { kms: createTestKms({ behavior: 'no_dek' }) }, options: { force: true } }))
+
+      expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
+      expect(mockReadCredentialRowLayered).toHaveBeenCalledTimes(2)
+      expect(await readTombstoneCredentials(owner)).toEqual({})
+      expect(revokeRequests()).toEqual([])
+    }, CASE_TIMEOUT_MS)
   })
 
   describe('Grant Revision and the Grant Lock (A26)', () => {
