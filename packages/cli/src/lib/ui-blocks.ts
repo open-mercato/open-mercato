@@ -4,6 +4,7 @@ import {
   BLOCK_TARGET_DIR,
   compareCanonical,
   hashContent,
+  isIgnoredLocalName,
   listBlockIds,
   readBlockSource,
   type BlockSource,
@@ -74,6 +75,12 @@ function resolveModuleDir(context: UiBlocksContext, moduleId: string): string {
   return moduleDir
 }
 
+function isContainedRelativePath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false
+  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) return false
+  return value.split(/[\\/]/).every((segment) => segment !== '' && segment !== '.' && segment !== '..')
+}
+
 function isLockEntry(value: unknown): value is BlockLockEntry {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -81,10 +88,10 @@ function isLockEntry(value: unknown): value is BlockLockEntry {
     typeof record.package === 'string' &&
     typeof record.packageVersion === 'string' &&
     typeof record.hash === 'string' &&
-    typeof record.target === 'string' &&
+    isContainedRelativePath(record.target) &&
     !!record.files &&
     typeof record.files === 'object' &&
-    Object.values(record.files).every((hash) => typeof hash === 'string')
+    Object.entries(record.files).every(([filePath, hash]) => isContainedRelativePath(filePath) && typeof hash === 'string')
   )
 }
 
@@ -129,6 +136,7 @@ function listLocalFiles(dir: string, base: string = dir): string[] {
   const files: string[] = []
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const fullPath = path.join(dir, entry.name)
+    if (isIgnoredLocalName(entry.name)) continue
     if (entry.isDirectory()) {
       files.push(...listLocalFiles(fullPath, base))
       continue

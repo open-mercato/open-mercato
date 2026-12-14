@@ -157,6 +157,38 @@ describe('ui blocks', () => {
       expect(() => addBlock(context(), 'sample', 'service_orders')).toThrow(/extra\.ts, helpers\.ts/)
     })
 
+    it('ignores Finder metadata files in the copied folder', () => {
+      addBlock(context(), 'sample', 'service_orders')
+      fs.writeFileSync(targetFile('.DS_Store'), 'finder')
+      fs.writeFileSync(targetFile('._Sample.tsx'), 'resource fork')
+      expect(addBlock(context(), 'sample', 'service_orders').action).toBe('unchanged')
+      expect(diffBlock(context(), 'sample', 'service_orders').files).toEqual([])
+    })
+
+    it('rejects a lock whose file paths or target leave the block folder', () => {
+      addBlock(context(), 'sample', 'service_orders')
+      const outside = path.join(moduleDir, 'data', 'validators.ts')
+      fs.mkdirSync(path.dirname(outside), { recursive: true })
+      fs.writeFileSync(outside, 'export {}\n')
+      const lockPath = path.join(moduleDir, 'blocks.lock.json')
+      const original = JSON.parse(fs.readFileSync(lockPath, 'utf8'))
+      const withEntry = (patch: Record<string, unknown>) =>
+        fs.writeFileSync(lockPath, JSON.stringify({ ...original, blocks: { sample: { ...original.blocks.sample, ...patch } } }))
+
+      const escapingFiles = ['../../../data/validators.ts', '..\\..\\..\\data\\validators.ts', outside, './Sample.tsx', '']
+      for (const filePath of escapingFiles) {
+        withEntry({ files: { ...original.blocks.sample.files, [filePath]: hashContent('export {}\n') } })
+        expect(() => addBlock(context(), 'sample', 'service_orders', { force: true })).toThrow(/Invalid entry for block "sample"/)
+        expect(() => diffBlock(context(), 'sample', 'service_orders')).toThrow(/Invalid entry for block "sample"/)
+      }
+      for (const target of ['../../..', '/tmp', 'components/../../..', '']) {
+        withEntry({ target })
+        expect(() => diffBlock(context(), 'sample', 'service_orders')).toThrow(/Invalid entry for block "sample"/)
+        expect(() => addBlock(context(), 'sample', 'service_orders', { force: true })).toThrow(/Invalid entry for block "sample"/)
+      }
+      expect(fs.existsSync(outside)).toBe(true)
+    })
+
     it('refuses to adopt untracked files in the target folder', () => {
       fs.mkdirSync(path.dirname(targetFile('Sample.tsx')), { recursive: true })
       fs.writeFileSync(targetFile('Sample.tsx'), 'export {}\n')
