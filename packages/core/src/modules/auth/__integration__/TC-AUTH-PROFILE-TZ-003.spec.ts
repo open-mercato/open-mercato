@@ -75,4 +75,57 @@ test.describe('TC-AUTH-PROFILE-TZ-003: Profile time zone page', () => {
       await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: originalSettings.settings }).catch(() => {})
     }
   })
+
+  // Regression (BUG-9453-1): typing an invalid time zone and blurring reverts the combobox to
+  // the last valid zone; clicking Save must persist cleanly without a stuck client-side error.
+  test('saves cleanly after blurring an invalid zone back to an explicit zone or organization default', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    const token = await getAuthToken(request, 'admin')
+    const originalProfile = (await (await apiRequest(request, 'GET', PROFILE_PATH, { token })).json()) as {
+      timezone?: string | null
+    }
+
+    const saveButton = page.getByRole('button', { name: 'Save time zone' }).first()
+
+    try {
+      expect((await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: 'America/New_York' } })).status()).toBe(200)
+
+      await login(page, 'admin')
+      await page.goto('/backend/profile/time-zone')
+      const zoneField = page.getByRole('combobox').first()
+      await expect(zoneField).toHaveValue('America/New_York')
+
+      // Explicit zone: type invalid value, blur with mouse (click heading/body), then Save.
+      await zoneField.fill('Mars/Invalid')
+      await zoneField.blur()
+      await expect(zoneField).toHaveValue('America/New_York')
+
+      const explicitPut = page.waitForResponse(
+        (res) => res.url().includes('/api/auth/profile') && res.request().method() === 'PUT',
+      )
+      await saveButton.click()
+      expect((await explicitPut).status()).toBe(200)
+      await expect(page.getByText('Time zone saved.')).toBeVisible()
+      await expect(page.getByText('Choose a time zone from the list.')).toHaveCount(0)
+
+      // Organization default: switch to null via API, reload, type invalid value, Tab blur, then Save.
+      expect((await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: null } })).status()).toBe(200)
+      await page.reload()
+      await expect(zoneField).toHaveValue('Organization default')
+
+      await zoneField.fill('Mars/Invalid')
+      await zoneField.press('Tab')
+      await expect(zoneField).toHaveValue('Organization default')
+
+      const defaultPut = page.waitForResponse(
+        (res) => res.url().includes('/api/auth/profile') && res.request().method() === 'PUT',
+      )
+      await saveButton.click()
+      expect((await defaultPut).status()).toBe(200)
+      await expect(page.getByText('Time zone saved.')).toBeVisible()
+      await expect(page.getByText('Choose a time zone from the list.')).toHaveCount(0)
+    } finally {
+      await apiRequest(request, 'PUT', PROFILE_PATH, { token, data: { timezone: originalProfile.timezone ?? null } }).catch(() => {})
+    }
+  })
 })

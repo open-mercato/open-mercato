@@ -48,4 +48,60 @@ test.describe('TC-CONF-013: Date & time settings page', () => {
       await apiRequest(request, 'PUT', PATH, { token, data: original.settings }).catch(() => {})
     }
   })
+
+  // Regression (BUG-9453-2): non-bundled formatting locales must localize weekday, ordinal,
+  // month, 12h dayPeriod, quarter, and era tokens via Intl without leaking English tokens.
+  test('renders localized preview tokens for non-bundled formatting locales without English leaks', async ({ page, request }) => {
+    test.setTimeout(120_000)
+    const token = await getAuthToken(request, 'admin')
+    const originalResponse = await apiRequest(request, 'GET', PATH, { token })
+    const original = (await originalResponse.json()) as { settings: Record<string, unknown> }
+
+    const cases: Array<{ locale: string; expectedTokens: RegExp[] }> = [
+      {
+        locale: 'fr-FR',
+        expectedTokens: [/jeudi/i, /décembre/i, /trimestre/i],
+      },
+      {
+        locale: 'ja-JP',
+        expectedTokens: [/木曜日/, /午後/, /四半期/],
+      },
+      {
+        locale: 'zh-CN',
+        expectedTokens: [/星期四/, /下午/, /季度/],
+      },
+      {
+        locale: 'ru-RU',
+        expectedTokens: [/четверг/i, /декабр/i, /квартал/i],
+      },
+    ]
+
+    try {
+      await login(page, 'admin')
+
+      for (const item of cases) {
+        const saved = await apiRequest(request, 'PUT', PATH, {
+          token,
+          data: {
+            ...original.settings,
+            locale: item.locale,
+            timeZone: 'UTC',
+            dateTimeFormat: 'EEEE, do MMMM yyyy, h:mm a, QQQQ, GGGG',
+          },
+        })
+        expect(saved.status()).toBe(200)
+
+        await page.goto('/backend/config/date-locale')
+        const preview = page.getByTestId('date-locale-preview')
+        await expect(preview).toBeVisible()
+        const previewText = await preview.innerText()
+        for (const pattern of item.expectedTokens) {
+          expect(previewText).toMatch(pattern)
+        }
+        expect(previewText).not.toMatch(/\b(Thursday|December|quarter|Anno Domini)\b/i)
+      }
+    } finally {
+      await apiRequest(request, 'PUT', PATH, { token, data: original.settings }).catch(() => {})
+    }
+  })
 })
