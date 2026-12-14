@@ -119,13 +119,10 @@ describe('INVOKE_AGENT bridge — external runtime', () => {
       stepId: 'call_customer',
       invocationId: 'attempt-1',
       status: 'waiting_external',
-      output: buildExternalRunState({
-        runId: RUN_ID,
-        externalRunId: 'conv-1',
-        expiresAt: new Date('2026-12-14T12:00:00.000Z'),
-        runner: 'fake',
-        userId: 'user-1',
-      }),
+      externalRunId: 'conv-1',
+      externalRunner: 'fake',
+      externalExpiresAt: new Date('2026-12-14T12:00:00.000Z'),
+      output: buildExternalRunState({ userId: 'user-1' }),
     })
 
     const outcome = await bridge().invokeAgentForWorkflow(args(true))

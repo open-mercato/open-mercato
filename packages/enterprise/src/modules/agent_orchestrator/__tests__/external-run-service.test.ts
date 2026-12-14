@@ -11,6 +11,9 @@ type RunRow = {
   status: string
   runtime: string | null
   externalRunId: string | null
+  externalRunner: string | null
+  externalExpiresAt: Date | null
+  externalClaimedAt: Date | null
   output: unknown
   resultKind?: string | null
   errorMessage?: string | null
@@ -74,8 +77,21 @@ const RUN_ID = '33333333-3333-4333-8333-333333333333'
 const INSTANCE_ID = '44444444-4444-4444-8444-444444444444'
 const ATTEMPT_ID = '55555555-5555-4555-8555-555555555555'
 
+type Operator = { $ne?: unknown; $lt?: Date }
+
+function isOperator(value: unknown): value is Operator {
+  return typeof value === 'object' && value !== null && !(value instanceof Date) && ('$ne' in value || '$lt' in value)
+}
+
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([key, value]) => value === undefined || row[key] === value)
+  return Object.entries(where).every(([key, value]) => {
+    if (value === undefined) return true
+    const actual = row[key]
+    if (!isOperator(value)) return actual === value
+    if ('$ne' in value && actual === value.$ne) return false
+    if (value.$lt && !(actual instanceof Date && actual.getTime() < value.$lt.getTime())) return false
+    return true
+  })
 }
 
 const em = {
@@ -96,8 +112,13 @@ const commandBus = {
     executedCommands.push(id)
     const run = typeof input.runId === 'string' ? runs.get(input.runId) : undefined
     if (id === 'agent_orchestrator.runs.claim_external') {
-      if (run && run.status === 'waiting_external') {
+      const before = input.interruptedClaimBefore instanceof Date ? input.interruptedClaimBefore : null
+      const claimable = before
+        ? run?.status === 'running' && run.externalRunner !== null && run.externalClaimedAt !== null && run.externalClaimedAt < before
+        : run?.status === 'waiting_external'
+      if (run && claimable) {
         run.status = 'running'
+        run.externalClaimedAt = new Date()
         return { result: { runId: run.id, claimed: true } }
       }
       return { result: { runId: input.runId, claimed: false } }
@@ -171,11 +192,10 @@ function seedWaitingRun(overrides: Partial<RunRow> = {}, expiresAt = new Date(Da
     status: 'waiting_external',
     runtime: 'external',
     externalRunId: 'conv-1',
+    externalRunner: 'fake',
+    externalExpiresAt: expiresAt,
+    externalClaimedAt: null,
     output: buildExternalRunState({
-      runId: overrides.id ?? RUN_ID,
-      externalRunId: 'conv-1',
-      expiresAt,
-      runner: 'fake',
       userId: 'user-1',
       disposition: withDisposition ? { onResult: { alwaysAsk: true } } : null,
     }),
@@ -386,7 +406,7 @@ describe('agentExternalRunService.sweepExpired', () => {
 
     const result = await service().sweepExpired()
 
-    expect(result).toEqual({ scanned: 2, expired: 1, failed: 0 })
+    expect(result).toEqual({ scanned: 1, expired: 1, interrupted: 0, failed: 0 })
     expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_timeout' })
     expect(runs.get(fresh.id)?.status).toBe('waiting_external')
     expect(runnerCancel).toHaveBeenCalledWith(
@@ -396,6 +416,73 @@ describe('agentExternalRunService.sweepExpired', () => {
     expect(workflowCompletion.complete).toHaveBeenCalledWith(
       expect.objectContaining({ result: { kind: 'error', code: 'external_timeout' } }),
     )
+  })
+})
+
+describe('agentExternalRunService.sweepExpired — interrupted settlement', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+  it('fails an external run stuck in running past the grace period with external_settlement_interrupted', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: minutesAgo(10) })
+
+    const result = await service().sweepExpired()
+
+    expect(result).toEqual({ scanned: 1, expired: 0, interrupted: 1, failed: 0 })
+    expect(runs.get(RUN_ID)).toMatchObject({ status: 'error', errorMessage: 'external_settlement_interrupted' })
+    expect(executedCommands).toEqual(['agent_orchestrator.runs.claim_external', 'agent_orchestrator.runs.fail'])
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowInstanceId: INSTANCE_ID,
+        invocationId: ATTEMPT_ID,
+        runId: RUN_ID,
+        result: { kind: 'error', code: 'external_settlement_interrupted' },
+      }),
+    )
+    expect(runnerCancel).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN_ID }), 'external_settlement_interrupted')
+  })
+
+  it('leaves a settlement inside the grace period and native running runs alone', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: minutesAgo(1) })
+    seedWaitingRun({
+      id: '77777777-7777-4777-8777-777777777777',
+      status: 'running',
+      runtime: 'native',
+      externalRunner: null,
+      externalExpiresAt: null,
+      externalClaimedAt: minutesAgo(60),
+      invocationId: 'native-attempt',
+    })
+
+    const result = await service().sweepExpired()
+
+    expect(result).toEqual({ scanned: 0, expired: 0, interrupted: 0, failed: 0 })
+    expect(runs.get(RUN_ID)?.status).toBe('running')
+    expect(runs.get('77777777-7777-4777-8777-777777777777')?.status).toBe('running')
+    expect(executedCommands).toEqual([])
+  })
+
+  it('recovers a run once when a concurrent sweeper re-claimed it first', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: minutesAgo(10) })
+    const claimedBefore = minutesAgo(5)
+
+    await expect(service().failInterruptedSettlement(RUN_ID, claimedBefore)).resolves.toBe(true)
+    runs.get(RUN_ID)!.status = 'running'
+    executedCommands.length = 0
+
+    await expect(service().failInterruptedSettlement(RUN_ID, claimedBefore)).resolves.toBe(false)
+    expect(executedCommands).toEqual(['agent_orchestrator.runs.claim_external'])
+  })
+
+  it('still counts the recovery when the workflow redelivery keeps failing', async () => {
+    seedWaitingRun({ status: 'running', externalClaimedAt: minutesAgo(10) })
+    workflowCompletion.complete.mockRejectedValue(Object.assign(new Error('not applied'), { retryable: true }))
+
+    const result = await service().sweepExpired()
+
+    expect(result).toMatchObject({ interrupted: 1, failed: 0 })
+    expect(runs.get(RUN_ID)?.status).toBe('error')
+    workflowCompletion.complete.mockReset()
+    workflowCompletion.complete.mockResolvedValue({ status: 'resumed' } as never)
   })
 })
 

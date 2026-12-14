@@ -5,7 +5,6 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentProposal, AgentRun } from '../../data/entities'
 import { ensureAgentsLoaded, getAgentEntry, listAgentEntries } from '../sdk/defineAgent'
 import { ExternalRuntimeNotDeferrableError } from './errors'
-import { readExternalRunState } from './externalRunState'
 import { createAgentExternalRunService } from './agentExternalRunService'
 import { resolveAgentOutcomeZod } from '../sdk/agentOutcomeContract'
 import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
@@ -307,8 +306,11 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
     )
     if (!run) return null
     if (run.status === 'waiting_external' || run.status === 'running') {
-      const state = readExternalRunState(run.output)
-      return { kind: 'pending', runId: run.id, ...(state ? { expiresAt: state.expiresAt } : {}) }
+      return {
+        kind: 'pending',
+        runId: run.id,
+        ...(run.externalExpiresAt ? { expiresAt: run.externalExpiresAt.toISOString() } : {}),
+      }
     }
     const described = await createAgentExternalRunService(this.container).describeWorkflowResult(run)
     if (!described || described.kind === 'error' || described.kind === 'guardrail_blocked') {

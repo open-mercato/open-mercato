@@ -141,8 +141,12 @@ describe('agentRuntime.run — external runtime dispatch', () => {
     expect(waiting?.input).toMatchObject({
       runId: RUN_ID,
       externalRunId: 'conv-1',
-      state: { kind: 'pending', expiresAt: expiresAt.toISOString(), external: { runner: 'fake', userId: 'user-1' } },
+      externalRunner: 'fake',
+      expiresAt,
+      state: { kind: 'pending', external: { userId: 'user-1' } },
     })
+    expect(waiting?.input).not.toHaveProperty('state.expiresAt')
+    expect(waiting?.input).not.toHaveProperty('state.external.runner')
   })
 
   it('settles a synchronous runner result through the shared settlement tail', async () => {

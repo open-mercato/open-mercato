@@ -123,14 +123,7 @@ export class ExternalAgentRunDispatcher {
           source: ctx.source ?? 'runtime',
         },
         entry,
-        buildExternalRunState({
-          runId,
-          externalRunId: runId,
-          expiresAt: new Date(),
-          runner: runner.key,
-          userId: ctx.userId,
-          runAs: ctx.runAs ?? null,
-        }),
+        buildExternalRunState({ userId: ctx.userId, runAs: ctx.runAs ?? null }),
         started.result,
       )
       if (outcome.status === 'error') throw outcome.error
@@ -143,10 +136,6 @@ export class ExternalAgentRunDispatcher {
     }
 
     const state = buildExternalRunState({
-      runId,
-      externalRunId: started.externalRunId,
-      expiresAt: started.expiresAt,
-      runner: runner.key,
       userId: ctx.userId,
       runAs: ctx.runAs ?? null,
       disposition: ctx.deferredDisposition ?? null,
@@ -160,6 +149,8 @@ export class ExternalAgentRunDispatcher {
             tenantId: ctx.tenantId,
             organizationId: ctx.organizationId,
             externalRunId: started.externalRunId,
+            externalRunner: runner.key,
+            expiresAt: started.expiresAt,
             state,
           },
           ctx: commandCtx,
@@ -176,6 +167,6 @@ export class ExternalAgentRunDispatcher {
         logger.warn('external run progress emit failed', { runId, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    return toPendingResult(state)
+    return toPendingResult({ runId, externalRunId: started.externalRunId, expiresAt: started.expiresAt })
   }
 }

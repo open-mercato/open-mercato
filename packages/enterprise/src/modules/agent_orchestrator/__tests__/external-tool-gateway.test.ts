@@ -21,8 +21,9 @@ import {
   type ExternalToolProgressEvent,
   type StoredExternalToolCall,
 } from '../lib/runtime/externalToolGateway'
+import { AGENT_RUN_WAITING_EXTERNAL_STATUS } from '../data/entities'
 import {
-  AGENT_RUN_WAITING_EXTERNAL_STATUS,
+  externalToolRuntimeKey,
   isExternalToolRunCallable,
   type ExternalToolRun,
   type ExternalToolRunScope,
@@ -42,6 +43,8 @@ const RUN: ExternalToolRun = {
   agentId: 'elevenlabs.voice_conversation',
   status: AGENT_RUN_WAITING_EXTERNAL_STATUS,
   runtime: 'external',
+  externalRunner: 'elevenlabs',
+  externalExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
   workflowInstanceId: null,
   parentRunId: null,
 }
@@ -156,7 +159,7 @@ describe('agentExternalToolGateway', () => {
       channel: 'external-runtime',
       mutationMode: 'direct',
       explicitDirectMode: true,
-      externalScope: { runId: RUN_ID, runtimeKey: 'external', subject: { entityType: 'customers:person', id: SUBJECT_ID } },
+      externalScope: { runId: RUN_ID, runtimeKey: 'elevenlabs', subject: { entityType: 'customers:person', id: SUBJECT_ID } },
     })
   })
 
@@ -212,10 +215,17 @@ describe('agentExternalToolGateway', () => {
     expect(await makeGateway(harness).execute(makeRequest())).toEqual({ ok: false, error: 'run_not_found' })
   })
 
-  it.each(['running', 'ok', 'error', 'cancelled'])('refuses a run in status %s', async (status) => {
+  it.each(['running', 'ok', 'error', 'cancelled'] as const)('refuses a run in status %s', async (status) => {
     const harness = makeHarness({ run: { ...RUN, status } })
     expect(await makeGateway(harness).execute(makeRequest())).toEqual({ ok: false, error: 'run_not_active' })
     expect(harness.executeTool).not.toHaveBeenCalled()
+  })
+
+  it('refuses a waiting run whose external_expires_at has passed', async () => {
+    const harness = makeHarness({ run: { ...RUN, externalExpiresAt: new Date(Date.now() - 1_000) } })
+    expect(await makeGateway(harness).execute(makeRequest())).toEqual({ ok: false, error: 'run_not_active' })
+    expect(harness.executeTool).not.toHaveBeenCalled()
+    expect(harness.audits[0]).toMatchObject({ errorCode: 'run_not_active' })
   })
 
   it('refuses a malformed request', async () => {
@@ -444,9 +454,21 @@ describe('agentExternalToolGateway run rate limit', () => {
 })
 
 describe('isExternalToolRunCallable', () => {
-  it('accepts only waiting_external', () => {
-    expect(isExternalToolRunCallable({ status: 'waiting_external' })).toBe(true)
-    expect(isExternalToolRunCallable({ status: 'running' })).toBe(false)
+  const NOW = Date.parse('2026-12-14T12:00:00.000Z')
+
+  it('accepts only waiting_external before the deadline', () => {
+    expect(isExternalToolRunCallable({ status: 'waiting_external', externalExpiresAt: new Date(NOW + 1_000) }, NOW)).toBe(true)
+    expect(isExternalToolRunCallable({ status: 'waiting_external', externalExpiresAt: null }, NOW)).toBe(true)
+    expect(isExternalToolRunCallable({ status: 'waiting_external', externalExpiresAt: new Date(NOW) }, NOW)).toBe(false)
+    expect(isExternalToolRunCallable({ status: 'running', externalExpiresAt: new Date(NOW + 1_000) }, NOW)).toBe(false)
+  })
+})
+
+describe('externalToolRuntimeKey', () => {
+  it('prefers the registered runner over the runtime label', () => {
+    expect(externalToolRuntimeKey({ externalRunner: 'elevenlabs', runtime: 'external' })).toBe('elevenlabs')
+    expect(externalToolRuntimeKey({ externalRunner: null, runtime: 'external' })).toBe('external')
+    expect(externalToolRuntimeKey({ externalRunner: null, runtime: null })).toBe('external')
   })
 })
 

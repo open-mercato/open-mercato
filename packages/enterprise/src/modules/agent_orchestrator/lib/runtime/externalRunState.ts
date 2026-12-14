@@ -3,16 +3,16 @@ import type { AgentPendingResult } from '../../data/validators'
 import type { AgentDeferredDisposition, AgentRunAs } from './persistence'
 
 /**
- * State of a run waiting on an external runtime, kept in the run's existing
- * (encrypted) `output` jsonb column while `status = 'waiting_external'`. AO takes
- * no DDL for this feature (spec: "Migration & backward compatibility"), and the
- * pending result IS the run's output until it settles; `complete()` / `fail()`
- * replace it with the settled result.
+ * Settlement input of a run waiting on an external runtime, kept in the run's
+ * (encrypted) `output` while `status = 'waiting_external'`; `complete()` /
+ * `fail()` replace it with the settled result.
  *
- * Besides the public pending result it carries what settlement needs later and
- * cannot recover otherwise: the runner key (for `cancel()`), the execution
- * identity the settling writes are attributed to, and the INVOKE_AGENT
- * disposition config for a proposal agent.
+ * Only what settlement consumes once and never queries lives here: the
+ * execution identity the settling writes are attributed to and the
+ * INVOKE_AGENT disposition snapshot for a proposal agent. Operational fields
+ * the sweeper, the tool gateway and `cancel()` read are columns on
+ * `agent_runs`: `external_runner`, `external_expires_at`,
+ * `external_claimed_at` (plus the existing `external_run_id`).
  */
 const reviewSchema = z
   .object({
@@ -31,11 +31,7 @@ const onResultSchema = z.union([
 
 export const externalRunStateSchema = z.object({
   kind: z.literal('pending'),
-  runId: z.string().uuid(),
-  externalRunId: z.string().min(1),
-  expiresAt: z.string().datetime({ offset: true }),
   external: z.object({
-    runner: z.string().min(1),
     userId: z.string(),
     runAs: z
       .object({ agentUserId: z.string(), onBehalfOfUserId: z.string().nullable().optional() })
@@ -48,21 +44,13 @@ export const externalRunStateSchema = z.object({
 export type ExternalRunState = z.infer<typeof externalRunStateSchema>
 
 export function buildExternalRunState(input: {
-  runId: string
-  externalRunId: string
-  expiresAt: Date
-  runner: string
   userId: string
   runAs?: AgentRunAs | null
   disposition?: AgentDeferredDisposition | null
 }): ExternalRunState {
   return {
     kind: 'pending',
-    runId: input.runId,
-    externalRunId: input.externalRunId,
-    expiresAt: input.expiresAt.toISOString(),
     external: {
-      runner: input.runner,
       userId: input.userId,
       runAs: input.runAs ? { agentUserId: input.runAs.agentUserId, onBehalfOfUserId: input.runAs.onBehalfOfUserId ?? null } : null,
       disposition: input.disposition
@@ -77,6 +65,6 @@ export function readExternalRunState(output: unknown): ExternalRunState | null {
   return parsed.success ? parsed.data : null
 }
 
-export function toPendingResult(state: ExternalRunState): AgentPendingResult {
-  return { kind: 'pending', runId: state.runId, externalRunId: state.externalRunId, expiresAt: state.expiresAt }
+export function toPendingResult(input: { runId: string; externalRunId: string; expiresAt: Date }): AgentPendingResult {
+  return { kind: 'pending', runId: input.runId, externalRunId: input.externalRunId, expiresAt: input.expiresAt.toISOString() }
 }

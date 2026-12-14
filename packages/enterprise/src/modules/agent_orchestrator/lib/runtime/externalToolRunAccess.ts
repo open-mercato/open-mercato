@@ -1,13 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun } from '../../data/entities'
-
-/**
- * Run status of an external-runtime run that is parked while the provider
- * (e.g. a live voice conversation) is running. Only runs in this status accept
- * external tool calls.
- */
-export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external'
+import { AGENT_RUN_WAITING_EXTERNAL_STATUS, AgentRun, type AgentRunStatus } from '../../data/entities'
 
 export type ExternalToolRunScope = { tenantId: string; organizationId: string }
 
@@ -16,14 +9,29 @@ export type ExternalToolRun = {
   tenantId: string
   organizationId: string
   agentId: string
-  status: string
+  status: AgentRunStatus
   runtime: string | null
+  externalRunner: string | null
+  externalExpiresAt: Date | null
   workflowInstanceId: string | null
   parentRunId: string | null
 }
 
-export function isExternalToolRunCallable(run: Pick<ExternalToolRun, 'status'>): boolean {
-  return run.status === AGENT_RUN_WAITING_EXTERNAL_STATUS
+/**
+ * Only a run parked in `waiting_external` whose deadline has not passed accepts
+ * external tool calls; past `external_expires_at` the sweeper is about to fail it.
+ */
+export function isExternalToolRunCallable(
+  run: Pick<ExternalToolRun, 'status' | 'externalExpiresAt'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return false
+  return !run.externalExpiresAt || run.externalExpiresAt.getTime() > nowMs
+}
+
+/** The runtime key an external tool call is attributed to: the registered runner, else the run's runtime label. */
+export function externalToolRuntimeKey(run: Pick<ExternalToolRun, 'externalRunner' | 'runtime'>): string {
+  return run.externalRunner ?? run.runtime ?? 'external'
 }
 
 /**
@@ -48,8 +56,10 @@ export async function loadExternalToolRun(
     tenantId: run.tenantId,
     organizationId: run.organizationId,
     agentId: run.agentId,
-    status: String(run.status),
+    status: run.status,
     runtime: run.runtime ?? null,
+    externalRunner: run.externalRunner ?? null,
+    externalExpiresAt: run.externalExpiresAt ?? null,
     workflowInstanceId: run.workflowInstanceId ?? null,
     parentRunId: run.parentRunId ?? null,
   }

@@ -38,6 +38,7 @@ import { GEN_AI_ATTRIBUTES } from '../trace/genAiAttributes'
 import { redactSecrets } from '../trace/redactToolSummary'
 import { SUMMARY_CHAR_LIMIT } from '../trace/traceIngestionService'
 import {
+  externalToolRuntimeKey,
   isExternalToolRunCallable,
   loadExternalToolRun,
   type ExternalToolRun,
@@ -327,7 +328,7 @@ export async function writeExternalToolCallRecord(
         [GEN_AI_ATTRIBUTES.toolName]: record.toolName,
         [GEN_AI_ATTRIBUTES.toolCallId]: record.idempotencyKeyHash,
         [CHANNEL_ATTRIBUTE]: EXTERNAL_TOOL_CHANNEL,
-        [RUNTIME_ATTRIBUTE]: record.run.runtime ?? 'external',
+        [RUNTIME_ATTRIBUTE]: externalToolRuntimeKey(record.run),
         [REPLAYABLE_ATTRIBUTE]: record.replayable,
         ...(record.errorCode ? { [ERROR_CODE_ATTRIBUTE]: record.errorCode } : {}),
       },
@@ -442,8 +443,9 @@ function buildRunCorrelation(run: ExternalToolRun, correlationId: string): Recor
  * tool for an external-runtime run (e.g. an ElevenLabs server-tool call).
  *
  * The gateway owns what the shared executor cannot know: the binding
- * allow-list, the run (same tenant/org, still `waiting_external`), the agent
- * principal the tool runs as, idempotent replay, the per-tool time budget and
+ * allow-list, the run (same tenant/org, still `waiting_external` and before
+ * `external_expires_at`), the agent principal the tool runs as, idempotent
+ * replay, the per-tool time budget and
  * the run trace. Exposure, ACL, subject pinning, validation, write opt-in,
  * destructive refusal and mutation mode stay in `executeTool`
  * (`channel: 'external-runtime'`). Tenant, organization and subject come only
@@ -577,7 +579,7 @@ export function createAgentExternalToolGateway(
         explicitDirectMode: exposure.explicitDirectMode === true,
         externalScope: {
           runId: run.id,
-          runtimeKey: run.runtime ?? 'external',
+          runtimeKey: externalToolRuntimeKey(run),
           ...(request.scope.subject ? { subject: request.scope.subject } : {}),
         },
         requester: { userId: principal.onBehalfOfUserId ?? principal.userId, apiKeyId: null },
@@ -704,7 +706,7 @@ export function createAgentExternalToolGateway(
         })
         return { ok: false, error: 'run_not_found' }
       }
-      if (!isExternalToolRunCallable(run)) {
+      if (!isExternalToolRunCallable(run, now())) {
         await safeAudit({
           run,
           scope: request.scope,

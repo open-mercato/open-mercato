@@ -2,10 +2,15 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { randomUUID } from 'node:crypto'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, type AgentRunStatus } from '../data/entities'
+import {
+  AGENT_RUN_RUNNING_STATUS,
+  AGENT_RUN_WAITING_EXTERNAL_STATUS,
+  AgentRun,
+  type AgentRunStatus,
+} from '../data/entities'
 import { agentTypeSchema } from '../data/validators'
 import { emitAgentOrchestratorEvent } from '../events'
 import { getRerunOfRunId } from '../lib/runtime/rerunContext'
@@ -306,14 +311,17 @@ const runScopeSchema = z.object({
 
 const waitExternalAgentRunSchema = runScopeSchema.extend({
   externalRunId: z.string().min(1).max(200),
+  externalRunner: z.string().min(1).max(100),
+  expiresAt: z.coerce.date(),
   state: externalRunStateSchema,
 })
 export type WaitExternalAgentRunInput = z.infer<typeof waitExternalAgentRunSchema>
 
 /**
  * `running → waiting_external`: the external runner accepted the run. Stamps the
- * runtime-native id (trace-ingest key half) and parks the pending state in the
- * run's `output`. Conditional on `running`, so a run cancelled meanwhile stays put.
+ * runtime-native id (trace-ingest key half), the runner key and the deadline
+ * columns, and parks the settlement state in the run's `output`. Conditional on
+ * `running`, so a run cancelled meanwhile stays put.
  */
 export const waitExternalAgentRunCommand: CommandHandler<WaitExternalAgentRunInput, { runId: string; waiting: boolean }> = {
   id: 'agent_orchestrator.runs.wait_external',
@@ -323,8 +331,11 @@ export const waitExternalAgentRunCommand: CommandHandler<WaitExternalAgentRunInp
     const run = await em.findOne(AgentRun, { id: input.runId, tenantId: input.tenantId, organizationId: input.organizationId })
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     if (run.status !== 'running') return { runId: run.id, waiting: false }
-    run.status = 'waiting_external'
+    run.status = AGENT_RUN_WAITING_EXTERNAL_STATUS
     run.externalRunId = input.externalRunId
+    run.externalRunner = input.externalRunner
+    run.externalExpiresAt = input.expiresAt
+    run.externalClaimedAt = null
     run.output = input.state
     run.updatedAt = new Date()
     await em.flush()
@@ -337,23 +348,47 @@ export const waitExternalAgentRunCommand: CommandHandler<WaitExternalAgentRunInp
   },
 }
 
+const claimExternalAgentRunSchema = runScopeSchema.extend({
+  /**
+   * Recovery mode: re-claim a run whose settlement was interrupted — still
+   * `running` with a claim older than this instant. Absent: the normal
+   * `waiting_external → running` claim.
+   */
+  interruptedClaimBefore: z.coerce.date().optional(),
+})
+export type ClaimExternalAgentRunInput = z.infer<typeof claimExternalAgentRunSchema>
+
 /**
  * Atomic claim of a waiting run for settlement: `waiting_external → running` in
- * one conditional UPDATE. Exactly one of concurrent `complete()` / `fail()` /
- * sweeper / cancel calls wins; the others see `claimed: false` and return the
- * stored result. The winner then settles through `runs.complete` / `runs.fail`
- * / `runs.cancel`.
+ * one conditional UPDATE that stamps `external_claimed_at`. Exactly one of
+ * concurrent `complete()` / `fail()` / sweeper / cancel calls wins; the others
+ * see `claimed: false` and return the stored result. The winner then settles
+ * through `runs.complete` / `runs.fail` / `runs.cancel`.
+ *
+ * With `interruptedClaimBefore` it instead re-claims an external run left
+ * `running` by a settling process that died (claim older than the cutoff),
+ * re-stamping the claim so concurrent sweepers recover it exactly once.
  */
-export const claimExternalAgentRunCommand: CommandHandler<z.infer<typeof runScopeSchema>, { runId: string; claimed: boolean }> = {
+export const claimExternalAgentRunCommand: CommandHandler<ClaimExternalAgentRunInput, { runId: string; claimed: boolean }> = {
   id: 'agent_orchestrator.runs.claim_external',
   async execute(rawInput, ctx) {
-    const input = runScopeSchema.parse(rawInput)
+    const input = claimExternalAgentRunSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const affected = await em.nativeUpdate(
-      AgentRun,
-      { id: input.runId, tenantId: input.tenantId, organizationId: input.organizationId, status: 'waiting_external' },
-      { status: 'running', updatedAt: new Date() },
-    )
+    const scope = { id: input.runId, tenantId: input.tenantId, organizationId: input.organizationId }
+    const now = new Date()
+    const where: FilterQuery<AgentRun> = input.interruptedClaimBefore
+      ? {
+          ...scope,
+          status: AGENT_RUN_RUNNING_STATUS,
+          externalRunner: { $ne: null },
+          externalClaimedAt: { $lt: input.interruptedClaimBefore },
+        }
+      : { ...scope, status: AGENT_RUN_WAITING_EXTERNAL_STATUS }
+    const affected = await em.nativeUpdate(AgentRun, where, {
+      status: AGENT_RUN_RUNNING_STATUS,
+      externalClaimedAt: now,
+      updatedAt: now,
+    })
     return { runId: input.runId, claimed: affected > 0 }
   },
 }

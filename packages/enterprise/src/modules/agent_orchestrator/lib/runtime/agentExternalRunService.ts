@@ -8,7 +8,14 @@ import type {
   DeferredInvokeAgentResult,
   WorkflowDeferredAgentCompletion,
 } from '@open-mercato/core/modules/workflows/lib/invoke-agent-deferred-completion'
-import { AgentProposal, AgentRun, type AgentRunStatus } from '../../data/entities'
+import {
+  AGENT_RUN_RUNNING_STATUS,
+  AGENT_RUN_WAITING_EXTERNAL_STATUS,
+  AgentProposal,
+  AgentRun,
+  type AgentRunStatus,
+} from '../../data/entities'
+import type { ClaimExternalAgentRunInput } from '../../commands/runs'
 import type { AgentSettledResult, GuardResults } from '../../data/validators'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../../events'
@@ -40,6 +47,30 @@ export const WORKFLOW_DEFERRED_AGENT_COMPLETION_DI_KEY = 'workflowDeferredAgentC
 export const EXTERNAL_RUNTIME_LABEL = 'external'
 export const EXTERNAL_TIMEOUT_CODE = 'external_timeout'
 export const EXTERNAL_RUN_DELIVERY_FAILED_CODE = 'external_run_delivery_failed'
+export const EXTERNAL_SETTLEMENT_INTERRUPTED_CODE = 'external_settlement_interrupted'
+/** How long a claimed external run may stay `running` before the sweeper treats its settlement as interrupted. */
+export const EXTERNAL_SETTLEMENT_GRACE_MS = 5 * 60 * 1000
+
+type ExternalRunHead = Pick<
+  AgentRun,
+  'id' | 'agentId' | 'tenantId' | 'organizationId' | 'externalRunner' | 'externalRunId'
+>
+
+const EXTERNAL_RUN_HEAD_FIELDS = [
+  'id',
+  'agentId',
+  'tenantId',
+  'organizationId',
+  'externalRunner',
+  'externalRunId',
+] as const
+
+export type AgentExternalRunSweepResult = {
+  scanned: number
+  expired: number
+  interrupted: number
+  failed: number
+}
 
 /** What the provider reports when the external run ends. */
 export type AgentExternalRunCompletion = {
@@ -271,12 +302,17 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     return findOneWithDecryption(this.fork(), AgentRun, { id: runId, ...scope }, undefined, scope)
   }
 
-  private async claim(run: AgentRun): Promise<boolean> {
+  private async claim(run: AgentRun, interruptedClaimBefore?: Date): Promise<boolean> {
     const { result } = await withAuditedCommand(() =>
-      this.commandBus.execute<{ runId: string; tenantId: string; organizationId: string }, { runId: string; claimed: boolean }>(
+      this.commandBus.execute<ClaimExternalAgentRunInput, { runId: string; claimed: boolean }>(
         'agent_orchestrator.runs.claim_external',
         {
-          input: { runId: run.id, tenantId: run.tenantId, organizationId: run.organizationId },
+          input: {
+            runId: run.id,
+            tenantId: run.tenantId,
+            organizationId: run.organizationId,
+            ...(interruptedClaimBefore ? { interruptedClaimBefore } : {}),
+          },
           ctx: commandContextFor(this.container, run, null).commandCtx,
         },
       ),
@@ -299,13 +335,13 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     }
   }
 
-  private async entryFor(run: AgentRun): Promise<AgentRegistryEntry | undefined> {
+  private async entryFor(run: Pick<AgentRun, 'agentId'>): Promise<AgentRegistryEntry | undefined> {
     await ensureAgentsLoaded()
     return getAgentEntry(run.agentId)
   }
 
-  private async externalRefFor(run: AgentRun, state: ExternalRunState | null): Promise<ExternalRunRef | null> {
-    const runner = state?.external.runner ?? (await this.entryFor(run))?.externalRunner
+  private async externalRefFor(run: ExternalRunHead): Promise<ExternalRunRef | null> {
+    const runner = run.externalRunner ?? (await this.entryFor(run))?.externalRunner
     if (!runner || !run.externalRunId) return null
     return {
       runId: run.id,
@@ -323,7 +359,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
    * the workflow that waited on it is gone.
    */
   async describeWorkflowResult(run: AgentRun): Promise<DeferredInvokeAgentResult | null> {
-    if (run.status === 'cancelled' || run.status === 'running' || run.status === 'waiting_external') return null
+    if (run.status === 'cancelled' || run.status === 'running' || run.status === AGENT_RUN_WAITING_EXTERNAL_STATUS) return null
     if (run.status === 'error') {
       return { kind: 'error', code: errorCodeOf(run) ?? 'agent_run_failed' }
     }
@@ -434,7 +470,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     if (payload.status === 'error') return this.failWithUsage(runId, safeCode(payload.errorCode, 'external_run_failed'), payload.usage)
     const run = await this.loadRun(runId)
     if (!run) throw new Error(`[internal] agent run not found: ${runId}`)
-    if (run.status !== 'waiting_external') return this.redeliverSettled(run)
+    if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return this.redeliverSettled(run)
     const state = readExternalRunState(run.output)
     if (!(await this.claim(run))) return this.redeliverSettled(await this.reload(run))
 
@@ -478,7 +514,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
   private async failWithUsage(runId: string, code: string, usage?: RunUsageStamp): Promise<AgentExternalRunSettlement> {
     const run = await this.loadRun(runId)
     if (!run) throw new Error(`[internal] agent run not found: ${runId}`)
-    if (run.status !== 'waiting_external') return this.redeliverSettled(run)
+    if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return this.redeliverSettled(run)
     const state = readExternalRunState(run.output)
     if (!(await this.claim(run))) return this.redeliverSettled(await this.reload(run))
     await this.settleFailed(run, state, code, usage)
@@ -489,7 +525,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
   async cancel(runId: string, reason: string): Promise<AgentExternalRunSettlement> {
     const run = await this.loadRun(runId)
     if (!run) throw new Error(`[internal] agent run not found: ${runId}`)
-    if (run.status !== 'waiting_external') return this.settlementOf(run, true, 'not_applicable')
+    if (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS) return this.settlementOf(run, true, 'not_applicable')
     const state = readExternalRunState(run.output)
     if (!(await this.claim(run))) return this.settlementOf(await this.reload(run), true, 'not_applicable')
     const code = safeCode(reason, 'cancelled')
@@ -499,13 +535,13 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
         ctx: commandContextFor(this.container, run, state).commandCtx,
       }),
     )
-    await this.cancelRemote(run, state, code)
+    await this.cancelRemote(run, code)
     return this.settlementOf(await this.reload(run), false, 'not_applicable')
   }
 
   /** Best-effort `runner.cancel()`: the run is already terminal in AO whatever the provider answers. */
-  async cancelRemote(run: AgentRun, state: ExternalRunState | null, reason: string): Promise<void> {
-    const ref = await this.externalRefFor(run, state)
+  async cancelRemote(run: ExternalRunHead, reason: string): Promise<void> {
+    const ref = await this.externalRefFor(run)
     if (!ref) return
     const runner = getAgentRuntimeRunner(ref.externalRunner)
     if (!runner?.cancel) return
@@ -523,7 +559,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
       { id: runId },
       { fields: ['id', 'agentId', 'tenantId', 'organizationId', 'status'] },
     )
-    if (!run || (run.status !== 'waiting_external' && run.status !== 'running')) return
+    if (!run || (run.status !== AGENT_RUN_WAITING_EXTERNAL_STATUS && run.status !== 'running')) return
     await emitAgentOrchestratorEvent('agent_orchestrator.run.progress', {
       ...data,
       id: run.id,
@@ -542,22 +578,28 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
   ): Promise<AgentExternalRunInfo | null> {
     if (!externalRunId) return null
     const em = this.fork()
-    const head = await em.findOne(
+    const run = await em.findOne(
       AgentRun,
       { runtime: EXTERNAL_RUNTIME_LABEL, externalRunId, ...(scope ?? {}) },
-      { fields: ['id', 'tenantId', 'organizationId', 'agentId'] },
+      {
+        fields: [
+          ...EXTERNAL_RUN_HEAD_FIELDS,
+          'status',
+          'externalExpiresAt',
+          'workflowInstanceId',
+          'stepId',
+          'invocationId',
+        ],
+      },
     )
-    if (!head) return null
-    const run = await this.loadRun(head.id)
     if (!run) return null
-    const state = readExternalRunState(run.output)
-    const ref = await this.externalRefFor(run, state)
+    const ref = await this.externalRefFor(run)
     if (!ref) return null
     if (runtime !== EXTERNAL_RUNTIME_LABEL && runtime !== ref.externalRunner) return null
     return {
       ...ref,
       status: run.status,
-      expiresAt: state?.expiresAt ?? null,
+      expiresAt: run.externalExpiresAt ? run.externalExpiresAt.toISOString() : null,
       workflowInstanceId: run.workflowInstanceId ?? null,
       stepId: run.stepId ?? null,
       invocationId: run.invocationId ?? null,
@@ -565,38 +607,89 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
   }
 
   /**
-   * Expiry sweep (worker `agent-external-run-expiry`): every waiting run past its
-   * `expiresAt` fails with `external_timeout`, then its runner is asked to cancel.
-   * The deadline lives in the encrypted pending state, so the sweep decrypts the
-   * (few) waiting runs in batches instead of filtering in SQL.
+   * Sweep (worker `agent-external-run-expiry`), system-wide, both legs filtered
+   * in SQL on plain columns (index `agent_runs_external_sweep_idx`) and capped at
+   * `batchSize` each:
+   * - expiry: a `waiting_external` run past `external_expires_at` fails with
+   *   `external_timeout`, then its runner is asked to cancel;
+   * - interrupted settlement: an external run still `running` longer than
+   *   `graceMs` after its settlement claim lost the settling process; it fails
+   *   with `external_settlement_interrupted`.
+   * Both settle through the run commands and resume a waiting workflow step.
    */
-  async sweepExpired(now: Date = new Date(), batchSize = 200): Promise<{ scanned: number; expired: number; failed: number }> {
-    const heads = await this.fork().find(
+  async sweepExpired(
+    now: Date = new Date(),
+    batchSize = 200,
+    graceMs = EXTERNAL_SETTLEMENT_GRACE_MS,
+  ): Promise<AgentExternalRunSweepResult> {
+    const expiredHeads: ExternalRunHead[] = await this.fork().find(
       AgentRun,
-      { status: 'waiting_external', runtime: EXTERNAL_RUNTIME_LABEL },
-      { fields: ['id'], orderBy: { createdAt: 'asc' }, limit: batchSize },
+      {
+        status: AGENT_RUN_WAITING_EXTERNAL_STATUS,
+        externalRunner: { $ne: null },
+        externalExpiresAt: { $lt: now },
+      },
+      { fields: [...EXTERNAL_RUN_HEAD_FIELDS], orderBy: { externalExpiresAt: 'asc' }, limit: batchSize },
     )
     let expired = 0
     let failed = 0
-    for (const head of heads) {
+    for (const head of expiredHeads) {
       try {
-        const run = await this.loadRun(head.id)
-        if (!run || run.status !== 'waiting_external') continue
-        const state = readExternalRunState(run.output)
-        if (state && new Date(state.expiresAt).getTime() > now.getTime()) continue
-        const settlement = await this.fail(run.id, EXTERNAL_TIMEOUT_CODE).catch((error: unknown) => {
+        const settlement = await this.fail(head.id, EXTERNAL_TIMEOUT_CODE).catch((error: unknown) => {
           if (error instanceof ExternalRunDeliveryError) return null
           throw error
         })
         if (settlement && settlement.alreadySettled) continue
         expired += 1
-        await this.cancelRemote(run, state, EXTERNAL_TIMEOUT_CODE)
+        await this.cancelRemote(head, EXTERNAL_TIMEOUT_CODE)
       } catch (error) {
         failed += 1
         reportFailure(error, 'agent_orchestrator.external_run_expiry_failed', head.id)
       }
     }
-    return { scanned: heads.length, expired, failed }
+
+    const claimedBefore = new Date(now.getTime() - graceMs)
+    const interruptedHeads: ExternalRunHead[] = await this.fork().find(
+      AgentRun,
+      {
+        status: AGENT_RUN_RUNNING_STATUS,
+        externalRunner: { $ne: null },
+        externalClaimedAt: { $lt: claimedBefore },
+      },
+      { fields: [...EXTERNAL_RUN_HEAD_FIELDS], orderBy: { externalClaimedAt: 'asc' }, limit: batchSize },
+    )
+    let interrupted = 0
+    for (const head of interruptedHeads) {
+      try {
+        if (await this.failInterruptedSettlement(head.id, claimedBefore)) interrupted += 1
+      } catch (error) {
+        failed += 1
+        reportFailure(error, 'agent_orchestrator.external_run_recovery_failed', head.id)
+      }
+    }
+    return { scanned: expiredHeads.length + interruptedHeads.length, expired, interrupted, failed }
+  }
+
+  /**
+   * Fails an external run whose settlement claim is older than `claimedBefore`
+   * and that is still `running` (its settling process died), then resumes the
+   * waiting workflow step down its error route. The re-claim is atomic, so
+   * concurrent sweepers recover a run once. False when the run moved on.
+   */
+  async failInterruptedSettlement(runId: string, claimedBefore: Date): Promise<boolean> {
+    const run = await this.loadRun(runId)
+    if (!run || run.status !== AGENT_RUN_RUNNING_STATUS || !run.externalRunner) return false
+    if (!(await this.claim(run, claimedBefore))) return false
+    const code = EXTERNAL_SETTLEMENT_INTERRUPTED_CODE
+    await this.settleFailed(run, readExternalRunState(run.output), code)
+    const failed = await this.reload(run)
+    try {
+      await this.deliver(failed, { kind: 'error', code })
+    } catch (error) {
+      if (!(error instanceof ExternalRunDeliveryError)) throw error
+    }
+    await this.cancelRemote(run, code)
+    return true
   }
 
   /** Cancels every run waiting on behalf of a cancelled workflow instance. */
@@ -607,7 +700,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         workflowInstanceId: scope.workflowInstanceId,
-        status: 'waiting_external',
+        status: AGENT_RUN_WAITING_EXTERNAL_STATUS,
       },
       { fields: ['id'] },
     )

@@ -31,4 +31,9 @@ cancelled workflow instances cancel the external runs they wait on.
 `agent_orchestrator.playground:panels`. The agents list/detail API responses gain an `externalRunner` field (null for
 other runtimes).
 
-No database migration: the waiting state lives in the existing `agent_runs.output` column until the run settles.
+**Database migration (additive).** `Migration20261214120000_external_run_columns` adds nullable `external_runner`,
+`external_expires_at` and `external_claimed_at` to `agent_runs` plus the partial index `agent_runs_external_sweep_idx`
+(`(status, external_expires_at) where external_runner is not null`). Run `yarn db:migrate`; no backfill, existing rows
+keep null. The sweeper also fails external runs left `running` more than 5 minutes after their settlement claim with
+`external_settlement_interrupted`, and the external tool gateway refuses calls past `external_expires_at` with
+`run_not_active`.

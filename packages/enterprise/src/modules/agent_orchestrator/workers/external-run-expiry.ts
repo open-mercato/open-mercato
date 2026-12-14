@@ -11,10 +11,12 @@ import {
 const logger = createLogger('agent_orchestrator').child({ worker: 'agent-external-run-expiry' })
 
 /**
- * Backstop for hosted runtimes: a run in `waiting_external` past its `expiresAt`
- * fails with `external_timeout` (the workflow step resumes down its error route)
- * and its runner is asked to cancel. System-scoped and idempotent: a run its
- * provider already settled is skipped by the settlement claim.
+ * Backstop for hosted runtimes: a run in `waiting_external` past
+ * `external_expires_at` fails with `external_timeout` and its runner is asked to
+ * cancel; an external run left `running` more than the grace period after its
+ * settlement claim fails with `external_settlement_interrupted`. Either way the
+ * workflow step resumes down its error route. System-scoped, filtered in SQL
+ * with a batch limit, and idempotent: a run settled meanwhile loses the claim.
  */
 export const metadata: WorkerMeta = {
   queue: AGENT_ORCHESTRATOR_EXTERNAL_RUN_EXPIRY_QUEUE,
@@ -27,7 +29,7 @@ export default async function handle(_job: QueuedJob<Record<string, never>>, _ct
   try {
     const service = container.resolve<AgentExternalRunServiceImpl>(AGENT_EXTERNAL_RUN_SERVICE_DI_KEY)
     const result = await service.sweepExpired()
-    if (result.expired > 0 || result.failed > 0) logger.info('external run expiry sweep finished', result)
+    if (result.expired > 0 || result.interrupted > 0 || result.failed > 0) logger.info('external run expiry sweep finished', result)
   } catch (error) {
     logger.warn('external run expiry sweep failed', { error: error instanceof Error ? error.message : String(error) })
     getTelemetryRuntime()?.reportError(error, { module: 'agent_orchestrator', code: 'agent_orchestrator.external_run_expiry_failed' })
