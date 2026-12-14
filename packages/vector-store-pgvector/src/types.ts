@@ -4,13 +4,13 @@ export type PgVectorQueryResult<T> = {
 }
 
 export type PgVectorPoolClientLike = {
-  query<T = any>(text: string, params?: any[]): Promise<PgVectorQueryResult<T>>
+  query<T = unknown>(text: string, params?: unknown[]): Promise<PgVectorQueryResult<T>>
   release(): void
 }
 
 export type PgVectorPoolLike = {
   connect(): Promise<PgVectorPoolClientLike>
-  query<T = any>(text: string, params?: any[]): Promise<PgVectorQueryResult<T>>
+  query<T = unknown>(text: string, params?: unknown[]): Promise<PgVectorQueryResult<T>>
   end(): Promise<void>
 }
 
@@ -103,8 +103,8 @@ export type PgVectorDriverQueryResult = {
   score: number
   checksum: string
   url?: string | null
-  presenter?: any | null
-  links?: any[] | null
+  presenter?: unknown
+  links?: unknown[] | null
   payload?: Record<string, unknown> | null
   resultTitle: string
   resultSubtitle?: string | null
@@ -147,8 +147,8 @@ export type PgVectorIndexEntry = {
   organizationId: string | null
   checksum: string
   url: string | null
-  presenter: any | null
-  links: any[] | null
+  presenter: unknown
+  links: unknown[] | null
   payload: Record<string, unknown> | null
   metadata: Record<string, unknown> | null
   resultTitle: string

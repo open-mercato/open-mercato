@@ -1,3 +1,4 @@
+import { QdrantRestClient } from '../client'
 import {
   QDRANT_CAPABILITIES,
   QDRANT_PROVIDER_ID,
@@ -11,6 +12,14 @@ import {
 } from '../index'
 
 describe('@open-mercato/vector-store-qdrant', () => {
+  it('removes only trailing slashes from long base paths', async () => {
+    const base = 'https://example.test/' + '/'.repeat(50000) + 'prefix'
+    const fetchImpl = jest.fn(async () => new Response('{}'))
+    const client = new QdrantRestClient({ url: base + '///', timeoutMs: 1000, fetchImpl })
+    await client.checkReady()
+    expect(fetchImpl).toHaveBeenCalledWith(base + '/readyz', expect.anything())
+  })
+
   it('exports a qualified contract v1 provider definition with accurate capability flags', () => {
     expect(vectorStoreProvider.contractVersion).toBe(1)
     expect(vectorStoreProvider.id).toBe(QDRANT_PROVIDER_ID)

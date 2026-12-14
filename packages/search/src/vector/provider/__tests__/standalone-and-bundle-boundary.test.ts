@@ -25,6 +25,17 @@ describe('vector store provider client boundary and multi-process selection pari
     await resetVectorStoreProvidersForTests()
   })
 
+  it.each(['builder', 'dev-build'])('includes both vector provider manifests before installation in %s', (stage) => {
+    const dockerfile = readFileSync(path.resolve(__dirname, '../../../../../../Dockerfile'), 'utf8')
+    const instructions = dockerfile.split('\nFROM ').find((block) => block.split('\n')[0].endsWith(' AS ' + stage))
+    expect(instructions).toContain('RUN yarn install --immutable')
+    const beforeInstall = instructions?.split('RUN yarn install --immutable')[0]
+    for (const provider of ['pgvector', 'qdrant']) {
+      const workspace = 'packages/vector-store-' + provider
+      expect(beforeInstall).toContain('COPY ' + workspace + '/package.json ./' + workspace + '/')
+    }
+  })
+
   it('keeps vector store provider packages and server runtime out of search client components', () => {
     const frontendDir = path.resolve(__dirname, '../../../modules/search/frontend')
     const clientFiles = walkTsFiles(frontendDir)

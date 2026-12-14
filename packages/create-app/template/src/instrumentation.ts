@@ -58,6 +58,15 @@ export async function register(): Promise<void> {
       const rateLimitManifest = await import('@/.mercato/generated/rate-limit-providers.generated')
       setRateLimitProviderRegistrations(rateLimitManifest.rateLimitProviders)
       await prepareRateLimitProviderSelection()
+      const {
+        prepareRateLimitAdmissionProvider,
+        readSelectedRateLimitAdmissionProviderId,
+        setRateLimitAdmissionProviderManifestLoader,
+      } = await import('@open-mercato/shared/lib/ratelimit/admission')
+      if (readSelectedRateLimitAdmissionProviderId()) {
+        setRateLimitAdmissionProviderManifestLoader(() => import('@/.mercato/generated/rate-limit-admission-providers.generated'))
+        await prepareRateLimitAdmissionProvider()
+      }
       const { initializeEventTransports } = await import('@open-mercato/events/transport')
       const eventTransportManifest = await import('@/.mercato/generated/event-transport-providers.generated')
       await initializeEventTransports(eventTransportManifest.eventTransportProviders)

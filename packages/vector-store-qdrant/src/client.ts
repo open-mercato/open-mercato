@@ -54,7 +54,9 @@ export type QdrantCollectionInfo = {
 }
 
 function normalizeBaseUrl(rawUrl: string): string {
-  return rawUrl.replace(/\/+$/, '')
+  let end = rawUrl.length
+  while (end > 0 && rawUrl[end - 1] === '/') end -= 1
+  return rawUrl.slice(0, end)
 }
 
 function classifyHttpStatus(status: number, path: string): QdrantReasonCode {

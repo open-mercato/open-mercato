@@ -7,7 +7,7 @@ import {
   parsePgVectorJsonColumn,
   toPgVectorLiteral,
 } from './adapter'
-import type { PgVectorPoolLike, PgVectorStoreDriver } from './types'
+import type { PgVectorDriverRemoveOrphansParams, PgVectorPoolLike, PgVectorStoreDriver } from './types'
 
 export {
   PGVECTOR_EXTENSION_MISSING_CODES,
@@ -57,15 +57,15 @@ export type PgVectorHostDriverLike = {
   close?(): Promise<void>
   isHealthy?(): Promise<boolean>
   getStatus?(): Promise<{ available: boolean; reason?: string }>
-  upsert(doc: any): Promise<void>
+  upsert: PgVectorStoreDriver['upsert']
   delete(entityId: string, recordId: string, tenantId: string): Promise<void>
   deleteForPrivacy?(entityId: string, recordId: string, tenantId: string): Promise<void>
   getChecksum(entityId: string, recordId: string, tenantId: string): Promise<string | null>
   purge?(entityId: string, tenantId: string, organizationId?: string | null): Promise<void>
-  query(input: any): Promise<any[]>
-  list?(params: any): Promise<any[]>
-  count?(params: any): Promise<number>
-  removeOrphans?(params: any): Promise<number | void>
+  query: PgVectorStoreDriver['query']
+  list?: PgVectorStoreDriver['list']
+  count?: PgVectorStoreDriver['count']
+  removeOrphans?(params: PgVectorDriverRemoveOrphansParams): Promise<number | void>
   getTableDimension?(): Promise<number | null>
   recreateWithDimension?(newDimension: number): Promise<void>
 }

@@ -1,3 +1,4 @@
+import { createContainer, InjectionMode } from 'awilix'
 jest.mock('pg', () => ({
   Pool: jest.fn().mockImplementation(() => ({
     end: jest.fn().mockResolvedValue(undefined),
@@ -101,6 +102,18 @@ describe('search module DI — vector singleton cache', () => {
     register(c2 as never)
 
     expect(c1._registered.vectorEmbeddingService).toBe(c2._registered.vectorEmbeddingService)
+  })
+
+  it('resolves vector drivers under CLASSIC injection with singleton caching disabled', async () => {
+    process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    try {
+      register(container)
+      const drivers = container.resolve('vectorDrivers')
+      expect(drivers).toEqual(container.resolve('vectorStoreResolver').getCompatDrivers())
+    } finally {
+      await container.dispose()
+    }
   })
 
   it('returns fresh EmbeddingService instances when SEARCH_DISABLE_SINGLETON_CACHE=1', () => {

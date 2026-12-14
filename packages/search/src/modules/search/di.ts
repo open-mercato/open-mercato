@@ -288,6 +288,7 @@ export function register(container: AppContainer) {
       vectorDrivers: asFunction(({ vectorStoreResolver }: { vectorStoreResolver: VectorStoreResolver }) =>
         vectorStoreResolver.getCompatDrivers(),
       )
+        .proxy()
         .singleton()
         .disposer(async (drivers) => {
           await Promise.all(drivers.map((driver) => driver.close?.()))

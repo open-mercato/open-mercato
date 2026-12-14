@@ -58,8 +58,8 @@ export type QdrantDriverQueryResult = {
   score: number
   checksum: string
   url?: string | null
-  presenter?: any | null
-  links?: any[] | null
+  presenter?: unknown
+  links?: unknown[] | null
   payload?: Record<string, unknown> | null
   resultTitle: string
   resultSubtitle?: string | null
@@ -102,8 +102,8 @@ export type QdrantIndexEntry = {
   organizationId: string | null
   checksum: string
   url: string | null
-  presenter: any | null
-  links: any[] | null
+  presenter: unknown
+  links: unknown[] | null
   payload: Record<string, unknown> | null
   metadata: Record<string, unknown> | null
   resultTitle: string
@@ -524,12 +524,12 @@ export function createQdrantVectorDriver(settings: QdrantDriverSettings): Qdrant
       })
       .filter((item): item is { sortMs: number; entry: QdrantIndexEntry } => item !== null)
 
-    mapped.sort((a, b) => {
-      if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs
-      if (a.entry.entityId !== b.entry.entityId) {
-        return a.entry.entityId.localeCompare(b.entry.entityId)
+    mapped.sort((left, right) => {
+      if (right.sortMs !== left.sortMs) return right.sortMs - left.sortMs
+      if (left.entry.entityId !== right.entry.entityId) {
+        return left.entry.entityId.localeCompare(right.entry.entityId)
       }
-      return a.entry.recordId.localeCompare(b.entry.recordId)
+      return left.entry.recordId.localeCompare(right.entry.recordId)
     })
 
     return mapped.slice(offset, offset + limit).map((item) => item.entry)

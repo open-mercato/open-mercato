@@ -1085,6 +1085,7 @@ export async function closeVectorStoreProviders(): Promise<void> {
     return
   }
   host.closing = (async () => {
+    if (host.initialization) await Promise.allSettled([host.initialization.promise])
     const runtime = host.resolved
     host.resolved = null
     host.initialization = null

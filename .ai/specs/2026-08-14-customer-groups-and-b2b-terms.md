@@ -22,7 +22,7 @@
 - `CustomerGroup`, `CustomerGroupMembership`, `CustomerGroupTerms`, `CustomerCreditAccount`, `CustomerCreditLedgerEntry`, `CustomerPurchaseApproval`
 - Three DI contracts: `customerGroupsService` (group, terms and assortment resolution, unchanged by Phases 3–4), `customerCreditService` (credit check, reservation, release, settlement) and `customerPurchaseApprovalService` (approval requests and decisions)
 - Buyer-side approval API on the customer portal, so a B2B buyer's own approver can decide without a first-party storefront (Phase 4)
-- Admin CRUD for groups, membership, terms and credit; a group picker in `catalog` price rows replacing the current free-text UUID (the `sales` tax-rate form keeps its free-text input until issue #6414 gives it an `entityId`, §7.2)
+- Admin CRUD for groups, membership, terms and credit; a group picker replacing the free-text UUID in catalog price rows and sales tax rates (§7.2–7.3)
 - Orphan reconciliation report and CLI
 
 **Concerns:**
@@ -730,13 +730,13 @@ Pricing Engine's Edge Cases table names its tie-break a *provisional* default *"
 
 ### 7.2 `sales` tax resolution
 
-Same substitution in tax-rate matching. `SalesTaxRate.customerGroupId` (the rule side) is unchanged. The rest of the matching, which row applies by address, date and the row's other columns (channel, priority, compound, validity), is specified by the `sales-tax-rates` provider of the tax-providers roadmap (`2026-10-03-tax-providers-roadmap.md`, its Spec 2, still to be written) and applies once the organization selects that provider: `resolveGroups` is its input, this substitution and the precedence of §3.2 stay this spec's rules, and how they combine with the row's `priority` is that provider's specification to state. The group picker of §7.3 is not shipped for the tax-rate form: `TaxRatesSettings` renders its `CrudForm` without an `entityId`, so the `crud-form:sales.sales_tax_rate:fields` spot never resolves; giving that form an `entityId` so that the spot resolves is tracked as issue #6414 and coordinated with the admin UI of the `sales-tax-rates` provider, which extends that same dialog (that roadmap's ADR-6 and §11).
+Same substitution in tax-rate matching. `SalesTaxRate.customerGroupId` (the rule side) is unchanged. The rest of the matching, which row applies by address, date and the row's other columns (channel, priority, compound, validity), is specified by the `sales-tax-rates` provider of the tax-providers roadmap (`2026-10-03-tax-providers-roadmap.md`, its Spec 2, still to be written) and applies once the organization selects that provider: `resolveGroups` is its input, this substitution and the precedence of §3.2 stay this spec's rules, and how they combine with the row's `priority` is that provider's specification to state. The tax-rate dialog exposes the `crud-form:sales.sales_tax_rate:fields` spot through its entity ID (issue #6414). The `sales-tax-rates` provider extends that same dialog (tax-providers roadmap ADR-6 and §11).
 
 ### 7.3 Admin UI
 
-The free-text UUID input for `customerGroupId` in the catalog price editor is replaced with a group picker sourced from `/api/customer_groups/customer-groups`; the sales tax-rate form keeps its free-text input until that form gets an `entityId` (issue #6414), which §7.2 routes to the admin UI of the `sales-tax-rates` provider. A row referencing an id with no matching group renders as an explicit `Unknown group (<uuid>)` error state — it is not hidden, because hiding it is how the orphan problem became invisible in the first place.
+The catalog price editor and sales tax-rate form replace the free-text UUID input for `customerGroupId` with a group picker sourced from `/api/customer_groups/customer-groups`. A row referencing an id with no matching group renders as an explicit `Unknown group (<uuid>)` error state — it is not hidden, because hiding it is how the orphan problem became invisible in the first place.
 
-**Coupling direction (resolved).** The picker ships as a widget `customer_groups` injects into the `crud-form:catalog.catalog_product_price:fields` spot (`packages/core/AGENTS.md` → Widget Injection / CrudForm Field Injection), not as a `catalog`/`sales` import of `customer_groups`; the `crud-form:sales.sales_tax_rate:fields` entry is part of this design but is not shipped (§7.2). `catalog` and `sales` gain **no new `requires` entry** — `pricing.ts:66,84`'s matching logic already only compares against a `customerGroupId[s]` value the caller supplies, so neither module needs a runtime dependency on `customer_groups` to function; `catalog` in particular keeps its current zero-`requires` status. If `customer_groups` is ejected, both forms fall back to their present-day free-text UUID input — no error, no degraded matching behavior, just the loss of the picker convenience and the `Unknown group` explainer. The price API filter (`catalog/api/prices/route.ts`) is unaffected either way; it already accepts a raw UUID.
+**Coupling direction (resolved).** The picker ships as a widget `customer_groups` injects into the `crud-form:catalog.catalog_product_price:fields` and `crud-form:sales.sales_tax_rate:fields` spots (see Widget Injection in `packages/core/AGENTS.md`). `catalog` and `sales` gain **no new `requires` entry** — `pricing.ts:66,84`'s matching logic already only compares against a `customerGroupId[s]` value the caller supplies, so neither module needs a runtime dependency on `customer_groups` to function; `catalog` in particular keeps its current zero-`requires` status. If `customer_groups` is ejected, both forms fall back to their present-day free-text UUID input — no error, no degraded matching behavior, just the loss of the picker convenience and the `Unknown group` explainer. The price API filter (`catalog/api/prices/route.ts`) is unaffected either way; it already accepts a raw UUID.
 
 **Phases 3–4 admin UI (added 2026-10-26, Release 5 scope set 2026-11-19 by D-R5-CG4).** Release 5 ships the terms-form fields with both warnings and the credit panel (account, ledger, adjust). The "no credit account" banner, the account-form pre-fill and the staff approvals page are **deferred to a follow-up**; until then merchant deciders act through the staff approval API (§9).
 
@@ -1152,7 +1152,7 @@ Per `.ai/qa/AGENTS.md`, shipping in the same change. Tests create their own fixt
 ## 14) Implementation Phases
 
 ### Phase 1 — Groups and membership
-Entities `CustomerGroup`, `CustomerGroupMembership`; `resolveGroups`; admin CRUD; group picker replacing the UUID input in `catalog` (the `sales` tax-rate form follows §7.2); reconciliation CLI and banner.
+Entities `CustomerGroup`, `CustomerGroupMembership`; `resolveGroups`; admin CRUD; group picker replacing the UUID input in catalog prices and sales tax rates (§7.2–7.3); reconciliation CLI and banner.
 
 **Gate:** a price row authored against a real group resolves for a member and not for a non-member; orphan report is accurate.
 
@@ -1304,10 +1304,10 @@ Operator sets, and support explains, the per-group buying terms.
 ### Epic D — Group Picker in Catalog & Sales
 Operator references a group from a price row or tax rate without inventing a UUID.
 
-- **US-D1** — As an operator editing a catalog price row, I want to pick a customer group by name instead of pasting a UUID, so that I can't typo a group reference into permanent silence (§2.1); the sales tax-rate form gets the same picker once issue #6414 gives it an `entityId` (§7.2).
+- **US-D1** — As an operator editing a catalog price row, I want to pick a customer group by name instead of pasting a UUID, so that I can't typo a group reference into permanent silence (§2.1); the sales tax-rate form uses the same picker (§7.2).
   - AC: the picker is searchable by code/name, shows `priority` inline so precedence is visible while authoring.
   - AC: a price row or tax rate whose stored `customer_group_id` matches no group renders an explicit `Unknown group (<uuid>)` error chip in place of the picker's normal selected-value display — never hidden (§7.3).
-  - AC: the picker is one injected widget per §7.3; it renders in `catalog.catalog_product_price` now and identically in `sales.sales_tax_rate` once that form has an `entityId` (issue #6414, §7.2).
+  - AC: one injected picker renders per form in `catalog.catalog_product_price` and `sales.sales_tax_rate` (§7.2). TC-CGRP-032 checks that the Sales picker replaces the UUID textbox and that selection and clearing persist after reopening the form.
 
 ### Epic E — Credit Accounts & Ledger
 Finance operator manages purchase-on-account exposure.
@@ -1357,11 +1357,15 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 - Every list: `pageSize` ≤ 100, an explicit empty state, and an explicit no-access state distinct from empty.
 - The optimistic-lock conflict bar is the same visual pattern across Group Terms, Credit Account, and Approval Decide — one component, three call sites.
 - No hardcoded status colors; group `kind` (`b2c | b2b | internal | partner`), membership status, approval status, and credit-hold status all use DS status tokens.
-- The group picker (Epic D) is one widget, rendered in the catalog price form now and in the sales tax-rate form once issue #6414 lands (§7.2) — do not draw it twice as different components.
+- The catalog price and sales tax-rate widgets share a group picker component. The Sales widget enables clearing (§7.2).
 
 ---
 
 ## 18) Changelog
+
+### 2026-12-14 (Sales tax-rate group picker, #6414)
+
+- The sales tax-rate form exposes its field injection spot and displays the shared group picker in place of its UUID textbox when the widget is available. The Sales picker can clear the group. The tax-rate PUT accepts an explicit `customerGroupId: null` to clear the assignment and preserves the assignment when the field is omitted. TC-CGRP-032 covers create, edit, clear, and reload, verifying persistence and omission through separate GET requests.
 
 ### 2026-12-12 (Release 5 re-landing step CG2a implemented, #12388)
 

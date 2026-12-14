@@ -996,6 +996,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
+    { getRateLimitAdmissionProviderManifestPaths },
     { getRateLimitProviderManifestPaths },
     { getEventTransportProviderManifestPaths },
     { getVectorProviderManifestPaths },
@@ -1013,6 +1014,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
     import('./lib/generators/scheduler-providers'),
+    import('./lib/generators/rate-limit-admission-providers'),
     import('./lib/generators/rate-limit-providers'),
     import('./lib/generators/event-transport-providers'),
     import('./lib/generators/vector-providers'),
@@ -1067,6 +1069,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
+      rateLimitAdmissionProviderInputs: getRateLimitAdmissionProviderManifestPaths(resolver.getAppDir()),
       rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
       eventTransportProviderInputs: getEventTransportProviderManifestPaths(resolver.getAppDir()),
       vectorProviderInputs: getVectorProviderManifestPaths(resolver.getAppDir()),
@@ -1162,6 +1165,7 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const first = parts[0]
   const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
+  const uiBlocksCommand = first === 'ui'
   const jsonOutput = parts.includes('--json')
   const ephemeralStop =
     first === 'test:ephemeral:stop' ||
@@ -1174,8 +1178,8 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
   const helpRequested = isHelpRequest(parts)
   return {
-    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !ephemeralStop,
-    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || jsonOutput || detachedEphemeral || quietGeneration,
+    createIfMissing: !helpRequested && !opaqueEnvCommand && !readOnlyModuleCommand && !uiBlocksCommand && !ephemeralStop,
+    quiet: helpRequested || opaqueEnvCommand || readOnlyModuleCommand || uiBlocksCommand || jsonOutput || detachedEphemeral || quietGeneration,
   }
 }
 
@@ -1443,7 +1447,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1458,6 +1462,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
+      await generateRateLimitAdmissionProviders({ resolver, quiet: true })
       await generateRateLimitProviders({ resolver, quiet: true })
       await generateEventTransportProviders({ resolver, quiet: true })
       await generateVectorProviders({ resolver, quiet: true })
@@ -1777,6 +1782,25 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log('  instrumentation.ts, next.config.ts, and the API dispatcher).')
     console.log('  Idempotent and safe to re-run. Use --dry-run to preview changes.')
     return second && second !== 'help' && second !== '--help' && second !== '-h' ? 1 : 0
+  }
+
+  if (first === 'ui') {
+    try {
+      const { createResolver } = await import('./lib/resolver')
+      const { resolveInstalledPackageRoot } = await import('./lib/module-package')
+      const { runUiCommand } = await import('./lib/ui-blocks-command')
+      const { UI_PACKAGE_NAME } = await import('./lib/ui-blocks-source')
+      const resolver = createResolver()
+      return runUiCommand(
+        parts.slice(1),
+        { appDir: resolver.getAppDir(), uiPackageRoot: resolveInstalledPackageRoot(resolver, UI_PACKAGE_NAME) },
+        { log: (message) => console.log(message), error: (message) => console.error(message) },
+      )
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`UI command failed: ${message}`)
+      return 1
+    }
   }
 
   if (first === 'module') {

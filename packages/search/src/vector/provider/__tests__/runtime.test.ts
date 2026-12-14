@@ -127,6 +127,37 @@ describe('vector store provider runtime and resolver', () => {
     await resetVectorStoreProvidersForTests()
   })
 
+  it('closes a provider that finishes creating during shutdown', async () => {
+    const provider = makeProviderFixture({
+      id: 'open-mercato/pgvector',
+      packageName: '@open-mercato/vector-store-pgvector',
+      driverId: 'pgvector',
+    })
+    let startCreate!: () => void
+    let finishCreate!: () => void
+    const started = new Promise<void>((resolve) => { startCreate = resolve })
+    const pending = new Promise<void>((resolve) => { finishCreate = resolve })
+    const registration = {
+      ...provider.registration,
+      load: async () => ({
+        ...provider.definition,
+        create: async (...args: Parameters<typeof provider.definition.create>) => {
+          startCreate()
+          await pending
+          return provider.definition.create(...args)
+        },
+      }),
+    }
+    const initializing = initializeVectorStoreProviders([registration], { env: {} })
+    await started
+    const closing = closeVectorStoreProviders()
+    await expect(initializeVectorStoreProviders([registration], { env: {} })).rejects.toThrow(VectorStoreProviderError)
+    finishCreate()
+    await Promise.all([initializing, closing])
+    expect(provider.closeSpy).toHaveBeenCalledTimes(1)
+    expect(getActiveVectorStoreResolver()).toBeNull()
+  })
+
   it('defaults to open-mercato/pgvector when VECTOR_STORE_PROVIDER is unset', () => {
     expect(resolveVectorStoreSelection({})).toEqual({
       mode: 'default',

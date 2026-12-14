@@ -97,27 +97,27 @@ export function buildVectorStoreConformanceCases(
     {
       name: 'reports ready health and configured dimension',
       run: async () => {
-        const d = requireDriver()
-        if (d.getStatus) {
-          const status = await d.getStatus()
+        const activeDriver = requireDriver()
+        if (activeDriver.getStatus) {
+          const status = await activeDriver.getStatus()
           assert.equal(status.available, true)
         }
-        if (d.isHealthy) {
-          assert.equal(await d.isHealthy(), true)
+        if (activeDriver.isHealthy) {
+          assert.equal(await activeDriver.isHealthy(), true)
         }
-        if (d.getTableDimension) {
-          assert.equal(await d.getTableDimension(), dimension)
+        if (activeDriver.getTableDimension) {
+          assert.equal(await activeDriver.getTableDimension(), dimension)
         }
       },
     },
     {
       name: 'maps (tenantId, entityId, recordId) deterministically and isolates checksums per tenant',
       run: async () => {
-        const d = requireDriver()
+        const activeDriver = requireDriver()
         const sharedRecordId = randomUUID()
         const entityId = 'demo:conformance_item'
 
-        await d.upsert(doc({
+        await activeDriver.upsert(doc({
           entityId,
           recordId: sharedRecordId,
           tenantId: tenantA,
@@ -125,7 +125,7 @@ export function buildVectorStoreConformanceCases(
           checksum: 'v1-a',
           embedding: makeUnitVector(dimension, 0),
         }))
-        await d.upsert(doc({
+        await activeDriver.upsert(doc({
           entityId,
           recordId: sharedRecordId,
           tenantId: tenantB,
@@ -134,11 +134,11 @@ export function buildVectorStoreConformanceCases(
           embedding: makeUnitVector(dimension, 0),
         }))
 
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantA), 'v1-a')
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantA), 'v1-a')
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
 
         // Idempotent upsert overwrites only tenantA's entry
-        await d.upsert(doc({
+        await activeDriver.upsert(doc({
           entityId,
           recordId: sharedRecordId,
           tenantId: tenantA,
@@ -147,25 +147,25 @@ export function buildVectorStoreConformanceCases(
           embedding: makeUnitVector(dimension, 0),
         }))
 
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantA), 'v2-a')
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
-        if (d.count) {
-          assert.equal(await d.count({ tenantId: tenantA, entityId }), 1)
-          assert.equal(await d.count({ tenantId: tenantB, entityId }), 1)
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantA), 'v2-a')
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
+        if (activeDriver.count) {
+          assert.equal(await activeDriver.count({ tenantId: tenantA, entityId }), 1)
+          assert.equal(await activeDriver.count({ tenantId: tenantB, entityId }), 1)
         }
 
-        await d.delete(entityId, sharedRecordId, tenantA)
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantA), null)
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
+        await activeDriver.delete(entityId, sharedRecordId, tenantA)
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantA), null)
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantB), 'v1-b')
 
-        await d.delete(entityId, sharedRecordId, tenantB)
-        assert.equal(await d.getChecksum(entityId, sharedRecordId, tenantB), null)
+        await activeDriver.delete(entityId, sharedRecordId, tenantB)
+        assert.equal(await activeDriver.getChecksum(entityId, sharedRecordId, tenantB), null)
       },
     },
     {
       name: 'filters by tenant, org, null-org, and entityIds BEFORE limit even when ineligible neighbors are closer',
       run: async () => {
-        const d = requireDriver()
+        const activeDriver = requireDriver()
         const targetQuery = makeUnitVector(dimension, 0)
         const ineligibleExact = makeUnitVector(dimension, 0)
         const eligibleFurther = makeUnitVector(dimension, 0, 1, 0.5)
@@ -180,14 +180,14 @@ export function buildVectorStoreConformanceCases(
         const deniedEntity = 'demo:denied_entity'
 
         await Promise.all([
-          d.upsert(doc({ entityId: allowedEntity, recordId: recOtherTenant, tenantId: tenantB, organizationId: org1, embedding: ineligibleExact })),
-          d.upsert(doc({ entityId: allowedEntity, recordId: recOtherOrg, tenantId: tenantA, organizationId: org2, embedding: ineligibleExact })),
-          d.upsert(doc({ entityId: allowedEntity, recordId: recNullOrg, tenantId: tenantA, organizationId: null, embedding: ineligibleExact })),
-          d.upsert(doc({ entityId: deniedEntity, recordId: recOtherEntity, tenantId: tenantA, organizationId: org1, embedding: ineligibleExact })),
-          d.upsert(doc({ entityId: allowedEntity, recordId: recEligible, tenantId: tenantA, organizationId: org1, embedding: eligibleFurther })),
+          activeDriver.upsert(doc({ entityId: allowedEntity, recordId: recOtherTenant, tenantId: tenantB, organizationId: org1, embedding: ineligibleExact })),
+          activeDriver.upsert(doc({ entityId: allowedEntity, recordId: recOtherOrg, tenantId: tenantA, organizationId: org2, embedding: ineligibleExact })),
+          activeDriver.upsert(doc({ entityId: allowedEntity, recordId: recNullOrg, tenantId: tenantA, organizationId: null, embedding: ineligibleExact })),
+          activeDriver.upsert(doc({ entityId: deniedEntity, recordId: recOtherEntity, tenantId: tenantA, organizationId: org1, embedding: ineligibleExact })),
+          activeDriver.upsert(doc({ entityId: allowedEntity, recordId: recEligible, tenantId: tenantA, organizationId: org1, embedding: eligibleFurther })),
         ])
 
-        const scopedHits = await d.query({
+        const scopedHits = await activeDriver.query({
           vector: targetQuery,
           limit: 1,
           filter: {
@@ -201,7 +201,7 @@ export function buildVectorStoreConformanceCases(
         assert.equal(scopedHits[0].entityId, allowedEntity)
         assert.equal(scopedHits[0].organizationId, org1)
 
-        const emptyOrgHits = await d.query({
+        const emptyOrgHits = await activeDriver.query({
           vector: targetQuery,
           limit: 5,
           filter: {
@@ -212,7 +212,7 @@ export function buildVectorStoreConformanceCases(
         })
         assert.deepEqual(emptyOrgHits, [])
 
-        const tenantWideHits = await d.query({
+        const tenantWideHits = await activeDriver.query({
           vector: targetQuery,
           limit: 10,
           filter: {
@@ -230,17 +230,17 @@ export function buildVectorStoreConformanceCases(
         const nullOrgHit = tenantWideHits.find((hit) => hit.recordId === recNullOrg)
         assert.equal(nullOrgHit?.organizationId, null)
 
-        await d.purge?.(allowedEntity, tenantA)
-        await d.purge?.(deniedEntity, tenantA)
-        await d.purge?.(allowedEntity, tenantB)
+        await activeDriver.purge?.(allowedEntity, tenantA)
+        await activeDriver.purge?.(deniedEntity, tenantA)
+        await activeDriver.purge?.(allowedEntity, tenantB)
       },
     },
     {
       name: 'supports scoped counts, deterministic paged list with entityAccess, and explicit null-org access',
       run: async () => {
-        const d = requireDriver()
-        assert.equal(typeof d.list, 'function', `${name} must implement list()`)
-        assert.equal(typeof d.count, 'function', `${name} must implement count()`)
+        const activeDriver = requireDriver()
+        assert.equal(typeof activeDriver.list, 'function', `${name} must implement list()`)
+        assert.equal(typeof activeDriver.count, 'function', `${name} must implement count()`)
 
         const entA = 'demo:list_a'
         const entB = 'demo:list_b'
@@ -257,17 +257,17 @@ export function buildVectorStoreConformanceCases(
           { entityId: entB, recordId: recB1, tenantId: tenantA, organizationId: org1 },
           { entityId: entA, recordId: recTenantB, tenantId: tenantB, organizationId: org1 },
         ]) {
-          await d.upsert(doc({ ...item, embedding: makeUnitVector(dimension, 2) }))
+          await activeDriver.upsert(doc({ ...item, embedding: makeUnitVector(dimension, 2) }))
           await new Promise((resolve) => setTimeout(resolve, 15))
         }
 
-        assert.equal(await d.count!({ tenantId: tenantA, entityId: entA }), 3)
-        assert.equal(await d.count!({ tenantId: tenantA, organizationId: org1, entityId: entA }), 1)
-        assert.equal(await d.count!({ tenantId: tenantA, organizationId: org1 }), 2)
-        assert.equal(await d.count!({ tenantId: tenantB }), 1)
+        assert.equal(await activeDriver.count!({ tenantId: tenantA, entityId: entA }), 3)
+        assert.equal(await activeDriver.count!({ tenantId: tenantA, organizationId: org1, entityId: entA }), 1)
+        assert.equal(await activeDriver.count!({ tenantId: tenantA, organizationId: org1 }), 2)
+        assert.equal(await activeDriver.count!({ tenantId: tenantB }), 1)
 
-        const page1 = await d.list!({ tenantId: tenantA, limit: 2, offset: 0, orderBy: 'updated' })
-        const page2 = await d.list!({ tenantId: tenantA, limit: 2, offset: 2, orderBy: 'updated' })
+        const page1 = await activeDriver.list!({ tenantId: tenantA, limit: 2, offset: 0, orderBy: 'updated' })
+        const page2 = await activeDriver.list!({ tenantId: tenantA, limit: 2, offset: 2, orderBy: 'updated' })
         assert.equal(page1.length, 2)
         assert.equal(page2.length, 2)
         assert.deepEqual(
@@ -275,7 +275,7 @@ export function buildVectorStoreConformanceCases(
           new Set([recA1, recA2, recANull, recB1]),
         )
 
-        const accessScoped = await d.list!({
+        const accessScoped = await activeDriver.list!({
           tenantId: tenantA,
           entityAccess: [
             { organizationId: org1, entityIds: [entB] },
@@ -289,35 +289,35 @@ export function buildVectorStoreConformanceCases(
           new Set([recB1, recA2]),
         )
 
-        assert.deepEqual(await d.list!({ tenantId: tenantA, entityAccess: [] }), [])
+        assert.deepEqual(await activeDriver.list!({ tenantId: tenantA, entityAccess: [] }), [])
 
-        await d.purge?.(entA, tenantA, org1)
-        assert.equal(await d.getChecksum(entA, recA1, tenantA), null)
-        assert.notEqual(await d.getChecksum(entA, recA2, tenantA), null)
-        assert.notEqual(await d.getChecksum(entA, recANull, tenantA), null)
-        assert.notEqual(await d.getChecksum(entB, recB1, tenantA), null)
-        assert.notEqual(await d.getChecksum(entA, recTenantB, tenantB), null)
+        await activeDriver.purge?.(entA, tenantA, org1)
+        assert.equal(await activeDriver.getChecksum(entA, recA1, tenantA), null)
+        assert.notEqual(await activeDriver.getChecksum(entA, recA2, tenantA), null)
+        assert.notEqual(await activeDriver.getChecksum(entA, recANull, tenantA), null)
+        assert.notEqual(await activeDriver.getChecksum(entB, recB1, tenantA), null)
+        assert.notEqual(await activeDriver.getChecksum(entA, recTenantB, tenantB), null)
 
-        await d.deleteForPrivacy?.(entA, recA1, tenantA)
-        await d.deleteForPrivacy?.(entA, recA2, tenantA)
-        assert.equal(await d.getChecksum(entA, recA2, tenantA), null)
+        await activeDriver.deleteForPrivacy?.(entA, recA1, tenantA)
+        await activeDriver.deleteForPrivacy?.(entA, recA2, tenantA)
+        assert.equal(await activeDriver.getChecksum(entA, recA2, tenantA), null)
 
-        await d.purge?.(entA, tenantA)
-        await d.purge?.(entB, tenantA)
-        await d.purge?.(entA, tenantB)
+        await activeDriver.purge?.(entA, tenantA)
+        await activeDriver.purge?.(entB, tenantA)
+        await activeDriver.purge?.(entA, tenantB)
       },
     },
     {
       name: 'handles concurrent upserts and deletes without corrupting other records',
       run: async () => {
-        const d = requireDriver()
+        const activeDriver = requireDriver()
         const entityId = 'demo:concurrent'
         const survivors = Array.from({ length: 4 }, () => randomUUID())
         const toDelete = Array.from({ length: 4 }, () => randomUUID())
 
         await Promise.all(
           [...survivors, ...toDelete].map((recordId, idx) =>
-            d.upsert(doc({
+            activeDriver.upsert(doc({
               entityId,
               recordId,
               tenantId: tenantA,
@@ -330,7 +330,7 @@ export function buildVectorStoreConformanceCases(
 
         await Promise.all([
           ...survivors.map((recordId, idx) =>
-            d.upsert(doc({
+            activeDriver.upsert(doc({
               entityId,
               recordId,
               tenantId: tenantA,
@@ -339,17 +339,17 @@ export function buildVectorStoreConformanceCases(
               embedding: makeUnitVector(dimension, idx),
             })),
           ),
-          ...toDelete.map((recordId) => d.delete(entityId, recordId, tenantA)),
+          ...toDelete.map((recordId) => activeDriver.delete(entityId, recordId, tenantA)),
         ])
 
         for (let i = 0; i < survivors.length; i += 1) {
-          assert.equal(await d.getChecksum(entityId, survivors[i], tenantA), `updated-${i}`)
+          assert.equal(await activeDriver.getChecksum(entityId, survivors[i], tenantA), `updated-${i}`)
         }
         for (const recordId of toDelete) {
-          assert.equal(await d.getChecksum(entityId, recordId, tenantA), null)
+          assert.equal(await activeDriver.getChecksum(entityId, recordId, tenantA), null)
         }
 
-        await d.purge?.(entityId, tenantA)
+        await activeDriver.purge?.(entityId, tenantA)
       },
     },
   ]
@@ -358,21 +358,21 @@ export function buildVectorStoreConformanceCases(
     cases.push({
       name: 'removes only stale orphans older than the cutoff within scope',
       run: async () => {
-        const d = requireDriver()
+        const activeDriver = requireDriver()
         const entityId = 'demo:orphans'
         const oldRec = randomUUID()
         const freshRec = randomUUID()
-        await d.upsert(doc({ entityId, recordId: oldRec, tenantId: tenantA, organizationId: org1, embedding: makeUnitVector(dimension, 0) }))
+        await activeDriver.upsert(doc({ entityId, recordId: oldRec, tenantId: tenantA, organizationId: org1, embedding: makeUnitVector(dimension, 0) }))
         await new Promise((resolve) => setTimeout(resolve, 40))
         const cutoff = new Date()
         await new Promise((resolve) => setTimeout(resolve, 40))
-        await d.upsert(doc({ entityId, recordId: freshRec, tenantId: tenantA, organizationId: org1, embedding: makeUnitVector(dimension, 1) }))
+        await activeDriver.upsert(doc({ entityId, recordId: freshRec, tenantId: tenantA, organizationId: org1, embedding: makeUnitVector(dimension, 1) }))
 
-        await d.removeOrphans?.({ entityId, tenantId: tenantA, organizationId: org1, olderThan: cutoff })
+        await activeDriver.removeOrphans?.({ entityId, tenantId: tenantA, organizationId: org1, olderThan: cutoff })
 
-        assert.equal(await d.getChecksum(entityId, oldRec, tenantA), null)
-        assert.notEqual(await d.getChecksum(entityId, freshRec, tenantA), null)
-        await d.purge?.(entityId, tenantA)
+        assert.equal(await activeDriver.getChecksum(entityId, oldRec, tenantA), null)
+        assert.notEqual(await activeDriver.getChecksum(entityId, freshRec, tenantA), null)
+        await activeDriver.purge?.(entityId, tenantA)
       },
     })
   }
