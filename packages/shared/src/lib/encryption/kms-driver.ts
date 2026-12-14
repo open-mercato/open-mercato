@@ -1,3 +1,4 @@
+import { vaultDekCacheExpiresAt, type VaultTenantDek } from '@open-mercato/kms-driver-vault/client'
 import { notifyDekInvalidated } from './dekInvalidation'
 import type { KmsService, TenantDek } from './kms'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
@@ -630,7 +631,16 @@ class SelectedKmsDriverService implements KmsService {
     if (!isRecord(dek) || dek.tenantId !== tenantId || !isDekKey(dek.key)) {
       throw unavailableError(this.driverId, 'invalid_key')
     }
-    return { tenantId, key: dek.key, fetchedAt: typeof dek.fetchedAt === 'number' ? dek.fetchedAt : Date.now() }
+    const validated: VaultTenantDek = {
+      tenantId,
+      key: dek.key,
+      fetchedAt: typeof dek.fetchedAt === 'number' ? dek.fetchedAt : Date.now(),
+    }
+    const expiresAt = (dek as VaultTenantDek)[vaultDekCacheExpiresAt]
+    if (this.driverId === 'open-mercato/vault' && expiresAt !== undefined) {
+      validated[vaultDekCacheExpiresAt] = expiresAt
+    }
+    return validated
   }
 
   private async call<T>(op: () => Promise<T>): Promise<T> {

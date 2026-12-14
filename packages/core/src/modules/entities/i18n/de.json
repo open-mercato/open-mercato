@@ -297,6 +297,8 @@
   "entities.userEntities.records.errors.notFound": "Datensatz nicht gefunden",
   "entities.userEntities.records.errors.recordIdRequired": "Datensatzkennung ist erforderlich",
   "entities.userEntities.records.errors.systemEntity": "Diese Entität wird vom System verwaltet. Datensätze sind nur für benutzerdefinierte Entitäten verfügbar.",
+  "entities.userEntities.records.export.fullDescription": "Exportiert Rohdatensätze mit allen Feldern einschließlich benutzerdefinierter Felder.",
+  "entities.userEntities.records.export.viewDescription": "Exportiert die aktuelle Liste unter Berücksichtigung der Filter und der Sichtbarkeit der Spalten.",
   "entities.userEntities.records.form.createTitle": "Datensatz erstellen",
   "entities.userEntities.records.form.editTitle": "Datensatz bearbeiten",
   "entities.userEntities.records.form.submitCreate": "Erstellen",

@@ -36,6 +36,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (key === 'rbacService') return rbacService
       if (key === 'accessLogService') return accessLogService
       if (key === 'tenantEncryptionService') return undefined
+      if (key === 'accessScopeQueryHook' || key === 'accessScopeFieldHook') return undefined
       throw new Error(`unexpected DI key: ${key}`)
     },
     registrations: {

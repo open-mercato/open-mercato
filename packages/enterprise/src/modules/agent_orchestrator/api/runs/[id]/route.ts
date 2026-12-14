@@ -9,6 +9,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { AgentRun, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
 import { buildIntegritySummary, findRawOutputKey } from '../../../lib/guardrails/integrity/summary'
+import { findRunManifestView } from '../../../lib/trace/runManifestView'
+import { displayNameOf, loadUserDisplayNames } from '../../../lib/identity/userDisplayNames'
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -75,6 +77,23 @@ export async function GET(req: Request, ctx: RouteContext) {
       : Promise.resolve(null),
   ])
   const otel = await resolveRunOtelLink({ container, em, run })
+  const manifest = findRunManifestView(spans)
+  const manifestUserIds = [
+    manifest?.['om.invoker']?.userId,
+    manifest?.['om.invoker']?.ownerUserId,
+    manifest?.['om.principal']?.agentUserId,
+    manifest?.['om.principal']?.onBehalfOfUserId,
+  ]
+  const userNames = await loadUserDisplayNames(em, { tenantId: run.tenantId, organizationId: run.organizationId }, [
+    ...proposals.map((proposal) => proposal.dispositionBy),
+    ...manifestUserIds,
+  ])
+  const manifestUserNames = Object.fromEntries(
+    manifestUserIds.flatMap((userId) => {
+      const name = displayNameOf(userNames, userId)
+      return userId && name ? [[userId, name]] : []
+    }),
+  )
 
   return NextResponse.json({
     run,
@@ -85,7 +104,11 @@ export async function GET(req: Request, ctx: RouteContext) {
     guardrailChecks,
     integrity: buildIntegritySummary(guardrailChecks),
     rawOutputKey: findRawOutputKey(guardrailChecks),
-    proposals,
+    proposals: proposals.map((proposal) => ({
+      ...proposal,
+      dispositionByName: displayNameOf(userNames, proposal.dispositionBy),
+    })),
+    manifestUserNames,
     goldenCase: goldenCase ? { id: goldenCase.id, expected: goldenCase.expected ?? null } : null,
     otel,
   })
@@ -98,7 +121,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get a full agent run with its spans and tool calls',
       description:
-        'Returns the run plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), its proposals (decrypted payloads carrying the persisted rationale), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
+        'Returns the run plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), its proposals (decrypted payloads carrying the persisted rationale, each with `dispositionByName` — the display name of the user in `dispositionBy`, or null for a non-user marker such as `rule:threshold` or an unresolvable id), `manifestUserNames` (display names keyed by the user ids the run.manifest span records as invoker / owner / principal users; ids without a resolvable name are absent), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
       responses: [{ status: 200, description: 'Run trace detail' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

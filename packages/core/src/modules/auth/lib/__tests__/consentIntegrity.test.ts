@@ -150,3 +150,103 @@ describe('consentIntegrity secret resolution', () => {
     expect(verifyConsentIntegrityHash({ ...sampleInput, isGranted: false }, hash)).toBe(false)
   })
 })
+
+describe('consentIntegrity versioned golden vectors, prefix dispatch, and salt round-trip', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    process.env.CONSENT_INTEGRITY_SECRET = 'golden-test-secret'
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('locks frozen v1, v2 state, and cev1 event golden vectors', () => {
+    const {
+      computeConsentIntegrityHash,
+      computeConsentStateIntegrityHash,
+      computeConsentEventIntegrityHash,
+      verifyConsentIntegrityHash,
+      verifyConsentEventIntegrityHash,
+      buildConsentEventV1Payload,
+    } = loadModule()
+
+    const v1Input = {
+      userId: '11111111-1111-4111-8111-111111111111',
+      consentType: 'marketing_email',
+      isGranted: true,
+      grantedAt: new Date('2026-01-01T00:00:00.000Z'),
+      withdrawnAt: null,
+      ipAddress: '203.0.113.7',
+      source: 'onboarding',
+    }
+    const v1Hash = computeConsentIntegrityHash(v1Input)
+    expect(v1Hash).toBe('bdfb30a12a143b3a80c336eaa5b33d52a0c624124d3cfecc9d3d2ade94ccd225')
+    expect(verifyConsentIntegrityHash(v1Input, v1Hash)).toBe(true)
+
+    const v2Input = {
+      userId: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      consentType: 'terms',
+      isGranted: true,
+      grantedAt: new Date('2026-01-01T00:00:00.000Z'),
+      withdrawnAt: null,
+      ipAddress: '203.0.113.7',
+      source: 'onboarding',
+      documentId: '33333333-3333-4333-8333-333333333333',
+      documentKind: 'terms',
+      documentVersion: 2,
+      documentContentHash: 'sha256:abcdef0123456789',
+    }
+    const v2Hash = computeConsentStateIntegrityHash(v2Input)
+    expect(v2Hash).toBe('v2:884cf3ba260796b53c010a267156249b5409e7e01aa6d52cebf7a8f81dec3bc2')
+    expect(verifyConsentIntegrityHash(v2Input, v2Hash)).toBe(true)
+    expect(verifyConsentIntegrityHash({ ...v2Input, documentVersion: 3 }, v2Hash)).toBe(false)
+
+    // Unknown prefixes must fail closed.
+    expect(verifyConsentIntegrityHash(v2Input, 'v3:884cf3ba260796b53c010a267156249b5409e7e01aa6d52cebf7a8f81dec3bc2')).toBe(false)
+    expect(verifyConsentIntegrityHash(v2Input, 'cev1:547c2e0603f1baac07f5e67c63b15b8c891fb6cceb382ac13b33066f4055ea3b')).toBe(false)
+
+    const subjectRef = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const cev1Input = {
+      subjectRef,
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      consentType: 'terms',
+      action: 'granted' as const,
+      occurredAt: new Date('2026-01-01T00:00:00.000Z'),
+      source: 'onboarding',
+      documentId: '33333333-3333-4333-8333-333333333333',
+      documentKind: 'terms',
+      documentVersion: 2,
+      documentContentHash: 'sha256:abcdef0123456789',
+    }
+    const cev1Payload = buildConsentEventV1Payload(cev1Input)
+    expect(cev1Payload).toContain(subjectRef)
+    expect(cev1Payload).not.toContain('203.0.113.7')
+    expect(cev1Payload).not.toContain('11111111-1111-4111-8111-111111111111')
+
+    const cev1Hash = computeConsentEventIntegrityHash(cev1Input)
+    expect(cev1Hash).toBe('cev1:547c2e0603f1baac07f5e67c63b15b8c891fb6cceb382ac13b33066f4055ea3b')
+    expect(verifyConsentEventIntegrityHash(cev1Input, cev1Hash)).toBe(true)
+    expect(verifyConsentEventIntegrityHash(cev1Input, v2Hash)).toBe(false)
+  })
+
+  it('round-trips base64 salt through AES-GCM string encryption to the identical 32 bytes', () => {
+    const { encryptWithAesGcm, decryptWithAesGcm } = require('@open-mercato/shared/lib/encryption/aes')
+    const { generateConsentSubjectSalt, deriveConsentSubjectRef } = loadModule()
+
+    const salt = generateConsentSubjectSalt()
+    const rawBytes = Buffer.from(salt, 'base64')
+    expect(rawBytes.length).toBe(32)
+
+    const dek = Buffer.alloc(32, 7).toString('base64')
+    const sealed = encryptWithAesGcm(salt, dek).value
+    expect(sealed).not.toBe(salt)
+    const opened = decryptWithAesGcm(sealed, dek)
+    expect(opened).toBe(salt)
+    expect(Buffer.from(opened, 'base64').equals(rawBytes)).toBe(true)
+    expect(deriveConsentSubjectRef(opened, '11111111-1111-4111-8111-111111111111'))
+      .toBe(deriveConsentSubjectRef(salt, '11111111-1111-4111-8111-111111111111'))
+  })
+})
