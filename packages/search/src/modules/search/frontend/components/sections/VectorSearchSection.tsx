@@ -87,10 +87,44 @@ type VectorDriverStatus = {
   envVars: VectorDriverEnvVar[]
 }
 
+type VectorStoreCapabilities = {
+  indexDocFilter: boolean
+  accessTerms: boolean
+  list: boolean
+  count: boolean
+  purge: boolean
+  removeOrphans: boolean
+  tableDimension: boolean
+  deleteForPrivacy: boolean
+}
+
+type VectorStoreActiveDescriptor = {
+  id: string
+  label: string
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+}
+
+type VectorStoreRegisteredDescriptor = {
+  id: string
+  label: string
+  driverId: VectorDriverId
+  packageName: string
+  configured: boolean
+  qualified: boolean
+  status: 'checking' | 'ready' | 'unavailable'
+  reasonCode: string | null
+  capabilities: VectorStoreCapabilities
+  envVars: Array<{ name: string; set: boolean; hint: string; required?: boolean }>
+}
+
 type VectorStoreConfigResponse = {
   currentDriver: VectorDriverId
   configured: boolean
   drivers: VectorDriverStatus[]
+  activeStore?: VectorStoreActiveDescriptor
+  registeredStores?: VectorStoreRegisteredDescriptor[]
 }
 
 type ReindexLock = {
@@ -473,13 +507,74 @@ export function VectorSearchSection({
   const providerOptions: EmbeddingProviderId[] = ['openai', 'google', 'mistral', 'cohere', 'bedrock', 'ollama']
 
   const activeDriver = vectorStoreConfig?.drivers.find((driver) => driver.id === vectorStoreConfig.currentDriver)
-  const isStoreUnavailable = activeDriver?.available === false
-  const storeUnavailableReason = activeDriver?.unavailableReason ?? null
+  const activeStore = vectorStoreConfig?.activeStore ?? null
+  const activeStoreLabel = activeStore?.label ?? activeDriver?.name ?? 'PostgreSQL (pgvector)'
+  const activeStoreId = activeStore?.id ?? (vectorStoreConfig?.currentDriver ? `open-mercato/${vectorStoreConfig.currentDriver}` : 'open-mercato/pgvector')
+  const activeStoreStatus: 'checking' | 'ready' | 'unavailable' = activeStore?.status
+    ?? (activeDriver?.available === false ? 'unavailable' : vectorStoreConfig?.configured ? 'ready' : 'unavailable')
+  const isStoreUnavailable = activeStoreStatus === 'unavailable' || activeDriver?.available === false
+  const storeReasonCode = activeStore?.reasonCode ?? null
+  const storeUnavailableReason = activeDriver?.unavailableReason ?? storeReasonCode
+  const activeStoreCanPurge = activeStore ? activeStore.capabilities.purge : true
+
+  const getUnavailableHint = (): string => {
+    if (storeReasonCode === 'pgvector_extension_missing') {
+      return t(
+        'search.settings.vector.storeUnavailableHint',
+        'Vector indexing and semantic search are skipped until the store is reachable. Install the pgvector extension on your PostgreSQL server; the status is rechecked about once a minute.',
+      )
+    }
+    if (storeReasonCode === 'auth_failed') {
+      return t(
+        'search.settings.vector.storeAuthFailedHint',
+        'Authentication with the configured vector store failed. Verify the deployment credentials and restart the service.',
+      )
+    }
+    if (storeReasonCode === 'timeout') {
+      return t(
+        'search.settings.vector.storeTimeoutHint',
+        'The configured vector store did not respond before the readiness timeout. Check network connectivity and server health.',
+      )
+    }
+    if (storeReasonCode === 'not_configured') {
+      return t(
+        'search.settings.vector.storeNotConfiguredHint',
+        'Required deployment environment variables for the active vector store are not set.',
+      )
+    }
+    if (activeStore && activeStore.id !== 'open-mercato/pgvector') {
+      return t(
+        'search.settings.vector.externalStoreUnavailableHint',
+        'Vector indexing and semantic search are unavailable until the configured vector store is reachable. Verify the store endpoint and deployment credentials.',
+      )
+    }
+    return t(
+      'search.settings.vector.storeUnavailableHint',
+      'Vector indexing and semantic search are skipped until the store is reachable. Install the pgvector extension on your PostgreSQL server; the status is rechecked about once a minute.',
+    )
+  }
+
+  const storeStatusBadge = activeStoreStatus === 'ready' ? (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-success-border bg-status-success-bg px-2.5 py-0.5 text-xs font-medium text-status-success-text">
+      <span className="h-1.5 w-1.5 rounded-full bg-status-success-icon" aria-hidden="true" />
+      {t('search.settings.vector.statusReady', 'Ready')}
+    </span>
+  ) : activeStoreStatus === 'checking' ? (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-info-border bg-status-info-bg px-2.5 py-0.5 text-xs font-medium text-status-info-text">
+      <Spinner size="sm" className="h-3 w-3" />
+      {t('search.settings.vector.statusChecking', 'Checking')}
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-status-error-border bg-status-error-bg px-2.5 py-0.5 text-xs font-medium text-status-error-text">
+      <span className="h-1.5 w-1.5 rounded-full bg-status-error-icon" aria-hidden="true" />
+      {t('search.settings.vector.statusUnavailable', 'Unavailable')}
+    </span>
+  )
 
   const storeUnavailableBanner = isStoreUnavailable ? (
-    <div className="p-4 rounded-md bg-status-warning-bg border border-status-warning-border">
+    <div role="alert" className="p-4 rounded-md bg-status-warning-bg border border-status-warning-border">
       <div className="flex items-start gap-3">
-        <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
         </svg>
         <div>
@@ -487,7 +582,7 @@ export function VectorSearchSection({
             {t('search.settings.vector.storeUnavailable', 'Vector store is not available')}
           </p>
           <p className="text-xs text-status-warning-text mt-1">
-            {t('search.settings.vector.storeUnavailableHint', 'Vector indexing and semantic search are skipped until the store is reachable. Install the pgvector extension on your PostgreSQL server; the status is rechecked about once a minute.')}
+            {getUnavailableHint()}
           </p>
           {storeUnavailableReason ? (
             <p className="text-xs text-status-warning-text mt-1 font-mono">{storeUnavailableReason}</p>
@@ -533,8 +628,56 @@ export function VectorSearchSection({
             <div className="space-y-4">
               {storeUnavailableBanner}
               {/* Vector Store Driver Status */}
-              <div>
-                <h3 className="text-sm font-semibold mb-2">{t('search.settings.vector.store', 'Vector Store')}</h3>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold">{t('search.settings.vector.store', 'Vector Store')}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {t('search.settings.vector.deploymentManagedHint', 'Configured at deployment via src/providers/vector.ts and VECTOR_STORE_PROVIDER.')}
+                    </p>
+                  </div>
+                  {storeStatusBadge}
+                </div>
+
+                {/* Active Vector Store Summary */}
+                <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2" data-testid="active-vector-store-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-sm font-medium">{activeStoreLabel}</span>
+                      <code className="rounded bg-muted px-1.5 py-0.5 text-overline font-mono text-muted-foreground">
+                        {activeStoreId}
+                      </code>
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      {t('search.settings.vector.readOnlyScope', 'Deployment-scoped (read-only)')}
+                    </span>
+                  </div>
+                  {activeStore && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-overline">
+                      {activeStore.capabilities.list && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+                          {t('search.settings.vector.capabilities.list', 'List')}
+                        </span>
+                      )}
+                      {activeStore.capabilities.purge && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+                          {t('search.settings.vector.capabilities.purge', 'Purge')}
+                        </span>
+                      )}
+                      {activeStore.capabilities.tableDimension && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+                          {t('search.settings.vector.capabilities.dimension', 'Dimension')}
+                        </span>
+                      )}
+                      {activeStore.capabilities.deleteForPrivacy && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+                          {t('search.settings.vector.capabilities.privacyDelete', 'Privacy delete')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid gap-2 sm:grid-cols-3">
                   {vectorStoreConfig?.drivers.map((driver) => {
                     const isCurrent = driver.id === vectorStoreConfig.currentDriver
@@ -555,12 +698,12 @@ export function VectorSearchSection({
                             ? 'bg-status-success-bg text-status-success-icon'
                             : 'bg-muted text-muted-foreground'
                         }`}>
-                          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
                             <path strokeLinecap="round" strokeLinejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
                           </svg>
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <p className={`text-sm font-medium ${isCurrent && isReady ? 'text-status-success-text' : ''}`}>
                               {driver.name}
                             </p>
@@ -577,9 +720,16 @@ export function VectorSearchSection({
                           </div>
                           <div className="mt-1 space-y-0.5">
                             {driver.envVars.map((envVar) => (
-                              <div key={envVar.name} className="flex items-center gap-1.5">
-                                <div className={`h-1.5 w-1.5 rounded-full ${envVar.set ? 'bg-status-success-icon' : 'bg-muted-foreground/40'}`} />
-                                <code className="text-overline text-muted-foreground font-mono">{envVar.name}</code>
+                              <div key={envVar.name} className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <div className={`h-1.5 w-1.5 rounded-full flex-shrink-0 ${envVar.set ? 'bg-status-success-icon' : 'bg-muted-foreground/40'}`} />
+                                  <code className="text-overline text-muted-foreground font-mono truncate">{envVar.name}</code>
+                                </div>
+                                <span className="text-overline text-muted-foreground flex-shrink-0">
+                                  {envVar.set
+                                    ? t('search.settings.vector.envSet', 'Set')
+                                    : t('search.settings.vector.envNotSet', 'Not set')}
+                                </span>
                               </div>
                             ))}
                           </div>
@@ -876,10 +1026,25 @@ export function VectorSearchSection({
 
               {/* Reindex Actions */}
               <div className="space-y-3">
-                <h3 className="text-sm font-semibold">{t('search.settings.vectorReindex.title', 'Reindex Data')}</h3>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="text-sm font-semibold">{t('search.settings.vectorReindex.title', 'Reindex Data')}</h3>
+                  <p className="text-xs text-muted-foreground" data-testid="vector-reindex-destination">
+                    {t('search.settings.vectorReindex.destination', 'Destination: {{store}} · Current tenant', {
+                      store: activeStoreLabel,
+                    })}
+                  </p>
+                </div>
                 <p className="text-xs text-muted-foreground">
                   {t('search.settings.vectorReindex.description', 'Rebuild vector embeddings for all indexed entities. This will purge existing data and regenerate all embeddings.')}
                 </p>
+
+                {!activeStoreCanPurge && (
+                  <div role="alert" className="p-3 rounded-md bg-status-warning-bg border border-status-warning-border">
+                    <p className="text-xs text-status-warning-text">
+                      {t('search.settings.vectorReindex.purgeUnsupported', 'Full rebuild with purge is not supported by the active vector store.')}
+                    </p>
+                  </div>
+                )}
 
                 {/* Active reindex lock banner */}
                 {vectorReindexLock && (
@@ -914,7 +1079,7 @@ export function VectorSearchSection({
                   variant="default"
                   size="sm"
                   onClick={handleVectorReindexClick}
-                  disabled={embeddingLoading || embeddingSaving || vectorReindexing || vectorReindexLock !== null}
+                  disabled={embeddingLoading || embeddingSaving || vectorReindexing || vectorReindexLock !== null || isStoreUnavailable || !activeStoreCanPurge}
                 >
                   {vectorReindexing || vectorReindexLock !== null ? (
                     <>
