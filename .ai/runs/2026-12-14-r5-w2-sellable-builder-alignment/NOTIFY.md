@@ -17,3 +17,9 @@
 
 ## 2026-12-14T17:33:08Z — checkpoint 1
 - Steps 1.1–1.4 verified: build:packages, generate (no tracked diff), core/shared tsc, ESLint on changed files, wms lib unit 239/239, shared availability 25/25, wms PG suites 22/22 (new suite 6/6, selected by test:pg-integration). Negative mutation check: 4/6 PG cases fail without the W2 predicates.
+
+## 2026-12-14T17:45:00Z — subagent delegation
+- One read-only reviewer subagent ran an independent review of the diff (origin/main...HEAD) while the final gate ran; no edits. Its findings feed the om-auto-review-pr pass.
+
+## 2026-12-14T18:42:33Z — final gate
+- validation.commands: build/generate/i18n/typecheck/lint/build:app pass. yarn test run package-scoped (shared, availability, core): only the 2 locale-dependent core suites fail under pl_PL and pass under en_US. wms PG 22/22. Playwright TC-WMS-AVAIL-001 / TC-AVAIL-002 / TC-AVAIL-005 left to CI (shared machine). The run continued after a coordinator pause/resume; no process was killed and nothing was lost.
