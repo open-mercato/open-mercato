@@ -579,6 +579,25 @@ describe('document structure worker dispatch', () => {
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 
+  it('lets the queue retry a durable section delete when forwarding fails', async () => {
+    const { ctx, emitEvent } = createContext()
+    emitEvent.mockRejectedValueOnce(new Error('index unavailable'))
+    await expect(handle(queued({
+      kind: 'section-search',
+      mode: 'delete',
+      tenantId: TENANT,
+      organizationId: ORG,
+      sectionIds: [sectionId(1)],
+      propagateDeleteFailure: true,
+    }), ctx)).rejects.toThrow('Durable document section search delete failed')
+
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.delete_one',
+      expect.objectContaining({ recordId: sectionId(1), propagateSearchDeleteFailure: true }),
+      { rethrowHandlerErrors: true },
+    )
+  })
+
   it('routes legacy payloads to the extraction run', async () => {
     const { ctx, emitEvent } = createContext()
     await handle(queued({ attachmentId: ATTACHMENT_ID, tenantId: TENANT, organizationId: ORG }), ctx)

@@ -4,6 +4,7 @@ import { resolvePgVectorStorage, provisionPgVectorStorage, validatePgVectorStora
 import { createPgVectorPool } from './pool'
 import { reportSearchError, searchWarn } from '../../../lib/debug'
 import { compileIndexDocFilterExists, compileSearchScopePredicate } from '../../../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../../../lib/access-restrictions'
 
 type PgPoolQueryResult<T> = { rows: T[]; rowCount?: number }
 type PgPoolClient = {
@@ -278,12 +279,30 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     )
   }
 
-  const remove = async (entityId: string, recordId: string, tenantId: string) => {
-    await ensureReady()
+  const deleteRow = async (entityId: string, recordId: string, tenantId: string) => {
     await pool.query(
       `DELETE FROM ${tableIdent} WHERE driver_id = $1 AND entity_id = $2 AND record_id = $3 AND tenant_id = $4::uuid`,
       [DRIVER_ID, entityId, recordId, tenantId],
     )
+  }
+
+  const remove = async (entityId: string, recordId: string, tenantId: string) => {
+    await ensureReady()
+    await deleteRow(entityId, recordId, tenantId)
+  }
+
+  const deleteForPrivacy = async (entityId: string, recordId: string, tenantId: string) => {
+    await ensurePoolReady()
+    try {
+      await deleteRow(entityId, recordId, tenantId)
+    } catch (error) {
+      if ((error as { code?: string })?.code !== '42P01') throw error
+      const { rows } = await pool.query<{ absent: boolean }>(
+        'SELECT to_regclass($1) IS NULL AS absent',
+        [tableIdent],
+      )
+      if (rows[0]?.absent !== true) throw error
+    }
   }
 
   const getChecksum = async (entityId: string, recordId: string, tenantId: string): Promise<string | null> => {
@@ -356,6 +375,12 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
         )
       : null
     if (indexDocClause) params.push(...indexDocClause.parameters)
+    const accessPredicate = buildSearchAccessPredicate(filter.accessRestrictions, {
+      entityTypeRef: `${tableName}.entity_id`,
+      recordIdRef: `${tableName}.record_id`,
+    })
+    const accessClause = accessPredicate ? compileSearchScopePredicate(accessPredicate, params.length + 1) : null
+    if (accessClause) params.push(...accessClause.parameters)
     const res = await pool.query<{
       entity_id: string
       record_id: string
@@ -401,6 +426,7 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
           )
           AND ${sourceScopeClause.sql}
           ${indexDocClause ? `AND ${indexDocClause.sql}` : ''}
+          ${accessClause ? `AND ${accessClause.sql}` : ''}
         ORDER BY embedding ${storage.distanceMetric === 'euclidean' ? '<->' : storage.distanceMetric === 'inner' ? '<#>' : '<=>'} $1::vector
         LIMIT $6
       `,
@@ -675,11 +701,13 @@ export function createPgVectorDriver(opts: PgVectorDriverOptions = {}): PgVector
     id: 'pgvector',
     close,
     supportsIndexDocFilter: true,
+    supportsAccessTerms: true,
     ensureReady,
     isHealthy,
     getStatus,
     upsert,
     delete: remove,
+    deleteForPrivacy,
     getChecksum,
     purge,
     query,

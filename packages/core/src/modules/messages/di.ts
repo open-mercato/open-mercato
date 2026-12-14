@@ -4,15 +4,20 @@ import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
-import { createMessagesPrivacyHandler } from './lib/privacy'
+import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 
 export function register(container: AppContainer) {
   container.register({
     [EXTERNAL_EMAIL_BUDGET_SERVICE]: asScopedService<ExternalEmailBudgetService>((scope) => ({
       reserve: (recipientScope, recipients) => checkExternalEmailBudget(scope, recipientScope, recipients),
     })),
-    messagesPrivacyHandler: asScopedService((scope) => createMessagesPrivacyHandler(scope.resolve<EntityManager>('em'))),
     'actionLogRedactionProvider.messages': asScopedService(createMessageAuditRedactionProvider),
+    messagesPrivacyHandler: asScopedService((scope) =>
+      createMessagesPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    messagesPrivacyService: asScopedService((scope) =>
+      createMessagesPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

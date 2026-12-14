@@ -98,6 +98,7 @@ export async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -141,7 +142,12 @@ export async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    {
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
     undefined,
     resolvedScope,
   )

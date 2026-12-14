@@ -208,6 +208,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'live packages/core/src/modules/customers sources — module-facts anti-drift fixture (#4534)',
       },
       {
+        path: 'src/lib/generators/__tests__/module-facts.privacy.test.ts',
+        scans: 'live customers and example module sources — module-facts privacy extraction',
+      },
+      {
         path: 'src/lib/generators/__tests__/module-facts.auth-source.test.ts',
         scans: 'live packages/core/src/modules sources — module-facts auth extraction (#4534)',
       },
@@ -306,6 +310,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/guided-tours',
+    workspaceDir: 'packages/guided-tours',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/guided_tours/__tests__/anchor-coverage.test.ts',
+        scans: 'every packages/*/src/modules and apps/mercato/src/modules — tour-anchors.ts / guided-tours.ts registries against module sources, backend routes, events and en locales (guided tours coverage gate)',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/telemetry',
     workspaceDir: 'packages/telemetry',
     jestConfig: 'jest.config.cjs',
@@ -351,6 +366,21 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
         scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+      },
+      {
+        path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
+        scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-kit',
+    workspaceDir: 'packages/enterprise-rate-limit-kit',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'all six packages/enterprise-rate-limit-*/package.json, the stock rate-limit-provider-{memory,redis} manifests, and OSS/app/create-app template manifests — Enterprise rate-limit commercial packaging boundary and SDK isolation',
       },
     ],
   },

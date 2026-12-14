@@ -12,12 +12,18 @@ import { resolveCustomersRequestContext } from '../../../lib/interactionRequestC
 import {
   listCanonicalTodoRows,
   listLegacyTodoRows,
+  listMergedTodoPage,
   normalizeTodoSearch,
   paginateTodoRows,
   searchMergedTodoRows,
   sortTodoRows,
+  type CustomerTodoRow,
 } from '../../../lib/todoCompatibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { filterReadableCanonicalTodoRows, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../../lib/recordAccess'
+import { CustomerInteraction } from '../../../data/entities'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
 
@@ -32,11 +38,6 @@ const querySchema = z.object({
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.interactions.view'] },
 }
-
-// Per-source fetch cap used when compatibility mode must merge legacy todo
-// links and canonical task rows without DB-side union. Bounds memory on
-// tenants with large task history.
-const MERGED_TASK_FETCH_CAP = 2000
 
 export async function GET(request: Request): Promise<Response> {
   const { translate } = await resolveTranslations()
@@ -67,6 +68,9 @@ export async function GET(request: Request): Promise<Response> {
     }
     const search = normalizeTodoSearch(query.search)
     const queryEngine = container.resolve('queryEngine') as QueryEngine
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const readTodoParents = (row: CustomerTodoRow) => ({ entityId: row.customer?.id ?? null })
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
 
     if (flags.unified) {
       const canonical = await listCanonicalTodoRows(
@@ -80,14 +84,26 @@ export async function GET(request: Request): Promise<Response> {
           pagination: exportAll ? null : { page: query.page, pageSize: query.pageSize },
           searchText: search,
           isUnrestricted,
+          accessScope: interactionAccessScope,
         },
       )
-      const total = canonical.total
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          canonical.items,
+          (row) => row.todoId,
+        ),
+        readTodoParents,
+      )
+      const total = canonical.total - (canonical.items.length - readableItems.length)
       return NextResponse.json({
-        items: canonical.items,
+        items: readableItems,
         total,
         page: exportAll ? 1 : query.page,
-        pageSize: exportAll ? canonical.items.length : query.pageSize,
+        pageSize: exportAll ? readableItems.length : query.pageSize,
         totalPages: exportAll ? 1 : Math.max(1, Math.ceil(total / query.pageSize)),
       })
     }
@@ -104,18 +120,51 @@ export async function GET(request: Request): Promise<Response> {
           search,
         },
       )
-      return NextResponse.json(result)
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterReadableCanonicalTodoRows(recordAccess, result.items),
+        readTodoParents,
+      )
+      return NextResponse.json({
+        ...result,
+        items: readableItems,
+        total: result.total - (result.items.length - readableItems.length),
+      })
     }
 
-    const legacyWindow = exportAll
-      ? null
-      : Math.min(
-          MERGED_TASK_FETCH_CAP,
-          Math.max(query.pageSize, query.page * query.pageSize + query.pageSize),
-        )
+    if (!exportAll) {
+      const merged = await listMergedTodoPage(
+        em,
+        queryEngine,
+        container,
+        auth,
+        selectedOrganizationId,
+        organizationIds,
+        {
+          entityId: query.entityId,
+          page: query.page,
+          pageSize: query.pageSize,
+          isUnrestricted,
+        },
+      )
+      const readableItems = await filterRowsByCustomerParents(
+        recordAccess,
+        await filterReadableCanonicalTodoRows(recordAccess, merged.items),
+        readTodoParents,
+      )
+      const total = merged.total - (merged.items.length - readableItems.length)
+      return NextResponse.json({
+        items: readableItems,
+        total,
+        page: query.page,
+        pageSize: query.pageSize,
+        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+      })
+    }
+
     const [legacyRows, canonicalRows] = await Promise.all([
       listLegacyTodoRows(em, queryEngine, auth.tenantId, organizationIds, query.entityId, {
-        limit: legacyWindow,
+        limit: null,
         isUnrestricted,
       }),
       listCanonicalTodoRows(
@@ -127,7 +176,7 @@ export async function GET(request: Request): Promise<Response> {
         {
           entityId: query.entityId,
           includeDeleted: true,
-          limit: legacyWindow,
+          limit: null,
           isUnrestricted,
         },
       ),
@@ -136,7 +185,12 @@ export async function GET(request: Request): Promise<Response> {
       ...legacyRows.filter((row) => !canonicalRows.bridgeIds.has(row.todoId)),
       ...canonicalRows.items,
     ]
-    const paged = paginateTodoRows(sortTodoRows(mergedRows), query.page, query.pageSize, exportAll)
+    const readableRows = await filterRowsByCustomerParents(
+      recordAccess,
+      await filterReadableCanonicalTodoRows(recordAccess, mergedRows),
+      readTodoParents,
+    )
+    const paged = paginateTodoRows(sortTodoRows(readableRows), query.page, query.pageSize, exportAll)
 
     return NextResponse.json({
       items: paged.items,

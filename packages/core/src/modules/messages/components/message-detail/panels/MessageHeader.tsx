@@ -25,6 +25,8 @@ type MessageHeaderProps = {
   updatingState: boolean
   isArchived: boolean
   showSubject?: boolean
+  canCompose: boolean
+  canUseMessageActions: boolean
   onReply: () => void
   onForward: () => void
   onEdit: () => void
@@ -53,7 +55,7 @@ export function formatExternalAddressees(detail: Pick<MessageDetail, 'externalPa
 export function MessageHeader(props: MessageHeaderProps) {
   const t = useT()
   const showSubject = props.showSubject !== false
-  const canReply = !props.detail.isDraft && props.detail.typeDefinition.allowReply
+  const canReply = props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowReply
   const senderLabel = getMessageParticipantLabel(props.detail)
   const unknownDate = t('messages.unknownDate', 'Unknown date')
   const dateLabel = props.detail.status === 'scheduled' && props.detail.scheduledAt
@@ -67,7 +69,7 @@ export function MessageHeader(props: MessageHeaderProps) {
   const actionItems = React.useMemo(() => {
     const items: ActionItem[] = []
 
-    if (props.detail.isDraft && props.detail.canEditDraft) {
+    if (props.canCompose && props.detail.isDraft && props.detail.canEditDraft) {
       items.push({
         id: 'edit',
         label: t('messages.actions.edit', 'Edit'),
@@ -76,7 +78,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.typeDefinition.allowForward) {
+    if (props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowForward) {
       items.push({
         id: 'forward',
         label: t('messages.forward', 'Forward'),
@@ -85,7 +87,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-read',
         label: props.detail.isRead
@@ -97,7 +99,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.canArchive) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-archive',
         label: props.isArchived
@@ -109,13 +111,15 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    items.push({
-      id: 'delete',
-      label: t('messages.actions.delete', 'Delete'),
-      icon: Trash2,
-      onSelect: props.onDelete,
-      disabled: props.updatingState,
-    })
+    if (props.canUseMessageActions) {
+      items.push({
+        id: 'delete',
+        label: t('messages.actions.delete', 'Delete'),
+        icon: Trash2,
+        onSelect: props.onDelete,
+        disabled: props.updatingState,
+      })
+    }
 
     return items
   }, [props, t])
