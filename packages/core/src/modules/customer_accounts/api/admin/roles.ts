@@ -1,16 +1,14 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerRole, CustomerRoleAcl } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { createRoleSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 
 export const metadata = {}
 
@@ -21,27 +19,15 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const url = new URL(req.url)
-  const requestedOrganizationId = url.searchParams.get('organizationId')
-  let organizationId = auth.orgId
-  if (requestedOrganizationId) {
-    const target = await resolveAdminTargetOrganization({ container, auth, request: req, requestedOrganizationId })
-    if (!target.ok) return target.response
-    organizationId = target.organizationId
-    if (organizationId !== auth.orgId) {
-      const hasTargetAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId })
-      if (!hasTargetAccess) {
-        const { translate } = await resolveTranslations()
-        return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') }, { status: 403 })
-      }
-    }
-  }
+  const target = await resolveAdminRoleScope({
+    container,
+    auth,
+    request: req,
+    feature: 'customer_accounts.view',
+    requestedOrganizationId: url.searchParams.get('organizationId'),
+  })
+  if (!target.ok) return target.response
 
   const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1)
   const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '50', 10) || 50))
@@ -50,8 +36,7 @@ export async function GET(req: Request) {
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const where: Record<string, unknown> = {
-    tenantId: auth.tenantId,
-    organizationId,
+    ...target.scope,
     deletedAt: null,
   }
 
@@ -94,11 +79,9 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
+  const { tenantId, organizationId } = target.scope
 
   let body: unknown
   try {
@@ -115,7 +98,7 @@ export async function POST(req: Request) {
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const existing = await em.findOne(CustomerRole, {
-    tenantId: auth.tenantId,
+    tenantId,
     slug: parsed.data.slug,
     deletedAt: null,
   })
@@ -124,8 +107,8 @@ export async function POST(req: Request) {
   }
 
   const role = em.create(CustomerRole, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId,
+    organizationId,
     name: parsed.data.name,
     slug: parsed.data.slug,
     description: parsed.data.description || null,
@@ -138,7 +121,7 @@ export async function POST(req: Request) {
 
   const acl = em.create(CustomerRoleAcl, {
     role,
-    tenantId: auth.tenantId,
+    tenantId,
     featuresJson: [],
     isPortalAdmin: false,
     createdAt: new Date(),
@@ -151,9 +134,9 @@ export async function POST(req: Request) {
     id: role.id,
     name: role.name,
     slug: role.slug,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  }, organizationEventScope({ tenantId: auth.tenantId, organizationId: auth.orgId })).catch(() => undefined)
+    tenantId,
+    organizationId,
+  }, organizationEventScope({ tenantId, organizationId })).catch(() => undefined)
 
   return NextResponse.json({
     ok: true,

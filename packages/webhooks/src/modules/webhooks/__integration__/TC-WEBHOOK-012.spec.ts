@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, test } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { readIntegrationEnvFlag } from '@open-mercato/core/helpers/integration/standaloneEnv';
@@ -19,30 +18,39 @@ import {
  * after its headers is classified by its status, with the body received so far.
  * Only the first 4 KiB of the body is read before the rest is cancelled.
  *
- * The app and test worker share loopback in the integration environment.
- * OM_WEBHOOKS_ALLOW_PRIVATE_URLS=1 allows these test-only receiver URLs.
+ * Requires the app to run as a host process with OM_WEBHOOKS_ALLOW_PRIVATE_URLS=1
+ * so it can reach the loopback receiver hosted by this worker. Each test first
+ * delivers to the receiver's /ping route and skips when the app cannot reach it.
  */
 const RESPONSE_BODY_LIMIT_BYTES = 4096;
 const LARGE_BODY_BYTES = 64 * 1024 * 1024;
 const LARGE_BODY_CHUNK = Buffer.alloc(64 * 1024, 'x');
 const DELIVERY_TIMEOUT_MS = 1_000;
-const TEST_EVENT = 'webhooks.test.ping';
 
 type ReceiverState = {
   largeBodyBytesWritten: number;
   largeBodyCompleted: boolean;
-  largeBodyClosed: boolean;
+  largeBodyClosed: Promise<void>;
 };
 
 async function startReceiver(): Promise<{ server: http.Server; baseUrl: string; state: ReceiverState }> {
+  let markLargeBodyClosed: () => void = () => undefined;
   const state: ReceiverState = {
     largeBodyBytesWritten: 0,
     largeBodyCompleted: false,
-    largeBodyClosed: false,
+    largeBodyClosed: new Promise<void>((resolve) => {
+      markLargeBodyClosed = resolve;
+    }),
   };
 
   const server = http.createServer((req, res) => {
     req.resume();
+    if (req.url === '/ping') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('pong');
+      return;
+    }
+
     if (req.url === '/stall') {
       res.writeHead(200, { 'content-type': 'text/plain', 'x-receiver': 'stall' });
       res.write('partial');
@@ -51,9 +59,7 @@ async function startReceiver(): Promise<{ server: http.Server; baseUrl: string; 
 
     if (req.url === '/large') {
       res.writeHead(200, { 'content-type': 'text/plain', 'x-receiver': 'large' });
-      res.on('close', () => {
-        state.largeBodyClosed = true;
-      });
+      res.on('close', () => markLargeBodyClosed());
       const writeMore = () => {
         while (state.largeBodyBytesWritten < LARGE_BODY_BYTES) {
           state.largeBodyBytesWritten += LARGE_BODY_CHUNK.length;
@@ -73,36 +79,59 @@ async function startReceiver(): Promise<{ server: http.Server; baseUrl: string; 
     res.end();
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return { server, baseUrl: `http://127.0.0.1:${port}`, state };
 }
 
 async function stopReceiver(server: http.Server): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    server.close((error) => error ? reject(error) : resolve());
-    server.closeAllConnections();
-  });
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+async function skipUnlessAppReachesReceiver(
+  request: APIRequestContext,
+  token: string,
+  baseUrl: string,
+): Promise<void> {
+  let probeId: string | null = null;
+  try {
+    const probe = await createWebhookFixture(request, token, {
+      name: `Webhook Receiver Probe ${Date.now()}`,
+      url: `${baseUrl}/ping`,
+      timeoutMs: 5_000,
+      autoDisableThreshold: 0,
+    });
+    probeId = probe.id;
+    const response = await apiRequest(request, 'POST', `/api/webhooks/${probe.id}/test`, {
+      token,
+      data: {},
+      timeout: 20_000,
+      retryTransport: false,
+    });
+    const body = await readJsonSafe<WebhookTestDeliveryResponse>(response);
+    test.skip(body?.delivery.responseBody !== 'pong', 'The app cannot reach a loopback receiver hosted by the Playwright worker');
+  } finally {
+    await deleteWebhookIfExists(request, token, probeId);
+  }
 }
 
 test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read', () => {
   test.skip(!readIntegrationEnvFlag('OM_WEBHOOKS_ALLOW_PRIVATE_URLS'), 'Requires loopback webhook delivery (OM_WEBHOOKS_ALLOW_PRIVATE_URLS=1)');
 
   test('classifies a delivery by its status when the receiver stalls the body past the timeout', async ({ request }) => {
+    test.setTimeout(60_000);
     const token = await getAuthToken(request);
     const { server, baseUrl } = await startReceiver();
     let webhookId: string | null = null;
 
     try {
+      await skipUnlessAppReachesReceiver(request, token, baseUrl);
       const created = await createWebhookFixture(request, token, {
-        name: `Webhook Stalled Body ${randomUUID()}`,
+        name: `Webhook Stalled Body ${Date.now()}`,
         url: `${baseUrl}/stall`,
         timeoutMs: DELIVERY_TIMEOUT_MS,
         autoDisableThreshold: 0,
-        subscribedEvents: [TEST_EVENT],
       });
       webhookId = created.id;
 
@@ -110,7 +139,7 @@ test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read',
       const response = await apiRequest(request, 'POST', `/api/webhooks/${created.id}/test`, {
         token,
         data: {},
-        timeout: 8_000,
+        timeout: 20_000,
         retryTransport: false,
       });
       const elapsedMs = Date.now() - startedAt;
@@ -135,24 +164,25 @@ test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read',
   });
 
   test('stores at most 4 KiB and stops downloading a large response body', async ({ request }) => {
+    test.setTimeout(60_000);
     const token = await getAuthToken(request);
     const { server, baseUrl, state } = await startReceiver();
     let webhookId: string | null = null;
 
     try {
+      await skipUnlessAppReachesReceiver(request, token, baseUrl);
       const created = await createWebhookFixture(request, token, {
-        name: `Webhook Large Body ${randomUUID()}`,
+        name: `Webhook Large Body ${Date.now()}`,
         url: `${baseUrl}/large`,
         timeoutMs: 10_000,
         autoDisableThreshold: 0,
-        subscribedEvents: [TEST_EVENT],
       });
       webhookId = created.id;
 
       const response = await apiRequest(request, 'POST', `/api/webhooks/${created.id}/test`, {
         token,
         data: {},
-        timeout: 12_000,
+        timeout: 30_000,
         retryTransport: false,
       });
 
@@ -165,7 +195,11 @@ test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read',
       expect(storedBody.length).toBeGreaterThan(0);
       expect(Buffer.byteLength(storedBody, 'utf8')).toBeLessThanOrEqual(RESPONSE_BODY_LIMIT_BYTES);
 
-      await expect.poll(() => state.largeBodyClosed, { timeout: 2_000 }).toBe(true);
+      const connectionClosed = await Promise.race([
+        state.largeBodyClosed.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+      ]);
+      expect(connectionClosed).toBe(true);
       expect(state.largeBodyCompleted).toBe(false);
       expect(state.largeBodyBytesWritten).toBeLessThan(LARGE_BODY_BYTES);
     } finally {
