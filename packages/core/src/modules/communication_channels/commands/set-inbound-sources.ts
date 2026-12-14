@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -461,7 +462,7 @@ export async function setInboundSources(params: {
       usesDefault: nextSources === null,
       tenantId: channel.tenantId,
       organizationId: channel.organizationId ?? null,
-    })
+    }, organizationEventScope(channel))
   } catch (error) {
     reportInboundSourcesFailure(error, channel, 'communication_channels.inbound_sources_event_emit_failed')
   }

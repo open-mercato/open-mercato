@@ -123,6 +123,7 @@ const eventFamilies = [
   eventCase(CheckoutEvents, 'checkout.link.created'),
   eventCase(CartEvents, 'cart.lock.acquired'),
   eventCase(CommunicationChannelsEvents, 'communication_channels.conversation.created'),
+  eventCase(CommunicationChannelsEvents, 'communication_channels.channel.inbound_sources_changed'),
   eventCase(CustomerAccountsEvents, 'customer_accounts.user.deleted'),
   eventCase(CustomersEvents, 'customers.email.conversation_visibility_changed'),
   eventCase(DataSyncEvents, 'data_sync.run.completed'),
