@@ -517,7 +517,7 @@ Each step leaves the app working; no email enters the `pending` state before Pha
 | `packages/core/src/modules/inbox_ops/backend/inbox-ops/proposals/[id]/page.tsx`, `backend/inbox-ops/log/page.tsx`, `components/proposals/ActionCard.tsx`, `components/messages/InboxEmailContent.tsx`, `i18n/*.json` | Modify | Phase 3 placement and strings |
 | `apps/mercato/src/modules/example/…` (Resend stub) and its create-app template mirror | Create | Integration-test stub behind an explicit opt-in |
 | `packages/cli/src/lib/testing/integration.ts` | Modify | Test-only Resend settings |
-| `apps/mercato/.env.example`, `packages/create-app/template/.env.example`, `UPGRADE_NOTES.md`, module docs | Modify | Configuration and upgrade notes |
+| `apps/mercato/.env.example`, `packages/create-app/template/.env.example`, `upgrade-notes/unreleased/2026-11-09-inbox-ops-inbound-attachments.md`, `upgrade-notes/compatibility-records/2026-11-09-inbox-ops-inbound-attachments.md`, module docs | Modify | Configuration and upgrade notes |
 
 ### Testing Strategy
 

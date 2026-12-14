@@ -18,7 +18,7 @@ import {
 } from '../../routeHelpers'
 import { resolveErrorTranslate } from '../../../lib/errorTranslate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { canViewEmailContent, serializeInboxEmail } from '../response'
+import { canViewEmailContent, EMAIL_LOG_FIELDS, serializeInboxEmail } from '../response'
 import {
   releaseInboundEmailAttachments,
   softDeleteInboxEmailForRelease,
@@ -51,6 +51,7 @@ export async function GET(req: Request) {
     const notFound = () => NextResponse.json({ error: translate('inbox_ops.errors.emailNotFound', 'Email not found') }, { status: 404 })
     // A non-uuid id names no email; answer 404 instead of letting Postgres reject the cast.
     if (!inboxEmailIdParamsSchema.safeParse({ id }).success) return notFound()
+    const includeContent = await canViewEmailContent(ctx)
 
     const email = await findOneWithDecryption(
       ctx.em,
@@ -61,18 +62,20 @@ export async function GET(req: Request) {
         tenantId: ctx.tenantId,
         deletedAt: null,
       },
-      undefined,
+      includeContent ? undefined : { fields: EMAIL_LOG_FIELDS },
       ctx.scope,
     )
 
     if (!email) return notFound()
 
-    const includeContent = await canViewEmailContent(ctx)
     return NextResponse.json({ email: serializeInboxEmail(email, includeContent) })
   } catch (err) {
     const translate = await resolveErrorTranslate()
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: translate('inbox_ops.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to load email detail', { err })
     return NextResponse.json({ error: translate('inbox_ops.errors.emailLoadFailed', 'Failed to load email') }, { status: 500 })
@@ -164,7 +167,7 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: translate('inbox_ops.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to delete email', { err })
     return NextResponse.json({ error: translate('inbox_ops.errors.emailDeleteFailed', 'Failed to delete email') }, { status: 500 })

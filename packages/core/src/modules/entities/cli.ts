@@ -849,7 +849,7 @@ const rotateEncryptionKey: ModuleCli = {
         previousKey: async id => (await oldKms.getTenantDek(id))?.key,
         targetKey: async id => {
           if (dryRun && !(await hasExistingDek(id))) return undefined
-          return (await encryptionService.getWriteDek(id))?.key
+          return (await encryptionService.requireWriteDek(id, { createIfMissing: !dryRun }))?.key
         },
         providers,
         ownsColumn: (table, scope, column) => resolvedMaps.some(({ map, mapMeta }) =>
@@ -1161,10 +1161,16 @@ function noticeRotationReindex(
   translate: TranslateWithFallbackFn,
 ): void {
   const scope = (tenantId ? ` --tenant ${tenantId}` : '') + (organizationId ? ` --org ${organizationId}` : '')
-  const notice = translate('entities.rotation.reindex', 'After rotation, rebuild entity index documents with "{queryIndexCommand}". If vector search is enabled, run "{vectorCommand}" and wait for its vector jobs before retiring the previous key.', {
-    queryIndexCommand: `mercato query_index reindex${scope} --force`,
-    vectorCommand: `mercato search reindex${scope} --force`,
-  })
+  const tenantScope = tenantId ? ` --tenant ${tenantId}` : ''
+  const notice = translate(
+    'entities.rotation.reindex',
+    'After rotation, rebuild entity index documents with "{queryIndexCommand}" and verify compact search token key versions with "{searchTokensStatusCommand}". If vector search is enabled, run "{vectorCommand}" and wait for its vector jobs before retiring the previous key.',
+    {
+      queryIndexCommand: `mercato query_index reindex${scope} --force`,
+      searchTokensStatusCommand: `mercato query_index search-tokens:status${tenantScope}`,
+      vectorCommand: `mercato search reindex${scope} --force`,
+    },
+  )
   rotationNotice(`${dryRun ? '[dry-run] ' : ''}${notice}`)
 }
 

@@ -47,6 +47,14 @@ test.describe('TC-SALES-3531: ship-to address on an order without a customer', (
       const orderPayload = await readJsonSafe<{ id?: string; orderId?: string }>(orderResponse)
       orderId = expectId(orderPayload?.id ?? orderPayload?.orderId, 'Order create returned no id')
 
+      let releaseDefinitions!: () => void
+      const definitionsGate = new Promise<void>((resolve) => { releaseDefinitions = resolve })
+      await page.route(/\/api\/entities\/definitions(?:\?|$)/, async (route) => {
+        if (new URL(route.request().url()).searchParams.get('entityId') === 'sales:sales_document_address') {
+          await definitionsGate
+        }
+        await route.continue()
+      })
       await page.goto(`/backend/sales/orders/${encodeURIComponent(orderId)}?kind=order`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('button', { name: 'Addresses' }).click()
 
@@ -59,11 +67,18 @@ test.describe('TC-SALES-3531: ship-to address on an order without a customer', (
       await shippingCard.getByRole('textbox', { name: 'Address line 1' }).fill(addressLine)
       await expect(shippingCard.getByRole('switch', { name: 'Save this address to the customer' })).toBeDisabled()
 
+      const updateAddresses = page.getByRole('button', { name: 'Update addresses' })
+      try {
+        await expect(updateAddresses).toBeDisabled()
+      } finally {
+        releaseDefinitions()
+      }
+      await expect(updateAddresses).toBeEnabled()
       const updateResponsePromise = page.waitForResponse((response) => {
         const url = new URL(response.url())
         return url.pathname === '/api/sales/orders' && response.request().method() === 'PUT'
       })
-      await page.getByRole('button', { name: 'Update addresses' }).click()
+      await updateAddresses.click()
       const updateResponse = await updateResponsePromise
       expect(updateResponse.ok(), `Order address update failed: ${updateResponse.status()}`).toBeTruthy()
       await expect(page.getByRole('button', { name: 'Update addresses' })).toBeEnabled()

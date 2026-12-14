@@ -2,23 +2,27 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { Lock } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { DataExitLoadError } from '../../../../components/LoadError'
 import { DataExitStatusBadge } from '../../../../components/DataExitStatusBadge'
+import { ErasureCertificateView } from '../../../../components/ErasureCertificateView'
 import {
   ACTIVE_STATUSES,
   formatBytes,
   formatDateTime,
   formatNumber,
   isCancellable,
+  isErasureRun,
   partDownloadHref,
   runProgressPercent,
 } from '../../../../components/format'
@@ -108,6 +112,15 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
     [load, runId],
   )
 
+  useAppEvent(
+    'data_exit.subject_erasure.*',
+    (event) => {
+      const payload = event.payload as { runId?: string } | undefined
+      if (!payload?.runId || payload.runId === runId) void load()
+    },
+    [load, runId],
+  )
+
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-run-detail', load)
 
   if (error === 'notFound') {
@@ -138,6 +151,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
   if (!detail) return <Page><PageBody><LoadingMessage label={t('data_exit.detail.loading', 'Loading data exit…')} /></PageBody></Page>
 
   const { run, items, parts } = detail
+  const erasure = isErasureRun(run)
   const percent = runProgressPercent(run)
   const eta = etaSeconds(run, Date.now())
   const organizationName = run.organizationId
@@ -154,9 +168,23 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Link href="/backend/config/data-exit" className="text-sm text-muted-foreground hover:underline">
                 {t('data_exit.detail.back', 'Back to data exits')}
               </Link>
-              <h1 className="text-2xl font-semibold">{t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}</h1>
+              <h1 className="text-2xl font-semibold">
+                {run.kind === 'subject_delete'
+                  ? t('data_exit.detail.erasureDeleteHeading', 'GDPR subject permanent deletion: {scope}', { scope: organizationName })
+                  : run.kind === 'subject_anonymize'
+                    ? t('data_exit.detail.erasureAnonymizeHeading', 'GDPR subject anonymization: {scope}', { scope: organizationName })
+                    : run.kind === 'subject'
+                      ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
+                      : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
+              </h1>
               <div className="flex items-center gap-2">
                 <DataExitStatusBadge status={run.status} abandoned={run.abandoned} cancelRequested={run.cancelRequested} />
+                {run.archiveEncrypted ? (
+                  <Badge variant="outline" className="gap-1" data-testid="data-exit-archive-encrypted-badge">
+                    <Lock className="size-3" aria-hidden="true" />
+                    {t('data_exit.archivePassword.badge', 'AES-256 password-protected')}
+                  </Badge>
+                ) : null}
                 {run.errorCode ? <span className="text-sm text-muted-foreground">{t(`data_exit.errorCodes.${run.errorCode}`, run.errorCode)}</span> : null}
               </div>
             </div>
@@ -174,12 +202,22 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </div>
 
-          {run.mode === 'plain' ? (
+          {!erasure && run.mode === 'plain' ? (
             <Alert status="warning">
               <AlertDescription>
                 {t('data_exit.detail.plainNotice', 'These archives contain decrypted personal data. Store downloads securely.')}
               </AlertDescription>
             </Alert>
+          ) : null}
+
+          {erasure ? (
+            <ErasureCertificateView
+              run={run}
+              erasureReport={detail.erasureReport}
+              interimSummary={detail.interimErasureSummary}
+              options={options}
+              onRefresh={load}
+            />
           ) : null}
 
           <section className="rounded-lg border border-border p-4">
@@ -203,6 +241,11 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.list.columns.mode', 'Encrypted data')}>
                 {run.mode === 'plain' ? t('data_exit.mode.plain', 'Decrypted (plain)') : t('data_exit.mode.encrypted', 'Kept encrypted')}
               </Fact>
+              <Fact label={t('data_exit.detail.archiveProtection', 'Archive protection')}>
+                {run.archiveEncrypted
+                  ? t('data_exit.archivePassword.protectedValue', 'Password-protected ZIP (AES-256)')
+                  : t('data_exit.archivePassword.unprotectedValue', 'Standard ZIP')}
+              </Fact>
               <Fact label={t('data_exit.list.columns.files', 'Files')}>
                 {run.includeFiles ? t('data_exit.common.yes', 'Yes') : t('data_exit.common.no', 'No')}
               </Fact>
@@ -214,6 +257,20 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt)}</Fact>
               <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt)}</Fact>
               <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt)}</Fact>
+              {run.kind === 'subject' && run.subjectSummary ? (
+                <>
+                  <Fact label={t('data_exit.detail.subjects', 'Data subjects')}>
+                    {run.subjectSummary.maskedLabels.length > 0
+                      ? run.subjectSummary.maskedLabels.join('; ')
+                      : formatNumber(run.subjectSummary.count)}
+                  </Fact>
+                  <Fact label={t('data_exit.detail.identifierKinds', 'Identifier kinds')}>
+                    {run.subjectSummary.identifierKinds.length > 0
+                      ? run.subjectSummary.identifierKinds.join(', ')
+                      : '—'}
+                  </Fact>
+                </>
+              ) : null}
             </dl>
             {detail.failedFiles > 0 ? (
               <p className="mt-4 text-sm text-muted-foreground">
@@ -269,6 +326,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
             </div>
           </section>
 
+          {!erasure ? (
           <section id="parts" className="flex flex-col gap-2">
             <h2 className="text-lg font-semibold">{t('data_exit.detail.partsTitle', 'Archive parts')}</h2>
             <div className="overflow-x-auto rounded-md border border-border">
@@ -319,6 +377,7 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               </Table>
             </div>
           </section>
+          ) : null}
         </div>
         {ConfirmDialogElement}
       </PageBody>

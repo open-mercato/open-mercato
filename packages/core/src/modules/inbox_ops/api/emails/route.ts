@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxEmail } from '../../data/entities'
@@ -6,7 +7,7 @@ import { emailListQuerySchema } from '../../data/validators'
 import { resolveRequestContext, UnauthorizedError } from '../routeHelpers'
 import { resolveErrorTranslate } from '../../lib/errorTranslate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { canViewEmailContent, serializeInboxEmailListItem } from './response'
+import { canViewEmailContent, EMAIL_LOG_FIELDS, serializeInboxEmailListItem } from './response'
 import { resolveInboundAttachmentsRetryable } from '../../lib/inboundAttachmentReprocess'
 
 const logger = createLogger('inbox_ops').child({ component: 'emails' })
@@ -47,6 +48,7 @@ export async function GET(req: Request) {
         limit: query.pageSize,
         offset,
         orderBy: { receivedAt: 'DESC' },
+        ...(includeContent ? {} : { fields: EMAIL_LOG_FIELDS }),
       },
       ctx.scope,
     )
@@ -69,6 +71,9 @@ export async function GET(req: Request) {
     const translate = await resolveErrorTranslate()
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: translate('inbox_ops.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to list emails', { err })
     return NextResponse.json({ error: translate('inbox_ops.errors.emailsListFailed', 'Failed to list emails') }, { status: 500 })

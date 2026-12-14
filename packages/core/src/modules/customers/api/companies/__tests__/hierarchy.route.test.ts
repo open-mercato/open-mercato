@@ -20,6 +20,19 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
   findWithDecryption: (...args: unknown[]) => mockFindMany(...args),
 }))
+type HierarchyReadGuardStub = {
+  isActive: boolean
+  canRead: () => Promise<boolean>
+  filterRows: <T>(entityId: string, rows: T[], getId: (row: T) => unknown) => Promise<T[]>
+}
+let mockReadGuard: HierarchyReadGuardStub | null = null
+jest.mock('@open-mercato/shared/lib/access/route', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/access/route')
+  return {
+    ...actual,
+    resolveRouteRecordReadGuard: (...args: unknown[]) => mockReadGuard ?? actual.resolveRouteRecordReadGuard(...args),
+  }
+})
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
@@ -62,6 +75,7 @@ function mockTree(ancestorRows: { id: string }[], children: string[], total: num
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockReadGuard = null
   currentAuth = auth
   mockResolveScope.mockResolvedValue(allScope)
   mockFindOne.mockResolvedValue(company(companyId))
@@ -116,6 +130,18 @@ it('returns a root company with no ancestors', async () => {
     company: ref(companyId), parent: null, ancestors: [], children: [], page: 1, pageSize: 20, total: 0,
   })
   expect(mockFindMany).toHaveBeenCalledTimes(1)
+})
+
+it('reports no parent when record access hides the direct parent but keeps the grandparent', async () => {
+  mockReadGuard = {
+    isActive: true,
+    canRead: async () => true,
+    filterRows: async (_entityId, rows, getId) => rows.filter((row) => getId(row) !== parentId),
+  }
+  mockTree([{ id: companyId }, { id: parentId }, { id: rootId }], [], 0)
+  expect(await (await request()).json()).toEqual({
+    company: ref(companyId), parent: null, ancestors: [ref(rootId)], children: [], page: 1, pageSize: 20, total: 0,
+  })
 })
 
 it('gives unreadable and missing companies identical responses without reading the graph', async () => {

@@ -602,8 +602,6 @@ export function parseGeolocationInput(raw: string, translate: Translator): Recor
 
 export { translateEudrCrudError, translateEudrErrorMessage } from './crudErrorI18n'
 
-let referencedStatementRowKeySeq = 0
-
 function normalizeReferencedStatements(value: unknown): ReferencedStatementValue[] {
   if (!Array.isArray(value)) return []
   return value
@@ -649,12 +647,13 @@ export function ReferencedStatementsField({
   // [{referenceNumber, verificationNumber?}] contract), so keys are tracked
   // alongside it. Indexes as keys make React reuse the wrong input when a middle
   // row is removed, which steals focus from the row that shifts up.
+  const rowKeySequence = React.useRef(0)
   const rowKeysRef = React.useRef<string[]>([])
   if (rowKeysRef.current.length < rows.length) {
     const nextKeys = [...rowKeysRef.current]
     while (nextKeys.length < rows.length) {
-      referencedStatementRowKeySeq += 1
-      nextKeys.push(`referenced-statement-${referencedStatementRowKeySeq}`)
+      rowKeySequence.current += 1
+      nextKeys.push(`referenced-statement-${rowKeySequence.current}`)
     }
     rowKeysRef.current = nextKeys
   } else if (rowKeysRef.current.length > rows.length) {

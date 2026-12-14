@@ -40,7 +40,7 @@
     "reason": "invitations are returned unpaginated with total = items.length (api/distributions/[distributionId]/invitations/route.ts:132) \u2014 exact by construction"
   },
   {
-    "file": "packages/core/src/modules/promotions/components/GeneratedCodesModal.tsx",
+    "file": "packages/promotions/src/modules/promotions/components/GeneratedCodesModal.tsx",
     "reason": "generated-codes list counts with em.count (api/codes/[id]/generated/route.ts) \u2014 an exact total, not a capped query-engine count; the response schema has no totalIsCapped field to forward"
   },
   {

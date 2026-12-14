@@ -17,7 +17,11 @@ import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accoun
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
-import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
+import {
+  findEntityIdsBySearchTokens,
+  type SearchTokenDatabase,
+} from '@open-mercato/shared/lib/search/tokenLookup'
 
 const EMAIL_LIKE_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -90,14 +94,18 @@ export async function GET(req: Request) {
     const searchFilter: Record<string, unknown>[] = []
 
     // Search encrypted fields via search_tokens
-    const matchedIds = await findEntityIdsBySearchTokensCompat({
+    const tokenMatch = await findEntityIdsBySearchTokens({
       db: em.getKysely<SearchTokenDatabase>(),
       entityType: E.customer_accounts.customer_user,
       query: trimmedSearch,
-      scope: { tenantId: auth.tenantId },
+      scope: {
+        tenantId: auth.tenantId,
+        organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
+      },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
     })
-    if (matchedIds && matchedIds.length > 0) {
-      searchFilter.push({ id: { $in: matchedIds } })
+    if (tokenMatch.matched && tokenMatch.ids.length > 0) {
+      searchFilter.push({ id: { $in: tokenMatch.ids } })
     }
 
     // Also support exact email lookup via emailHash

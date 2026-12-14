@@ -75,10 +75,18 @@ export function assertKernelPackages(appDir: string): void {
   assert.deepEqual(installed, [], 'Kernel app must not install separately distributed business packages')
 }
 
-export async function assertKernelRegistration(appDir: string, expected: readonly string[]): Promise<void> {
+export async function assertPackedModuleRegistration(appDir: string, expected: readonly string[]): Promise<void> {
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
-  assert.deepEqual([...enabledModuleIds].sort((left, right) => left.localeCompare(right)), [...expected].sort((left, right) => left.localeCompare(right)), 'Generated registry must contain exactly the kernel smoke modules')
+  const compareModuleId = (left: string, right: string) => left.localeCompare(right)
+  assert.deepEqual([...enabledModuleIds].sort(compareModuleId), [...expected].sort(compareModuleId), 'Packed app must register exactly the expected modules')
+  const searchTokenRegistry = path.join(appDir, '.mercato', 'generated', 'search-token-providers.generated.ts')
+  assert.ok(fs.existsSync(searchTokenRegistry), 'Generated search-token-providers.generated.ts must exist in packed app')
+  const searchTokenContent = fs.readFileSync(searchTokenRegistry, 'utf8')
+  assert.ok(
+    searchTokenContent.includes('../../src/providers/search-token'),
+    'Generated search-token-providers.generated.ts must re-export src/providers/search-token',
+  )
 }
 
 export async function withPackedStandaloneApp(

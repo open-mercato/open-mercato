@@ -1,6 +1,15 @@
 import { findMessageIdsBySearchTokens } from '../searchLookup'
 import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 type KyselyCall = {
   method: string
@@ -99,7 +108,7 @@ describe('findMessageIdsBySearchTokens', () => {
     expect(compileSql(havingCall?.args[0])).toContain('count(distinct token_hash) >=')
   })
 
-  it('uses a null-safe tenant filter and scopes organization_id for shared-org requests', async () => {
+  it('uses explicit IS NULL predicates for null tenant_id and organization_id requests', async () => {
     const { db, calls } = createKyselyMock([])
     const em = createEm(db)
     await findMessageIdsBySearchTokens({
@@ -108,11 +117,8 @@ describe('findMessageIdsBySearchTokens', () => {
       tenantId: null,
       organizationId: null,
     })
-    const rawWhereCalls = calls.filter(
-      (call) => call.method === 'where' && call.args.length === 1,
-    )
-    const compiled = rawWhereCalls.map((call) => compileSql(call.args[0]))
-    expect(compiled.some((s) => s.includes('tenant_id is not distinct from'))).toBe(true)
-    expect(compiled.some((s) => s.includes('organization_id is not distinct from'))).toBe(true)
+    const whereCalls = calls.filter((call) => call.method === 'where')
+    expect(whereCalls).toContainEqual({ method: 'where', args: ['tenant_id', 'is', null] })
+    expect(whereCalls).toContainEqual({ method: 'where', args: ['organization_id', 'is', null] })
   })
 })
