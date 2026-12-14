@@ -203,12 +203,12 @@ function findProfile(profiles: ProfileRow[], productId: string, variantId: strin
 
 /** The variant's own profile row, with no product-pool fallback: the only source of a per-variant safety stock. */
 function findVariantProfile(profiles: ProfileRow[], variantId: string): ProfileRow | null {
-  return profiles.find((p) => p.catalog_variant_id === variantId) ?? null
+  return profiles.find((profile) => profile.catalog_variant_id === variantId) ?? null
 }
 
 /** The product-level pool row (`catalog_variant_id IS NULL`), or null when the product has none. */
 function findProductPoolProfile(profiles: ProfileRow[], productId: string): ProfileRow | null {
-  return profiles.find((p) => p.catalog_product_id === productId && !p.catalog_variant_id) ?? null
+  return profiles.find((profile) => profile.catalog_product_id === productId && !profile.catalog_variant_id) ?? null
 }
 
 export type SellableQuantityRequest = {
