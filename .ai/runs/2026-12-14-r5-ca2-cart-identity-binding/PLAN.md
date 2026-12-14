@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Optional customer_accounts dependency: customer-session helper, capability label, next/server.js | inline | todo | — |
+| 1 | 1.1 | Optional customer_accounts dependency: customer-session helper, capability label, next/server.js | inline | done | 0ffbab3adb |
 | 1 | 1.2 | Identity binding at the top of resolveCurrentCart | inline | todo | — |
 | 1 | 1.3 | Merge sourceToken identity check before and under the cart locks | inline | todo | — |
 | 1 | 1.4 | One-direction guard in cart.reprice under the cart lock | inline | todo | — |
