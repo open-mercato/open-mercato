@@ -2,12 +2,7 @@ import { createHmac } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { clearPaymentGatewayDescriptors, registerPaymentGatewayDescriptor } from '@open-mercato/shared/modules/payment_gateways/types'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-<<<<<<< HEAD
-import { CheckoutLink, CheckoutTransaction } from '../../data/entities'
-=======
 import { CheckoutLink, CheckoutLinkSlugOwner, CheckoutTransaction } from '../../data/entities'
-import { createLinkSchema } from '../../data/validators'
->>>>>>> 17dc636ad0 (fix(checkout): reserve retired pay-link slugs with indexable record IDs (#9115) (#9968))
 import {
   applyTerminalTransactionState,
   buildConsentProof,

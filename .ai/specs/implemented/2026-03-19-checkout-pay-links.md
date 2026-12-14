@@ -1968,33 +1968,14 @@ Phase A keeps core changes minimal, but it does introduce one **additive** contr
 
 Optional future enhancements to generic payment-source correlation in `payment_gateways` must be specified separately and follow the full deprecation / BC process if they alter existing contracts.
 
-<<<<<<< HEAD
-=======
 ### Checkout slug ownership (#9115, 2026-11-19)
 
-[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md). The Checkout privacy declaration records the reservation table as operational public URL keys and tenant/organization ownership, without payer fields or customer-subject references.
+[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md).
 
 The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
 
-The generated tenant-boundary inventory classifies the reservation table as `mixed` because ambiguous historical ownership has a nullable tenant. This records the table without enrolling it in FORCE RLS; allocation and the database trigger retain their existing ownership checks. Restricted runtime inventory validation must accept both the physical table and its ORM metadata.
-
 Deploy the migration with the updated checkout application. Checkout link writes, including payment reservation and counter updates, wait for the backfill transaction to commit. Reverting the migration drops the reservations, including any history recorded after the upgrade.
 
-### Transaction PII search and relation labels (#12179, 2026-12-10)
-
-`checkout.viewPii` also governs transaction search matching: callers without it receive an empty page for non-UUID `search` terms, without plaintext PII predicates or token lookup. Exact transaction UUID lookup remains available with the existing masked response. Authorized transaction-list search and the global-search requirement for both `checkout.view` and `checkout.viewPii` stay unchanged.
-
-`GET /api/entities/relations/options?entityId=checkout:checkout_transaction&labelField=email` now returns `400` for every caller, including a caller with `checkout.viewPii`. The generic relation endpoint only exposes transaction IDs as labels; the default label was already `id`. Entity aliases resolving to `checkout_transactions` receive the same restriction.
-
-This changes **STABLE API behavior (§7)**. The unrestricted email label is itself a payer-data disclosure, and matching search results without PII permission is a search oracle. A bridge, flag or opt-in retaining either path would preserve that exposure. Deprecation steps 1–3 are [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149) under the Emergency Security Exception, limited to these two paths.
-
-**Client migration:** use the relation endpoint without `labelField` (or with `labelField=id`) and render transaction IDs. Obtain payer labels only through authenticated checkout list/detail reads with `checkout.viewPii`; handle `400` for the unsafe relation selector. Without PII permission, search by exact transaction UUID rather than payer email or name. Keep the existing response-envelope handling.
-
-**Operator migration:** deploy the patched checkout and core packages together. Review affected integrations and role grants, grant `checkout.viewPii` only where payer-data access is intended, and discard cached email relation labels held by clients without that permission. Assess prior access to those labels or search results under the deployment's incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required. Rolling back reopens the two disclosure paths.
-
-**Coverage:** transaction route unit tests assert the non-UUID early return never calls PII/token queries and UUID lookup preserves scope and masking. Relation route unit tests reject payer field selectors and retain ID-only projection. `TC-CHKT-049-transaction-pii-gating.spec.ts` exercises global search, transaction search and relation lookup with a self-created non-PII role, including an indexed positive control for an authorized caller. A separate self-created organization and caller with PII permission verify that exact transaction UUID search, payer-email search and relation lookup cannot read another organization's transaction; their fixtures are cleaned up in `finally`.
-
->>>>>>> 17dc636ad0 (fix(checkout): reserve retired pay-link slugs with indexable record IDs (#9115) (#9968))
 ### Public pay-link disclosure fix (#7823, 2026-10-27)
 
 Removing the administrative fields from `GET /api/checkout/pay/:slug` narrows a **STABLE API response**. This uses the Emergency Security Exception in `BACKWARD_COMPATIBILITY.md`: returning the administrative configuration on the public route is the disclosure itself, so a legacy response, opt-in flag, or bridge release would leave the flaw reachable. Removal is limited to administrative members; payer-facing values, password verification, status gating, public custom-field filtering, and derived availability retain their existing behavior.
@@ -2112,18 +2093,12 @@ None identified.
 
 ### 2026-10-29
 - Recorded @haxiorz’s human approval of the security exception for all 18 administrative fields and acknowledgment of the client/operator migration; independent review and QA remain required.
-<<<<<<< HEAD
-=======
 
 ### 2026-11-19
 - Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
 
-### 2026-12-10
-- Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
-
 ### 2026-12-11
 - Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.
-- Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
-- Registered nullable slug ownership in the generated tenant-boundary inventory and added a regression for restricted runtime catalog and ORM validation.
-- Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
->>>>>>> 17dc636ad0 (fix(checkout): reserve retired pay-link slugs with indexable record IDs (#9115) (#9968))
+
+### 2026-12-14 — v0.9 backport
+- Keep slug ownership, its migration/snapshot and allocator/trigger regressions on the release APIs. Omit main-only privacy/RLS context absent from v0.9; no public payment/PII feature or database-boundary architecture is introduced.
