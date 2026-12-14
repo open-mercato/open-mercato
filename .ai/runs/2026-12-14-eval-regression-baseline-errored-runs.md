@@ -31,10 +31,11 @@ Prevent `resolveBaselineSuiteRun()` from choosing a completed eval suite run who
 - Low risk: isolated to automatic baseline lookup in `agent_orchestrator`. Existing unit tests using fake `EntityManager` fixtures without `errorCount`/`passScore` defaults must be checked so no test breaks on missing default properties.
 
 ## Progress
+PR: #12614
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix automatic eval regression baseline selection
 
-- [ ] 1.1 Exclude errored and unmeasurable suite runs in resolveBaselineSuiteRun
-- [ ] 1.2 Add unit tests for errored and unmeasurable baseline exclusion
+- [x] 1.1 Exclude errored and unmeasurable suite runs in resolveBaselineSuiteRun — 7f1b131de52
+- [x] 1.2 Add unit tests for errored and unmeasurable baseline exclusion — f8a945331db
