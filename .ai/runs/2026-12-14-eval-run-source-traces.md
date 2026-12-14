@@ -58,8 +58,8 @@ Expose `AgentRun.source` (`'runtime' | 'eval'`) on `GET /api/agent_orchestrator/
 
 ### Phase 2: Traces UI, Detail Header & Translations
 
-- [ ] 2.1 Map run source in RunView/mapRun and parse source URL filter
-- [ ] 2.2 Add source filter, eval badges on Traces list/detail, and i18n keys across all 5 locales
+- [x] 2.1 Map run source in RunView/mapRun and parse source URL filter — 6df8fc99221
+- [x] 2.2 Add source filter, eval badges on Traces list/detail, and i18n keys across all 5 locales — 66e0920f571
 
 ### Phase 3: Automated Tests & Verification
 
