@@ -4,6 +4,7 @@ const mockFindOne = jest.fn()
 const mockHistoryQuery = jest.fn()
 const mockGetJob = jest.fn()
 const mockGetJobLogs = jest.fn()
+const mockGetFailed = jest.fn()
 const mockClose = jest.fn()
 const mockLogError = jest.fn()
 const mockLogWarning = jest.fn()
@@ -49,7 +50,7 @@ jest.mock('bullmq', () => ({
     getJobLogs: mockGetJobLogs,
     close: mockClose,
     getCompleted: async () => [],
-    getFailed: async () => [],
+    getFailed: mockGetFailed,
     getActive: async () => [],
     getWaiting: async () => [],
     getDelayed: async () => [],
@@ -69,6 +70,19 @@ const routes = [
     reportCode: 'scheduler.fetch_executions_failed',
     fail: (error: unknown) => mockHistoryQuery.mockRejectedValue(error),
     succeed: () => mockHistoryQuery.mockResolvedValue([{ items: [], total: '0' }]),
+    successBody: { items: [], total: 0, page: 1, pageSize: 20 },
+    call: () => getExecutions(
+      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions?view=durable`),
+      { params: { id: scheduleId } },
+    ),
+  },
+  {
+    name: 'legacy execution inspection',
+    closeCount: 1,
+    errorKey: 'scheduler.error.fetch_executions_failed',
+    reportCode: 'scheduler.fetch_executions_failed',
+    fail: (error: unknown) => mockGetFailed.mockRejectedValue(error),
+    succeed: () => mockGetFailed.mockResolvedValue([]),
     successBody: { items: [], total: 0, page: 1, pageSize: 20 },
     call: () => getExecutions(
       new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions`),
@@ -112,6 +126,7 @@ describe.each(routes)('scheduler $name error responses', (route) => {
     mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     mockFindOne.mockResolvedValue({ id: scheduleId })
     mockGetJob.mockResolvedValue(null)
+    mockGetFailed.mockResolvedValue([])
     mockGetJobLogs.mockResolvedValue({ logs: ['completed successfully'] })
     mockClose.mockResolvedValue(undefined)
     mockGetTelemetryRuntime.mockReturnValue({ reportError: mockReportError })
