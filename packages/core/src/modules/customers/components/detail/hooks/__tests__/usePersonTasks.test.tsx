@@ -340,10 +340,10 @@ describe('usePersonTasks merged customer task reads', () => {
 
     const metadata = { severity: 'high', priority: 2 }
     expect(JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)).toEqual({
-      entityId: 'person-1', title: 'Task', ...payload.extra, todoCustom: metadata,
+      entityId: 'person-1', title: 'Task', injectedFields: payload.extra, todoCustom: metadata,
     })
     expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body)).toEqual({
-      id: task.todoId, linkId: task.id, title: 'Task', ...payload.extra, customFields: metadata,
+      id: task.todoId, linkId: task.id, title: 'Task', injectedFields: payload.extra, customFields: metadata,
     })
   })
 
@@ -381,7 +381,7 @@ describe('usePersonTasks merged customer task reads', () => {
       })
     })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)
-    expect(payload.reminderOffset).toBeNull()
+    expect(payload.injectedFields).toEqual({ reminderOffset: null })
     expect(payload.customValues).toEqual({ existing_flag: false })
     expect(result.current.tasks[0].customValues).toMatchObject({ existing_flag: false })
   })

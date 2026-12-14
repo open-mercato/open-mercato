@@ -379,7 +379,7 @@ describe('TasksSection', () => {
       custom: { severity: 'high' },
       extra: { severity: 'injected', reminderOffset: 0 },
     }
-    const expected = { ...payload.base, ...payload.extra, customValues: payload.custom }
+    const expected = { ...payload.base, injectedFields: payload.extra, customValues: payload.custom }
     act(() => onActionChange.mock.lastCall?.[0].onClick())
     await act(async () => { await taskDialogMock.mock.lastCall?.[0].onSubmit(payload) })
     expect(interactions.createInteraction).toHaveBeenCalledWith(expect.objectContaining({

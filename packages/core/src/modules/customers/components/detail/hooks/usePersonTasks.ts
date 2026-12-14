@@ -331,7 +331,7 @@ export function usePersonTasks({
       try {
         const customValues = buildLegacyTaskCustomValues({ base, custom })
         const payload: Record<string, unknown> = {
-          ...extra,
+          injectedFields: extra,
           entityId,
           title: base.title,
         }
@@ -398,7 +398,7 @@ export function usePersonTasks({
       try {
         const customValues = buildLegacyTaskCustomValues({ base, custom }, { includeEmptyFields: true })
         const body: Record<string, unknown> = {
-          ...extra,
+          ...(hasRichStatus || apiPath === '/api/customers/todos' ? { injectedFields: extra } : extra),
           id: task.todoId,
           linkId: task.id,
         }
