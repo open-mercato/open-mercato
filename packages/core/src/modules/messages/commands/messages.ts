@@ -15,6 +15,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isMessageComposerUploadRecordId,
   MAILBOX_ATTACHMENT_COUNT_LIMIT,
+  type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
 import { Message, MessageObject, MessageRecipient, type MessageActionData } from '../data/entities'
@@ -309,7 +310,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
   id: 'messages.messages.compose',
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
-    const { persistMailboxDelivery } = ctx as CommandRuntimeContext & MailboxComposeTransaction
+    const { persistMailboxDelivery, composeTransactionGuard } = ctx as CommandRuntimeContext & MailboxComposeTransaction & ComposeTransactionGuard
     if ((input.mailboxComposeUpload || input.mailboxComposeMessageType) && !persistMailboxDelivery) {
       throw new Error('[internal] Mailbox composer payload requires a delivery link writer')
     }
@@ -349,6 +350,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await composeTransactionGuard?.(trx)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(

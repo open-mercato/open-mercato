@@ -128,6 +128,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'Exempt — OTel export settings update writes one tenant-scoped module_configs row guarded on its updated_at; a single-admin settings form, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
     issue: '#12237',
   },
+  'packages/enterprise/src/modules/agent_orchestrator/lib/pricing/discrepancies.ts': {
+    reason: 'Exempt — a per-organization accept/dismiss/reopen decision on a price-source discrepancy, guarded on the review row (or global row) updated_at; a single-admin triage action, not a collaborative merge-dialog target, so the sync floor covers the stale-drawer race. record_locks seam migration deferred.',
+    issue: '#12237',
+  },
   'packages/enterprise/src/modules/agent_orchestrator/api/agents/[id]/settings/route.ts': {
     reason: 'Exempt — per-agent icon setting write guards the AgentSetting row on its own updated_at only when a row already exists (first write has nothing to conflict with); a single-admin cosmetic config surface, not a collaborative merge-dialog target, so the sync floor covers the stale-form race. record_locks seam migration deferred.',
     issue: '#12237',
