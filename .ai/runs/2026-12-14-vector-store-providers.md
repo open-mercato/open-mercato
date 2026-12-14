@@ -79,6 +79,8 @@ Implement app-owned npm vector-store providers (`@open-mercato/search/vector/pro
 
 ### Phase 5: Integration tests, Delta archive, validation, review & deep QA
 
-- [ ] 5.1 Add `TC-SEARCH-vector-store-provider.spec.ts` integration suite (API, UI, cutover/rollback, negative cases)
-- [ ] 5.2 Archive the Delta in `.ai/specs/capabilities/vector-store-providers.md`
-- [ ] 5.3 Run validation gate, `om-auto-review-pr`, and deep `om-auto-qa-pr` with screenshots posted to the PR
+- [x] 5.1 Add `TC-SEARCH-vector-store-provider.spec.ts` integration suite (API, UI, cutover/rollback, negative cases) — 31779a8eb8
+- [x] 5.2 Archive the Delta in `.ai/specs/capabilities/vector-store-providers.md` — 3e2ce498b3
+- [x] 5.3 Run validation gate, `om-auto-review-pr`, and deep `om-auto-qa-pr` with screenshots posted to the PR — ab390ec6d9
+
+PR: #12571
