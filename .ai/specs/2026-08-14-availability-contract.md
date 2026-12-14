@@ -306,7 +306,7 @@ export type AvailabilityQuery = {
   items: AvailabilityItemQuery[]
   storeId?: string | null            // selects the policy chain (§5.2)
   channelId?: string | null
-  locationIds?: string[] | null      // wms LOCATION ids (wms_locations.id), as shipped; null → every location (D-R5-31)
+  locationIds?: string[] | null      // wms LOCATION ids (wms_warehouse_locations.id), as shipped; null → every location (D-R5-31)
   warehouseIds?: string[] | null     // additive (D-R5-31): wms warehouse ids; null → every warehouse. Combined with locationIds by AND
 }
 
@@ -348,7 +348,7 @@ export function resolveAvailability(query: AvailabilityQuery): Promise<Availabil
 
 The result key is stable and derivable by the caller, so a batched response maps back onto the request without positional matching.
 
-**`locationIds` and `warehouseIds` (D-R5-31).** The shipped provider filters `locationIds` on `wms_inventory_balances.location_id`, while earlier text in this section and in §4.2 spoke of warehouses. The shipped meaning stands and is now documented: `locationIds` are location ids. Warehouse filtering is the additive optional `warehouseIds` field; no shipped field changes meaning. The read provider and the reservation gate (§4.1) both accept `warehouseIds` and apply it before the shared §4.2 sellable computation.
+**`locationIds` and `warehouseIds` (D-R5-31).** The shipped provider filters `locationIds` on `wms_inventory_balances.location_id`, while earlier text in this section and in §4.2 spoke of warehouses. The shipped meaning stands and is now documented: `locationIds` are location ids. Warehouse filtering is the additive optional `warehouseIds` field; no shipped field changes meaning. The read provider and the reservation gate (§4.1) both accept `warehouseIds` and apply it before the shared §4.2 sellable computation. On the read path, `null`, an omitted field or an empty array means no warehouse filter, as for `locationIds`; only the reserve input rejects `[]` (§4.1 Validation).
 
 **Not in the shared contract, deliberately:** reservations. `reserve`/`release`/`commit` are transactional writes owned by this module (§4.1), not read-side helpers, and putting them in `packages/shared` would give a dependency-free package a transaction boundary.
 
@@ -476,16 +476,20 @@ SELECT b.catalog_variant_id,
        SUM(b.quantity_available) AS aggregate_available
 FROM   wms_inventory_balances b
 LEFT JOIN wms_inventory_lots l ON l.id = b.lot_id AND l.deleted_at IS NULL
+       AND l.organization_id = b.organization_id AND l.tenant_id = b.tenant_id
 LEFT JOIN wms_warehouse_locations loc ON loc.id = b.location_id
+       AND loc.organization_id = b.organization_id AND loc.tenant_id = b.tenant_id
 WHERE  b.tenant_id = $1 AND b.organization_id = $2
   AND  b.catalog_variant_id = ANY($3)
   AND  (b.warehouse_id = ANY($4) OR $4 IS NULL)   -- warehouseIds (additive, D-R5-31)
   AND  (b.location_id = ANY($5) OR $5 IS NULL)    -- locationIds (location ids, as shipped)
   AND  b.deleted_at IS NULL
   AND  (b.lot_id IS NULL OR (l.status = 'available' AND (l.expires_at IS NULL OR l.expires_at > now())))
-  AND  (loc.type IS NULL OR loc.type NOT IN ('staging', 'dock'))
+  AND  (loc.type IS NULL OR loc.type NOT IN ('staging', 'dock'))   -- built from NON_RESERVABLE_LOCATION_TYPES
 GROUP BY b.catalog_variant_id, b.warehouse_id
 ```
+
+**Aggregation grain.** The statement above groups by `(variant, warehouse)`, the grain the reservation gate needs to allocate per warehouse. The read provider needs only the variant total: its `loadBalanceAggregates` (`wms/lib/availabilityCalculation.ts`) groups by variant, and `computeSellableQuantities` takes one aggregate per variant. The filters are identical. `loadBalanceAggregates` runs on `em.getConnection()`, outside any caller transaction, so the gate never calls it; it reads its locked rows through the ORM and calls only `computeSellableQuantities` (AV2a).
 
 **Reservable locations.** Staging and dock locations hold inbound stock and are never pick or reserve candidates. `wms.inventory.reserve` already skips them (`isBalanceLocationReservable` over `NON_RESERVABLE_LOCATION_TYPES`, `wms/lib/inventoryPolicy.ts`). The read path and the gate apply the same rule, so stock on staging or dock is not sellable anywhere. Without it, the PDP shows stock that submit refuses, and the gate counts quantity that `reserveInTransaction` then refuses to allocate, which surfaces as a raw `409 insufficient_stock` instead of a structured shortfall.
 
@@ -904,7 +908,7 @@ Two deliverables with different homes, per the Reconciliation note — an earlie
 ### Phase 2 — `wms` implementation
 Batched aggregation, safety-stock handling, low-stock thresholds, product rollup, cache and event-driven invalidation.
 
-The provider shipped for Phase 2 (`wms/lib/availabilityCalculation.ts`) predates this amendment and must be brought in line with §4.2 (still open on 2026-10-26; done as Phase 3 step W2): `findProfile` falls back to the product-level row on a variant lookup, `sellableFor` subtracts safety stock per variant, the product rollup simply sums the per-variant sellable with no product-pool subtraction, and no lot-eligibility filter is applied. The R1 multi-location test, the product-level-pool rollup test and the ineligible-lot test in §12 cover the alignment.
+The provider shipped for Phase 2 (`wms/lib/availabilityCalculation.ts`) predated this amendment and was brought in line with §4.2 by Phase 3 step W2 (done 2026-12-14). Before W2, `findProfile` fell back to the product-level row on a variant lookup and `sellableFor` subtracted that row's safety stock per variant. The product rollup summed the per-variant sellable with no product-pool subtraction, and neither the lot-eligibility filter nor the staging/dock exclusion was applied. Since W2, safety stock comes from `findVariantProfile` and `findProductPoolProfile` through `computeSellableQuantities`, and `loadBalanceAggregates` applies both filters. The R1 multi-location, product-level-pool rollup, ineligible-lot and staging/dock tests in §12 cover the alignment, in `wms/lib/__tests__/availabilityCalculation.test.ts` and against real PostgreSQL in `availabilityCalculation.integration.test.ts`.
 
 **Gate:** R1 and R4 tests pass, plus the product-level-pool rollup and ineligible-lot tests (§12); states match hand-computed expectations on a seeded multi-location warehouse.
 
@@ -968,13 +972,14 @@ Phases 1 and 2 unblock spec 4 (public API). Phase 3 is required only by spec 7 (
 - **New DI key `wmsReservationService`** (category 9, additive), implemented in `wms/lib/wmsReservationService.ts`. Frozen when Phase 3 ships, with later changes additive only: the methods `reserveInTransaction`, `releaseInTransaction`, `convertInTransaction`, `reserveLinesForCheckout` (each `(trx, ctx, input[, options])`) and `emitSideEffects(ctx, sideEffects)`, their options (`sourceTargetQuantity`, `rejectSourceTypes`) and their result types, exactly as §4.1b writes them. `findReservationsByIds` and `listActiveReservationsBySourceType` are marked `@internal` and are not frozen. `wms.inventory.reserve`/`.release` keep their ids, inputs and results (plus the additive `sourceTargetQuantity` above); they become wrappers over the service.
 - **New table `availability_reservations`** (category 8, additive), with its migration and `.snapshot-open-mercato.json` update in the `availability` module. No existing table changes.
 - **`'checkout'` is system-only** (category 7, D-R5-AV5). One command guard: `wms.inventory.reserve` refuses `sourceType: 'checkout'`, and `wms.inventory.release` and `wms.inventory.allocate` refuse a `'checkout'` row, each with `400 checkout_reservation_is_system_only`. The value did not exist before Phase 3, so no existing request changes behaviour. The exported `InventoryReservationSourceType` and the shared zod enum include `'checkout'`, and so do the route request schemas; the OpenAPI doc of each of the three routes marks the value system-only.
-- **`AvailabilityQuery.warehouseIds`** (category 2, additive, D-R5-31): a new optional field in `packages/shared/src/lib/availability/types.ts`. `locationIds` keeps its shipped meaning (location ids), now documented; no shipped field changes meaning.
+- **`AvailabilityQuery.warehouseIds`** (category 2, additive, D-R5-31): a new optional field in `packages/shared/src/lib/availability/types.ts`. The `wms` read provider applies it and keys its cache on it (step W2); a third-party provider that does not read it keeps answering for every warehouse. `locationIds` keeps its shipped meaning (location ids), now documented; no shipped field changes meaning.
 - **New event ids** (category 5, additive): `availability.reservation.created|released|committed|expired` and `availability.shortfall.detected`, payloads per §9, frozen when Phase 3 ships. **New notification type** (category 11, additive): `availability.stock_lost_after_payment`.
 - **New upgrade action** `availability.register-reservation-sweep-schedules` (`configs/lib/upgrade-actions.ts`, additive), versioned to the `@open-mercato/core` release it ships in; it registers the §10 schedules for existing tenants.
 - No new ACL feature, no new public route, no new CLI command in Phase 3.
 
 **`UPGRADE_NOTES.md` lines this phase must add** (each in the PR of its step):
 - W1b: a lost reserve insert race replays the winning row instead of failing; `wmsReservationService.releaseInTransaction` on a non-`active` row is a no-op with `alreadyReleased: true`, while `wms.inventory.release` keeps its `409 invalid_reservation_state`.
+- W2: the `wms` read path (`check`, storefront states, the admin check tool) counts only reservable stock: quarantined, held or expired lots and staging or dock locations no longer count. Safety stock comes from the variant's own profile, and the product-level pool is subtracted once at the product rollup, so variants of a pooled product read more sellable and product rollups change. `AvailabilityQuery.warehouseIds` is applied by the `wms` read provider. New exports `computeSellableQuantities`, `SellableQuantityRequest`, `SellableQuantityAggregates` and `loadBalanceAggregates`.
 - AV1: `InventoryReservationSourceType` gains `'checkout'` (update exhaustive switches); `'checkout'` rows are system-only and refused by reserve, release and allocate with `400 checkout_reservation_is_system_only`; listings show a translated label.
 - AV2a: `wmsReservationService` DI key; `availability.reserve`/`.release` commands; `availability.reserve` accepts `storeId`; checkout holds now emit `wms.inventory.reserved`/`.released` and the low-stock check like manual reservations.
 - AV2b: `wms.inventory.reserve` accepts `sourceTargetQuantity` in-process, returns `sourceHeldQuantity`, and may answer `409 source_reservation_busy`; the `sales.order.confirmed` automation uses it and can be redelivered; `availability.commit`; hold status `stock_lost`.
@@ -1078,6 +1083,13 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-14 (W2: one sellable computation on the read path)
+- §4.1a: `locationIds` names the real table, `wms_warehouse_locations.id`. The read provider applies `warehouseIds`, keys its 60 s cache on it, and treats `[]` like an omitted field; only the reserve input rejects `[]`.
+- §4.2: the lot and location joins are scoped by the balance's tenant and organization, and the staging/dock list comes from `NON_RESERVABLE_LOCATION_TYPES`. New "Aggregation grain" paragraph: the read provider groups by variant (the reference shape kept by W2), the gate groups by `(variant, warehouse)`, and both feed `computeSellableQuantities`. The gate never calls `loadBalanceAggregates`, which runs on a separate pooled connection.
+- §13 Phase 2: the alignment is done (W2). The staging/dock exclusion is part of it although the re-landing card deferred it (C1). The real-Postgres proof is `wms/lib/__tests__/availabilityCalculation.integration.test.ts`, selected by core's `test:pg-integration`.
+- §15: the W2 upgrade line, and the `warehouseIds` bullet now says the `wms` read provider applies it.
+- Open upstream fixes for the same statement are superseded by W2: #11041 (staging/dock, #11040) and #11487 (lots, #11451; its lot events and cache subscriber are not part of W2).
 
 ### 2026-12-11 (W1b: repeated release keeps #9385's 409, owner decision RL-12)
 - §4.1b, §8, §12, §13 W1b, §15: #9385 (merged 2026-11-20, after the Release 5 revision) already answers a release of a non-`active` row with `409 invalid_reservation_state` inside the reservation lock, and the release dialog, the inventory console, TC-WMS-028 and the cancelled-order automation rely on it. Owner decision RL-12 ("Both"): `releaseInTransaction` returns the no-op with the additive `ReleaseInTransactionResult.alreadyReleased`, and the `wms.inventory.release` command and route keep the 409, with no event, side effect or audit row. The §12 reserve test also names the savepoint replay of an insert that loses the key after the pre-check: on `main` the warehouse row lock already serializes two reserves with the same key, so the replay is reached when another writer commits the same active key between the pre-check and the insert.
