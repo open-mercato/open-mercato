@@ -193,7 +193,6 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
   })
 
   test('shows a worker backlog independently of clock health and resolves only visible incidents', async ({ page, request }) => {
-    test.setTimeout(120_000)
     const token = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')
     const scheduleName = uniqueScheduleName('Scheduler incident QA')

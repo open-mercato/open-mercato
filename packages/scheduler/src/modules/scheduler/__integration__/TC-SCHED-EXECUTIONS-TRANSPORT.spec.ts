@@ -1,8 +1,10 @@
 import { mkdir } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createScheduleJob,
@@ -39,6 +41,7 @@ type ExecutionsResponse = {
 test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff SSE bridge', () => {
   test('serves scoped scheduler execution history DTO and clean queue-job inspection without 500s', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
+    const unrelatedScheduleId = randomUUID()
     let scheduleId: string | null = null
 
     try {
@@ -62,6 +65,31 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
         expect(typeof execBody?.total).toBe('number')
         expect(execBody?.page).toBe(1)
         expect(execBody?.pageSize).toBe(10)
+
+        await withClient((client) => client.query(
+          `insert into scheduled_job_executions (
+             scheduled_job_id, run_id, tenant_id, organization_id, scope_type, queue_job_id,
+             trigger_source, started_at, finished_at, attempts_made, outcome, write_token
+           )
+           select case when series.slot <= 10 then schedule.id else $1::uuid end,
+             'queue:qa-history-' || series.slot, schedule.tenant_id, schedule.organization_id,
+             schedule.scope_type, 'qa-history-' || series.slot, 'scheduled',
+             now() - series.slot * interval '1 minute', now(), 1,
+             case when series.slot < 11 and series.slot % 2 = 0 then 'dispatched' else 'failed' end,
+             gen_random_uuid()
+           from scheduled_jobs as schedule cross join generate_series(0, 110) as series(slot)
+           where schedule.id = $2`,
+          [unrelatedScheduleId, scheduleId],
+        ))
+        for (const page of [1, 2]) {
+          const response = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?page=${page}&pageSize=10`, { token })
+          expect(response.status()).toBe(200)
+          const history = await readJsonSafe<ExecutionsResponse>(response)
+          expect(history?.total).toBe(11)
+          expect(history?.items?.map((row) => row.id)).toEqual(page === 1
+            ? Array.from({ length: 10 }, (_, index) => `qa-history-${index}`)
+            : ['qa-history-10'])
+        }
       } else {
         expect(typeof execBody?.error).toBe('string')
       }
@@ -74,6 +102,10 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
       )
       expect([400, 404]).toContain(queueJobRes.status())
     } finally {
+      if (scheduleId) await withClient((client) => client.query(
+        'delete from scheduled_job_executions where scheduled_job_id in ($1, $2)',
+        [scheduleId, unrelatedScheduleId],
+      ))
       await deleteScheduleJob(request, token, scheduleId)
     }
   })
@@ -150,11 +182,13 @@ test('shows a history read error, retries the same page, and loads older runs', 
     await expect(history).toBeVisible()
     await expect(page.getByRole('alert').filter({ hasText: 'Failed to fetch execution history' })).toBeVisible()
     await expect(page.getByText('No executions yet')).toHaveCount(0)
+    await maybeCaptureScreenshot(page, 'schedule-history-retry.png')
     await page.getByRole('button', { name: 'Retry history' }).click()
     await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(10)
     await page.getByRole('button', { name: 'Next page' }).click()
     await expect(page.getByRole('cell', { name: 'Manual', exact: true })).toBeVisible()
     await expect(page.getByText('Dispatched', { exact: true })).toHaveCount(0)
+    await maybeCaptureScreenshot(page, 'schedule-history-older-runs.png')
     expect(requests).toEqual(['1', '1', '2'])
   } finally {
     await deleteScheduleJob(request, token, scheduleId)
