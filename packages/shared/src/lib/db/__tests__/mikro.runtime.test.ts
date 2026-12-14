@@ -3,18 +3,24 @@ import type { AppMikroORM, ObservablePool } from '../mikro'
 import type { DatabaseExecutionContext, DatabasePoolDescriptor } from '../runtime'
 
 const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+const ormStatesKey = Symbol.for('@open-mercato/shared.ormStates')
+const primaryPoolInstrumentationKey = Symbol.for('@open-mercato/shared.primaryPoolInstrumentation')
 const globals = globalThis as Record<symbol, unknown>
 const previousDatabaseUrl = process.env.DATABASE_URL
 
 beforeEach(() => {
   jest.resetModules()
   delete globals[runtimeKey]
+  delete globals[ormStatesKey]
+  delete globals[primaryPoolInstrumentationKey]
   process.env.DATABASE_URL = 'postgresql://test@127.0.0.1:1/disposable'
 })
 
 afterEach(() => {
   jest.restoreAllMocks()
   delete globals[runtimeKey]
+  delete globals[ormStatesKey]
+  delete globals[primaryPoolInstrumentationKey]
   if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL
   else process.env.DATABASE_URL = previousDatabaseUrl
 })
@@ -30,8 +36,13 @@ async function prepare(ready: () => Promise<void>, calls: string[], currentConte
   let initializePool: () => void = () => undefined
   const metadata = new Map<string, unknown>()
   let descriptor: DatabasePoolDescriptor | undefined
+  const executor = {}
+  const getClient = jest.fn(() => {
+    initializePool()
+    return executor
+  })
   const initialized = {
-    em: { getKysely: jest.fn(() => initializePool()) },
+    em: { getConnection: () => ({ getClient }) },
     getMetadata: () => ({ getAll: () => metadata }),
     config: { get: () => 'public' },
     close: jest.fn(async () => { calls.push('close') }),
@@ -44,6 +55,7 @@ async function prepare(ready: () => Promise<void>, calls: string[], currentConte
     },
     run: (_context, callback) => callback(),
     currentContext,
+    currentReadVisibilityKey: () => 'tenant-fixture',
     connectionUrl: (purpose, original) => purpose === 'maintenance' ? 'postgresql://maintenance@127.0.0.1:1/disposable' : original,
   })
   const initialize = jest.spyOn(MikroORM, 'init').mockImplementation(async (options) => {
@@ -53,7 +65,7 @@ async function prepare(ready: () => Promise<void>, calls: string[], currentConte
   })
   const { getOrm, registerOrmEntities } = await import('../mikro')
   registerOrmEntities([])
-  return { getOrm, initialize, initialized, pool, runtime, metadata, descriptor: () => descriptor }
+  return { getOrm, initialize, initialized, pool, runtime, metadata, executor, getClient, descriptor: () => descriptor }
 }
 
 it('exposes actual active ORM table metadata before the readiness barrier', async () => {
@@ -85,11 +97,13 @@ it('shares initialization and never publishes the ORM before asynchronous runtim
   const second = setup.getOrm()
   await new Promise<void>((resolve) => setImmediate(resolve))
   expect(setup.initialize).toHaveBeenCalledTimes(1)
-  expect(setup.initialized.em.getKysely).toHaveBeenCalledTimes(1)
+  expect(setup.getClient).toHaveBeenCalledTimes(1)
+  expect(setup.runtime.currentDatabaseReadVisibilityKey(setup.executor)).toBeUndefined()
   expect(published).toBe(false)
   allowReady()
   expect(await first).toBe(setup.initialized)
   expect(await second).toBe(setup.initialized)
+  expect(setup.runtime.currentDatabaseReadVisibilityKey(setup.executor)).toBe('tenant-fixture')
   await setup.initialized.close(true)
   setup.runtime.configureDatabasePool(setup.pool, { id: 'primary', purpose: 'runtime', tables: 'primary' }).dispose()
 })
@@ -115,7 +129,12 @@ it('keeps runtime and maintenance initializations and caches separate across ten
   setup.initialize.mockImplementation(async (options) => {
     const pool = Object.assign(new EventEmitter(), { connect: jest.fn(), totalCount: 0, idleCount: 0, waitingCount: 0 })
     const driver = options.driverOptions as { onPoolCreated(pool: ObservablePool): void }
-    return { ...setup.initialized, em: { getKysely: () => driver.onPoolCreated(pool) } } as unknown as AppMikroORM
+    const executor = {}
+    const getClient = jest.fn(() => executor).mockImplementationOnce(() => {
+      driver.onPoolCreated(pool)
+      return executor
+    })
+    return { ...setup.initialized, em: { getConnection: () => ({ getClient }) } } as unknown as AppMikroORM
   })
   const runtime = await setup.getOrm()
   expect(setup.descriptor()?.purpose).toBe('runtime')
@@ -123,6 +142,8 @@ it('keeps runtime and maintenance initializations and caches separate across ten
   const maintenance = await setup.getOrm()
   expect(setup.descriptor()?.purpose).toBe('maintenance')
   expect(maintenance).not.toBe(runtime)
+  expect(setup.runtime.currentDatabaseReadVisibilityKey(runtime.em.getConnection().getClient())).toBe('tenant-fixture')
+  expect(setup.runtime.currentDatabaseReadVisibilityKey(maintenance.em.getConnection().getClient())).toBeUndefined()
   expect(setup.initialize.mock.calls.map(([options]) => options.clientUrl)).toEqual([
     'postgresql://test@127.0.0.1:1/disposable', 'postgresql://maintenance@127.0.0.1:1/disposable',
   ])

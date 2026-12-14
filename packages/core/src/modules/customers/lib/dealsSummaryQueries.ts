@@ -1,6 +1,5 @@
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
-import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
-import { fetchStuckDealIds } from './stuckDeals'
+import { buildDealTimingSql } from './stuckDeals'
 
 type DateWindow = {
   start: Date
@@ -56,8 +55,7 @@ export type DealsSummaryQueryRows = {
   inflowSeriesRows: MonthlyCurrencyRow[]
   /** Deals won per trailing month and currency (won value trend). */
   wonSeriesRows: MonthlyCurrencyRow[]
-  overdueRows: Array<{ id: string }>
-  openStuckIds: string[]
+  attentionCount: string | number
 }
 
 export type DealsSummaryQueryInput = {
@@ -93,7 +91,8 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
 
   const connection = input.em.getConnection()
   const organizationPlaceholders = input.organizationIds.map(() => '?').join(',')
-  const scopeWhere = `tenant_id = ? AND organization_id IN (${organizationPlaceholders}) AND deleted_at IS NULL`
+  const scopeWhere = `customer_deals.tenant_id = ? AND customer_deals.organization_id IN (${organizationPlaceholders})
+    AND customer_deals.deleted_at IS NULL`
   const scopeValues: Array<string | number | null> = [input.tenantId, ...input.organizationIds]
   const openDealsPredicate = buildOpenDealPredicate(['open', 'in_progress'])
 
@@ -218,29 +217,13 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
     [...scopeValues, input.seriesStart.toISOString()],
   )
 
-  const overdueDealsPredicate = buildOpenDealPredicate(['open'])
-  const overdueRows = await connection.execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals
-      WHERE ${scopeWhere} AND ${overdueDealsPredicate.clause} AND expected_close_at IS NOT NULL AND expected_close_at < CURRENT_DATE`,
-    [...scopeValues, ...overdueDealsPredicate.values],
+  const timing = buildDealTimingSql({ mode: 'attention' })
+  const [attentionRow] = await connection.execute<Array<{ count: string | number }>>(
+    `SELECT COUNT(*) AS count FROM customer_deals
+      ${timing.joins}
+      WHERE ${scopeWhere} AND customer_deals.closure_outcome IS NULL AND (${timing.predicate})`,
+    [...timing.joinValues, ...scopeValues, ...timing.predicateValues],
   )
-
-  const stuckIdLists = await Promise.all(
-    input.organizationIds.map((organizationId) =>
-      fetchStuckDealIds(input.em as unknown as PgEntityManager, organizationId, input.tenantId),
-    ),
-  )
-  const stuckIdValues = Array.from(new Set(stuckIdLists.flat()))
-  let openStuckIds: string[] = []
-  if (stuckIdValues.length > 0) {
-    const stuckPlaceholders = stuckIdValues.map(() => '?').join(',')
-    const openStuckRows: Array<{ id: string }> = await connection.execute<Array<{ id: string }>>(
-      `SELECT id FROM customer_deals
-        WHERE ${scopeWhere} AND ${openDealsPredicate.clause} AND id IN (${stuckPlaceholders})`,
-      [...scopeValues, ...openDealsPredicate.values, ...stuckIdValues],
-    )
-    openStuckIds = openStuckRows.map((row) => row.id)
-  }
 
   return {
     openRows,
@@ -250,7 +233,6 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
     seriesRows,
     inflowSeriesRows,
     wonSeriesRows,
-    overdueRows,
-    openStuckIds,
+    attentionCount: attentionRow?.count ?? 0,
   }
 }

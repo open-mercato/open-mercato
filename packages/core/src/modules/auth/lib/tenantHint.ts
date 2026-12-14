@@ -1,10 +1,10 @@
 /**
  * Tenant continuity hints for unauthenticated auth navigation.
  *
- * The `tenant` query parameter is a navigation hint only — it tells the login
- * entry which tenant the user was already resolved to so it can show tenant
- * branding instead of the generic form. It is never authorization, and it must
- * only ever be derived from a server-resolved user, never from request input.
+ * The `tenant` query parameter carries the selected tenant between auth pages.
+ * The login page uses it for branding and auth routes use it to scope lookups.
+ * Reset and invitation email links and completed-reset redirects must derive
+ * their tenant hint from the server-resolved user.
  */
 
 const TENANT_HINT_PARAM = 'tenant'
@@ -34,9 +34,8 @@ export function withTenantHintUrl(url: string, tenantId: TenantHintSource): stri
 }
 
 /**
- * Adds the tenant hint to an app-relative path (the redirect handed back to the
- * browser after a successful reset). Returns the path unchanged for tenantless
- * users. Encoding and replace-don't-duplicate semantics match
+ * Adds the tenant hint to an app-relative auth path. Returns the path unchanged
+ * when no tenant is selected. Encoding and replace-don't-duplicate semantics match
  * {@link withTenantHintUrl}.
  */
 export function withTenantHintPath(path: string, tenantId: TenantHintSource): string {

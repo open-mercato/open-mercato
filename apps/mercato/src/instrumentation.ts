@@ -51,6 +51,13 @@ export async function register(): Promise<void> {
       await initializeQueueProviders(queueManifest.queueProviders, {
         qualifications: queueManifest.queueRouteQualifications,
       })
+      const { initializeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
+      const schedulerManifest = await import('@/.mercato/generated/scheduler-providers.generated')
+      await initializeSchedulerTriggerProviders(schedulerManifest.schedulerProviders)
+      const { setRateLimitProviderRegistrations, prepareRateLimitProviderSelection } = await import('@open-mercato/shared/lib/ratelimit/provider')
+      const rateLimitManifest = await import('@/.mercato/generated/rate-limit-providers.generated')
+      setRateLimitProviderRegistrations(rateLimitManifest.rateLimitProviders)
+      await prepareRateLimitProviderSelection()
     } catch (error) {
       const nodeProcess = process
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

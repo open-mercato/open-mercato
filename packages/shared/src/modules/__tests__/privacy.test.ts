@@ -5,7 +5,9 @@ import {
   getPrivacyDeclarations,
   normalizePrivacyIdentifier,
   normalizePrivacyIdentifierValue,
+  privacyErasePendingSchema,
   privacyRequestSchema,
+  resolveEffectiveEraseMode,
   validatePrivacyDeclaration,
   type PrivacyModuleDeclaration,
 } from '../privacy'
@@ -183,6 +185,81 @@ describe('privacy module contract', () => {
       ])
       expect(collected).toHaveLength(1)
       expect(collected[0].moduleId).toBe('auth')
+    })
+
+    it('accepts derived-store-only post_erase declarations with empty tables', () => {
+      const searchDecl: PrivacyModuleDeclaration = {
+        dataClasses: [
+          {
+            id: 'search.indexes',
+            subjectKinds: [],
+            tables: [],
+            handler: 'searchPrivacyHandler',
+            eraseMode: 'delete',
+            erasePhase: 'post_erase',
+            eraseOrder: 50,
+            supportedEraseModes: ['anonymize', 'hard_delete'],
+            capabilities: ['post_erase'],
+            derivedStores: ['meilisearch', 'vector_index', 'search_tokens'],
+          },
+        ],
+      }
+      expect(validatePrivacyDeclaration('search', searchDecl)).toEqual(searchDecl)
+    })
+
+    it('rejects post_erase class whose explicit capabilities omit post_erase', () => {
+      expect(() =>
+        validatePrivacyDeclaration('search', {
+          dataClasses: [
+            {
+              id: 'search.indexes',
+              subjectKinds: [],
+              tables: [],
+              handler: 'searchPrivacyHandler',
+              eraseMode: 'delete',
+              erasePhase: 'post_erase',
+              capabilities: ['export'],
+              derivedStores: ['meilisearch'],
+            },
+          ],
+        }),
+      ).toThrow(/post_erase/)
+    })
+  })
+
+  describe('resolveEffectiveEraseMode', () => {
+    it('prefers explicit mode over deprecated prefer and defaultMode', () => {
+      expect(resolveEffectiveEraseMode({ dryRun: false, mode: 'hard_delete', prefer: 'anonymize' }, 'anonymize')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: false, mode: 'anonymize', prefer: 'delete' }, 'delete')).toBe('anonymize')
+    })
+
+    it('bridges deprecated prefer values and falls back to defaultMode', () => {
+      expect(resolveEffectiveEraseMode({ dryRun: true, prefer: 'delete' }, 'anonymize')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: true, prefer: 'anonymize' }, 'delete')).toBe('anonymize')
+      expect(resolveEffectiveEraseMode({ dryRun: true }, 'delete')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: true }, 'anonymize')).toBe('anonymize')
+    })
+  })
+
+  describe('privacyErasePendingSchema', () => {
+    it('validates bounded pending refs with explicit nullable organizationId', () => {
+      const orgId = '00000000-0000-4000-8000-000000000002'
+      expect(
+        privacyErasePendingSchema.safeParse({
+          refs: [
+            { entityType: 'customers:customer_entity', recordId: 'rec-1', organizationId: orgId },
+            { entityType: 'auth:user', recordId: 'usr-1', organizationId: null },
+          ],
+          fileIds: ['file-1'],
+          cursor: 'batch:2',
+        }).success,
+      ).toBe(true)
+
+      expect(
+        privacyErasePendingSchema.safeParse({
+          refs: [{ entityType: 'customers:customer_entity', recordId: 'rec-1' }],
+        }).success,
+      ).toBe(false)
     })
   })
 })

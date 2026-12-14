@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import type { KyselyPolicyExecutor } from '@open-mercato/shared/lib/encryption/policyMemo'
 import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { CustomFieldKindMap } from '@open-mercato/shared/lib/custom-fields/kinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -23,7 +24,7 @@ export type TokenDecryptStatus = DecryptStatus & {
 export async function decryptIndexDocForTokens(
   entityType: string,
   doc: Record<string, unknown>,
-  scope: { tenantId: string | null; organizationId: string | null; em?: EntityManager },
+  scope: { tenantId: string | null; organizationId: string | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   service: TenantDataEncryptionService | null,
   cache: Map<string | null, string | null>,
   status: TokenDecryptStatus,
@@ -58,7 +59,7 @@ export type TokenDocDecryptor = {
   decryptDoc: (
     entityType: string,
     doc: Record<string, unknown>,
-    scope: { organizationId: string | null; tenantId: string | null; em?: EntityManager },
+    scope: { organizationId: string | null; tenantId: string | null; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
   ciphertextGuard: () => boolean
   keyUnavailableCount: () => number
@@ -85,7 +86,12 @@ export function createTokenDocDecryptor(
       const decrypted = await decryptIndexDocForTokens(
         entityType,
         doc,
-        { tenantId, organizationId: scope.organizationId ?? null, ...(scope.em ? { em: scope.em } : {}) },
+        {
+          tenantId,
+          organizationId: scope.organizationId ?? null,
+          ...(scope.em ? { em: scope.em } : {}),
+          ...(scope.trx ? { trx: scope.trx } : {}),
+        },
         encryption,
         dekKeyCache,
         status,

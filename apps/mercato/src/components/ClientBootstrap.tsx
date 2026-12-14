@@ -5,8 +5,19 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { setInjectionRegistryError } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleOverrideDomain } from '@open-mercato/shared/modules/overrides'
+import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guided-tours/registry-loader'
 
 const logger = createLogger('app').child({ component: 'ClientBootstrap' })
+
+export async function loadGuidedTourRegistryChunks() {
+  const [anchors, tours] = await Promise.all([
+    import('@/.mercato/generated/tour-anchors.generated'),
+    import('@/.mercato/generated/guided-tours.generated'),
+  ])
+  return { tourAnchorEntries: anchors.tourAnchorEntries, guidedTourEntries: tours.guidedTourEntries }
+}
+
+registerGuidedTourRegistryLoader(loadGuidedTourRegistryChunks)
 
 // The registries below are also registered by the server bootstrap, which applies
 // `src/modules.ts` overrides first. Re-registering them in the browser without the

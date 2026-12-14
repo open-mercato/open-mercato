@@ -7,8 +7,15 @@ import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
 import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
 
+export type OnboardingTermsSnapshot = {
+  termsDocumentId: string | null
+  termsDocumentVersion: number | null
+  termsDocumentContentHash: string | null
+}
+
 type CreateRequestOptions = {
   expiresInHours?: number
+  termsSnapshot?: OnboardingTermsSnapshot | null
 }
 
 const RESEND_WINDOW_MS = 10 * 60 * 1000
@@ -63,6 +70,9 @@ export class OnboardingService {
         locale: input.locale ?? existing?.locale ?? 'en',
         termsAccepted: true,
         marketingConsent: input.marketingConsent ?? false,
+        termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
+        termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
+        termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
         passwordHash,
         expiresAt,
         processingStartedAt: null,
