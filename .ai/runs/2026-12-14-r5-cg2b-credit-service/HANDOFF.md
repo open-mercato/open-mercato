@@ -1,26 +1,24 @@
 # Handoff — 2026-12-14-r5-cg2b-credit-service
 
-**Last updated:** 2026-12-14T15:39:33Z
+**Last updated:** 2026-12-14T17:10:13Z
 **Branch:** feat/r5-cg2b-credit-service
-**PR:** https://github.com/open-mercato/open-mercato/pull/12565 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 90f86aa19e — feat(customer_groups): register the scoped customerCreditService and customerCreditServiceFactory keys
+**PR:** https://github.com/open-mercato/open-mercato/pull/12565
+**Current phase/step:** complete (all Tasks done)
+**Last code commit:** 14769f0aff — test(customer_groups): make the lost-race savepoint case fail without the isolated savepoint
 
 ## What just happened
-- Phase 1 landed (Steps 1.1–1.5): identity read, the credit service with Money amounts, events after commit with the factory drain, the scoped DI keys. Checkpoint 1 is green (checkpoint-1-checks.md).
+- All Steps landed. The independent review's findings are fixed (2.3-review-fix, 2.4-review-fix), and its re-review reports no actionable findings. The final gate is recorded in final-gate-checks.md.
 
 ## Next concrete action
-- Step 2.1 — Real-Postgres concurrency and Money suite (`services/__tests__/customerCreditService.concurrency.integration.test.ts`).
+- A human reviews the PR, and CI runs now that it is out of draft.
 
 ## Blockers / open questions
-- none
+- none. Spec follow-up for later steps: RL-18 (CG6 depends on CG1 and CG2b) still needs its one-line §14 amendment before CG6.
 
 ## Environment caveats
-- Dev runtime runnable: not needed (no UI, no route)
-- Browser / UI checks: skipped — the step adds no UI
-- Database/migration state: clean (no migration; real-Postgres suites run on testcontainers, Docker available)
-- PR lock: run id 60975a5c-ebc3-4e2d-acbb-71c02590479f, claim comment 7704081216, lock ref `refs/om-locks/pr-12565` at c7188d6d40f4999fe0e55b5e2a95492ded968a39
+- Local `yarn test` has environmental failures outside this diff (pl_PL locale, CPU budget under load, bwrap sandbox). CI is authoritative.
+- No `db:migrate` was run anywhere. The real-Postgres suites use throwaway testcontainers.
 
 ## Worktree
 - Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-cg2b-credit-service-20261214-161616
-- Created this run: yes
+- Created this run: yes (removed at run end)

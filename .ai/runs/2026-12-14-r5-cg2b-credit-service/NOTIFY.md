@@ -19,3 +19,11 @@
 - Decision: `getAccountExposure` answers `no_account` for an account the scope cannot see (D13); a `Money` exposure needs the account currency.
 - Decision: a reserve replay whose entry sits on another account of the same organization and currency is still a replay (reference behaviour, R1); its `check` describes that entry's account.
 - UI pass skipped: no UI in this step.
+
+## 2026-12-14T16:05:00Z — subagent delegation
+- An independent review subagent (general-purpose, read-only, no author conclusions) reviewed the PR diff against the spec, the brief, the reference and the checklists while the final gate ran. It re-reviewed the fix commits afterwards.
+
+## 2026-12-14T17:10:13Z — review and final gate
+- Review findings fixed in e8821affa3 (2.3-review-fix): the savepoint now opens with `{ clear: true }`; the reviewer first rated this major and later corrected it to minor, because the leak needs a caller `em` in `FlushMode.COMMIT`. A reserve key held by another account of the same organization now answers `idempotency_key_mismatch`. This reverses the checkpoint-1 decision to keep the reference's cross-account replay, which conflicted with §13 second-company isolation. `hasRelease` and `computeOpenAmount` filter on organization. A spec line records the settle lock order.
+- 14769f0aff (2.4-review-fix): the real-Postgres lost-race case now fails without the fix (verified both ways). Re-review: no actionable findings.
+- Final gate: green except `yarn test`. Its failures are environmental and outside this diff (cli CPU budget under load, pl_PL locale, bwrap sandbox); details are in final-gate-checks.md. Playwright is left to CI.
