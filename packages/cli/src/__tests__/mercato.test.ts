@@ -156,6 +156,7 @@ function mockDevServerEnvironment() {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1149,6 +1150,7 @@ describe('init command failure output', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1203,6 +1205,7 @@ describe('init command failure output', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1225,14 +1228,17 @@ describe('init command failure output', () => {
   })
 
   it.each([
-    { configsEnabled: true, expectedRestoreCount: 1 },
-    { configsEnabled: false, expectedRestoreCount: 0 },
-  ])('keeps init successful in a lean preset with Configs enabled: $configsEnabled', async ({
+    { configsEnabled: true, expectedRestoreCount: 1, customOwner: false },
+    { configsEnabled: false, expectedRestoreCount: 0, customOwner: false },
+    { configsEnabled: false, expectedRestoreCount: 0, customOwner: true },
+  ])('keeps init successful in a lean preset (Configs: $configsEnabled, custom owner: $customOwner)', async ({
     configsEnabled,
     expectedRestoreCount,
+    customOwner,
   }) => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation()
 
     const configsRestoreDefaults = jest.fn().mockResolvedValue(undefined)
     const authSetup = jest.fn().mockResolvedValue(undefined)
@@ -1265,6 +1271,7 @@ describe('init command failure output', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1273,6 +1280,7 @@ describe('init command failure output', () => {
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
         getAppDir: () => '/tmp/test-app',
+        isMonorepo: () => false,
       }),
     }))
     jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
@@ -1314,10 +1322,15 @@ describe('init command failure output', () => {
     )
 
     const mercato = await import('../mercato')
-    const exitCode = await mercato.run(['node', 'mercato', 'init'])
+    const args = customOwner ? ['--email=owner@example.invalid'] : []
+    const exitCode = await mercato.run(['node', 'mercato', 'init', ...args])
 
     expect(exitCode).toBe(0)
     expect(consoleErrorSpy).not.toHaveBeenCalled()
+    const setupWarnings = consoleWarnSpy.mock.calls.filter(([message]) =>
+      String(message).includes('OM_INIT_SUPERADMIN_EMAIL'),
+    )
+    expect(setupWarnings).toHaveLength(customOwner ? 1 : 0)
     expect(consoleLogSpy).toHaveBeenCalledWith(
       '⏭️  Skipping "feature_toggles:seed-defaults" — module not enabled',
     )
@@ -1341,6 +1354,7 @@ describe('init command failure output', () => {
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+    consoleWarnSpy.mockRestore()
   })
 
   it('aborts init with nonzero exit and never runs auth setup when configs restore-defaults fails', async () => {
@@ -1378,6 +1392,7 @@ describe('init command failure output', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1465,6 +1480,7 @@ describe('init command failure output', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1473,6 +1489,7 @@ describe('init command failure output', () => {
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
         getAppDir: () => '/tmp/test-app',
+        isMonorepo: () => true,
       }),
     }))
     jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
@@ -1980,6 +1997,7 @@ describe('init on an already initialized database', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2129,6 +2147,7 @@ describe('init on a database that does not exist yet (#8974)', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2365,6 +2384,7 @@ describe('generate post-step structural invalidation', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2415,6 +2435,7 @@ describe('generate post-step structural invalidation', () => {
       generateBackupStorageProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateSearchTokenProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateSchedulerProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateRateLimitProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2475,6 +2496,7 @@ describe('generate post-step structural invalidation', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2520,6 +2542,7 @@ describe('generate post-step structural invalidation', () => {
       generateBackupStorageProviders: generate,
       generateSearchTokenProviders: generate,
       generateSchedulerProviders: generate,
+      generateRateLimitProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2633,6 +2656,7 @@ describe('server dev managed process exits', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2687,6 +2711,7 @@ describe('server dev managed process exits', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3065,6 +3090,7 @@ describe('server dev managed process exits', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3227,6 +3253,7 @@ describe('server dev managed process exits', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3554,6 +3581,7 @@ describe('server start managed process exits', () => {
     generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
+    generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({

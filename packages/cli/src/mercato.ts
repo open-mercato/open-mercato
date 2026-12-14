@@ -30,7 +30,7 @@ import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/conne
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -996,6 +996,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getBackupStorageProviderManifestPaths },
     { getSearchTokenProviderManifestPaths },
     { getSchedulerProviderManifestPaths },
+    { getRateLimitProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1010,6 +1011,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/backup-storage-providers'),
     import('./lib/generators/search-token-providers'),
     import('./lib/generators/scheduler-providers'),
+    import('./lib/generators/rate-limit-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1061,6 +1063,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       schedulerProviderInputs: getSchedulerProviderManifestPaths(resolver.getAppDir()),
+      rateLimitProviderInputs: getRateLimitProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1434,7 +1437,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders, generateSchedulerProviders, generateRateLimitProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1449,6 +1452,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateBackupStorageProviders({ resolver, quiet: true })
       await generateSearchTokenProviders({ resolver, quiet: true })
       await generateSchedulerProviders({ resolver, quiet: true })
+      await generateRateLimitProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1734,6 +1738,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         color: process.env.NO_COLOR === undefined && (summaryColor ?? (Boolean(process.stdout.isTTY) || parseBooleanToken(process.env.FORCE_COLOR) === true)),
       })
       for (const line of summary) console.log(line)
+      const standaloneDevWarning = !ephemeralDatabaseGuard && resolveStandaloneDevSuperadminWarning({ email, password })
+      if (standaloneDevWarning && !resolver.isMonorepo()) console.warn(standaloneDevWarning)
 
       return 0
     } catch (error: unknown) {

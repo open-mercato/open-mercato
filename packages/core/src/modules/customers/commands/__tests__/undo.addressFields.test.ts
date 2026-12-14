@@ -399,16 +399,17 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     })
   })
 
-  it('only captures address custom values for parent deletion and decodes the decrypted JSON', async () => {
+  it('omits addresses from update snapshots and decodes their custom values for delete undo', async () => {
     const { manager, state } = createManager(kind, true)
     state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
     const ctx = createContext(manager)
     const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
     const update = commandRegistry.get(`${commands}.update`) as CommandHandler
     const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
-    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before
     const deleteSnapshot = (await remove.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
-    expect(updateSnapshot.addresses[0]).not.toHaveProperty('addressCustomValues')
+    expect(updateSnapshot).toBeDefined()
+    expect(updateSnapshot).not.toHaveProperty('addresses')
     expect(deleteSnapshot.addresses[0].addressCustomValues).toEqual({ delivery_note: 'Reception' })
   })
 

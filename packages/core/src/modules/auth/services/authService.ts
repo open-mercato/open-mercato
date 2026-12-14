@@ -214,8 +214,14 @@ export class AuthService {
     return { user, roles, session: sess }
   }
 
-  async requestPasswordReset(email: string) {
-    const user = await this.findUserByEmail(email)
+  async requestPasswordReset(email: string, tenantId?: string) {
+    let user: User | null
+    if (tenantId) {
+      user = await this.findUserByEmailAndTenant(email, tenantId)
+    } else {
+      const users = await this.findUsersByEmail(email)
+      user = users.length === 1 ? users[0] : null
+    }
     if (!user) return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {
