@@ -4,6 +4,10 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SearchService } from '@open-mercato/search'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
+import type {
+  VectorStoreActiveDescriptor,
+  VectorStoreResolver,
+} from '../../../../vector/provider'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
@@ -41,6 +45,8 @@ type SearchSettings = {
   fulltextConfigured: boolean
   fulltextStats: FulltextStats | null
   vectorConfigured: boolean
+  vectorAvailable?: boolean
+  vectorStoreStatus?: VectorStoreActiveDescriptor | null
   tokensEnabled: boolean
   defaultStrategies: string[]
   /** @deprecated Use fulltextReindexLock or vectorReindexLock instead */
@@ -129,6 +135,22 @@ export async function GET(req: Request) {
       process.env.OLLAMA_BASE_URL
     )
 
+    let vectorStoreStatus: VectorStoreActiveDescriptor | null = null
+    try {
+      const resolver = container.resolve<VectorStoreResolver>('vectorStoreResolver')
+      if (resolver) {
+        vectorStoreStatus = await resolver.getActiveStoreDescriptor()
+      }
+    } catch {
+      vectorStoreStatus = null
+    }
+    const vectorStrategyStatus = strategies.find((s) => s.id === 'vector')
+    const vectorAvailable = vectorConfigured && (
+      vectorStoreStatus
+        ? vectorStoreStatus.status === 'ready'
+        : (vectorStrategyStatus?.available ?? false)
+    )
+
     const tokensEnabled = process.env.OM_SEARCH_ENABLED !== 'false'
 
     // Check for active reindex locks with heartbeat-based stale detection
@@ -176,6 +198,8 @@ export async function GET(req: Request) {
         fulltextConfigured,
         fulltextStats,
         vectorConfigured,
+        vectorAvailable,
+        vectorStoreStatus,
         tokensEnabled,
         defaultStrategies,
         reindexLock,
