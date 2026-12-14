@@ -55,6 +55,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
   list: {
     schema: processExecutionListQuerySchema,
     entityId: ENTITY_TYPE,
+    // Definition history tracks writes from commands and workflow events outside this CRUD route.
+    cacheScope: (query) => query.processDefinitionId ? null : undefined,
     fields: [
       'id',
       'workflow_instance_id',

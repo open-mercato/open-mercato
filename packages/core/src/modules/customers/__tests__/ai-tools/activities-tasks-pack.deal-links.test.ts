@@ -4,6 +4,7 @@
  * only what those entities map: the `deal` / `person` / `company` relations and
  * no tenant or organization column.
  */
+import './scope-fixture'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -18,10 +19,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,

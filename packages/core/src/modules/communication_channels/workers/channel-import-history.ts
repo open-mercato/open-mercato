@@ -1,9 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ResolveOptions } from 'awilix'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 import {
+  COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
 } from '../commands/ingest-inbound-message'
@@ -23,6 +25,7 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -46,7 +49,7 @@ export const metadata: WorkerMeta = {
 }
 
 type HandlerContext = JobContext & {
-  resolve: <T = unknown>(name: string) => T
+  resolve: <T = unknown>(name: string, options?: ResolveOptions) => T
 }
 
 type CredentialsServiceLike = {
@@ -68,7 +71,11 @@ export default async function handle(
   const payload = job.payload
   const { progressJobId, channelId, sinceDays, contactEmails, maxMessages, scope } = payload
 
-  const progressService = ctx.resolve<ProgressService>('progressService')
+  const progressService = ctx.resolve<ProgressService | undefined>('progressService', { allowUnregistered: true })
+  if (!progressService) {
+    logger.warn('Skipping history import because the progress module is disabled', { channelId, progressJobId })
+    return
+  }
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -137,13 +144,13 @@ export default async function handle(
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
       } catch {
         credentials = {}
       }
     }
     const refreshed = await refreshCredentialsIfNeeded(
-      { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+      { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
       { credentialsService },
     )
     credentials = refreshed.credentials
@@ -153,9 +160,11 @@ export default async function handle(
     const commandCtx = {
       container: containerProxy as never,
       auth: null,
+      tenantId: scope.tenantId,
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
+      syncOrigin: COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
     }
 
     let cursor: string | undefined

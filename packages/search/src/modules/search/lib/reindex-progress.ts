@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
@@ -34,6 +35,7 @@ async function findActiveJob(
   tenantId: string,
   organizationId?: string | null,
 ): Promise<ProgressJob | null> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('progress')) return null
   return em.findOne(
     ProgressJob,
     {

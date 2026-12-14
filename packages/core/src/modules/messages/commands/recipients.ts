@@ -71,11 +71,22 @@ function buildLog(actionLabel: string, payload: RecipientUndoPayload, input: Rec
   }
 }
 
-function applyRecipientSnapshot(recipient: MessageRecipient, snapshot: MessageRecipientSnapshot) {
-  recipient.status = snapshot.status
-  recipient.readAt = toDate(snapshot.readAt)
-  recipient.archivedAt = toDate(snapshot.archivedAt)
-  recipient.deletedAt = toDate(snapshot.deletedAt)
+const undoRecipientMutation: NonNullable<CommandHandler['undo']> = async ({ logEntry, ctx }) => {
+  const before = extractUndoPayload<RecipientUndoPayload>(logEntry)?.before
+  if (!before) return
+
+  const em = ctx.container.resolve('em') as EntityManager
+  await em.nativeUpdate(MessageRecipient, {
+    id: before.id,
+    messageId: before.messageId,
+    recipientUserId: before.recipientUserId,
+    deletedAt: null,
+    status: { $ne: 'deleted' },
+  }, {
+    status: before.status,
+    readAt: toDate(before.readAt),
+    archivedAt: toDate(before.archivedAt),
+  })
 }
 
 async function emitRecipientMutationEvent(
@@ -128,16 +139,7 @@ const markReadCommand: CommandHandler<unknown, { ok: true }> = {
       after: (snapshots.after as MessageRecipientSnapshot | undefined) ?? null,
     }, parsed)
   },
-  undo: async ({ logEntry, ctx }) => {
-    const undo = extractUndoPayload<RecipientUndoPayload>(logEntry)
-    const before = undo?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const recipient = await em.findOne(MessageRecipient, { id: before.id })
-    if (!recipient) return
-    applyRecipientSnapshot(recipient, before)
-    await em.flush()
-  },
+  undo: undoRecipientMutation,
 }
 
 const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
@@ -173,16 +175,7 @@ const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
       after: (snapshots.after as MessageRecipientSnapshot | undefined) ?? null,
     }, parsed)
   },
-  undo: async ({ logEntry, ctx }) => {
-    const undo = extractUndoPayload<RecipientUndoPayload>(logEntry)
-    const before = undo?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const recipient = await em.findOne(MessageRecipient, { id: before.id })
-    if (!recipient) return
-    applyRecipientSnapshot(recipient, before)
-    await em.flush()
-  },
+  undo: undoRecipientMutation,
 }
 
 const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
@@ -218,16 +211,7 @@ const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
       after: (snapshots.after as MessageRecipientSnapshot | undefined) ?? null,
     }, parsed)
   },
-  undo: async ({ logEntry, ctx }) => {
-    const undo = extractUndoPayload<RecipientUndoPayload>(logEntry)
-    const before = undo?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const recipient = await em.findOne(MessageRecipient, { id: before.id })
-    if (!recipient) return
-    applyRecipientSnapshot(recipient, before)
-    await em.flush()
-  },
+  undo: undoRecipientMutation,
 }
 
 const unarchiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
@@ -263,16 +247,7 @@ const unarchiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
       after: (snapshots.after as MessageRecipientSnapshot | undefined) ?? null,
     }, parsed)
   },
-  undo: async ({ logEntry, ctx }) => {
-    const undo = extractUndoPayload<RecipientUndoPayload>(logEntry)
-    const before = undo?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const recipient = await em.findOne(MessageRecipient, { id: before.id })
-    if (!recipient) return
-    applyRecipientSnapshot(recipient, before)
-    await em.flush()
-  },
+  undo: undoRecipientMutation,
 }
 
 registerCommand(markReadCommand)

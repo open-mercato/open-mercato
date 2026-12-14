@@ -49,6 +49,8 @@ test('TC-TT-026: report exports enforce rates.view across the live CSV and PDF A
   const roleIds: string[] = []
   const userIds: string[] = []
   const viewerContexts: APIRequestContext[] = []
+  const viewerMemberIds: string[] = []
+  const viewerAssignmentIds: string[] = []
   let customer: TestCustomerFixture | null = null
   let memberId: string | null = null
   let projectId: string | null = null
@@ -106,12 +108,21 @@ test('TC-TT-026: report exports enforce rates.view across the live CSV and PDF A
         organizations: [organizationId],
       })
       const email = `qa-tt-026-${stamp}-${canSeeMoney}@example.com`
-      userIds.push(await createUserFixture(request, superadminToken, {
+      const userId = await createUserFixture(request, superadminToken, {
         email,
         password,
         organizationId,
         roles: [roleId],
         name: `QATT26 viewer ${stamp}`,
+      })
+      userIds.push(userId)
+      const viewerMemberId = await createRecord(request, adminToken, MEMBERS_PATH, {
+        displayName: `QATT26 viewer ${stamp} ${canSeeMoney}`,
+        userId,
+      })
+      viewerMemberIds.push(viewerMemberId)
+      viewerAssignmentIds.push(await createRecord(request, adminToken, `${PROJECTS_PATH}/${projectId}/employees`, {
+        staffMemberId: viewerMemberId, status: 'active', assignedStartDate: PERIOD_FROM,
       }))
       const viewerRequest = await playwrightRequest.newContext()
       viewerContexts.push(viewerRequest)
@@ -145,6 +156,12 @@ test('TC-TT-026: report exports enforce rates.view across the live CSV and PDF A
     for (const viewerContext of viewerContexts) await viewerContext.dispose()
     await deleteEntityByPathIfExists(request, adminToken, reportId ? `${REPORTS_PATH}?id=${reportId}` : null)
     await deleteEntityByPathIfExists(request, adminToken, entryId ? `${ENTRIES_PATH}?id=${entryId}` : null)
+    for (const id of viewerAssignmentIds) {
+      await deleteEntityByPathIfExists(request, adminToken, `${PROJECTS_PATH}/${projectId}/employees?id=${id}`)
+    }
+    for (const id of viewerMemberIds) {
+      await deleteEntityByPathIfExists(request, adminToken, `${MEMBERS_PATH}?id=${id}`)
+    }
     await deleteEntityByPathIfExists(request, adminToken, projectId ? `${PROJECTS_PATH}?id=${projectId}` : null)
     await deleteEntityByPathIfExists(request, adminToken, memberId ? `${MEMBERS_PATH}?id=${memberId}` : null)
     if (customer) await customer.cleanup()

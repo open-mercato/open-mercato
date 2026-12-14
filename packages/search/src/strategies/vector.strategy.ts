@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { createHash } from 'crypto'
 import type {
   SearchStrategy,
@@ -7,7 +8,7 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { VectorDriver, VectorDriverDocument } from '../vector/types'
+import type { VectorDriver, VectorDriverDocument, VectorDriverListParams } from '../vector/types'
 import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -57,6 +58,10 @@ export class VectorSearchStrategy implements SearchStrategy {
     return this.vectorDriver.supportsIndexDocFilter === true
   }
 
+  get supportsAccessTerms(): boolean {
+    return this.vectorDriver.supportsAccessTerms === true
+  }
+
   private readonly defaultLimit: number
   private readonly encryptionService: TenantDataEncryptionService | null
   private ready = false
@@ -86,6 +91,8 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (!this.readyPromise) {
       this.readyPromise = this.vectorDriver.ensureReady().then(() => {
         this.ready = true
+      }).finally(() => {
+        this.readyPromise = null
       })
     }
     return this.readyPromise
@@ -95,6 +102,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -108,10 +116,12 @@ export class VectorSearchStrategy implements SearchStrategy {
       organizationIds?: string[] | null
       entityIds?: EntityId[]
       indexDocFilter?: SearchOptions['indexDocFilter']
+      accessRestrictions?: SearchOptions['accessRestrictions']
     } = {
       tenantId: options.tenantId,
       entityIds: options.entityTypes as EntityId[],
       ...(options.indexDocFilter ? { indexDocFilter: options.indexDocFilter } : {}),
+      ...(options.accessRestrictions?.length ? { accessRestrictions: options.accessRestrictions } : {}),
     }
 
     if (organizationIds) {
@@ -140,7 +150,7 @@ export class VectorSearchStrategy implements SearchStrategy {
         links: hit.links ?? null,
         payload: hit.payload ?? null,
       }, this.encryptionService)
-      const presenter = this.encryptionService?.isEnabled?.()
+      const presenter = isEncryptedReadEnabled(this.encryptionService)
         ? {
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,
@@ -206,6 +216,14 @@ export class VectorSearchStrategy implements SearchStrategy {
     await this.vectorDriver.delete(entityId, recordId, tenantId)
   }
 
+  async deleteAndWait(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (this.vectorDriver.deleteForPrivacy) {
+      await this.vectorDriver.deleteForPrivacy(entityId, recordId, tenantId)
+      return
+    }
+    await this.delete(entityId, recordId, tenantId)
+  }
+
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
     await this.ensureReady()
     if (this.vectorDriver.purge) {
@@ -256,13 +274,7 @@ export class VectorSearchStrategy implements SearchStrategy {
   /**
    * List entries in the vector index (for admin/debugging).
    */
-  async listEntries(options: {
-    tenantId: string
-    organizationId?: string | null
-    entityId?: string
-    limit?: number
-    offset?: number
-  }): Promise<Array<{
+  async listEntries(options: VectorDriverListParams): Promise<Array<{
     entityId: string
     recordId: string
     tenantId: string
@@ -271,16 +283,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     url?: string
   }>> {
     await this.ensureReady()
-    // Delegate to vector driver's list method if available
-    const listMethod = (this.vectorDriver as unknown as {
-      list?: (options: {
-        tenantId: string
-        organizationId?: string | null
-        entityId?: string
-        limit?: number
-        offset?: number
-      }) => Promise<unknown[]>
-    }).list
+    const listMethod = this.vectorDriver.list
 
     if (typeof listMethod === 'function') {
       const entries = await listMethod.call(this.vectorDriver, options)

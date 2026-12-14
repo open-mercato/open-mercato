@@ -1,6 +1,7 @@
 import type { Kysely } from 'kysely'
 import { replaceSearchTokensForRecord } from '@open-mercato/core/modules/query_index/lib/search-tokens'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import type { IndexableRecord } from '../types'
 
 /**
@@ -31,6 +32,7 @@ type Matcher = (row: StoredRow) => boolean
 const columnOf = (row: StoredRow, column: string): unknown => (row as unknown as Record<string, unknown>)[column]
 
 function createSearchTokenStore() {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const rows: StoredRow[] = []
   let nextId = 1
 

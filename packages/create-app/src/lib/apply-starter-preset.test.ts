@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolvePreset, generateModulesTs, applyStarterPreset } from './apply-starter-preset.js'
-import { STARTER_PRESETS, type ModuleEntry } from './starter-presets.js'
+import { STARTER_PRESETS, VALID_PRESET_IDS, type ModuleEntry } from './starter-presets.js'
+import { findMissingModuleContributions, PLATFORM_KERNEL } from '../../../cli/src/lib/module-coupling/analyze.js'
+import { buildModuleIndex, missingModuleRequirements, resolveIndexedModule } from '../../../cli/src/lib/module-index.js'
+import { createResolver } from '../../../cli/src/lib/resolver.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -59,10 +63,10 @@ test('resolvePreset: empty returns 13-module list', () => {
   assert.deepEqual(result.filesToRemove, [])
 })
 
-test('resolvePreset: crm returns 25-module list extending empty (includes attachments + messages + currencies + progress + integrations + communication_channels + channel_imap + channel_gmail + scheduler + ai_assistant + search)', () => {
+test('resolvePreset: crm returns 26-module list extending empty (includes attachments + messages + currencies + progress + integrations + communication_channels + channel_imap + channel_gmail + channel_ms365 + scheduler + ai_assistant + search)', () => {
   const result = resolvePreset('crm')
   assert.equal(result.isClassic, false)
-  assert.equal(result.modules.length, 25)
+  assert.equal(result.modules.length, 26)
   const ids = result.modules.map((m) => m.id)
   assert.ok(ids.includes('auth'))
   assert.ok(ids.includes('directory'))
@@ -85,13 +89,14 @@ test('resolvePreset: crm returns 25-module list extending empty (includes attach
   // hub only persists credentials through integrations and only shows connect buttons for a
   // provider module that injects into profile:communication-channels:connect (issue #6169).
   assert.ok(ids.includes('communication_channels'))
-  // progress backs communication_channels' declared `requires: ['progress']` (issue #6094)
   assert.ok(ids.includes('progress'))
   assert.ok(ids.includes('integrations'))
   assert.ok(ids.includes('channel_imap'))
   assert.equal(result.modules.find((m) => m.id === 'channel_imap')?.from, '@open-mercato/channel-imap')
   assert.ok(ids.includes('channel_gmail'))
   assert.equal(result.modules.find((m) => m.id === 'channel_gmail')?.from, '@open-mercato/channel-gmail')
+  assert.ok(ids.includes('channel_ms365'))
+  assert.equal(result.modules.find((m) => m.id === 'channel_ms365')?.from, '@open-mercato/channel-ms365')
   // scheduler drives the hub's mailbox poll tick and Gmail watch renewal (issue #8804)
   assert.ok(ids.includes('scheduler'))
   assert.equal(result.modules.find((m) => m.id === 'scheduler')?.from, '@open-mercato/scheduler')
@@ -116,7 +121,7 @@ test('resolvePreset: crm returns 25-module list extending empty (includes attach
 test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
   const result = resolvePreset('wms')
   assert.equal(result.isClassic, false)
-  assert.equal(result.modules.length, 21)
+  assert.equal(result.modules.length, 23)
   const ids = result.modules.map((m) => m.id)
   assert.deepEqual(ids, [
     'auth',
@@ -139,10 +144,21 @@ test('resolvePreset: wms returns empty plus the WMS dependency chain', () => {
     'catalog',
     'sales',
     'wms',
+    'wms_sales',
+    'wms_customers',
     'currencies',
   ])
   assert.equal(result.modules.find((module) => module.id === 'wms')?.from, '@open-mercato/core')
   assert.equal(result.modules.find((module) => module.id === 'search')?.from, '@open-mercato/search')
+})
+
+test('resolvePreset: wms-inventory adds only WMS and the Catalog dependency chain', () => {
+  const result = resolvePreset('wms-inventory')
+  assert.equal(result.isClassic, false)
+  assert.deepEqual(result.modules, [
+    ...resolvePreset('empty').modules,
+    ...['dictionaries', 'currencies', 'catalog', 'wms'].map((id) => ({ id, from: '@open-mercato/core' })),
+  ])
 })
 
 test('resolvePreset: unknown preset throws', () => {
@@ -184,6 +200,7 @@ test('generateModulesTs: produces valid content for crm modules', () => {
   assert.ok(content.includes("id: 'progress'"))
   assert.ok(content.includes("id: 'channel_imap'"))
   assert.ok(content.includes("id: 'channel_gmail'"))
+  assert.ok(content.includes("id: 'channel_ms365'"))
   assert.ok(content.includes("id: 'scheduler'"))
   assert.ok(content.includes("from: '@open-mercato/scheduler'"))
   // ai_assistant must register from its own package
@@ -194,7 +211,7 @@ test('generateModulesTs: produces valid content for crm modules', () => {
 
 test('generateModulesTs: produces valid content for wms modules', () => {
   const content = generateModulesTs(resolvePreset('wms').modules)
-  for (const moduleId of ['catalog', 'sales', 'feature_toggles', 'wms', 'currencies']) {
+  for (const moduleId of ['catalog', 'sales', 'feature_toggles', 'wms', 'wms_sales', 'wms_customers', 'currencies']) {
     assert.ok(content.includes(`id: '${moduleId}'`))
   }
   assert.ok(!content.includes("id: 'ai_assistant'"))
@@ -211,6 +228,49 @@ function makeTempDir(): string {
   mkdirSync(join(dir, '.mercato'), { recursive: true })
   writeFileSync(join(dir, 'src', 'modules.ts'), '// original')
   return dir
+}
+
+const tenantBoundaries = [{ id: 'tenant_boundaries', from: '@open-mercato/enterprise' }]
+
+for (const { enterprise, rls, expectedStatus, expectedModules } of [
+  { enterprise: 'off', rls: 'off', expectedStatus: 0, expectedModules: [] },
+  { enterprise: 'on', rls: 'off', expectedStatus: 0, expectedModules: tenantBoundaries },
+  { enterprise: 'on', rls: 'on', expectedStatus: 0, expectedModules: tenantBoundaries },
+  { enterprise: 'off', rls: 'on', expectedStatus: 1 },
+]) {
+  test(`applyStarterPreset: enforces activation with enterprise ${enterprise} and RLS ${rls}`, (context) => {
+    const dir = makeTempDir()
+    context.after(() => rmSync(dir, { recursive: true, force: true }))
+    applyStarterPreset('empty', dir)
+
+    const modulesUrl = pathToFileURL(join(dir, 'src', 'modules.ts')).href
+    const booleanUrl = new URL('../../../shared/src/lib/boolean.ts', import.meta.url).href
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      import { registerHooks } from 'node:module'
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === '@open-mercato/shared/lib/boolean') {
+            return { url: ${JSON.stringify(booleanUrl)}, shortCircuit: true }
+          }
+          return nextResolve(specifier, context)
+        },
+      })
+      const { enabledModules } = await import(${JSON.stringify(modulesUrl)})
+      console.log(JSON.stringify(enabledModules.filter((entry) => entry.id === 'tenant_boundaries')))
+    `], {
+      env: { ...process.env, OM_ENABLE_ENTERPRISE_MODULES: enterprise, OM_TENANT_RLS: rls },
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+
+    assert.ifError(result.error)
+    assert.equal(result.status, expectedStatus, result.stderr)
+    if (expectedStatus === 1) {
+      assert.match(result.stderr, /OM_TENANT_RLS requires enterprise modules to be enabled/)
+    } else {
+      assert.deepEqual(JSON.parse(result.stdout), expectedModules)
+    }
+  })
 }
 
 function extractExampleModuleEntry(content: string): string {
@@ -266,7 +326,7 @@ test('applyStarterPreset: empty writes 12-module modules.ts and keeps example so
   }
 })
 
-test('applyStarterPreset: crm writes 25-module modules.ts and keeps example source present', () => {
+test('applyStarterPreset: crm writes 26-module modules.ts and keeps example source present', () => {
   const dir = makeTempDir()
   try {
     applyStarterPreset('crm', dir)
@@ -290,6 +350,8 @@ test('applyStarterPreset: crm writes 25-module modules.ts and keeps example sour
     assert.ok(content.includes("from: '@open-mercato/channel-imap'"))
     assert.ok(content.includes("id: 'channel_gmail'"))
     assert.ok(content.includes("from: '@open-mercato/channel-gmail'"))
+    assert.ok(content.includes("id: 'channel_ms365'"))
+    assert.ok(content.includes("from: '@open-mercato/channel-ms365'"))
     // scheduler must register so connected mailboxes are polled without "Poll now"
     // (regression coverage for issue #8804)
     assert.ok(content.includes("id: 'scheduler'"))
@@ -316,7 +378,7 @@ test('applyStarterPreset: wms writes the WMS dependency chain and keeps example 
   try {
     applyStarterPreset('wms', dir)
     const content = readFileSync(join(dir, 'src', 'modules.ts'), 'utf-8')
-    for (const moduleId of ['customers', 'progress', 'dictionaries', 'feature_toggles', 'catalog', 'sales', 'wms', 'currencies']) {
+    for (const moduleId of ['customers', 'progress', 'dictionaries', 'feature_toggles', 'catalog', 'sales', 'wms', 'wms_sales', 'wms_customers', 'currencies']) {
       assert.ok(content.includes(`id: '${moduleId}'`))
     }
     // catalog's product media manager uploads through POST /api/attachments, which only
@@ -357,12 +419,12 @@ test('every non-classic preset enables the modules the template topbar gates on'
   assert.ok(requiredModuleIds.includes('search'))
   assert.ok(requiredModuleIds.includes('notifications'))
 
-  for (const presetId of ['empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
     const enabledIds = new Set(resolvePreset(presetId).modules.map((m) => m.id))
     for (const moduleId of requiredModuleIds) {
       // ai_assistant is a CRM capability rather than baseline chrome, so the empty
       // and WMS presets are allowed to omit it; every other gated module must be present.
-      if (moduleId === 'ai_assistant' && ['empty', 'wms'].includes(presetId)) continue
+      if (moduleId === 'ai_assistant' && presetId !== 'crm') continue
       assert.ok(
         enabledIds.has(moduleId),
         `preset "${presetId}" must enable module "${moduleId}" — the topbar gates an affordance on one of its features`,
@@ -424,7 +486,7 @@ test('every non-classic preset enabling an attachment uploader also enables atta
     'expected the directory branding page to upload the organization logo to /api/attachments',
   )
 
-  for (const presetId of ['empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS.filter((id) => id !== 'classic')) {
     const modules = resolvePreset(presetId).modules
     const enabledIds = new Set(modules.map((m) => m.id))
     const uploaders = modules
@@ -440,7 +502,7 @@ test('every non-classic preset enabling an attachment uploader also enables atta
 })
 
 test('any preset enabling ai_assistant also enables search', () => {
-  for (const presetId of ['classic', 'empty', 'crm', 'wms']) {
+  for (const presetId of VALID_PRESET_IDS) {
     const resolved = resolvePreset(presetId)
     if (resolved.isClassic) continue
     const ids = new Set(resolved.modules.map((m) => m.id))
@@ -452,75 +514,28 @@ test('any preset enabling ai_assistant also enables search', () => {
   }
 })
 
-// Drift guard: `ModuleInfo.requires` is enforced by the generator at `yarn generate`
-// time (packages/cli/src/lib/generators/module-registry.ts:4222), so a preset whose
-// module set does not satisfy it produces an app that hard-fails on the very first
-// command the CLI prints. Issue #6094 is how that escaped review — no test runs the
-// generator against a non-classic preset.
-function declaredRequires(entry: ModuleEntry): string[] {
-  const indexFile = join(moduleSourceDir(entry), 'index.ts')
-  if (!existsSync(indexFile)) return []
-  const match = readFileSync(indexFile, 'utf-8').match(/requires:\s*\[([^\]]*)\]/)
-  if (!match) return []
-  return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
-}
-
-test('every non-classic preset satisfies the declared `requires` of every module it enables', () => {
-  // Premise assertion, so a future refactor turns this red rather than vacuously green.
-  assert.deepEqual(
-    declaredRequires({ id: 'communication_channels', from: '@open-mercato/core' }),
-    ['progress'],
-  )
-
-  for (const presetId of ['empty', 'crm', 'wms']) {
-    const modules = resolvePreset(presetId).modules
-    const enabledIds = new Set(modules.map((m) => m.id))
-    for (const entry of modules) {
-      const missing = declaredRequires(entry).filter((id) => !enabledIds.has(id))
-      assert.deepEqual(
-        missing,
-        [],
-        `preset "${presetId}" enables "${entry.id}", which declares requires: [${declaredRequires(entry).join(', ')}] — ` +
-          `${missing.join(', ')} is not in the preset, so \`yarn generate\` fails with "Module dependency check failed"`,
-      )
+test('every reduced preset closes hard dependencies and satisfies required extension hosts', () => {
+  const repository = join(__dirname, '..', '..', '..', '..')
+  const installed = buildModuleIndex(createResolver(repository))
+  for (const presetId of Object.keys(STARTER_PRESETS)) {
+    const preset = resolvePreset(presetId)
+    if (preset.isClassic) continue
+    const byId = new Map(preset.modules.map((entry) => [entry.id, entry.from]))
+    const modules = installed.map((entry) => ({
+      ...entry,
+      enabled: byId.get(entry.id) === entry.packageName,
+    }))
+    for (const entry of preset.modules) {
+      assert.ok(resolveIndexedModule(entry.id, modules)?.enabled, `${presetId} has no metadata for ${entry.id}`)
     }
-  }
-})
 
-// Drift guard: a preset that enables `communication_channels` without also enabling
-// `integrations` (which registers `integrationCredentialsService`) and at least one module
-// that injects a connect button into the profile page's spot ships an app where the
-// Communications Hub renders with no way to ever connect a channel — that silent gap is how
-// issue #6169 escaped review.
-
-const CONNECT_SPOT = 'profile:communication-channels:connect'
-
-function moduleInjectsIntoSpot(entry: ModuleEntry, spotId: string): boolean {
-  const injectionTable = join(moduleSourceDir(entry), 'widgets', 'injection-table.ts')
-  return existsSync(injectionTable) && readFileSync(injectionTable, 'utf-8').includes(`'${spotId}'`)
-}
-
-test('any preset enabling communication_channels also enables integrations and a connect-widget provider', () => {
-  // The guard is only meaningful while a real provider really does inject a connect button;
-  // assert that premise so a future refactor turns this test red rather than vacuously green.
-  assert.ok(
-    moduleInjectsIntoSpot({ id: 'channel_imap', from: '@open-mercato/channel-imap' }, CONNECT_SPOT),
-    `expected channel_imap to inject a connect button into "${CONNECT_SPOT}"`,
-  )
-
-  for (const presetId of ['empty', 'crm', 'wms']) {
-    const modules = resolvePreset(presetId).modules
-    const ids = new Set(modules.map((m) => m.id))
-    if (!ids.has('communication_channels')) continue
-    assert.ok(
-      ids.has('integrations'),
-      `preset "${presetId}" enables communication_channels but not integrations — the hub can't persist channel credentials without integrationCredentialsService`,
-    )
-    const providers = modules.filter((m) => moduleInjectsIntoSpot(m, CONNECT_SPOT)).map((m) => m.id)
-    assert.ok(
-      providers.length > 0,
-      `preset "${presetId}" enables communication_channels but no enabled module injects a connect button into "${CONNECT_SPOT}" — the profile page has no way to connect a channel`,
-    )
+    const missingKernel = PLATFORM_KERNEL.filter((id) => !byId.has(id))
+    assert.deepEqual(missingKernel, [], `${presetId} is missing kernel modules`)
+    const missingHard = modules.filter((entry) => entry.enabled)
+      .flatMap((entry) => missingModuleRequirements(entry, modules).map(({ path }) => path.join(' → ')))
+    assert.deepEqual(missingHard, [], `${presetId} is missing hard dependencies`)
+    const missingContributions = findMissingModuleContributions(modules)
+    assert.deepEqual(missingContributions, [], `${presetId} is missing required extension contributions`)
   }
 })
 

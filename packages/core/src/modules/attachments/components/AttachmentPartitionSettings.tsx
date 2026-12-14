@@ -33,6 +33,10 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { resolvePartitionEnvKey } from '@open-mercato/core/modules/attachments/lib/partitionEnv'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  AttachmentOcrDisclosure,
+  type AttachmentOcrDeploymentSnapshot,
+} from './AttachmentOcrDisclosure'
 
 const logger = createLogger('attachments').child({ component: 'partitions' })
 
@@ -92,9 +96,11 @@ const OCR_MODEL_OPTIONS = [
 
 export type AttachmentPartitionSettingsProps = {
   s3Enabled: boolean
+  ocrDeployment?: AttachmentOcrDeploymentSnapshot | null
 }
 
-export function AttachmentPartitionSettings({ s3Enabled }: AttachmentPartitionSettingsProps) {
+export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: AttachmentPartitionSettingsProps) {
+  const showOcrModelPicker = ocrDeployment ? ocrDeployment.acceptsPartitionModelOverride : true
   const storageDriverOptions = ALL_STORAGE_DRIVER_OPTIONS.filter(
     (opt) => !opt.requiresModule || (opt.requiresModule === 's3' && s3Enabled),
   )
@@ -511,41 +517,46 @@ export function AttachmentPartitionSettings({ s3Enabled }: AttachmentPartitionSe
               {t('attachments.partitions.form.ocrLabel', 'Require OCR/text extraction')}
             </label>
             {form.requiresOcr && (
-              <div className="space-y-2 pl-6">
-                <Label htmlFor="partition-ocr-model">
-                  {t('attachments.partitions.form.ocrModelLabel', 'OCR Model')}
-                </Label>
-                <Select
-                  value={form.ocrModel ? form.ocrModel : OCR_MODEL_DEFAULT_VALUE}
-                  onValueChange={(value) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      ocrModel: value === OCR_MODEL_DEFAULT_VALUE ? '' : value,
-                    }))
-                  }
-                >
-                  <SelectTrigger id="partition-ocr-model">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {OCR_MODEL_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {t(
-                          `attachments.partitions.form.ocrModelOptions.${
-                            option.value === OCR_MODEL_DEFAULT_VALUE ? 'default' : option.value
-                          }`,
-                          option.label,
-                        )}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {t(
-                    'attachments.partitions.form.ocrModelHelp',
-                    'Choose the LLM model for OCR processing. Falls back to OCR_MODEL environment variable or gpt-4o.'
-                  )}
-                </p>
+              <div className="space-y-3 pl-6">
+                <AttachmentOcrDisclosure snapshot={ocrDeployment} />
+                {showOcrModelPicker ? (
+                  <div className="space-y-2">
+                    <Label htmlFor="partition-ocr-model">
+                      {t('attachments.partitions.form.ocrModelLabel', 'OCR Model')}
+                    </Label>
+                    <Select
+                      value={form.ocrModel ? form.ocrModel : OCR_MODEL_DEFAULT_VALUE}
+                      onValueChange={(value) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          ocrModel: value === OCR_MODEL_DEFAULT_VALUE ? '' : value,
+                        }))
+                      }
+                    >
+                      <SelectTrigger id="partition-ocr-model">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {OCR_MODEL_OPTIONS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {t(
+                              `attachments.partitions.form.ocrModelOptions.${
+                                option.value === OCR_MODEL_DEFAULT_VALUE ? 'default' : option.value
+                              }`,
+                              option.label,
+                            )}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {t(
+                        'attachments.partitions.form.ocrModelHelp',
+                        'Choose the LLM model for OCR processing. Falls back to OCR_MODEL environment variable or gpt-4o.'
+                      )}
+                    </p>
+                  </div>
+                ) : null}
               </div>
             )}
             <SwitchField

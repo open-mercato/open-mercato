@@ -422,12 +422,17 @@ export class DistributionService {
   // Slide the access-token expiry (used by the autosave route)
   // --------------------------------------------------------------------------
 
-  refreshAccessToken(submissionId: string, invitationId: string, role: string | null): string {
+  refreshAccessToken(
+    submissionId: string,
+    invitationId: string,
+    role: string | null,
+    invitationExpiresAt?: Date | null,
+  ): string {
     return signAccessToken({
       submissionId,
       invitationId,
       role,
-      expiresAtSeconds: this.expiresAtSeconds(),
+      expiresAtSeconds: this.expiresAtSeconds(invitationExpiresAt),
     })
   }
 
@@ -461,7 +466,7 @@ export class DistributionService {
     invitation: FormInvitation,
     role: string | null,
   ): BeginAnonymousResult {
-    const expiresAtSeconds = this.expiresAtSeconds()
+    const expiresAtSeconds = this.expiresAtSeconds(invitation.expiresAt)
     const accessToken = signAccessToken({
       submissionId: view.submission.id,
       invitationId: invitation.id,
@@ -476,8 +481,11 @@ export class DistributionService {
     }
   }
 
-  private expiresAtSeconds(): number {
-    return Math.floor(this.now().getTime() / 1000) + getAccessTokenTtlSeconds()
+  private expiresAtSeconds(invitationExpiresAt?: Date | null): number {
+    const tokenExpiresAt = Math.floor(this.now().getTime() / 1000) + getAccessTokenTtlSeconds()
+    return invitationExpiresAt
+      ? Math.min(tokenExpiresAt, Math.floor(invitationExpiresAt.getTime() / 1000))
+      : tokenExpiresAt
   }
 
   private assertDistributionAvailable(distribution: FormDistribution): void {
@@ -504,7 +512,7 @@ export class DistributionService {
         status: invitation.status,
       })
     }
-    if (invitation.expiresAt && this.now().getTime() > invitation.expiresAt.getTime()) {
+    if (invitation.expiresAt && this.now().getTime() >= invitation.expiresAt.getTime()) {
       throw new DistributionServiceError('GONE', 'Invitation is expired.', 410)
     }
   }

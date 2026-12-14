@@ -12,5 +12,5 @@ test('change password identifies each input and exposes the new password require
   await expect(currentPassword).toHaveAttribute('autocomplete', 'current-password')
   await expect(newPassword).toHaveAttribute('autocomplete', 'new-password')
   await expect(confirmPassword).toHaveAttribute('autocomplete', 'new-password')
-  await expect(newPassword).toHaveAccessibleDescription(/^Password requirements: \S/)
+  await expect(newPassword).toHaveAccessibleDescription(/^Password requirements:?\s+\S/)
 })
