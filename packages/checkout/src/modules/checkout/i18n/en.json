@@ -332,6 +332,7 @@
   "checkout.notifications.transaction.completed.title": "Payment completed",
   "checkout.notifications.transaction.failed.body": "A payment for {amount} {currency} failed.",
   "checkout.notifications.transaction.failed.title": "Payment failed",
+  "checkout.optionalRequires.customer_accounts": "Buyer sign-in for checkout sessions on identified carts",
   "checkout.payPage.actions.backToAdmin": "Back to admin",
   "checkout.payPage.actions.continue": "Continue",
   "checkout.payPage.actions.editDetails": "Edit details",

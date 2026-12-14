@@ -332,6 +332,7 @@
   "checkout.notifications.transaction.completed.title": "결제 완료됨",
   "checkout.notifications.transaction.failed.body": "{amount} {currency} 결제가 실패했습니다.",
   "checkout.notifications.transaction.failed.title": "결제 실패",
+  "checkout.optionalRequires.customer_accounts": "식별된 장바구니의 결제 세션을 위한 구매자 로그인",
   "checkout.payPage.actions.backToAdmin": "관리자로 돌아가기",
   "checkout.payPage.actions.continue": "계속",
   "checkout.payPage.actions.editDetails": "정보 편집",

@@ -332,6 +332,7 @@
   "checkout.notifications.transaction.completed.title": "Payment completed",
   "checkout.notifications.transaction.failed.body": "A payment for {amount} {currency} failed.",
   "checkout.notifications.transaction.failed.title": "Payment failed",
+  "checkout.optionalRequires.customer_accounts": "Käuferanmeldung für Checkout-Sitzungen auf identifizierten Warenkörben",
   "checkout.payPage.actions.backToAdmin": "Zuruck zum Adminbereich",
   "checkout.payPage.actions.continue": "Weiter",
   "checkout.payPage.actions.editDetails": "Daten bearbeiten",
