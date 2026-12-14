@@ -296,7 +296,7 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
   enabledModules.push({ id: 'agent_examples', from: '@app' })
 }
 
-if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS, false)) {
+if (enterpriseModulesEnabled && enterpriseAgentsEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS, false)) {
   enabledModules.push({ id: 'elevenlabs', from: '@open-mercato/enterprise-elevenlabs' })
 }
 

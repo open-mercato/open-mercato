@@ -736,9 +736,12 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 1.5 - `agentExternalToolGateway` | Done | 2026-12-14 | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no extra table. Callable only in `waiting_external` before `external_expires_at`, else `run_not_active` (`lib/runtime/externalToolRunAccess.ts`); runtime key = `external_runner`, falling back to the run's `runtime`. Per-run tool rate limit (default 30/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService`; replays not counted). Gap: write tools run as the agent principal with audit correlation; not under the no-bypass guard. |
 | Phase 1.6 - AO injection spots, `waiting_external` rendering | Done | 2026-12-14 | `extension-points.ts`; agent detail tabs, run detail sections, playground panels; run status badge + i18n (en, pl, de, es, ko) also covers `cancelled` |
 | Phase 3.1 - runtime runner, generic agent, conversation lifecycle | Done | 2026-12-14 | `lib/runtime-runner.ts` (runner key `elevenlabs`, registered from `di.ts`), `ai-agents.ts` (`elevenlabs.voice_conversation`), commands `elevenlabs.conversation.create|transition|reissue_link`, `lib/conversation-settings.ts` (state machine, deadlines, concurrency limit) |
-| Phase 3.2 - accept / decline / client-ended, invitee binding, ring timeout | Done | 2026-12-14 | `api/conversations/**`, `lib/invitee.ts`, `lib/invitee-route.ts`, worker `elevenlabs-ring-timeout`; post-call fallback worker is a Phase 4 stub |
+| Phase 3.2 - accept / decline / client-ended, invitee binding, ring timeout | Done | 2026-12-14 | `api/conversations/**`, `lib/invitee.ts`, `lib/invitee-route.ts`, worker `elevenlabs-ring-timeout`; post-call fallback worker runs `lib/postCall/fallback.ts` (Phase 4) |
 | Phase 3.3 - server-tool route | Done | 2026-12-14 | `api/b/[routeKey]/tools/[toolName]/route.ts` + `lib/tool-route.ts`, `lib/tool-call.ts`; provisioning itself shipped in Phase 2 |
 | Phase 3.4 - test call panel, AO "Voice" tab | Done | 2026-12-14 | `components/TestCallPanel.tsx`, `components/voiceSession.ts` (lazy `@elevenlabs/client`), widget `elevenlabs.injection.voice-tab` on `agent_orchestrator.agent.detail:tabs` |
+| Phase 4.1 - `phone_calls` Phase 8 (Part B, OSS) | Done (separate PR) | 2026-12-14 | Consumed through commands `phone_calls.call.ingest` and `phone_calls.transcript.record`; `elevenlabs` now `requires` `phone_calls` |
+| Phase 4.2 - post-call webhook, worker, ingest, trace ingest, `complete()`, fallback | Done | 2026-12-15 | `api/webhooks/post-call/[credentialRouteKey]`, `lib/postCall/*`, `workers/post-call.ts`, `workers/post-call-fallback.ts` -> `lib/postCall/fallback.ts`, command `elevenlabs.conversation.finalize` (same state machine as `elevenlabs.conversation.transition`) |
+| Phase 4.3 - conversation detail page, recent conversations, customer card widget | Done | 2026-12-15 | `/backend/elevenlabs/conversations/{id}`, binding detail panel, tab on `detail:customers.person:tabs` and `detail:customers.company:tabs` |
 
 **Implementation notes (Part A).**
 - The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
@@ -801,10 +804,11 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   drift, binding and provisioning commands); integration `TC-ELEVENLABS-001` and `TC-ELEVENLABS-002` against an
   in-process fake ElevenLabs server reached through a loopback-only `testApiBaseUrl` credential honoured only under
   the integration runner.
-- **Open points**: post-call webhook route-key resolution index (Phase 4); the tool secret is visible to members of
-  the ElevenLabs workspace in the tool config; tool candidates are checked against the full `external-runtime` list,
-  per-caller ACL is enforced at call time (Phase 3); ElevenLabs PATCH merge semantics for `prompt` not verified
-  live; conversations table is privacy-exempt until the Phase 3/4 erasure handler.
+- **Open points**: ~~post-call webhook route-key resolution index~~ (resolved in Phase 4 without an index, see
+  below); the tool secret is visible to members of the ElevenLabs workspace in the tool config; tool candidates are
+  checked against the full `external-runtime` list, per-caller ACL is enforced at call time (Phase 3); ElevenLabs
+  PATCH merge semantics for `prompt` not verified live; ~~conversations table is privacy-exempt~~ (Phase 4 erasure
+  handler).
 
 **Implementation notes (Phase 3, Part C), done 2026-12-14.**
 
@@ -831,13 +835,14 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `conversation_id` as `remote_conversation_id` in the same transition to `in_progress`, and returns the token, the
   remote id and the resolved dynamic variables only. Accept after the ring deadline marks the conversation `missed`.
   Decline completes the AO run with outcome `declined`; the ring-timeout job completes it with `missed`.
-- **Client-ended** moves `in_progress -> ending` and schedules `elevenlabs-post-call-fallback` (120 s). The worker is a
-  Phase 4 stub: `runPostCallFallback(container: ServiceResolver, payload: PostCallFallbackJob)` with
-  `PostCallFallbackJob = { tenantId, organizationId, conversationId }`; at merge the worker delegates to
-  `lib/postCall/fallback` (Phase 4). The start route lives at `/conversations/start` because Phase 4 owns `GET`
+- **Client-ended** moves `in_progress -> ending` and schedules `elevenlabs-post-call-fallback` (120 s) with
+  `PostCallFallbackJob = { tenantId, organizationId, conversationId }`; the worker calls `runPostCallFallback` in
+  `lib/postCall/fallback.ts` (Phase 4). The start route lives at `/conversations/start` because Phase 4 owns `GET`
   on `/api/elevenlabs/conversations` and `/conversations/{id}`.
-- **Run result**: `{ outcome, summary: string | null, data }`; decline / ring timeout settle the run `ok` with
-  outcome `declined` / `missed`. `subject.entityType` is stored as given in `subject_entity_type`; callers pass
+- **Run result** (`voiceConversationResultSchema`): `{ outcome, summary: string | null (max 4000), data }`, the same
+  shape the post-call worker completes with; decline / ring timeout settle the run `ok` with outcome `declined` /
+  `missed`. Every settlement (decline, ring timeout, post-call, fallback) goes through `settleExternalRun()` in
+  `lib/conversation-service.ts` (`agentExternalRunService.complete()`, `status: 'error'` for failures). `subject.entityType` is stored as given in `subject_entity_type`; callers pass
   `customers:person` or `customers:company` (the Phase 4 post-call ingest maps `customers:person` to the callee).
 - **Server-tool route** (public): route key (16-64 url-safe chars) -> binding -> tenant; constant-time compare against
   the current and, within 24 h of rotation, previous tool secret (401 otherwise, body not read before); conversation by
@@ -857,9 +862,88 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - **Open points**: the generic agent's principal has only `elevenlabs.view`, so tools needing other features are
   refused by ACL; apps declare their own agent with a fitting principal. The Voice tab is injected on every agent and
   shows a note for non-ElevenLabs agents (no visibility predicate on injected tabs). Conversations left in `ending`
-  count toward the concurrency limit until Phase 4 settles them or the AO sweeper expires them. The server-tool route
+  count toward the concurrency limit until the post-call webhook or its fallback settles them (or the AO sweeper
+  expires them). The server-tool route
   has no per-IP rate limit (the per-run gateway limit applies after authentication). Enabling
   `OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS` now also needs `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
+
+**Implementation notes (Phase 4 steps 2-3, Part C), done 2026-12-14.**
+
+- **Signature** (`lib/postCall/signature.ts`): header `ElevenLabs-Signature: t=<unix>,v0=<hex>`, HMAC-SHA256 over
+  `<t>.<raw body>` (sources: https://elevenlabs.io/docs/agents-platform/workflows/post-call-webhooks and the SDK
+  `elevenlabs-js` `src/wrapper/webhooks.ts`). The SDK accepts timestamps up to 30 min old; OM keeps that window,
+  also rejects timestamps more than 5 min in the future, and compares in constant time. Accepted secrets: the
+  current one and the previous one during the rotation grace (`acceptedSecrets`).
+- **Tenant resolution without a scan or an index table**: before verification the body is used only to read
+  `data.conversation_id` and load the stored conversation by the unique `remote_conversation_id`. That row fixes
+  tenant and organization, so exactly one credential set is read. The path key must equal
+  `credentialRouteKeyFor(credentials)` or the stored `runtime.postCallWebhookRouteKey` (constant time), then the HMAC
+  is checked. Tenant and organization never come from the payload. Unknown conversations return `200 ignored`
+  without a receipt (ElevenLabs stops retrying; nothing is stored for data we do not own). No migration.
+- **Route**: public (`requireAuth: false`), enterprise gate (404), route key format check, rate limit 120/60 s per
+  key + IP, body cap 10 MB (413). `401 verification_failed` for every signature/route-key failure, `400` for a body
+  that is not a post-call event, `200 { ok, status: accepted|duplicate|ignored }` otherwise.
+- **Receipts and dedupe**: one `elevenlabs_webhook_receipts` row per `(remote_conversation_id, event_type)`, always
+  with tenant and organization. A replay of a processed/ignored/failed receipt is `duplicate`; a receipt still
+  `received` is re-enqueued (lost job); a concurrent insert is `duplicate`; an enqueue failure deletes the receipt and
+  returns 500 so ElevenLabs retries. Handled events: `post_call_transcription`, `call_initiation_failure`
+  (`post_call_audio` and others are ignored).
+- **Queue** `elevenlabs-post-call` (`OM_ELEVENLABS_POST_CALL_CONCURRENCY`, default 2, max 10; 5 attempts). The job
+  carries ids and a sanitized `failureReason` only, never transcript text; the worker re-fetches the conversation
+  with `GET /v1/convai/conversations/{id}` and retries while its status is not `done`/`failed`.
+- **Finalize** (`finalizeConversationFromRemote(container, { tenantId, organizationId, remoteConversationId,
+  source: 'webhook'|'fallback', payload? })`), every step idempotent: `phone_calls.call.ingest` (provider
+  `elevenlabs`, external id = ElevenLabs conversation id, direction `web` or `outbound`, callee participant carries
+  `metadata.personId` for a `customers:person` subject) -> `phone_calls.transcript.record` (spoken turns, agent ->
+  `agent`, user -> `callee`) -> `agent_orchestrator.trace.ingest` (non-fatal) -> `agentExternalRunService.complete()`
+  -> `elevenlabs.conversation.finalize`. AO is resolved softly (`tryResolve`); without it the run is left to the AO
+  sweeper.
+- **Agent output contract** for the Phase 3 result schema: `{ outcome: string, summary: string | null, data: Record }`.
+  `outcome` is the data-collection item `outcome` when ElevenLabs returns one, else `completed`; `data` is the
+  data-collection values. `call_initiation_failure` busy/no-answer -> conversation `missed`, run `ok` with outcome
+  `missed`; any other reason -> `failed`, run `error` `elevenlabs_call_initiation_failed`; a remote `failed`
+  conversation -> run `error` `elevenlabs_conversation_failed`.
+- **Trace ingest**: one `llm` span per agent turn (`elevenlabs:turn:<index>`) and one `tool` span per transcript
+  tool call, de-duplicated by `request_id` (`elevenlabs:tool:<request_id>`). Calls to OM-provisioned tools are
+  skipped because the AO tool gateway already recorded them live; their request ids are listed on the turn span
+  (`omToolRequestIds`). Spans carry no message text. The envelope never carries run status or output.
+- **Late webhook after a terminal run**: call, transcript and spans are still recorded; `complete()` returns
+  `alreadySettled` and the run is unchanged. `elevenlabs.conversation.finalize` uses the Phase 3 state machine
+  (`isTransitionAllowed`, row lock, `eventForTransition`): an allowed transition takes the reported status (a late
+  `completed` may upgrade `failed`/`expired`); an active conversation whose reported status is not allowed from there
+  (`missed` after the call was answered) ends `failed`; any other terminal state only gets a missing `phone_call_id`
+  attached. Events fire on transition only, with the same mapping as `elevenlabs.conversation.transition`.
+- **Fallback** `lib/postCall/fallback.ts` `runPostCallFallback(container, PostCallFallbackJob)`, called by the Phase 3
+  worker `workers/post-call-fallback.ts`: skips when a post-call receipt exists, when the call never connected (no remote id) or the
+  conversation is already terminal with a phone call; otherwise fetches and finalizes like the webhook.
+- **API**: `GET /api/elevenlabs/conversations` (filters `bindingId`, `subjectId`, `status`, paged, newest first) and
+  `GET /api/elevenlabs/conversations/{id}` (conversation + receipts; never returns `context`), feature
+  `elevenlabs.conversations.view`. Transcript and tool calls are read from `phone_calls`
+  (`phone_calls.transcript.view`) and the AO run (`agent_orchestrator.trace.view`).
+- **Privacy**: data class `elevenlabs.conversations` (subject `customers:person`, identifier `person_id`), handler
+  `elevenLabsConversationsPrivacyHandler`: export includes the decrypted context; erase anonymizes (context, subject
+  link, last error) or hard-deletes; conversations still active are retained (`open_case`). Calls and transcripts
+  are erased by the `phone_calls` handlers through the participant `personId`. Bindings and receipts stay exempt.
+- **Tests**: unit (signature valid/wrong/rotated/stale/future, intake tenant resolution/route key/dedupe/replay/
+  enqueue failure/unsupported/disabled, mapping, trace de-dup and provisioned-tool skip, finalize order and
+  `complete()` mapping, late webhook, `call_initiation_failure`, not-ready retry, fallback, finalize plan, privacy
+  handler, agent output contract); integration `TC-ELEVENLABS-005` (webhook route + worker against the fake
+  ElevenLabs `GET conversation`; the conversation is started and accepted through the Phase 3 routes) and
+  `TC-ELEVENLABS-006` (list/detail API, other-organization 404, detail page and binding panel; the visible
+  conversation comes from the start route, the other-organization row is seeded with SQL because the start route
+  always uses the caller's organization).
+- **Subject**: the start route and runner store `subject_entity_type` as given; customer subjects use
+  `customers:person` / `customers:company` (documented on the start route). The ingest maps `customers:person` (and
+  the aliases `customers.person`, `customers:customer_person_profile`, `customers:customer_entity`) to the callee
+  `metadata.personId`; the customer tab queries by `subjectId`, so person and company tabs both work.
+- **Gating**: `apps/mercato/src/modules.ts` (and the create-app template) enable `elevenlabs` only with
+  `OM_ENABLE_ENTERPRISE_MODULES`, `OM_ENABLE_ENTERPRISE_MODULES_AGENTS` and `OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS`,
+  so `yarn generate` never sees it without `agent_orchestrator`; the module `requires`
+  `integrations`, `ai_assistant`, `agent_orchestrator` and `phone_calls`.
+- **Open points**: a `call_initiation_failure` on an answered browser conversation settles the run `ok` with outcome
+  `missed` while the conversation ends `failed` (`lastError` `call_<reason>`), because the state machine has no
+  `in_progress -> missed`; telephony (Phase 5) may revisit this. Integration suites `TC-ELEVENLABS-003..006` were not
+  run in this change (no running app).
 
 ## Changelog
 
@@ -901,3 +985,11 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - 2026-12-14 - Phase 3 implemented: ElevenLabs runtime runner and `elevenlabs.voice_conversation`, conversation
   lifecycle commands, invitee binding with single-use links, accept/decline/client-ended, ring timeout, public
   server-tool route, test call panel and AO "Voice" tab; post-call fallback worker stubbed for Phase 4.
+- 2026-12-14 - Phase 4 steps 2-3: signed post-call webhook resolved through the stored conversation (no route-key
+  index), id-only `elevenlabs-post-call` jobs, `phone_calls` ingest + transcript, AO trace ingest and `complete()`,
+  `elevenlabs.conversation.finalize`, fallback fetch, conversation detail page, recent conversations, customer tab,
+  conversations privacy handler.
+- 2026-12-15 - Phases 3 and 4 integrated: the post-call fallback worker runs `lib/postCall/fallback.ts`,
+  `elevenlabs.conversation.finalize` follows the Phase 3 state machine, one run-settlement path and result schema
+  `{ outcome, summary, data }`, conversations privacy handler replaces the exemption, Phase 4 integration tests
+  renumbered to `TC-ELEVENLABS-005/006` and started through the start route, `elevenlabs` gated on the AO flag.

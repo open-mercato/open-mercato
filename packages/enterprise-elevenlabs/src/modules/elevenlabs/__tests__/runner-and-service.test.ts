@@ -1,6 +1,7 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AgentRegistryEntry } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
 import type { AgentRunnerStartCtx, ExternalRunRef } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/runnerRegistry'
+import { voiceConversationResultSchema } from '../data/validators'
 import { ElevenLabsAgentBinding, ElevenLabsConversation, type ElevenLabsConversationStatus } from '../data/entities'
 import { setConversationJobEnqueuer } from '../commands/conversations'
 import { acceptConversation, declineConversation, reportClientEnded, type ServiceResolver } from '../lib/conversation-service'
@@ -70,7 +71,10 @@ type CommandCall = { commandId: string; input: Record<string, unknown> }
 
 function harness(options: { binding?: ElevenLabsAgentBinding | null; conversation?: ElevenLabsConversation | null; transitionError?: unknown } = {}) {
   const commands: CommandCall[] = []
-  const runService = { complete: jest.fn(async () => undefined), fail: jest.fn(async () => undefined), progress: jest.fn(async () => undefined) }
+  const runService = {
+    complete: jest.fn(async (runId: string) => ({ runId, status: 'completed', alreadySettled: false, errorCode: null })),
+    progress: jest.fn(async () => undefined),
+  }
   const getConversationToken = jest.fn(async () => ({ token: 'conv_token', conversationId: 'conv_remote_new' }))
   const enqueuer = { enqueueRingTimeout: jest.fn(async () => undefined), enqueuePostCallFallback: jest.fn(async () => undefined) }
   const restore = setConversationJobEnqueuer(enqueuer)
@@ -209,6 +213,8 @@ describe('conversation lifecycle', () => {
     expect(await declineConversation(h.container, conversation())).toEqual({ ok: true })
     expect(h.commands[0].input).toMatchObject({ to: 'declined', from: ['requested'], outcome: 'declined' })
     expect(h.runService.complete).toHaveBeenCalledWith(RUN_ID, { status: 'ok', output: { outcome: 'declined', summary: null, data: {} } })
+    const [, settlement] = h.runService.complete.mock.calls[0] as unknown as [string, { output: unknown }]
+    expect(voiceConversationResultSchema.safeParse(settlement.output).success).toBe(true)
     h.restore()
   })
 

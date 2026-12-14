@@ -34,6 +34,10 @@ export const CONVERSATION_TRANSITIONS: Readonly<Record<ElevenLabsConversationSta
   expired: ['completed'],
 }
 
+export function isActiveConversationStatus(status: string): boolean {
+  return (ACTIVE_CONVERSATION_STATUSES as readonly string[]).includes(status)
+}
+
 export function isTransitionAllowed(from: ElevenLabsConversationStatus, to: ElevenLabsConversationStatus): boolean {
   return CONVERSATION_TRANSITIONS[from]?.includes(to) ?? false
 }

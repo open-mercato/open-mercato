@@ -158,7 +158,7 @@ export const openApi: OpenApiRouteDoc = {
           bindingId: z.string().uuid().optional(),
           channel: z.literal('browser').optional(),
           subject: z
-            .object({ entityType: z.string(), id: z.string().uuid(), fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional() })
+            .object({ entityType: z.string().describe('Subject entity type, stored as given. Customer subjects use `customers:person` or `customers:company`; a `customers:person` subject links the call participant to the person (phone_calls, privacy).'), id: z.string().uuid(), fields: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional() })
             .optional(),
           variables: z.record(z.string(), z.unknown()).optional(),
           invitee: z

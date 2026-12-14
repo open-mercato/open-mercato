@@ -14,7 +14,7 @@ export type RingTimeoutJob = {
   organizationId: string
 }
 
-/** Payload of `elevenlabs-post-call-fallback` (worker implemented in Phase 4). */
+/** Payload of `elevenlabs-post-call-fallback` (`workers/post-call-fallback.ts` -> `lib/postCall/fallback.ts`). */
 export type PostCallFallbackJob = {
   conversationId: string
   tenantId: string

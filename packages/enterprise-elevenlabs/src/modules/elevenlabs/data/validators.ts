@@ -120,9 +120,11 @@ export const bindingListQuerySchema = z.object({
  * `missed`, `ended_by_user`, `failed`, or an agent-defined value such as `booked`); `summary` and
  * `data` come from the post-call analysis.
  */
+export const VOICE_CONVERSATION_SUMMARY_MAX_LENGTH = 4000
+
 export const voiceConversationResultSchema = z.object({
   outcome: z.string().trim().min(1).max(100),
-  summary: z.string().max(4000).nullable(),
+  summary: z.string().max(VOICE_CONVERSATION_SUMMARY_MAX_LENGTH).nullable(),
   data: z.record(z.string(), z.unknown()),
 })
 export type VoiceConversationResult = z.infer<typeof voiceConversationResultSchema>

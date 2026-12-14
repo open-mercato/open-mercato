@@ -18,6 +18,8 @@ export type FakeElevenLabs = {
   agents: Map<string, FakeAgent>
   tools: Map<string, Record<string, unknown>>
   webhooks: Map<string, Record<string, unknown>>
+  /** Bodies served by `GET /v1/convai/conversations/{id}` (post-call worker re-fetch and fallback). */
+  conversations: Map<string, Record<string, unknown>>
   expectedApiKey: string
   close: () => Promise<void>
 }
@@ -74,6 +76,7 @@ export async function startFakeElevenLabs(options: { expectedApiKey: string; age
   const agents = new Map(options.agents.map((agent) => [agent.agent_id, agent]))
   const tools = new Map<string, Record<string, unknown>>()
   const webhooks = new Map<string, Record<string, unknown>>()
+  const conversations = new Map<string, Record<string, unknown>>()
   let counter = 0
 
   const server: Server = createServer(async (req, res) => {
@@ -126,6 +129,11 @@ export async function startFakeElevenLabs(options: { expectedApiKey: string; age
       counter += 1
       return sendJson(res, 200, { token: `conv_token_qa_${counter}`, conversation_id: `conv_qa_${Date.now()}_${counter}` })
     }
+    if (segments[2] === 'conversations' && segments[3] && req.method === 'GET') {
+      const conversation = conversations.get(decodeURIComponent(segments[3]))
+      if (!conversation) return sendJson(res, 404, { detail: { status: 'conversation_not_found' } })
+      return sendJson(res, 200, conversation)
+    }
     if (url.pathname === '/v1/workspace/webhooks' && req.method === 'POST') {
       counter += 1
       const id = `wh_qa_${counter}`
@@ -143,6 +151,7 @@ export async function startFakeElevenLabs(options: { expectedApiKey: string; age
     agents,
     tools,
     webhooks,
+    conversations,
     expectedApiKey: options.expectedApiKey,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }

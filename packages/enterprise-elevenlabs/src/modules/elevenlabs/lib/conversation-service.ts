@@ -12,10 +12,13 @@ import { computeAnsweredDeadline, ELEVENLABS_POST_CALL_FALLBACK_DELAY_MS } from 
 import { generateLinkToken, hashLinkToken } from './invitee'
 import type { ElevenLabsClientFactory } from './credentials'
 import type { DynamicVariables } from './variables'
+import type { VoiceConversationResult } from '../data/validators'
 
 const logger = createLogger('elevenlabs').child({ component: 'conversations' })
 
 export const AGENT_EXTERNAL_RUN_SERVICE_KEY = 'agentExternalRunService'
+
+type ExternalRunServiceForConversations = ExternalRunSettlerLike & Pick<AgentExternalRunService, 'progress'>
 
 /** Anything that resolves DI keys: an Awilix container or a worker job context. */
 export type ServiceResolver = { resolve: <T = unknown>(name: string) => T }
@@ -59,7 +62,12 @@ export function buildSystemCommandContext(
   return {
     container,
     auth: null,
-    organizationScope: null,
+    organizationScope: {
+      selectedId: scope.organizationId,
+      filterIds: [scope.organizationId],
+      allowedIds: [scope.organizationId],
+      tenantId: scope.tenantId,
+    },
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],
     tenantId: scope.tenantId,
@@ -104,37 +112,65 @@ function reportFailure(error: unknown, code: string, attributes: Record<string, 
   getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code, attributes })
 }
 
-function resolveRunService(container: ServiceResolver): AgentExternalRunService | null {
+function resolveRunService(container: ServiceResolver): ExternalRunServiceForConversations | null {
   try {
-    return container.resolve<AgentExternalRunService>(AGENT_EXTERNAL_RUN_SERVICE_KEY)
+    return container.resolve<ExternalRunServiceForConversations>(AGENT_EXTERNAL_RUN_SERVICE_KEY)
   } catch {
     return null
   }
 }
 
-/** Settles the AO run with a provider-neutral outcome. Failures are reported; the conversation state stands. */
-export async function completeRun(container: ServiceResolver, runId: string | null | undefined, outcome: ConversationOutcome): Promise<void> {
-  if (!runId) return
-  const service = resolveRunService(container)
+/** The settlement call shared by every writer of the AO run (structural: AO's `agentExternalRunService`). */
+export type ExternalRunSettlerLike = {
+  complete(
+    runId: string,
+    payload: { status?: 'ok' | 'error'; output?: unknown; errorCode?: string },
+  ): Promise<{ runId: string; status: string; alreadySettled: boolean; errorCode: string | null }>
+}
+
+export type RunSettlementPayload =
+  | { status: 'ok'; output: VoiceConversationResult }
+  | { status: 'error'; errorCode: string }
+
+export type RunSettlementOutcome = 'settled' | 'already_settled' | 'no_run' | 'unavailable'
+
+/**
+ * The single path that settles an `elevenlabs.voice_conversation` run: decline, ring timeout, the
+ * post-call webhook and its fallback all call `complete()` here (an error settles like `fail()`).
+ * A run that is already settled is left unchanged (`already_settled`). Errors propagate.
+ */
+export async function settleExternalRun(
+  service: ExternalRunSettlerLike | null | undefined,
+  runId: string | null | undefined,
+  payload: RunSettlementPayload,
+): Promise<RunSettlementOutcome> {
+  if (!runId) return 'no_run'
   if (!service) {
     logger.warn('agentExternalRunService is not registered; the AO run is left to the expiry sweeper', { runId })
-    return
+    return 'unavailable'
   }
+  const settlement = await service.complete(runId, payload)
+  if (settlement.alreadySettled) {
+    logger.info('run already settled; unchanged', { runId, runStatus: settlement.status })
+    return 'already_settled'
+  }
+  return 'settled'
+}
+
+/** Settles the AO run `ok` with a provider-neutral outcome. Failures are reported; the conversation state stands. */
+export async function completeRun(container: ServiceResolver, runId: string | null | undefined, outcome: ConversationOutcome): Promise<void> {
   try {
-    await service.complete(runId, { status: 'ok', output: { outcome, summary: null, data: {} } })
+    await settleExternalRun(resolveRunService(container), runId, { status: 'ok', output: { outcome, summary: null, data: {} } })
   } catch (error) {
-    reportFailure(error, 'elevenlabs.run_complete_failed', { runId, outcome })
+    reportFailure(error, 'elevenlabs.run_complete_failed', { runId: runId ?? '', outcome })
   }
 }
 
 export async function failRun(container: ServiceResolver, runId: string | null | undefined, code: string): Promise<void> {
-  if (!runId) return
-  const service = resolveRunService(container)
-  if (!service) return
   try {
-    await service.fail(runId, code)
+    await settleExternalRun(resolveRunService(container), runId, { status: 'error', errorCode: code })
   } catch (error) {
-    reportFailure(error, 'elevenlabs.run_fail_failed', { runId })
+    reportFailure(error, 'elevenlabs.run_fail_failed', { runId: runId ?? '' })
   }
 }
 

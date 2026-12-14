@@ -1,7 +1,8 @@
-import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { ServiceResolver } from '../lib/conversation-service'
+import { runPostCallFallback } from '../lib/postCall/fallback'
 import { ELEVENLABS_QUEUES, type PostCallFallbackJob } from '../lib/queue'
 
 const logger = createLogger('elevenlabs').child({ component: 'post-call-fallback' })
@@ -12,28 +13,16 @@ export const metadata: WorkerMeta = {
   concurrency: 5,
 }
 
-const payloadSchema = z.object({
-  conversationId: z.uuid(),
-  tenantId: z.uuid(),
-  organizationId: z.uuid(),
-})
-
 /**
- * PHASE 4 STUB. Enqueued 2 minutes after the browser reports the end of a call
- * (`POST /api/elevenlabs/conversations/{id}/client-ended`). Phase 4 replaces the body: when the
- * post-call webhook has not settled the conversation yet, fetch `GET /v1/convai/conversations/{id}`
- * and finalize it like the webhook worker. At merge the default handler calls `runPostCallFallback`
- * from `../lib/postCall/fallback` with the same `{ tenantId, organizationId, conversationId }` payload.
+ * Enqueued 2 minutes after the browser reports the end of a call
+ * (`POST /api/elevenlabs/conversations/{id}/client-ended`). When the post-call webhook has not arrived,
+ * fetches the conversation from ElevenLabs and finalizes it like the webhook worker
+ * (`lib/postCall/fallback.ts`). `PostCallNotReadyError` propagates so the job retries.
  */
-export async function runPostCallFallback(_container: ServiceResolver, payload: PostCallFallbackJob): Promise<void> {
-  logger.info('post-call fallback is not implemented yet (Phase 4)', { conversationId: payload.conversationId })
-}
-
-export default async function handle(job: QueuedJob<Record<string, unknown>>, ctx: JobContext & ServiceResolver): Promise<void> {
-  const parsed = payloadSchema.safeParse(job.payload)
-  if (!parsed.success) {
+export default async function handle(job: QueuedJob<PostCallFallbackJob>, _ctx: JobContext): Promise<void> {
+  const container = (await createRequestContainer()) as AwilixContainer
+  const result = await runPostCallFallback(container, job.payload)
+  if (result.status === 'skipped' && result.reason === 'invalid_payload') {
     logger.warn('post-call fallback job with an invalid payload dropped')
-    return
   }
-  await runPostCallFallback(ctx, parsed.data)
 }

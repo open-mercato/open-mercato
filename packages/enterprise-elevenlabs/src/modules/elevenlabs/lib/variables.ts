@@ -9,6 +9,8 @@ const scalarSchema = z.union([z.string().max(1000), z.number().finite(), z.boole
 /**
  * The conversation subject. Only `entityType` + `id` are trusted (the tool gateway pins tools to
  * them); `fields` are display values the variable mapping may read (`subject.<field>`).
+ * Customer subjects use `customers:person` / `customers:company` (stored as given in `subject_entity_type`;
+ * the post-call ingest links a `customers:person` subject to the call participant as `personId`).
  */
 export const subjectInputSchema = z.object({
   entityType: z.string().trim().min(1).max(200),

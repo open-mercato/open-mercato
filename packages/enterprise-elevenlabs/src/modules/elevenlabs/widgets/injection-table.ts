@@ -1,6 +1,19 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 import { elevenLabsDetailWidgetSpotId } from '../integration'
 
+/**
+ * Customer tabs use the documented per-entity detail spots (`detail:customers.person:tabs`,
+ * `detail:customers.company:tabs`). Soft-optional: without `customers` the spots never render.
+ */
+const customerConversationsTab = {
+  widgetId: 'elevenlabs.injection.customer-conversations',
+  kind: 'tab',
+  groupId: 'elevenlabs-conversations',
+  groupLabel: 'elevenlabs.customerWidget.title',
+  icon: 'phone-call',
+  priority: -20,
+} as const
+
 export const injectionTable: ModuleInjectionTable = {
   [elevenLabsDetailWidgetSpotId]: [
     {
@@ -19,6 +32,8 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 50,
     },
   ],
+  'detail:customers.person:tabs': [customerConversationsTab],
+  'detail:customers.company:tabs': [customerConversationsTab],
 }
 
 export default injectionTable
