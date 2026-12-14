@@ -57,7 +57,7 @@ Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then th
 
 ### Phase 2: PostgreSQL coverage
 
-- [ ] 2.1 PostgreSQL test for write paths, isolation, failures and concurrency
+- [x] 2.1 PostgreSQL test for write paths, isolation, failures and concurrency — 66fdae2c016
 
 ### Phase 3: Docs
 
