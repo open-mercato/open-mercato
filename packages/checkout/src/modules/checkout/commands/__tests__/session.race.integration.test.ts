@@ -11,7 +11,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CheckoutSession, CheckoutSessionEvent } from '../../data/entities'
 import type { CartCheckoutView } from '../../lib/cartCheckoutView'
 import { Migration20261214172825_checkout } from '../../migrations/Migration20261214172825_checkout'
-import { createSessionCommand } from '../session'
+import { cancelSessionCommand, createSessionCommand } from '../session'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -150,7 +150,7 @@ describeWithPostgres('checkout.session.create concurrency on PostgreSQL', () => 
     mockEmitCheckoutEvent.mockClear()
   })
 
-  it('leaves exactly one live session when two creates race on a fresh cart', async () => {
+  it('leaves exactly one live session when two creates run on a fresh cart', async () => {
     const cartId = randomUUID()
 
     const results = await Promise.all([create(cartId), create(cartId)])
@@ -165,6 +165,47 @@ describeWithPostgres('checkout.session.create concurrency on PostgreSQL', () => 
     expect(await cancelEventsFor(superseded.id)).toBe(1)
     expect(cancelledEmitsFor(superseded.id)).toBe(1)
     expect(cancelledEmitsFor(live.id)).toBe(0)
+  }, CASE_TIMEOUT_MS)
+
+  it('records and announces one cancellation when a buyer cancel races a superseding create', async () => {
+    const cartId = randomUUID()
+    const target = await create(cartId)
+    mockEmitCheckoutEvent.mockClear()
+
+    const blocker = new Client(connection)
+    await blocker.connect()
+    let outcomes: PromiseSettledResult<unknown>[]
+    try {
+      await blocker.query('begin')
+      await blocker.query('select id from checkout_sessions where id = $1 for update', [target.session.id])
+
+      const racing = Promise.allSettled([
+        cancelSessionCommand.execute(
+          { sessionId: target.session.id, tenantId, organizationId, reason: 'buyer' },
+          context(),
+        ),
+        create(cartId),
+      ])
+      await waitForBlockedBackends(2)
+      await blocker.query('commit')
+      outcomes = await racing
+    } finally {
+      await blocker.end()
+    }
+
+    const [cancelOutcome, createOutcome] = outcomes
+    expect(createOutcome.status).toBe('fulfilled')
+    if (cancelOutcome.status === 'rejected') {
+      expect(cancelOutcome.reason).toEqual(expect.objectContaining({
+        status: 409,
+        body: expect.objectContaining({ code: 'session_not_open' }),
+      }))
+    }
+    const rows = await sessionsOf(cartId)
+    expect(rows.find((row) => row.id === target.session.id)?.status).toBe('canceled')
+    expect(rows.filter((row) => row.status === 'open')).toHaveLength(1)
+    expect(await cancelEventsFor(target.session.id)).toBe(1)
+    expect(cancelledEmitsFor(target.session.id)).toBe(1)
   }, CASE_TIMEOUT_MS)
 
   it('tolerates losing the supersede CAS and still ends with one live session', async () => {
