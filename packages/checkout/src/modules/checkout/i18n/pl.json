@@ -93,6 +93,7 @@
   "checkout.admin.transactions.title": "Transakcje",
   "checkout.audit.links.create": "Utwórz link płatności",
   "checkout.audit.links.delete": "Usuń link płatności",
+  "checkout.audit.links.releaseReservations": "Zwolnij nieopłacone rezerwacje linku płatności",
   "checkout.audit.links.update": "Zaktualizuj link płatności",
   "checkout.audit.templates.create": "Utwórz szablon linku płatności",
   "checkout.audit.templates.delete": "Usuń szablon linku płatności",
