@@ -23,6 +23,8 @@ import {
   type MutationGuardAfterInput,
 } from './mutation-guard-registry'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
+import { getAllOptimisticLockReaders } from './optimistic-lock-store'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from './optimistic-lock-headers'
 import { getAllSyncSubscribers } from './sync-subscriber-store'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
 import { collectSyncSubscribers, runSyncBeforeEvent, runSyncAfterEvent } from './sync-event-runner'
@@ -700,6 +702,51 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
     // no-op if headers already sent
   }
   return res
+}
+
+async function attachOptimisticLockResponseHeader(
+  response: Response,
+  input: {
+    request: Request
+    container: AwilixContainer
+    tenantId: string | null | undefined
+    organizationId: string | null
+    resourceKind: string
+    resourceId: string | null | undefined
+    entity?: unknown
+  },
+): Promise<void> {
+  if (!input.request.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)) return
+  if (!input.tenantId || !input.resourceId) return
+  try {
+    let nextUpdatedAt: string | null = null
+    if (input.entity && typeof input.entity === 'object') {
+      const candidate = (input.entity as Record<string, unknown>).updatedAt ?? (input.entity as Record<string, unknown>).updated_at
+      if (candidate instanceof Date && !Number.isNaN(candidate.getTime())) {
+        nextUpdatedAt = candidate.toISOString()
+      } else if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        nextUpdatedAt = candidate.trim()
+      }
+    }
+    if (!nextUpdatedAt) {
+      const reader = getAllOptimisticLockReaders()[input.resourceKind]
+      if (reader) {
+        const em = input.container.resolve('em') as EntityManager
+        const freshEm = typeof em?.fork === 'function' ? em.fork() : em
+        nextUpdatedAt = await reader(freshEm, {
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
+      }
+    }
+    if (nextUpdatedAt) {
+      response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, nextUpdatedAt)
+    }
+  } catch {
+    // Non-fatal: never break a committed PUT response if reading the post-commit timestamp fails
+  }
 }
 
 // An inbound `x-request-id` is caller-controlled, so it is only reused when it still
@@ -3447,6 +3494,14 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const status = action.status ?? 200
         const response = json(resolvedPayload, { status })
         attachOperationHeader(response, logEntry)
+        await attachOptimisticLockResponseHeader(response, {
+          request,
+          container: ctx.container,
+          tenantId: ctx.auth.tenantId,
+          organizationId: scopeOrganizationId,
+          resourceKind,
+          resourceId: candidateId,
+        })
         if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
           await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
             tenantId: ctx.auth.tenantId,
@@ -3668,10 +3723,30 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
         }
         if (afterInterceptors?.ok) {
-          return json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
+          const response = json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
+          await attachOptimisticLockResponseHeader(response, {
+            request,
+            container: ctx.container,
+            tenantId: ctx.auth.tenantId,
+            organizationId: scopeOrganizationId,
+            resourceKind,
+            resourceId: id,
+            entity,
+          })
+          return response
         }
       }
-      return json(payload)
+      const response = json(payload)
+      await attachOptimisticLockResponseHeader(response, {
+        request,
+        container: ctx.container,
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        resourceKind,
+        resourceId: id,
+        entity,
+      })
+      return response
     } catch (e) {
       return await handleError(e, request)
     }

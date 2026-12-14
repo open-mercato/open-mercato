@@ -42,6 +42,8 @@ export type TeamMemberFormProps = {
   backHref: string
   cancelHref: string
   embedded?: boolean
+  trackDirtyWhenEmbedded?: boolean
+  onDirtyChange?: (isDirty: boolean) => void
   initialValues: TeamMemberFormValues
   onSubmit: (values: TeamMemberFormValues) => Promise<void>
   onDelete?: () => Promise<void>
@@ -115,6 +117,8 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
     backHref,
     cancelHref,
     embedded = false,
+    trackDirtyWhenEmbedded = false,
+    onDirtyChange,
     initialValues,
     onSubmit,
     onDelete,
@@ -541,10 +545,13 @@ export function TeamMemberForm(props: TeamMemberFormProps) {
   return (
     <CrudForm<TeamMemberFormValues>
       embedded={embedded}
+      trackDirtyWhenEmbedded={trackDirtyWhenEmbedded}
+      onDirtyChange={onDirtyChange}
       title={title}
       titleHeadingLevel={titleHeadingLevel}
       backHref={backHref}
       cancelHref={cancelHref}
+      resourceId={initialValues.id ? String(initialValues.id) : undefined}
       versionHistory={initialValues.id
         ? { resourceKind: 'staff.teamMember', resourceId: String(initialValues.id) }
         : undefined}

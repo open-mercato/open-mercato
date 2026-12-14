@@ -142,6 +142,14 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({
+    payload: { grantedFeatures: ['customers.people.manage', 'customers.companies.manage'] },
+  }),
+  useCurrentOrganization: () => null,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => {
   const actual = jest.requireActual<typeof import('@open-mercato/ui/backend/utils/customFieldDefs')>('@open-mercato/ui/backend/utils/customFieldDefs')
   return {
@@ -494,5 +502,116 @@ describe('customer list URL search state', () => {
     expect(dataTablePropsCapture.current?.columns).toEqual(expect.arrayContaining([
       expect.objectContaining({ accessorKey: 'cf_priority' }),
     ]))
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage, '/api/customers/people?'],
+    ['companies', CustomersCompaniesPage, '/api/customers/companies?'],
+  ] as const)('UI-14 (#11096): restores page, sort, search, and filters on %s mount without stripping URL params', async (listName, ListPage, apiPrefix) => {
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = 'search=Mercato&page=3&sortField=primaryEmail&sortDir=desc'
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => {
+      expect(findRequestedUrl(apiPrefix)).toBeTruthy()
+    })
+
+    const requested = new URL(findRequestedUrl(apiPrefix)!, 'http://test').searchParams
+    expect(requested.get('page')).toBe('3')
+    expect(requested.get('sortField')).toBe('primaryEmail')
+    expect(requested.get('sortDir')).toBe('desc')
+    expect(requested.get('search')).toBe('Mercato')
+    expect(dataTablePropsCapture.current?.sorting).toEqual([{ id: 'email', desc: true }])
+    expect((dataTablePropsCapture.current?.pagination as { page: number }).page).toBe(3)
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage, '/api/customers/people?'],
+    ['companies', CustomersCompaniesPage, '/api/customers/companies?'],
+  ] as const)('UI-14 (#11096): normalizes malformed page and sort URL parameters safely on %s', async (listName, ListPage, apiPrefix) => {
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = 'search=Mercato&page=0&sortField=unsupportedField&sortDir=sideways'
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => {
+      expect(findRequestedUrl(apiPrefix)).toBeTruthy()
+    })
+
+    const requested = new URL(findRequestedUrl(apiPrefix)!, 'http://test').searchParams
+    expect(requested.get('page')).toBe('1')
+    expect(requested.get('sortField')).toBeNull()
+    expect(requested.get('sortDir')).toBeNull()
+    expect(requested.get('search')).toBe('Mercato')
+    expect(dataTablePropsCapture.current?.sorting).toEqual([])
+    expect((dataTablePropsCapture.current?.pagination as { page: number }).page).toBe(1)
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage, ['firstName', 'lastName', 'ownerUserId', 'description']],
+    ['companies', CustomersCompaniesPage, ['phone', 'ownerUserId', 'legalName', 'taxId', 'description']],
+  ] as const)('UI-13: disables sorting on unsupported %s headers while keeping server-supported headers sortable', async (listName, ListPage, unsupportedIds) => {
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = ''
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => {
+      expect(dataTablePropsCapture.current?.columns).toBeTruthy()
+    })
+
+    const cols = dataTablePropsCapture.current?.columns as Array<{ accessorKey?: string; id?: string; enableSorting?: boolean }>
+    const byId = new Map(cols.map((col) => [col.accessorKey ?? col.id ?? '', col]))
+    for (const supported of ['name', 'email', 'status', 'lifecycleStage', 'source', 'nextInteractionAt', 'createdAt']) {
+      expect(byId.get(supported)?.enableSorting).toBe(true)
+    }
+    for (const unsupported of unsupportedIds) {
+      expect(byId.get(unsupported)?.enableSorting).toBe(false)
+    }
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage],
+    ['companies', CustomersCompaniesPage],
+  ] as const)('UI-10: returns structured succeeded/failed IDs on partial bulk delete in %s', async (listName, ListPage) => {
+    const bulkDeleteModule = jest.requireMock('@open-mercato/ui/backend/utils/bulkDelete') as {
+      runBulkDelete: jest.Mock
+      groupBulkDeleteFailures: jest.Mock
+    }
+    bulkDeleteModule.runBulkDelete.mockResolvedValueOnce({
+      succeeded: [{ id: 'row-1', name: 'Row 1' }],
+      failures: [{ id: 'row-2', message: 'Cannot delete' }],
+    })
+    bulkDeleteModule.groupBulkDeleteFailures.mockReturnValueOnce([
+      { count: 1, sampleMessage: 'Cannot delete' },
+    ])
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = ''
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => {
+      expect(dataTablePropsCapture.current?.bulkActions).toBeTruthy()
+    })
+
+    const bulkActions = dataTablePropsCapture.current?.bulkActions as Array<{
+      id: string
+      onExecute: (rows: Array<{ id: string; name: string }>) => Promise<unknown>
+    }>
+    const deleteAction = bulkActions.find((action) => action.id === 'delete')!
+    const outcome = await act(async () => deleteAction.onExecute([
+      { id: 'row-1', name: 'Row 1' },
+      { id: 'row-2', name: 'Row 2' },
+    ]))
+
+    expect(outcome).toEqual({
+      ok: false,
+      succeededIds: ['row-1'],
+      failedIds: ['row-2'],
+      failures: [{ id: 'row-2', message: 'Cannot delete' }],
+      suppressFlash: true,
+    })
   })
 })

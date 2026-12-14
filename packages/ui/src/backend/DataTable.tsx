@@ -232,8 +232,127 @@ function getDataTableRecordId(row: unknown): string | undefined {
   return undefined
 }
 
-function resolveDataTableRowId<T>(row: T, index: number): string {
-  return getDataTableRecordId(row) ?? String(index)
+type RowIdentityIndex<T> = {
+  resolveRowId: (row: T, index: number, parent?: { id: string }) => string
+  duplicateExplicitIds: ReadonlySet<string>
+  duplicateRowKeys: ReadonlySet<string>
+  positionalRowKeys: ReadonlySet<string>
+}
+
+function allocateNonCollidingKey(prefix: string, usedIds: Set<string>): string {
+  if (!usedIds.has(prefix)) {
+    usedIds.add(prefix)
+    return prefix
+  }
+  let suffix = 1
+  while (usedIds.has(`${prefix}_${suffix}`)) {
+    suffix += 1
+  }
+  const unique = `${prefix}_${suffix}`
+  usedIds.add(unique)
+  return unique
+}
+
+function buildRowIdentityIndex<T>(
+  rows: readonly T[],
+  getSubRows?: (row: T) => T[] | undefined,
+): RowIdentityIndex<T> {
+  const explicitIdCounts = new Map<string, number>()
+  const usedIds = new Set<string>()
+  const visitedForCount = new Set<object>()
+
+  const countRows = (list: readonly T[]) => {
+    for (const row of list) {
+      if (row && typeof row === 'object') {
+        if (visitedForCount.has(row)) continue
+        visitedForCount.add(row)
+      }
+      const explicitId = getDataTableRecordId(row)
+      if (explicitId !== undefined) {
+        explicitIdCounts.set(explicitId, (explicitIdCounts.get(explicitId) ?? 0) + 1)
+        usedIds.add(explicitId)
+      }
+      if (getSubRows) {
+        const subRows = getSubRows(row)
+        if (Array.isArray(subRows) && subRows.length > 0) countRows(subRows)
+      }
+    }
+  }
+  countRows(rows)
+
+  const duplicateExplicitIds = new Set<string>()
+  for (const [id, count] of explicitIdCounts.entries()) {
+    if (count > 1) duplicateExplicitIds.add(id)
+  }
+
+  const rowKeyByObject = new WeakMap<object, string>()
+  const duplicateRowKeys = new Set<string>()
+  const positionalRowKeys = new Set<string>()
+  const visitedForAssign = new Set<object>()
+
+  const assignRows = (list: readonly T[], pathPrefix: string) => {
+    for (let index = 0; index < list.length; index += 1) {
+      const row = list[index]
+      const path = pathPrefix ? `${pathPrefix}.${index}` : String(index)
+      const explicitId = getDataTableRecordId(row)
+      let assignedKey: string
+      if (explicitId !== undefined && !duplicateExplicitIds.has(explicitId)) {
+        assignedKey = explicitId
+      } else if (explicitId !== undefined) {
+        assignedKey = allocateNonCollidingKey(`__om_dup_${path}_${explicitId}`, usedIds)
+        duplicateRowKeys.add(assignedKey)
+      } else {
+        assignedKey = allocateNonCollidingKey(`__om_pos_${path}`, usedIds)
+        positionalRowKeys.add(assignedKey)
+      }
+      if (row && typeof row === 'object' && !visitedForAssign.has(row)) {
+        visitedForAssign.add(row)
+        rowKeyByObject.set(row, assignedKey)
+      }
+      if (getSubRows) {
+        const subRows = getSubRows(row)
+        if (Array.isArray(subRows) && subRows.length > 0) assignRows(subRows, path)
+      }
+    }
+  }
+  assignRows(rows, '')
+
+  const resolveRowId = (row: T, index: number, parent?: { id: string }): string => {
+    if (row && typeof row === 'object') {
+      const mapped = rowKeyByObject.get(row)
+      if (mapped !== undefined) return mapped
+    }
+    const explicitId = getDataTableRecordId(row)
+    if (explicitId !== undefined && !duplicateExplicitIds.has(explicitId)) {
+      return explicitId
+    }
+    const fallbackPrefix = parent ? `__om_pos_${parent.id}.${index}` : `__om_pos_${index}`
+    const fallbackKey = allocateNonCollidingKey(fallbackPrefix, usedIds)
+    if (explicitId !== undefined) {
+      duplicateRowKeys.add(fallbackKey)
+    } else {
+      positionalRowKeys.add(fallbackKey)
+    }
+    if (row && typeof row === 'object') {
+      rowKeyByObject.set(row, fallbackKey)
+    }
+    return fallbackKey
+  }
+
+  return {
+    resolveRowId,
+    duplicateExplicitIds,
+    duplicateRowKeys,
+    positionalRowKeys,
+  }
+}
+
+function areSortingStatesEqual(a: SortingState, b: SortingState): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || Boolean(a[i].desc) !== Boolean(b[i].desc)) return false
+  }
+  return true
 }
 
 type PageRowSelection<T> = {
@@ -245,11 +364,19 @@ type PageRowSelection<T> = {
 
 const EMPTY_ROW_SELECTION: RowSelectionState = {}
 
-function capturePageSelection<T>(rows: ReadonlyArray<{ id: string; original: T }>, page?: number, scopeKey?: string): PageRowSelection<T> | null {
+function capturePageSelection<T>(
+  rows: ReadonlyArray<{ id: string; original: T }>,
+  page?: number,
+  scopeKey?: string,
+  duplicateExplicitIds?: ReadonlySet<string>,
+): PageRowSelection<T> | null {
   if (rows.length === 0) return null
   const positionalRows = new Map<string, T>()
   for (const row of rows) {
-    if (getDataTableRecordId(row.original) === undefined) positionalRows.set(row.id, row.original)
+    const explicitId = getDataTableRecordId(row.original)
+    if (explicitId === undefined || duplicateExplicitIds?.has(explicitId) || explicitId !== row.id) {
+      positionalRows.set(row.id, row.original)
+    }
   }
   return { byId: Object.fromEntries(rows.map((row) => [row.id, true])), positionalRows, page, scopeKey }
 }
@@ -655,11 +782,21 @@ const STICKY_HEADER_TINT_CLASS = 'md:bg-linear-to-r md:from-muted/40 md:to-muted
 const STICKY_ROW_HOVER_TINT_CLASS =
   'md:group-hover/row:bg-linear-to-r md:group-hover/row:from-muted/30 md:group-hover/row:to-muted/30'
 
+export type BulkActionFailureItem = {
+  id?: string
+  label?: string
+  message?: string
+}
+
 export type BulkActionExecuteResult = {
   ok: boolean
   message?: string
   affectedCount?: number
   progressJobId?: string | null
+  succeededIds?: string[]
+  failedIds?: string[]
+  failures?: BulkActionFailureItem[]
+  suppressFlash?: boolean
 }
 
 function collectUniqueById<T extends { id: string }>(
@@ -2083,6 +2220,10 @@ function DataTableImpl<T extends RowData>({
     if (initialSorting.length) return initialSorting
     return []
   })
+  const sortingRef = React.useRef<SortingState>(sorting)
+  sortingRef.current = sorting
+  const sortingPropRef = React.useRef<SortingState | undefined>(sortingProp)
+  sortingPropRef.current = sortingProp
   const clientFilteredData = React.useMemo(() => {
     if (!injectedClientFilters.length || !filterValues) return data
     const activeClientFilters = injectedClientFilters.filter(
@@ -2102,6 +2243,10 @@ function DataTableImpl<T extends RowData>({
   // Opt-in expansion: enabled only when the host passes any expansion prop, so
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
+  const rowIdentityIndex = React.useMemo(
+    () => buildRowIdentityIndex(clientFilteredData, expansionEnabled ? getSubRows : undefined),
+    [clientFilteredData, expansionEnabled, getSubRows],
+  )
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
@@ -2129,7 +2274,7 @@ function DataTableImpl<T extends RowData>({
     manualSorting: manualSorting === true,
     sortDescFirst: false,
     enableMultiSort: false,
-    getRowId: resolveDataTableRowId,
+    getRowId: rowIdentityIndex.resolveRowId,
     state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {
@@ -2149,7 +2294,8 @@ function DataTableImpl<T extends RowData>({
       const pageRows = table.getRowModel().rows
       setSelection((previous) => {
         const byId = typeof updater === 'function' ? updater(previous?.byId ?? EMPTY_ROW_SELECTION) : updater
-        return capturePageSelection(pageRows.filter((row) => byId[row.id] === true), pagination?.page, selectionScopeKey)
+        const matchedRows = pageRows.filter((row) => byId[row.id] === true && !rowIdentityIndex.duplicateRowKeys.has(row.id))
+        return capturePageSelection(matchedRows, pagination?.page, selectionScopeKey, rowIdentityIndex.duplicateExplicitIds)
       })
     },
   })
@@ -2160,15 +2306,17 @@ function DataTableImpl<T extends RowData>({
   const selectedTableRows = React.useMemo(() => {
     if (!rowsAreDisplayed || !selectionInScope || !selection) return []
     return allRows.filter((row) => {
+      if (rowIdentityIndex.duplicateRowKeys.has(row.id)) return false
       if (selection.byId[row.id] !== true) return false
       if (selection.positionalRows.has(row.id)) return selection.positionalRows.get(row.id) === row.original
-      return getDataTableRecordId(row.original) === row.id
+      const explicitId = getDataTableRecordId(row.original)
+      return explicitId !== undefined && !rowIdentityIndex.duplicateExplicitIds.has(explicitId) && explicitId === row.id
     })
-  }, [allRows, rowsAreDisplayed, selection, selectionInScope])
+  }, [allRows, rowIdentityIndex.duplicateExplicitIds, rowIdentityIndex.duplicateRowKeys, rowsAreDisplayed, selection, selectionInScope])
   if (selection) {
     if (!selectionInScope) setSelection(null)
     else if (rowsAreDisplayed && selectedTableRows.length !== Object.keys(selection.byId).length) {
-      setSelection(capturePageSelection(selectedTableRows, pagination?.page, selectionScopeKey))
+      setSelection(capturePageSelection(selectedTableRows, pagination?.page, selectionScopeKey, rowIdentityIndex.duplicateExplicitIds))
     } else if (selection.scopeKey !== selectionScopeKey) {
       setSelection({ ...selection, scopeKey: selectionScopeKey })
     }
@@ -2294,6 +2442,8 @@ function DataTableImpl<T extends RowData>({
        *  callsites — explicit perspective selection, "No view" clear — leave
        *  this off so the user's intent (apply this view / clear) wins. */
       preserveAdvancedFilter?: boolean
+      /** When true, keep the host's controlled sorting intact (e.g., URL-restored sort). */
+      preserveSorting?: boolean
     },
   ) => {
     const normalized = sanitizePerspectiveSettings(settings) ?? {}
@@ -2335,16 +2485,19 @@ function DataTableImpl<T extends RowData>({
     setVisibilityDefaultsPass((pass) => pass + 1)
     if (normalized.columnVisibility) setColumnVisibility(normalized.columnVisibility)
     else setColumnVisibility({})
-    if (normalized.sorting) {
-      const sortingState: SortingState = normalized.sorting.map((item) => ({
-        id: item.id,
-        desc: item.desc === true,
-      }))
-      setSorting(sortingState)
-      onSortingChange?.(sortingState)
-    } else {
-      setSorting([])
-      onSortingChange?.([])
+    if (!options?.preserveSorting) {
+      const nextSortingState: SortingState = normalized.sorting
+        ? normalized.sorting.map((item) => ({
+            id: item.id,
+            desc: item.desc === true,
+          }))
+        : []
+      const sortingChanged = !areSortingStatesEqual(sortingRef.current, nextSortingState)
+      if (sortingChanged) {
+        sortingRef.current = nextSortingState
+        setSorting(nextSortingState)
+        onSortingChange?.(nextSortingState)
+      }
     }
     if (normalized.columnSizing) {
       setColumnSizing(normalized.columnSizing)
@@ -2472,7 +2625,7 @@ function DataTableImpl<T extends RowData>({
     applyPerspectiveSettings(
       snapshot.settings,
       snapshot.perspectiveId ?? null,
-      { preserveAdvancedFilter },
+      { preserveAdvancedFilter, preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0) },
     )
     hydratedAdvancedFilterRestoredRef.current = !!advancedFilter?.onApplyTree && !preserveAdvancedFilter
     initialPerspectiveAppliedRef.current = true
@@ -3083,6 +3236,7 @@ function DataTableImpl<T extends RowData>({
           // it must not overwrite the filter currently on screen.
           applyPerspectiveSettings(local.settings, local.id, {
             preserveAdvancedFilter,
+            preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
           })
           initialPerspectiveAppliedRef.current = true
         }
@@ -3119,22 +3273,21 @@ function DataTableImpl<T extends RowData>({
       // at all — the active view was deleted, unshared, or reassigned in
       // another session — so it must not clobber a host-owned advanced filter
       // either. A fresh mount with no snapshot keeps applying normally.
+      const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
       applyPerspectiveSettings(
         target.settings,
         target.id,
-        orphanedSnapshotDropped ? { preserveAdvancedFilter } : undefined,
+        orphanedSnapshotDropped || hasControlledSorting
+          ? {
+              preserveAdvancedFilter: orphanedSnapshotDropped ? preserveAdvancedFilter : false,
+              preserveSorting: hasControlledSorting,
+            }
+          : undefined,
       )
     } else if (orphanedSnapshotDropped) {
-      // Nothing is left to fall back to — the deleted view was the only one. The
-      // orphaned columns/sorting/search are still painted from the mount-time
-      // restore and `activePerspectiveId` still names a row the server no longer
-      // has, so clear explicitly rather than leaving a dead view on screen until
-      // the next reload (#5113). Like the reconciling apply above, this is a
-      // background correction the user never asked for — the view was deleted in
-      // another session — so it must not clear the filter a host that owns
-      // filter persistence through the URL currently has on screen.
       applyPerspectiveSettings({}, null, {
         preserveAdvancedFilter,
+        preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
       })
     }
     initialPerspectiveAppliedRef.current = true
@@ -3485,11 +3638,124 @@ function DataTableImpl<T extends RowData>({
     [clearTrackedBulkProgressJob],
   )
 
+  const bulkActionInFlightRef = React.useRef(false)
+  const [activeBulkActionId, setActiveBulkActionId] = React.useState<string | null>(null)
+  const latestSelectionScopeRef = React.useRef<{ page?: number; scopeKey?: string }>({
+    page: pagination?.page,
+    scopeKey: selectionScopeKey,
+  })
+  latestSelectionScopeRef.current = { page: pagination?.page, scopeKey: selectionScopeKey }
+
+  const reconcileSelectionAfterBulkAction = React.useCallback((
+    idsToClear: ReadonlySet<string>,
+    submittedScope: { page?: number; scopeKey?: string },
+  ) => {
+    if (idsToClear.size === 0) return
+    if (
+      latestSelectionScopeRef.current.page !== submittedScope.page ||
+      latestSelectionScopeRef.current.scopeKey !== submittedScope.scopeKey
+    ) {
+      return
+    }
+    setSelection((previous) => {
+      if (!previous) return null
+      if (previous.page !== submittedScope.page || previous.scopeKey !== submittedScope.scopeKey) {
+        return previous
+      }
+      const nextById: RowSelectionState = {}
+      const nextPositional = new Map<string, T>()
+      let remaining = 0
+      for (const [id, isSelected] of Object.entries(previous.byId)) {
+        if (!isSelected || idsToClear.has(id)) continue
+        nextById[id] = true
+        remaining += 1
+        if (previous.positionalRows.has(id)) {
+          nextPositional.set(id, previous.positionalRows.get(id) as T)
+        }
+      }
+      if (remaining === 0) return null
+      return {
+        byId: nextById,
+        positionalRows: nextPositional,
+        page: previous.page,
+        scopeKey: previous.scopeKey,
+      }
+    })
+  }, [])
+
+  const resolveBulkOutcome = React.useCallback((
+    submittedIds: ReadonlySet<string>,
+    result: BulkActionExecuteResult,
+  ) => {
+    const failedIdSet = new Set<string>()
+    for (const id of result.failedIds ?? []) {
+      if (typeof id === 'string' && id.length > 0) failedIdSet.add(id)
+    }
+    for (const item of result.failures ?? []) {
+      if (typeof item?.id === 'string' && item.id.length > 0) failedIdSet.add(item.id)
+    }
+    const hasExplicitFailures = failedIdSet.size > 0 || (Array.isArray(result.failures) && result.failures.length > 0)
+    const idsToClear = new Set<string>()
+    if (Array.isArray(result.succeededIds)) {
+      for (const id of result.succeededIds) {
+        if (typeof id === 'string' && id.length > 0 && !failedIdSet.has(id)) idsToClear.add(id)
+      }
+    } else if (hasExplicitFailures) {
+      for (const id of submittedIds) {
+        if (!failedIdSet.has(id)) idsToClear.add(id)
+      }
+    } else if (result.ok) {
+      for (const id of submittedIds) idsToClear.add(id)
+    }
+    return { failedIdSet, hasExplicitFailures, idsToClear }
+  }, [])
+
+  const flashPartialBulkFailureSummary = React.useCallback((
+    submittedCount: number,
+    succeededCount: number,
+    failedCount: number,
+    result: BulkActionExecuteResult,
+  ) => {
+    if (result.suppressFlash) return
+    if (result.message) {
+      flash(result.message, succeededCount > 0 ? 'warning' : 'error')
+      return
+    }
+    const firstReason = result.failures?.find((item) => typeof item?.message === 'string' && item.message.trim().length > 0)?.message?.trim()
+    if (succeededCount > 0) {
+      flash(
+        firstReason
+          ? t(
+              'ui.dataTable.bulkAction.partialWithReason',
+              '{succeeded} of {total} completed; {failed} failed ({reason}). Failed rows remain selected for retry.',
+              { succeeded: succeededCount, total: submittedCount, failed: failedCount, reason: firstReason },
+            )
+          : t(
+              'ui.dataTable.bulkAction.partial',
+              '{succeeded} of {total} completed; {failed} failed. Failed rows remain selected for retry.',
+              { succeeded: succeededCount, total: submittedCount, failed: failedCount },
+            ),
+        'warning',
+      )
+    } else {
+      flash(
+        firstReason ?? t('ui.dataTable.bulkAction.error', 'Bulk action failed.'),
+        'error',
+      )
+    }
+  }, [t])
+
   const runBulkAction = React.useCallback(
     async (action: InjectionBulkActionDefinition) => {
+      if (bulkActionInFlightRef.current) return
       if (action.requiresSelection !== false && !selectedRows.length) return
+      const submittedIds = new Set(selectedTableRows.map((row) => row.id))
+      const submittedRows = [...selectedRows]
+      const submittedScope = { page: pagination?.page, scopeKey: selectionScopeKey }
+      bulkActionInFlightRef.current = true
+      setActiveBulkActionId(action.id)
       try {
-        const result = await action.onExecute(selectedRows, {
+        const result = await action.onExecute(submittedRows, {
           tableId: extensionTableId,
           navigate: (href: string) => router.push(href),
           confirm,
@@ -3498,31 +3764,59 @@ function DataTableImpl<T extends RowData>({
           translate: t,
         })
         const normalized = result as BulkActionExecuteResult | void
-        if (normalized && normalized.ok === false) {
-          if (normalized.message === undefined) return
-          flash(
-            normalized.message
-              ?? t('ui.dataTable.bulkAction.error', 'Bulk action failed.'),
-            'error',
-          )
+        if (normalized && typeof normalized === 'object') {
+          const { failedIdSet, hasExplicitFailures, idsToClear } = resolveBulkOutcome(submittedIds, normalized)
+          if (hasExplicitFailures) {
+            reconcileSelectionAfterBulkAction(idsToClear, submittedScope)
+            const failedCount = failedIdSet.size || (normalized.failures?.length ?? 0)
+            flashPartialBulkFailureSummary(submittedIds.size, idsToClear.size, failedCount, normalized)
+            if (idsToClear.size > 0) {
+              if (refreshButton?.onRefresh) {
+                refreshButton.onRefresh()
+              } else {
+                scheduleRouterRefresh(router)
+              }
+            }
+            return
+          }
+          if (normalized.ok === false) {
+            if (normalized.message === undefined) return
+            flash(
+              normalized.message
+                ?? t('ui.dataTable.bulkAction.error', 'Bulk action failed.'),
+              'error',
+            )
+            return
+          }
+          if (normalized.progressJobId) {
+            trackedBulkProgressJobIdsRef.current.add(normalized.progressJobId)
+            reconcileSelectionAfterBulkAction(idsToClear, submittedScope)
+            if (!normalized.suppressFlash) {
+              flash(
+                normalized.message
+                  ?? t('ui.dataTable.bulkAction.started', 'Bulk action started. Track progress in the top bar.'),
+                'success',
+              )
+            }
+            return
+          }
+          if (!normalized.suppressFlash) {
+            flash(
+              normalized.message
+                ?? t('ui.dataTable.bulkAction.success', 'Bulk action completed.'),
+              'success',
+            )
+          }
+          reconcileSelectionAfterBulkAction(idsToClear, submittedScope)
+          if (refreshButton?.onRefresh) {
+            refreshButton.onRefresh()
+          } else {
+            scheduleRouterRefresh(router)
+          }
           return
         }
-        if (normalized?.progressJobId) {
-          trackedBulkProgressJobIdsRef.current.add(normalized.progressJobId)
-          setSelection(null)
-          flash(
-            normalized.message
-              ?? t('ui.dataTable.bulkAction.started', 'Bulk action started. Track progress in the top bar.'),
-            'success',
-          )
-          return
-        }
-        flash(
-          normalized?.message
-            ?? t('ui.dataTable.bulkAction.success', 'Bulk action completed.'),
-          'success',
-        )
-        setSelection(null)
+        flash(t('ui.dataTable.bulkAction.success', 'Bulk action completed.'), 'success')
+        reconcileSelectionAfterBulkAction(submittedIds, submittedScope)
         if (refreshButton?.onRefresh) {
           refreshButton.onRefresh()
         } else {
@@ -3535,9 +3829,26 @@ function DataTableImpl<T extends RowData>({
             : t('ui.dataTable.bulkAction.error', 'Bulk action failed.'),
           'error',
         )
+      } finally {
+        bulkActionInFlightRef.current = false
+        setActiveBulkActionId(null)
       }
     },
-    [confirm, extensionTableId, refreshButton, resolvedInjectionContext, router, selectedRows, t],
+    [
+      confirm,
+      extensionTableId,
+      flashPartialBulkFailureSummary,
+      pagination?.page,
+      reconcileSelectionAfterBulkAction,
+      refreshButton,
+      resolveBulkOutcome,
+      resolvedInjectionContext,
+      router,
+      selectedRows,
+      selectedTableRows,
+      selectionScopeKey,
+      t,
+    ],
   )
 
   /**
@@ -3554,47 +3865,80 @@ function DataTableImpl<T extends RowData>({
    */
   const runPropBulkAction = React.useCallback(
     async (action: BulkAction<T>) => {
+      if (bulkActionInFlightRef.current) return
+      if (!selectedRows.length) return
+      const submittedIds = new Set(selectedTableRows.map((row) => row.id))
+      const submittedRows = [...selectedRows]
+      const submittedScope = { page: pagination?.page, scopeKey: selectionScopeKey }
+      bulkActionInFlightRef.current = true
+      setActiveBulkActionId(action.id)
       try {
-        const result = await action.onExecute(selectedRows)
+        const result = await action.onExecute(submittedRows)
         if (result === false) return
         if (!result || typeof result !== 'object') {
-          setSelection(null)
+          reconcileSelectionAfterBulkAction(submittedIds, submittedScope)
+          return
+        }
+
+        const { failedIdSet, hasExplicitFailures, idsToClear } = resolveBulkOutcome(submittedIds, result)
+        if (hasExplicitFailures) {
+          reconcileSelectionAfterBulkAction(idsToClear, submittedScope)
+          const failedCount = failedIdSet.size || (result.failures?.length ?? 0)
+          flashPartialBulkFailureSummary(submittedIds.size, idsToClear.size, failedCount, result)
           return
         }
 
         if (result.ok === false) {
           if (result.message === undefined) return
-          flash(result.message, 'error')
+          if (!result.suppressFlash) flash(result.message, 'error')
           return
         }
 
-        setSelection(null)
+        reconcileSelectionAfterBulkAction(idsToClear, submittedScope)
         if (result.progressJobId) {
           trackedBulkProgressJobIdsRef.current.add(result.progressJobId)
-          flash(
-            result.message
-              ?? t('ui.dataTable.bulkAction.started', 'Bulk action started. Track progress in the top bar.'),
-            'success',
-          )
+          if (!result.suppressFlash) {
+            flash(
+              result.message
+                ?? t('ui.dataTable.bulkAction.started', 'Bulk action started. Track progress in the top bar.'),
+              'success',
+            )
+          }
           return
         }
-        flash(
-          result.message ?? t('ui.dataTable.bulkAction.success', 'Bulk action completed.'),
-          'success',
-        )
-        if (refreshButton?.onRefresh) {
-          refreshButton.onRefresh()
-        } else {
-          scheduleRouterRefresh(router)
+        if (!result.suppressFlash) {
+          flash(
+            result.message ?? t('ui.dataTable.bulkAction.success', 'Bulk action completed.'),
+            'success',
+          )
+          if (refreshButton?.onRefresh) {
+            refreshButton.onRefresh()
+          } else {
+            scheduleRouterRefresh(router)
+          }
         }
       } catch (error) {
         flash(
           error instanceof Error ? error.message : t('ui.dataTable.bulkAction.error', 'Bulk action failed.'),
           'error',
         )
+      } finally {
+        bulkActionInFlightRef.current = false
+        setActiveBulkActionId(null)
       }
     },
-    [refreshButton, router, selectedRows, t],
+    [
+      flashPartialBulkFailureSummary,
+      pagination?.page,
+      reconcileSelectionAfterBulkAction,
+      refreshButton,
+      resolveBulkOutcome,
+      router,
+      selectedRows,
+      selectedTableRows,
+      selectionScopeKey,
+      t,
+    ],
   )
 
   const builtToolbar = React.useMemo(() => {
@@ -3733,7 +4077,10 @@ function DataTableImpl<T extends RowData>({
         ) : null}
         {injectedBulkActions.map((action) => {
           const label = t(action.label, action.label)
-          const iconNode = resolveInjectedIcon(action.icon, 'h-4 w-4 shrink-0')
+          const isRunning = activeBulkActionId === action.id
+          const iconNode = isRunning
+            ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+            : resolveInjectedIcon(action.icon, 'h-4 w-4 shrink-0')
           return (
             <Button
               key={action.id}
@@ -3741,8 +4088,9 @@ function DataTableImpl<T extends RowData>({
               variant="outline"
               title={label}
               aria-label={label}
+              aria-busy={isRunning || undefined}
               className={iconNode ? 'px-2 sm:px-3' : undefined}
-              disabled={action.requiresSelection !== false && selectedRows.length === 0}
+              disabled={activeBulkActionId !== null || (action.requiresSelection !== false && selectedRows.length === 0)}
               onClick={() => void runBulkAction(action)}
             >
               {iconNode}
@@ -3752,14 +4100,19 @@ function DataTableImpl<T extends RowData>({
         })}
         {selectedRows.length > 0 ? (bulkActionsProp ?? []).map((action) => {
           const ActionIcon = action.icon
+          const isRunning = activeBulkActionId === action.id
           return (
             <Button
               key={action.id}
               type="button"
               variant={action.destructive ? 'destructive' : 'outline'}
+              aria-busy={isRunning || undefined}
+              disabled={activeBulkActionId !== null}
               onClick={() => void runPropBulkAction(action)}
             >
-              {ActionIcon ? <ActionIcon className="h-4 w-4 shrink-0" /> : null}
+              {isRunning
+                ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                : ActionIcon ? <ActionIcon className="h-4 w-4 shrink-0" /> : null}
               <span>{action.label}</span>
             </Button>
           )
@@ -3818,6 +4171,7 @@ function DataTableImpl<T extends RowData>({
     bulkActionsProp,
     selectedRows.length,
     selectedRows,
+    activeBulkActionId,
     runBulkAction,
     runPropBulkAction,
     searchTrailingInjectionSpotId,
@@ -4172,7 +4526,21 @@ function DataTableImpl<T extends RowData>({
                       }
                       disabled={!rowsAreDisplayed || allRows.length === 0}
                       onCheckedChange={(checked) => {
-                        setSelection(checked === true ? capturePageSelection(allRows, pagination?.page, selectionScopeKey) : null)
+                        if (checked === true && rowIdentityIndex.duplicateExplicitIds.size > 0) {
+                          flash(
+                            t(
+                              'ui.dataTable.bulkAction.duplicateIds',
+                              'Duplicate row IDs detected. Bulk selection requires unique row IDs.',
+                            ),
+                            'error',
+                          )
+                          return
+                        }
+                        setSelection(
+                          checked === true
+                            ? capturePageSelection(allRows, pagination?.page, selectionScopeKey, rowIdentityIndex.duplicateExplicitIds)
+                            : null,
+                        )
                       }}
                       aria-label={t('ui.dataTable.bulkAction.selectAll', 'Select all rows')}
                     />
@@ -4318,7 +4686,19 @@ function DataTableImpl<T extends RowData>({
                       <TableCell className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyBodySurfaceClass}`)}>
                         <Checkbox
                           checked={row.getIsSelected()}
-                          onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
+                          onCheckedChange={(checked) => {
+                            if (checked === true && rowIdentityIndex.duplicateRowKeys.has(row.id)) {
+                              flash(
+                                t(
+                                  'ui.dataTable.bulkAction.duplicateIds',
+                                  'Duplicate row IDs detected. Bulk selection requires unique row IDs.',
+                                ),
+                                'error',
+                              )
+                              return
+                            }
+                            row.toggleSelected(Boolean(checked))
+                          }}
                           aria-label={t('ui.dataTable.bulkAction.selectRow', 'Select row')}
                           onClick={(event) => event.stopPropagation()}
                         />

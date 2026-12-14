@@ -14,6 +14,8 @@ export const OPTIMISTIC_LOCK_MODULE_ID = 'optimistic_lock'
 
 export const OPTIMISTIC_LOCK_HEADER_NAME = 'x-om-ext-optimistic-lock-expected-updated-at'
 
+export const OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME = 'x-om-optimistic-lock-updated-at'
+
 export const OPTIMISTIC_LOCK_CONFLICT_CODE = 'optimistic_lock_conflict'
 
 export const OPTIMISTIC_LOCK_CONFLICT_ERROR = 'record_modified'
