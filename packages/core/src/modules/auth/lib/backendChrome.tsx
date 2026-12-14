@@ -33,6 +33,8 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { isInternalAttachmentLogoUrl } from '@open-mercato/core/modules/directory/data/validators'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { CustomEntity } from '@open-mercato/core/modules/entities/data/entities'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -547,13 +549,16 @@ export async function resolveBackendChromePayload({
         currentOrganization = { id: String(organization.id), name: organization.name }
       }
       if (organization?.logoUrl) {
-        brand = {
-          name: organization.name,
-          logo: {
-            src: organization.logoUrl,
-            alt: `${organization.name} logo`,
-            preserveAspectRatio: !!organization.logoPreserveAspectRatio,
-          },
+        const logoRequiresAttachments = isInternalAttachmentLogoUrl(organization.logoUrl)
+        if (!logoRequiresAttachments || isModuleEnabled('attachments')) {
+          brand = {
+            name: organization.name,
+            logo: {
+              src: organization.logoUrl,
+              alt: `${organization.name} logo`,
+              preserveAspectRatio: !!organization.logoPreserveAspectRatio,
+            },
+          }
         }
       }
     } catch {
