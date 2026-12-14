@@ -25,6 +25,7 @@
   "directory.branding.nav": "Branding organizacji",
   "directory.branding.organizationRequired": "Brandingiem można zarządzać tylko dla jednej organizacji naraz. Wybierz jedną organizację, aby kontynuować.",
   "directory.branding.previewAlt": "Podgląd logo {{name}}",
+  "directory.branding.staleAttachmentLogo": "Zapisane logo jest przechowywane w module Załączniki, który jest obecnie wyłączony. W pasku bocznym wyświetlane jest domyślne logo, dopóki nie podasz zewnętrznego adresu URL, nie wyczyścisz logo lub nie włączysz ponownie modułu Załączniki.",
   "directory.branding.title": "Branding organizacji",
   "directory.branding.url.hint": "Użyj zewnętrznego adresu obrazka albo zostaw puste, aby wrócić do domyślnego logo Open Mercato.",
   "directory.branding.url.label": "Adres URL logo",

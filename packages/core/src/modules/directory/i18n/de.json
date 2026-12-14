@@ -25,6 +25,7 @@
   "directory.branding.nav": "Organisationsbranding",
   "directory.branding.organizationRequired": "Das Branding wird für jeweils eine Organisation verwaltet. Wählen Sie eine einzelne Organisation aus, um fortzufahren.",
   "directory.branding.previewAlt": "Logovorschau für {{name}}",
+  "directory.branding.staleAttachmentLogo": "Das gespeicherte Logo liegt im Modul Anhänge, das derzeit deaktiviert ist. In der Seitenleiste wird das Standardlogo angezeigt, bis Sie eine externe URL eingeben, das Logo entfernen oder das Modul Anhänge wieder aktivieren.",
   "directory.branding.title": "Organisationsbranding",
   "directory.branding.url.hint": "Verwenden Sie eine externe Bild-URL oder lassen Sie das Feld leer, um auf das Standardlogo von Open Mercato zurückzufallen.",
   "directory.branding.url.label": "Logo-URL",

@@ -25,6 +25,7 @@
   "directory.branding.nav": "Marca de la organización",
   "directory.branding.organizationRequired": "La marca se gestiona para una organización a la vez. Selecciona una sola organización para continuar.",
   "directory.branding.previewAlt": "Vista previa del logo de {{name}}",
+  "directory.branding.staleAttachmentLogo": "El logo guardado se almacena en Adjuntos, que actualmente está deshabilitado. Se muestra el logo predeterminado en la barra lateral hasta que ingreses una URL externa, borres el logo o vuelvas a habilitar Adjuntos.",
   "directory.branding.title": "Marca de la organización",
   "directory.branding.url.hint": "Usa una URL de imagen externa o deja el campo vacío para volver al logo predeterminado de Open Mercato.",
   "directory.branding.url.label": "URL del logo",
