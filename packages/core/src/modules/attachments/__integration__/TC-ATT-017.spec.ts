@@ -3,7 +3,8 @@ import { expect, test } from '@playwright/test'
 import sharp from 'sharp'
 import { OWNER_ACCESS_PNG, ownerPolicyRequest, withAttachmentOwnerFixture } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 
-import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -40,10 +41,23 @@ test('TC-ATT-017: host bytes use the real document share policy and retain unrel
     expect(libraryRead.status).toBe(200)
     expect(libraryRead.headers['cache-control']).toBe('private, no-store')
 
-    const unauthorizedModuleFile = await fixture.upload(randomUUID(), 'unauthorized-module', { entityId: 'sync_excel:import' })
-    const deniedModuleRead = await ownerPolicyRequest('GET', `/api/attachments/file/${unauthorizedModuleFile}`, fixture.unshared.token)
-    expect(deniedModuleRead.status).toBe(403)
-    expect(deniedModuleRead.bytes.equals(OWNER_ACCESS_PNG)).toBe(false)
+    const superadmin = await getAuthToken(request, 'superadmin')
+    let unauthorizedModuleFile: string | null = null
+    try {
+      const uploaded = await uploadAttachmentFixture(request, superadmin, {
+        entityId: 'sync_excel:import',
+        recordId: randomUUID(),
+        fileName: `${fixture.prefix}-unauthorized-module.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from(`${fixture.prefix}-unauthorized-module-content`),
+      })
+      unauthorizedModuleFile = uploaded.id
+      const deniedModuleRead = await ownerPolicyRequest('GET', `/api/attachments/file/${unauthorizedModuleFile}`, fixture.unshared.token)
+      expect(deniedModuleRead.status).toBe(403)
+      expect(deniedModuleRead.bytes.equals(OWNER_ACCESS_PNG)).toBe(false)
+    } finally {
+      await deleteAttachmentIfExists(request, superadmin, unauthorizedModuleFile)
+    }
   })
 })
 
