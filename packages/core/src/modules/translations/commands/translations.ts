@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { translationEditorVersion } from '../lib/editor-version'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -215,7 +216,7 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
     entityId: input.entityId,
     organizationId: input.organizationId,
     tenantId: input.tenantId,
-  }, { persistent: true }).catch(() => undefined)
+  }, { persistent: true, ...organizationEventScope(input) }).catch(() => undefined)
   await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
   return { rowId: snapshot?.id ?? '', before, snapshot }
@@ -322,7 +323,7 @@ async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext,
     entityId: input.entityId,
     organizationId: input.organizationId,
     tenantId: input.tenantId,
-  }, { persistent: true }).catch(() => undefined)
+  }, { persistent: true, ...organizationEventScope(input) }).catch(() => undefined)
   await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
 
   return { deleted: Boolean(deleted), before: deleted ? toTranslationSnapshot(deleted) : null }

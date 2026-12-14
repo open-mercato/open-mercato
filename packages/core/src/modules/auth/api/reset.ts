@@ -114,7 +114,7 @@ async function deliverReset(
     tenantId,
     organizationId,
     at: new Date().toISOString(),
-  }, { persistent: true }).catch(() => {
+  }, { persistent: true, tenantId, organizationId }).catch(() => {
     reportResetFailure('Failed to emit password reset event', 'auth.reset_event_failed')
   })
 

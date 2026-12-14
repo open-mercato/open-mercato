@@ -261,12 +261,16 @@ async function handleLoginRequest(req: Request) {
     await revokeProvisionalSession(auth, String(loginSession.id))
     throw error
   }
+  const loginScope = {
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  }
   const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
-    orgId: user.organizationId ? String(user.organizationId) : null,
+    orgId: loginScope.organizationId,
     email: sessionEmail,
     roles: userRoleNames
   })
@@ -321,7 +325,11 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode },
     )
   }
-  void emitAuthEvent('auth.login.success', { id: String(user.id), email: sessionEmail, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
+  void emitAuthEvent('auth.login.success', {
+    id: String(user.id),
+    email: sessionEmail,
+    ...loginScope,
+  }, loginScope).catch(() => undefined)
 
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0

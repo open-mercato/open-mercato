@@ -64,7 +64,7 @@ describe('issueCustomerSessionResponse', () => {
       email: user.email,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
     expect(res.cookies.get('customer_auth_token')).toMatchObject({
       value: 'jwt-token', httpOnly: true, path: '/', sameSite: 'lax', maxAge: 60 * 60 * 8,
     })

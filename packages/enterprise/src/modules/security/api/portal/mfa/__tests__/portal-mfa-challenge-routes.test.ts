@@ -547,7 +547,11 @@ describe('POST /portal/mfa/verify', () => {
     )
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
     expect(mockFailureLimiter.reset).toHaveBeenCalledWith({ tenantId: TENANT_ID, customerUserId: CUSTOMER_ID })
-    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.login.success', expect.objectContaining({ id: CUSTOMER_ID }))
+    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      expect.objectContaining({ id: CUSTOMER_ID }),
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
     const cookies = setCookieHeader(response)
     expect(cookies).toContain('customer_auth_token=customer-jwt')
     expect(cookies).toContain('customer_session_token=raw-session-token')

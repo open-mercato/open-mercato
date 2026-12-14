@@ -121,7 +121,7 @@ describe('POST /api/customer_accounts/magic-link/verify — second-factor gate',
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual(interceptBody)
     expect(mockCreateSession).not.toHaveBeenCalled()
-    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalledWith('customer_accounts.login.success', expect.anything())
+    expect(mockEmitCustomerAccountsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_accounts.login.success')
     expect(res.cookies.get('customer_mfa_pending')).toMatchObject({ value: 'pending-jwt', httpOnly: true, maxAge: 600 })
     expect(res.cookies.get('customer_auth_token')).toMatchObject({ value: '', maxAge: 0 })
     expect(res.cookies.get('customer_session_token')).toMatchObject({ value: '', maxAge: 0 })

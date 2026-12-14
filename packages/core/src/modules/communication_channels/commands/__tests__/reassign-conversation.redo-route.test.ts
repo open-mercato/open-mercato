@@ -168,7 +168,7 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
         channelId: 'channel-1', conversationId: CONVERSATION_ID, messageThreadId: THREAD,
         previousAssignedUserId: null, assignedUserId: ASSIGNEE, tenantId: TENANT, organizationId: ORG,
       },
-      { persistent: true },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
