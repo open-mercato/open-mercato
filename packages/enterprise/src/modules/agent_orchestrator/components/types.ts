@@ -89,6 +89,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
+  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
+  source?: 'runtime' | 'eval' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -562,6 +564,10 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
+function asRunSource(value: unknown): 'runtime' | 'eval' | null {
+  return value === 'runtime' || value === 'eval' ? value : null
+}
+
 export function mapRun(item: Record<string, unknown>): RunView | null {
   const id = asString(item.id)
   const agentId = asString(item.agent_id) ?? asString(item.agentId)
@@ -569,6 +575,7 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
   return {
     id,
     agentId,
+    source: asRunSource(item.source),
     status: asString(item.status),
     resultKind: asString(item.result_kind) ?? asString(item.resultKind),
     errorMessage: asString(item.error_message) ?? asString(item.errorMessage),
