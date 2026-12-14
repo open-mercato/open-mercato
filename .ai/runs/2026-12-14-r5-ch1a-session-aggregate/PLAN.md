@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Session entities, schema migration and snapshot | inline | todo | — |
+| 1 | 1.1 | Session entities, schema migration and snapshot | inline | done | pending |
 | 1 | 1.2 | Session encryption map and its backfill migration | inline | todo | — |
 | 1 | 1.3 | Privacy data class for checkout sessions and the events exemption | inline | todo | — |
 | 1 | 1.4 | Session status machine, token and redacted session-event writer | inline | todo | — |
