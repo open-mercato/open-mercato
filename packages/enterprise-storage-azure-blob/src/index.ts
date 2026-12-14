@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { z } from 'zod'
 import {
   STORAGE_DRIVER_CONTRACT_VERSION,
@@ -47,6 +47,8 @@ export const AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_AZURE_ALLOWED_CREDENTIAL_PREFIXES' as const
 
 export const DEFAULT_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 8 * 1024 * 1024 // 8 MiB
+export const MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 256 * 1024 // 256 KiB
+export const MAX_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 100 * 1024 * 1024 // 100 MiB
 export const DEFAULT_AZURE_UPLOAD_MAX_CONCURRENCY = 4
 export const DEFAULT_AZURE_TIMEOUT_MS = 30_000
 export const DEFAULT_AZURE_SIGNED_URL_EXPIRES_SECONDS = 900
@@ -55,10 +57,27 @@ export const MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS = 7 * 24 * 60 * 60 // 7 days (
 export type AzureBlobAuthMode = (typeof AZURE_BLOB_AUTH_MODES)[number]
 
 const CONTAINER_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/
-const ACCOUNT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9-]{1,62}$/
+const ACCOUNT_NAME_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])$/
+const ENDPOINT_SUFFIX_PATTERN =
+  /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])$/
 const ENV_PREFIX_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 const DISALLOWED_CONFIG_ENDPOINT_KEYS = new Set(['endpoint', 'publicbaseurl'])
 const DEFAULT_AZURE_BLOB_HOST_SUFFIX = '.blob.core.windows.net'
+const AZURITE_WELL_KNOWN_ACCOUNT_KEY =
+  'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=='
+const KNOWN_CONNECTION_STRING_KEYS = new Set([
+  'defaultendpointsprotocol',
+  'accountname',
+  'accountkey',
+  'endpointsuffix',
+  'blobendpoint',
+  'sharedaccesssignature',
+  'usedevelopmentstorage',
+  'developmentstorageproxyuri',
+  'queueendpoint',
+  'tableendpoint',
+  'fileendpoint',
+])
 
 export const AZURE_BLOB_CAPABILITIES: StorageCapabilities = Object.freeze({
   streamingUpload: true,
@@ -133,13 +152,72 @@ function trimTrailingSlashes(value: string): string {
   return value.slice(0, end)
 }
 
-function isValidHttpUrl(value: string): boolean {
+function isValidEndpointUrl(value: string): boolean {
+  if (value.includes('?') || value.includes('#')) return false
   try {
     const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.search || parsed.hash) return false
+    return true
   } catch {
     return false
   }
+}
+
+function assertAzureEndpointStaticallySafe(
+  rawEndpoint: string,
+  options: {
+    readonly allowInternal: boolean
+    readonly env?: Record<string, string | undefined>
+  },
+): void {
+  if (rawEndpoint.includes('?') || rawEndpoint.includes('#')) {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Azure Blob endpoint must not contain query parameters or fragments.',
+    )
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(rawEndpoint)
+  } catch {
+    throw new StorageDriverError('unsafe_endpoint', 'Azure Blob endpoint must be a valid URL.')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Azure Blob endpoint must use HTTPS (or HTTP only when OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true).',
+    )
+  }
+  if (!options.allowInternal && parsed.protocol !== 'https:') {
+    throw new StorageDriverError(
+      'unsafe_endpoint',
+      'Azure Blob endpoint must use HTTPS unless OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true.',
+    )
+  }
+  assertStaticallySafeStorageEndpoint(rawEndpoint, {
+    allowInternal: options.allowInternal,
+    env: options.env,
+  })
+}
+
+async function assertAzureEndpointRuntimeSafe(
+  rawEndpoint: string,
+  options: {
+    readonly allowInternal: boolean
+    readonly env?: Record<string, string | undefined>
+    readonly lookupHost?: HostLookup
+  },
+): Promise<void> {
+  assertAzureEndpointStaticallySafe(rawEndpoint, {
+    allowInternal: options.allowInternal,
+    env: options.env,
+  })
+  await assertSafeStorageEndpoint(rawEndpoint, {
+    allowInternal: options.allowInternal,
+    env: options.env,
+    lookupHost: options.lookupHost,
+  })
 }
 
 function normalizeEndpointUrl(endpoint: string): string {
@@ -180,7 +258,8 @@ function extractAccountNameFromEndpoint(endpoint: string): string | undefined {
     const blobMarker = '.blob.'
     const idx = host.indexOf(blobMarker)
     if (idx > 0) {
-      return host.slice(0, idx)
+      const candidate = host.slice(0, idx)
+      return ACCOUNT_NAME_PATTERN.test(candidate) ? candidate : undefined
     }
     const pathSegments = parsed.pathname.split('/').filter(Boolean)
     if (pathSegments.length > 0 && ACCOUNT_NAME_PATTERN.test(pathSegments[0])) {
@@ -192,17 +271,25 @@ function extractAccountNameFromEndpoint(endpoint: string): string | undefined {
   }
 }
 
-function isStandardAzureBlobEndpoint(endpoint: string, accountName?: string): boolean {
+export function isStandardAzureBlobEndpoint(endpoint: string, accountName?: string): boolean {
+  if (endpoint.includes('?') || endpoint.includes('#')) return false
   try {
     const parsed = new URL(endpoint)
     if (parsed.protocol !== 'https:') return false
+    if (parsed.port !== '') return false
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false
     const cleanPath = trimTrailingSlashes(parsed.pathname)
     if (cleanPath.length > 0) return false
     const host = parsed.hostname.toLowerCase()
-    if (accountName) {
-      return host === `${accountName.toLowerCase()}${DEFAULT_AZURE_BLOB_HOST_SUFFIX}`
+    if (!host.endsWith(DEFAULT_AZURE_BLOB_HOST_SUFFIX)) return false
+    const accountLabel = host.slice(0, -DEFAULT_AZURE_BLOB_HOST_SUFFIX.length)
+    if (!accountLabel || accountLabel.includes('.') || !ACCOUNT_NAME_PATTERN.test(accountLabel)) {
+      return false
     }
-    return host.endsWith(DEFAULT_AZURE_BLOB_HOST_SUFFIX)
+    if (accountName) {
+      return accountLabel === accountName.toLowerCase()
+    }
+    return true
   } catch {
     return false
   }
@@ -213,54 +300,266 @@ export interface ParsedAzureConnectionStringIdentity {
   readonly blobEndpoint: string | null
 }
 
-interface ParsedAzureConnectionStringInternal extends ParsedAzureConnectionStringIdentity {
-  readonly accountKey: string | null
-  readonly sasToken: string | null
-}
+type ParsedAzureConnectionStringInternal =
+  | {
+      readonly ok: true
+      readonly accountName: string | null
+      readonly blobEndpoint: string | null
+      readonly accountKey: string | null
+      readonly sasToken: string | null
+      readonly defaultEndpointsProtocol: 'http' | 'https' | null
+    }
+  | {
+      readonly ok: false
+      readonly errorCode: 'invalid_settings' | 'unsafe_endpoint'
+      readonly error: string
+    }
 
 function parseAzureConnectionStringInternal(
   connectionString: string,
+  options: { readonly allowInternalEndpoints?: boolean } = {},
 ): ParsedAzureConnectionStringInternal {
+  const allowInternal = options.allowInternalEndpoints === true
   const trimmed = connectionString.trim()
-  if (/^UseDevelopmentStorage=true(?:;|$)/i.test(trimmed)) {
+  if (!trimmed) {
     return {
-      accountName: 'devstoreaccount1',
-      blobEndpoint: 'http://127.0.0.1:10000/devstoreaccount1',
-      accountKey: null,
-      sasToken: null,
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'Azure Blob connection string must not be empty.',
     }
   }
 
   const fields = new Map<string, string>()
-  for (const segment of trimmed.split(';')) {
-    const field = segment.trim()
-    const separator = field.indexOf('=')
-    if (separator <= 0) continue
-    const name = field.slice(0, separator).trim()
-    const lowerName = name.toLowerCase()
-    if (!fields.has(lowerName)) {
-      fields.set(lowerName, field.slice(separator + 1).trim())
+  const rawSegments = trimmed.split(';')
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const segment = rawSegments[i]
+    if (segment === '') {
+      // Allow a single trailing semicolon (standard Azure format)
+      if (i === rawSegments.length - 1) continue
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'Azure Blob connection string contains an empty segment.',
+      }
+    }
+    const separator = segment.indexOf('=')
+    if (separator <= 0) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'Azure Blob connection string contains a malformed key/value segment.',
+      }
+    }
+    const rawKey = segment.slice(0, separator)
+    const rawValue = segment.slice(separator + 1)
+    if (rawKey !== rawKey.trim() || /\s/.test(rawKey)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'Azure Blob connection string keys must not contain whitespace.',
+      }
+    }
+    if (!rawValue || /^\s/.test(rawValue) || /\s$/.test(rawValue)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: `Azure Blob connection string value for "${rawKey}" must not be empty or have surrounding whitespace.`,
+      }
+    }
+    const lowerName = rawKey.toLowerCase()
+    if (!KNOWN_CONNECTION_STRING_KEYS.has(lowerName)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: `Unknown Azure Blob connection string key "${rawKey}".`,
+      }
+    }
+    if (fields.has(lowerName)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: `Duplicate Azure Blob connection string key "${rawKey}".`,
+      }
+    }
+    fields.set(lowerName, rawValue)
+  }
+
+  if (fields.size === 0) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'Azure Blob connection string does not contain any valid key/value pairs.',
     }
   }
 
-  const accountName = fields.get('accountname') || null
-  const accountKey = fields.get('accountkey') || null
-  const sasToken = fields.get('sharedaccesssignature') || null
-  const explicitEndpoint = fields.get('blobendpoint')
-  if (explicitEndpoint) {
-    const blobEndpoint = explicitEndpoint.endsWith('/')
-      ? explicitEndpoint.slice(0, -1)
-      : explicitEndpoint
-    return { accountName, blobEndpoint, accountKey, sasToken }
+  const proxyUri = fields.get('developmentstorageproxyuri')
+  if (proxyUri !== undefined && !allowInternal) {
+    return {
+      ok: false,
+      errorCode: 'unsafe_endpoint',
+      error:
+        'DevelopmentStorageProxyUri is not allowed unless OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true.',
+    }
   }
 
-  const protocol = fields.get('defaultendpointsprotocol') || 'https'
-  const suffix = fields.get('endpointsuffix') || 'core.windows.net'
-  const blobEndpoint =
-    accountName && protocol && suffix
-      ? `${protocol}://${accountName.toLowerCase()}.blob.${suffix}`
-      : null
-  return { accountName, blobEndpoint, accountKey, sasToken }
+  const useDevStorage = fields.get('usedevelopmentstorage')
+  if (useDevStorage !== undefined) {
+    if (useDevStorage.toLowerCase() !== 'true') {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'UseDevelopmentStorage must be set to "true".',
+      }
+    }
+    for (const key of fields.keys()) {
+      if (key !== 'usedevelopmentstorage' && key !== 'developmentstorageproxyuri') {
+        return {
+          ok: false,
+          errorCode: 'invalid_settings',
+          error: `UseDevelopmentStorage=true cannot be combined with "${key}".`,
+        }
+      }
+    }
+    let blobEndpoint = 'http://127.0.0.1:10000/devstoreaccount1'
+    if (proxyUri !== undefined) {
+      if (!isValidEndpointUrl(proxyUri)) {
+        return {
+          ok: false,
+          errorCode: 'invalid_settings',
+          error: 'DevelopmentStorageProxyUri must be a valid HTTP(S) URL without query or fragment.',
+        }
+      }
+      const parsedProxy = new URL(proxyUri)
+      if (parsedProxy.username || parsedProxy.password) {
+        return {
+          ok: false,
+          errorCode: 'unsafe_endpoint',
+          error: 'DevelopmentStorageProxyUri must not contain embedded credentials.',
+        }
+      }
+      const port = parsedProxy.port || '10000'
+      const cleanPath = trimTrailingSlashes(parsedProxy.pathname)
+      const path = cleanPath.length > 0 ? cleanPath : '/devstoreaccount1'
+      blobEndpoint = `${parsedProxy.protocol}//${parsedProxy.hostname}:${port}${path}`
+    }
+    return {
+      ok: true,
+      accountName: 'devstoreaccount1',
+      blobEndpoint,
+      accountKey: AZURITE_WELL_KNOWN_ACCOUNT_KEY,
+      sasToken: null,
+      defaultEndpointsProtocol: 'http',
+    }
+  }
+
+  if (proxyUri !== undefined) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'DevelopmentStorageProxyUri requires UseDevelopmentStorage=true.',
+    }
+  }
+
+  const rawProtocol = fields.get('defaultendpointsprotocol')
+  let defaultEndpointsProtocol: 'http' | 'https' | null = null
+  if (rawProtocol !== undefined) {
+    const lowerProto = rawProtocol.toLowerCase()
+    if (lowerProto !== 'http' && lowerProto !== 'https') {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'DefaultEndpointsProtocol must be "https" or "http".',
+      }
+    }
+    defaultEndpointsProtocol = lowerProto
+  }
+
+  const accountName = fields.get('accountname') ?? null
+  if (accountName !== null && !ACCOUNT_NAME_PATTERN.test(accountName)) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error:
+        'AccountName in Azure Blob connection string must be a valid DNS label (alphanumeric, no leading or trailing hyphen).',
+    }
+  }
+
+  const rawSuffix = fields.get('endpointsuffix')
+  if (
+    rawSuffix !== undefined &&
+    (rawSuffix.length > 253 || !ENDPOINT_SUFFIX_PATTERN.test(rawSuffix))
+  ) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'EndpointSuffix in Azure Blob connection string must be a valid DNS hostname.',
+    }
+  }
+
+  const accountKey = fields.get('accountkey') ?? null
+  const sasToken = fields.get('sharedaccesssignature') ?? null
+  if (accountKey && sasToken) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'Azure Blob connection string cannot specify both AccountKey and SharedAccessSignature.',
+    }
+  }
+  if (!accountKey && !sasToken) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'Azure Blob connection string must specify AccountKey or SharedAccessSignature.',
+    }
+  }
+  if (sasToken && (/[\s\u0000-\u001f\u007f#]/.test(sasToken))) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'SharedAccessSignature in Azure Blob connection string contains invalid characters.',
+    }
+  }
+
+  const explicitEndpoint = fields.get('blobendpoint')
+  let blobEndpoint: string | null = null
+  if (explicitEndpoint !== undefined) {
+    if (!isValidEndpointUrl(explicitEndpoint)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'BlobEndpoint in Azure Blob connection string must be a valid HTTP(S) URL without query or fragment.',
+      }
+    }
+    blobEndpoint = trimTrailingSlashes(explicitEndpoint)
+  } else {
+    if (!accountName) {
+      return {
+        ok: false,
+        errorCode: 'invalid_settings',
+        error: 'Azure Blob connection string must specify BlobEndpoint or AccountName.',
+      }
+    }
+    const protocol = defaultEndpointsProtocol ?? 'https'
+    const suffix = (rawSuffix ?? 'core.windows.net').toLowerCase()
+    blobEndpoint = `${protocol}://${accountName.toLowerCase()}.blob.${suffix}`
+  }
+
+  if (accountKey && !(accountName || (blobEndpoint && extractAccountNameFromEndpoint(blobEndpoint)))) {
+    return {
+      ok: false,
+      errorCode: 'invalid_settings',
+      error: 'Azure Blob connection string with AccountKey requires a valid AccountName.',
+    }
+  }
+
+  return {
+    ok: true,
+    accountName,
+    blobEndpoint,
+    accountKey,
+    sasToken,
+    defaultEndpointsProtocol,
+  }
 }
 
 /**
@@ -269,8 +568,15 @@ function parseAzureConnectionStringInternal(
  */
 export function parseAzureConnectionStringIdentity(
   connectionString: string,
+  options: { readonly allowInternalEndpoints?: boolean } = {},
 ): ParsedAzureConnectionStringIdentity {
-  const parsed = parseAzureConnectionStringInternal(connectionString)
+  const parsed = parseAzureConnectionStringInternal(connectionString, options)
+  if (!parsed.ok) {
+    return {
+      accountName: null,
+      blobEndpoint: null,
+    }
+  }
   return {
     accountName: parsed.accountName,
     blobEndpoint: parsed.blobEndpoint,
@@ -325,12 +631,14 @@ interface AuthValidationIssue {
   readonly path: string
   readonly message: string
   readonly missing?: readonly string[]
+  readonly errorCode?: 'invalid_settings' | 'unsafe_endpoint'
 }
 
 function validateAuthCombination(
   input: AuthValidationInput,
   envVarPrefix: string,
   requireIdentity: boolean,
+  options: { readonly allowInternalEndpoints?: boolean } = {},
 ): AuthValidationIssue[] {
   const issues: AuthValidationIssue[] = []
   const hasConn = Boolean(input.connectionString)
@@ -356,8 +664,14 @@ function validateAuthCombination(
             missing: [envName('CONNECTION_STRING')],
           })
         } else {
-          const parsed = parseAzureConnectionStringInternal(input.connectionString!)
-          if (!parsed.blobEndpoint || !isValidHttpUrl(parsed.blobEndpoint)) {
+          const parsed = parseAzureConnectionStringInternal(input.connectionString!, options)
+          if (!parsed.ok) {
+            issues.push({
+              path: 'connectionString',
+              message: parsed.error,
+              errorCode: parsed.errorCode,
+            })
+          } else if (!parsed.blobEndpoint || !isValidEndpointUrl(parsed.blobEndpoint)) {
             issues.push({
               path: 'connectionString',
               message: `${envName('CONNECTION_STRING')} must specify a valid Azure Blob endpoint.`,
@@ -448,8 +762,14 @@ function validateAuthCombination(
   }
 
   if (hasConn) {
-    const parsed = parseAzureConnectionStringInternal(input.connectionString!)
-    if (!parsed.blobEndpoint || !isValidHttpUrl(parsed.blobEndpoint)) {
+    const parsed = parseAzureConnectionStringInternal(input.connectionString!, options)
+    if (!parsed.ok) {
+      issues.push({
+        path: 'connectionString',
+        message: parsed.error,
+        errorCode: parsed.errorCode,
+      })
+    } else if (!parsed.blobEndpoint || !isValidEndpointUrl(parsed.blobEndpoint)) {
       issues.push({
         path: 'connectionString',
         message: `${envName('CONNECTION_STRING')} must specify a valid Azure Blob endpoint.`,
@@ -497,13 +817,26 @@ export const azureBlobSettingsSchema = z
     authMode: z.preprocess(optionalLowercaseString, authModeSchema.optional()),
     accountName: z.preprocess(optionalTrimmedString, accountNameSchema.optional()),
     accountKey: z.preprocess(optionalTrimmedString, z.string().min(1).optional()),
-    sasToken: z.preprocess(optionalTrimmedString, z.string().min(1).optional()),
+    sasToken: z.preprocess(
+      optionalTrimmedString,
+      z
+        .string()
+        .min(1)
+        .refine(
+          (val) => !/[\s\u0000-\u001f\u007f#]/.test(val),
+          'OM_STORAGE_AZURE_SAS_TOKEN must not contain whitespace, control characters, or fragments',
+        )
+        .optional(),
+    ),
     connectionString: z.preprocess(optionalTrimmedString, z.string().min(1).optional()),
     endpoint: z.preprocess(
       optionalTrimmedString,
       z
         .string()
-        .refine(isValidHttpUrl, 'OM_STORAGE_AZURE_ENDPOINT must be a valid HTTP(S) URL')
+        .refine(
+          isValidEndpointUrl,
+          'OM_STORAGE_AZURE_ENDPOINT must be a valid HTTP(S) URL without query parameters or fragments',
+        )
         .optional(),
     ),
     pathPrefix: z.preprocess(optionalTrimmedString, pathPrefixSchema.optional()),
@@ -529,7 +862,12 @@ export const azureBlobSettingsSchema = z
     ),
     uploadBufferSizeBytes: z.preprocess(
       optionalTrimmedString,
-      z.coerce.number().int().positive().optional(),
+      z.coerce
+        .number()
+        .int()
+        .min(MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES)
+        .max(MAX_AZURE_UPLOAD_BUFFER_SIZE_BYTES)
+        .optional(),
     ),
     uploadMaxConcurrency: z.preprocess(
       optionalTrimmedString,
@@ -538,7 +876,9 @@ export const azureBlobSettingsSchema = z
     allowInternalEndpoints: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
-    const issues = validateAuthCombination(data, 'OM_STORAGE_AZURE', false)
+    const issues = validateAuthCombination(data, 'OM_STORAGE_AZURE', false, {
+      allowInternalEndpoints: data.allowInternalEndpoints === true,
+    })
     for (const issue of issues) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -644,9 +984,19 @@ function resolveAuthFromInput(
   input: AuthValidationInput,
   envVarPrefix: string,
   errorCode: 'invalid_settings' | 'invalid_config',
+  options: {
+    readonly allowInternalEndpoints: boolean
+    readonly env?: Record<string, string | undefined>
+  },
 ): ResolvedAzureBlobAuth {
-  const issues = validateAuthCombination(input, envVarPrefix, true)
+  const issues = validateAuthCombination(input, envVarPrefix, true, {
+    allowInternalEndpoints: options.allowInternalEndpoints,
+  })
   if (issues.length > 0) {
+    const unsafeIssue = issues.find((i) => i.errorCode === 'unsafe_endpoint')
+    if (unsafeIssue) {
+      throw new StorageDriverError('unsafe_endpoint', unsafeIssue.message)
+    }
     const missing = issues.flatMap((i) => i.missing ?? [])
     throw new StorageDriverError(
       errorCode,
@@ -669,18 +1019,37 @@ function resolveAuthFromInput(
   }
 
   if (mode === 'connection_string') {
-    const parsed = parseAzureConnectionStringInternal(input.connectionString!)
+    const parsed = parseAzureConnectionStringInternal(input.connectionString!, {
+      allowInternalEndpoints: options.allowInternalEndpoints,
+    })
+    if (!parsed.ok) {
+      throw new StorageDriverError(
+        parsed.errorCode === 'unsafe_endpoint' ? 'unsafe_endpoint' : errorCode,
+        parsed.error,
+      )
+    }
+    if (!options.allowInternalEndpoints && parsed.defaultEndpointsProtocol === 'http') {
+      throw new StorageDriverError(
+        'unsafe_endpoint',
+        'DefaultEndpointsProtocol=http is not allowed unless OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true.',
+      )
+    }
     const endpoint = parsed.blobEndpoint
-    if (!endpoint || !isValidHttpUrl(endpoint)) {
+    if (!endpoint || !isValidEndpointUrl(endpoint)) {
       throw new StorageDriverError(
         errorCode,
         'Azure Blob connection string must specify a valid BlobEndpoint or AccountName.',
       )
     }
+    const cleanEndpoint = trimTrailingSlashes(endpoint)
+    assertAzureEndpointStaticallySafe(cleanEndpoint, {
+      allowInternal: options.allowInternalEndpoints,
+      env: options.env,
+    })
     return {
       mode,
-      endpoint: trimTrailingSlashes(endpoint),
-      accountName: parsed.accountName?.toLowerCase() || extractAccountNameFromEndpoint(endpoint),
+      endpoint: cleanEndpoint,
+      accountName: parsed.accountName?.toLowerCase() || extractAccountNameFromEndpoint(cleanEndpoint),
       connectionString: input.connectionString!,
       ...(parsed.accountKey ? { accountKey: parsed.accountKey } : {}),
       ...(parsed.sasToken ? { sasToken: parsed.sasToken } : {}),
@@ -691,6 +1060,11 @@ function resolveAuthFromInput(
   const endpoint = input.endpoint?.trim()
     ? trimTrailingSlashes(input.endpoint.trim())
     : `https://${normalizedAccountName!}${DEFAULT_AZURE_BLOB_HOST_SUFFIX}`
+
+  assertAzureEndpointStaticallySafe(endpoint, {
+    allowInternal: options.allowInternalEndpoints,
+    env: options.env,
+  })
 
   return {
     mode,
@@ -705,6 +1079,10 @@ export function resolveAzureBlobAuth(
   options: ResolveAzureBlobAuthOptions,
 ): ResolvedAzureBlobAuth {
   const env = options.env ?? process.env
+  assertEnterpriseStorageEnabled(env, AZURE_BLOB_PACKAGE_NAME)
+
+  const allowInternalEndpoints =
+    options.settings.allowInternalEndpoints ?? isAllowInternalStorageEndpointsEnabled(env)
   const prefix = options.credentialsEnvPrefix?.trim()
 
   if (prefix) {
@@ -715,7 +1093,7 @@ export function resolveAzureBlobAuth(
       )
     }
 
-    if (options.isSuperAdmin === false) {
+    if (options.isSuperAdmin !== true) {
       const mergedAllowlist = [
         ...(options.allowedCredentialPrefixes ?? []),
         ...(options.settings.allowedCredentialPrefixes ?? []),
@@ -768,6 +1146,13 @@ export function resolveAzureBlobAuth(
       )
     }
 
+    if (prefixedSasToken && /[\s\u0000-\u001f\u007f#]/.test(prefixedSasToken)) {
+      throw new StorageDriverError(
+        'invalid_config',
+        `Invalid ${prefix}_SAS_TOKEN format.`,
+      )
+    }
+
     return resolveAuthFromInput(
       {
         authMode: parsedAuthMode,
@@ -779,6 +1164,7 @@ export function resolveAzureBlobAuth(
       },
       prefix,
       'invalid_config',
+      { allowInternalEndpoints, env },
     )
   }
 
@@ -793,6 +1179,7 @@ export function resolveAzureBlobAuth(
     },
     'OM_STORAGE_AZURE',
     'invalid_settings',
+    { allowInternalEndpoints, env },
   )
 }
 
@@ -824,7 +1211,9 @@ export function normalizeAzureBlobBinding(input: {
   let accountName = ''
   let endpoint = ''
   if (input.settings.connectionString) {
-    const parsed = parseAzureConnectionStringIdentity(input.settings.connectionString)
+    const parsed = parseAzureConnectionStringIdentity(input.settings.connectionString, {
+      allowInternalEndpoints: input.settings.allowInternalEndpoints === true,
+    })
     accountName = (parsed.accountName ?? '').trim().toLowerCase()
     if (parsed.blobEndpoint) {
       endpoint = normalizeEndpointUrl(parsed.blobEndpoint)
@@ -836,6 +1225,10 @@ export function normalizeAzureBlobBinding(input: {
     } else if (accountName) {
       endpoint = normalizeEndpointUrl(`https://${accountName}${DEFAULT_AZURE_BLOB_HOST_SUFFIX}`)
     }
+  }
+
+  if (!accountName && endpoint) {
+    accountName = (extractAccountNameFromEndpoint(endpoint) ?? '').trim().toLowerCase()
   }
 
   return {
@@ -875,6 +1268,24 @@ export interface AzureBlockBlobClientLike {
       readonly conditions?: { readonly ifNoneMatch?: string }
       readonly blobHTTPHeaders?: { readonly blobContentType?: string }
       readonly abortSignal?: AbortSignal
+    },
+  ): Promise<{ readonly etag?: string } | void>
+  stageBlock?(
+    blockId: string,
+    body: unknown,
+    contentLength: number,
+    options?: {
+      readonly abortSignal?: AbortSignal
+      readonly [key: string]: unknown
+    },
+  ): Promise<unknown>
+  commitBlockList?(
+    blocks: string[],
+    options?: {
+      readonly conditions?: { readonly ifNoneMatch?: string }
+      readonly blobHTTPHeaders?: { readonly blobContentType?: string }
+      readonly abortSignal?: AbortSignal
+      readonly [key: string]: unknown
     },
   ): Promise<{ readonly etag?: string } | void>
   download?(
@@ -918,7 +1329,10 @@ export interface AzureBlobListIterableLike extends AsyncIterable<AzureBlobListIt
 export interface AzureContainerClientLike {
   exists(options?: { readonly abortSignal?: AbortSignal }): Promise<boolean>
   getBlockBlobClient(blobName: string): AzureBlockBlobClientLike
-  listBlobsFlat(options?: { readonly prefix?: string }): AzureBlobListIterableLike
+  listBlobsFlat(options?: {
+    readonly prefix?: string
+    readonly abortSignal?: AbortSignal
+  }): AzureBlobListIterableLike
 }
 
 export interface AzureBlobServiceClientLike {
@@ -992,6 +1406,8 @@ function assertCleanRawConfig(rawConfig: Readonly<Record<string, unknown>> | und
 
 function scrubAdditionalSecrets(message: string, secrets: readonly string[]): string {
   let result = scrubStorageSecrets(message)
+    .replace(/\b(Bearer\s+)[^\s'",;]+/gi, '$1[redacted]')
+    .replace(/\b(SharedKey(?:Lite)?\s+)[^\s'",;]+/gi, '$1[redacted]')
   for (const secret of secrets) {
     if (secret && secret.length >= 4 && result.includes(secret)) {
       result = result.split(secret).join('[redacted]')
@@ -1138,20 +1554,41 @@ async function withAbortTimeout<T>(
     throw externalSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
   }
   const controller = new AbortController()
+  let rejectAbort: ((reason: unknown) => void) | undefined
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject
+  })
+  abortPromise.catch(() => undefined)
+
+  const triggerAbort = (reason: unknown) => {
+    const err =
+      reason instanceof Error
+        ? reason
+        : Object.assign(new Error(reason ? String(reason) : 'Aborted'), { name: 'AbortError' })
+    if (!controller.signal.aborted) {
+      controller.abort(err)
+    }
+    rejectAbort?.(err)
+  }
+
   const onExternalAbort = () => {
-    controller.abort(externalSignal?.reason)
+    triggerAbort(
+      externalSignal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+    )
   }
   if (externalSignal) {
     externalSignal.addEventListener('abort', onExternalAbort, { once: true })
   }
   const timer = setTimeout(() => {
-    controller.abort(Object.assign(new Error(`Timed out after ${timeoutMs}ms`), { name: 'TimeoutError' }))
+    triggerAbort(Object.assign(new Error(`Timed out after ${timeoutMs}ms`), { name: 'TimeoutError' }))
   }, timeoutMs)
   if (typeof timer.unref === 'function') {
     timer.unref()
   }
   try {
-    return await fn(controller.signal)
+    const workPromise = Promise.resolve().then(() => fn(controller.signal))
+    workPromise.catch(() => undefined)
+    return await Promise.race([workPromise, abortPromise])
   } finally {
     clearTimeout(timer)
     if (externalSignal) {
@@ -1162,18 +1599,86 @@ async function withAbortTimeout<T>(
 
 async function asyncIterableToBuffer(
   stream: NodeJS.ReadableStream | AsyncIterable<Uint8Array>,
+  abortSignal?: AbortSignal,
 ): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
-    if (Buffer.isBuffer(chunk)) {
-      chunks.push(chunk)
-    } else if (typeof chunk === 'string') {
-      chunks.push(Buffer.from(chunk))
-    } else {
-      chunks.push(Buffer.from(chunk))
+  if (abortSignal?.aborted) {
+    throw abortSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
+  }
+  const onAbort = () => {
+    const maybeDestroyable = stream as { destroy?: (error?: Error) => void }
+    if (typeof maybeDestroyable.destroy === 'function') {
+      maybeDestroyable.destroy(
+        abortSignal?.reason instanceof Error
+          ? abortSignal.reason
+          : Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+      )
     }
   }
-  return Buffer.concat(chunks)
+  if (abortSignal) {
+    abortSignal.addEventListener('abort', onAbort, { once: true })
+  }
+  try {
+    const chunks: Buffer[] = []
+    for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
+      if (abortSignal?.aborted) {
+        throw abortSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' })
+      }
+      if (Buffer.isBuffer(chunk)) {
+        chunks.push(chunk)
+      } else if (typeof chunk === 'string') {
+        chunks.push(Buffer.from(chunk))
+      } else {
+        chunks.push(Buffer.from(chunk))
+      }
+    }
+    return Buffer.concat(chunks)
+  } finally {
+    if (abortSignal) {
+      abortSignal.removeEventListener('abort', onAbort)
+    }
+  }
+}
+
+function wrapBlockBlobClientWithAbortSignal(
+  blobClient: AzureBlockBlobClientLike,
+  abortSignal: AbortSignal,
+): AzureBlockBlobClientLike {
+  if (
+    typeof blobClient.stageBlock !== 'function' &&
+    typeof blobClient.commitBlockList !== 'function'
+  ) {
+    return blobClient
+  }
+  const wrapped = Object.create(blobClient) as AzureBlockBlobClientLike
+  if (typeof blobClient.stageBlock === 'function') {
+    const origStageBlock = blobClient.stageBlock.bind(blobClient)
+    wrapped.stageBlock = (blockId, body, contentLength, options) => {
+      if (abortSignal.aborted) {
+        return Promise.reject(
+          abortSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+        )
+      }
+      return origStageBlock(blockId, body, contentLength, {
+        ...options,
+        abortSignal: options?.abortSignal ?? abortSignal,
+      })
+    }
+  }
+  if (typeof blobClient.commitBlockList === 'function') {
+    const origCommitBlockList = blobClient.commitBlockList.bind(blobClient)
+    wrapped.commitBlockList = (blocks, options) => {
+      if (abortSignal.aborted) {
+        return Promise.reject(
+          abortSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+        )
+      }
+      return origCommitBlockList(blocks, {
+        ...options,
+        abortSignal: options?.abortSignal ?? abortSignal,
+      })
+    }
+  }
+  return wrapped
 }
 
 export class AzureBlobStorageDriver implements StorageDriverInstance {
@@ -1195,6 +1700,7 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
   private readonly lookupHost?: HostLookup
   private readonly containerClientFactory?: AzureContainerClientFactory
   private readonly activeSecrets: readonly string[]
+  private readonly activeUploads = new Map<string, Set<AbortController>>()
   private clientsPromise: Promise<AzureBlobClientsBundle> | null = null
 
   constructor(options: AzureBlobDriverOptions) {
@@ -1203,7 +1709,30 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
 
     assertCleanRawConfig(options.config)
 
-    const parsedSettings = azureBlobSettingsSchema.safeParse(options.settings)
+    const rawSettingsObj =
+      options.settings && typeof options.settings === 'object'
+        ? (options.settings as Record<string, unknown>)
+        : null
+    const effectiveAllowInternal =
+      typeof rawSettingsObj?.allowInternalEndpoints === 'boolean'
+        ? rawSettingsObj.allowInternalEndpoints
+        : isAllowInternalStorageEndpointsEnabled(env)
+
+    if (typeof rawSettingsObj?.connectionString === 'string' && rawSettingsObj.connectionString.trim()) {
+      const preParsed = parseAzureConnectionStringInternal(rawSettingsObj.connectionString, {
+        allowInternalEndpoints: effectiveAllowInternal,
+      })
+      if (!preParsed.ok && preParsed.errorCode === 'unsafe_endpoint') {
+        throw new StorageDriverError('unsafe_endpoint', preParsed.error)
+      }
+    }
+
+    const settingsInput =
+      rawSettingsObj && rawSettingsObj.allowInternalEndpoints === undefined
+        ? { ...rawSettingsObj, allowInternalEndpoints: effectiveAllowInternal }
+        : options.settings
+
+    const parsedSettings = azureBlobSettingsSchema.safeParse(settingsInput)
     if (!parsedSettings.success) {
       const detail = parsedSettings.error.issues
         .map((issue) => `${issue.path.map(String).join('.') || 'settings'}: ${issue.message}`)
@@ -1231,6 +1760,9 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
       )
     }
 
+    const allowInternal =
+      settings.allowInternalEndpoints ?? isAllowInternalStorageEndpointsEnabled(env)
+
     const auth = resolveAzureBlobAuth({
       settings,
       credentialsEnvPrefix: config.credentialsEnvPrefix,
@@ -1238,10 +1770,7 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
       isSuperAdmin: options.isSuperAdmin,
     })
 
-    const allowInternal =
-      settings.allowInternalEndpoints ?? isAllowInternalStorageEndpointsEnabled(env)
-
-    assertStaticallySafeStorageEndpoint(auth.endpoint, {
+    assertAzureEndpointStaticallySafe(auth.endpoint, {
       allowInternal,
       env,
     })
@@ -1300,7 +1829,23 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     return this.auth.mode
   }
 
+  private async assertRuntimeEndpointSafe(): Promise<void> {
+    if (this.allowInternalEndpoints) return
+    const shouldCheckDns =
+      Boolean(this.lookupHost) ||
+      (!this.containerClientFactory &&
+        !isStandardAzureBlobEndpoint(this.auth.endpoint, this.auth.accountName))
+
+    if (!shouldCheckDns) return
+    await assertAzureEndpointRuntimeSafe(this.auth.endpoint, {
+      allowInternal: this.allowInternalEndpoints,
+      env: this.env,
+      lookupHost: this.lookupHost,
+    })
+  }
+
   private async getClients(): Promise<AzureBlobClientsBundle> {
+    await this.assertRuntimeEndpointSafe()
     if (!this.clientsPromise) {
       this.clientsPromise = this.initClients().catch((err) => {
         this.clientsPromise = null
@@ -1311,20 +1856,6 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
   }
 
   private async initClients(): Promise<AzureBlobClientsBundle> {
-    const shouldCheckDns =
-      !this.allowInternalEndpoints &&
-      (Boolean(this.lookupHost) ||
-        (!this.containerClientFactory &&
-          !isStandardAzureBlobEndpoint(this.auth.endpoint, this.auth.accountName)))
-
-    if (shouldCheckDns) {
-      await assertSafeStorageEndpoint(this.auth.endpoint, {
-        allowInternal: this.allowInternalEndpoints,
-        env: this.env,
-        lookupHost: this.lookupHost,
-      })
-    }
-
     if (this.containerClientFactory) {
       const created = await this.containerClientFactory({
         container: this.container,
@@ -1345,7 +1876,30 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
 
       switch (this.auth.mode) {
         case 'connection_string': {
-          serviceClient = BlobServiceClient.fromConnectionString(this.auth.connectionString!)
+          if (this.auth.accountKey) {
+            const accountName =
+              this.auth.accountName ?? extractAccountNameFromEndpoint(this.auth.endpoint)
+            if (!accountName) {
+              throw new StorageDriverError(
+                'invalid_settings',
+                'Azure Blob connection string with AccountKey requires a valid AccountName.',
+              )
+            }
+            serviceClient = new BlobServiceClient(
+              this.auth.endpoint,
+              new StorageSharedKeyCredential(accountName, this.auth.accountKey),
+            )
+          } else if (this.auth.sasToken) {
+            const cleanSas = this.auth.sasToken.startsWith('?')
+              ? this.auth.sasToken
+              : `?${this.auth.sasToken}`
+            serviceClient = new BlobServiceClient(`${this.auth.endpoint}${cleanSas}`)
+          } else {
+            throw new StorageDriverError(
+              'invalid_settings',
+              'Azure Blob connection string must include AccountKey or SharedAccessSignature.',
+            )
+          }
           break
         }
         case 'sas': {
@@ -1383,6 +1937,23 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
         { cause: new Error(scrubAdditionalSecrets(rawMessage, this.activeSecrets)) },
       )
     }
+  }
+
+  private resolveEffectiveNamespace(partitionCode?: string | null): string | undefined {
+    const requested =
+      typeof partitionCode === 'string' && partitionCode.trim().length > 0
+        ? partitionCode.trim()
+        : undefined
+    if (this.defaultNamespace) {
+      if (requested && requested !== this.defaultNamespace) {
+        throw new StorageDriverError(
+          'scope_violation',
+          `Storage operation namespace "${requested}" does not match active driver namespace "${this.defaultNamespace}".`,
+        )
+      }
+      return this.defaultNamespace
+    }
+    return requested
   }
 
   private resolveWriteScope(
@@ -1437,13 +2008,14 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     tenantId: string | null | undefined
     fileName: string
   }): string {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveOrgId, effectiveTenantId } = this.resolveWriteScope(
       payload.orgId,
       payload.tenantId,
     )
     return buildStorageObjectKey({
       pathPrefix: this.pathPrefix,
-      partitionCode: payload.partitionCode,
+      partitionCode: effectiveNamespace,
       orgId: effectiveOrgId,
       tenantId: effectiveTenantId,
       fileName: payload.fileName,
@@ -1459,13 +2031,17 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
     const { containerClient } = await this.getClients()
     const blobClient = containerClient.getBlockBlobClient(key)
@@ -1502,30 +2078,88 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     storagePath?: string
     contentType?: string
   }): Promise<{ storagePath: string; driverMeta?: Record<string, unknown> | null }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(payload.partitionCode)
     const { effectiveScope } = this.resolveWriteScope(payload.orgId, payload.tenantId)
     const key = payload.storagePath
       ? assertStorageKeyScoped(payload.storagePath, effectiveScope, {
           pathPrefix: this.pathPrefix,
-          partitionCode: payload.partitionCode,
+          partitionCode: effectiveNamespace,
         })
-      : this.prepareStoragePath(payload)
+      : this.prepareStoragePath({
+          ...payload,
+          partitionCode: effectiveNamespace ?? payload.partitionCode,
+        })
 
-    const { containerClient } = await this.getClients()
-    const blobClient = containerClient.getBlockBlobClient(key)
+    const uploadController = new AbortController()
+    let controllers = this.activeUploads.get(key)
+    if (!controllers) {
+      controllers = new Set()
+      this.activeUploads.set(key, controllers)
+    }
+    controllers.add(uploadController)
+
     try {
-      const result = await withAbortTimeout(this.timeoutMs, undefined, (abortSignal) =>
-        blobClient.uploadStream(
-          payload.stream,
-          this.uploadBufferSizeBytes,
-          this.uploadMaxConcurrency,
-          {
-            conditions: { ifNoneMatch: '*' },
-            ...(payload.contentType
-              ? { blobHTTPHeaders: { blobContentType: payload.contentType } }
-              : {}),
-            abortSignal,
-          },
-        ),
+      const { containerClient } = await this.getClients()
+      if (uploadController.signal.aborted) {
+        throw (
+          uploadController.signal.reason ??
+          Object.assign(new Error('Upload aborted'), { name: 'AbortError' })
+        )
+      }
+      const blobClient = containerClient.getBlockBlobClient(key)
+      const result = await withAbortTimeout(
+        this.timeoutMs,
+        uploadController.signal,
+        async (abortSignal) => {
+          const guardedStream = new PassThrough()
+          const noopErrorListener = () => undefined
+          const onSourceError = (err: Error) => {
+            if (!guardedStream.destroyed) {
+              guardedStream.destroy(err)
+            }
+          }
+          const onAbort = () => {
+            const abortErr =
+              abortSignal.reason instanceof Error
+                ? abortSignal.reason
+                : Object.assign(new Error('Upload aborted'), { name: 'AbortError' })
+            payload.stream.unpipe(guardedStream)
+            if (!guardedStream.destroyed) {
+              guardedStream.destroy(abortErr)
+            }
+            if (!payload.stream.destroyed) {
+              payload.stream.destroy()
+            }
+          }
+          guardedStream.on('error', noopErrorListener)
+          payload.stream.on('error', onSourceError)
+          abortSignal.addEventListener('abort', onAbort, { once: true })
+          payload.stream.pipe(guardedStream)
+
+          const uploadClient = wrapBlockBlobClientWithAbortSignal(blobClient, abortSignal)
+          try {
+            return await uploadClient.uploadStream(
+              guardedStream,
+              this.uploadBufferSizeBytes,
+              this.uploadMaxConcurrency,
+              {
+                conditions: { ifNoneMatch: '*' },
+                ...(payload.contentType
+                  ? { blobHTTPHeaders: { blobContentType: payload.contentType } }
+                  : {}),
+                abortSignal,
+              },
+            )
+          } finally {
+            abortSignal.removeEventListener('abort', onAbort)
+            payload.stream.off('error', onSourceError)
+            payload.stream.unpipe(guardedStream)
+            if (!guardedStream.destroyed) {
+              guardedStream.destroy()
+            }
+            guardedStream.off('error', noopErrorListener)
+          }
+        },
       )
       return {
         storagePath: key,
@@ -1538,6 +2172,11 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
       }
     } catch (error) {
       throw classifyAzureError(error, 'upload_failed', this.activeSecrets)
+    } finally {
+      controllers.delete(uploadController)
+      if (controllers.size === 0) {
+        this.activeUploads.delete(key)
+      }
     }
   }
 
@@ -1545,9 +2184,10 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     partitionCode: string,
     storagePath: string,
   ): Promise<{ buffer: Buffer; contentType?: string }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
 
     const { containerClient } = await this.getClients()
@@ -1557,7 +2197,7 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
         if (typeof blobClient.download === 'function') {
           const dl = await blobClient.download(0, undefined, { abortSignal })
           if (dl.readableStreamBody) {
-            const buffer = await asyncIterableToBuffer(dl.readableStreamBody)
+            const buffer = await asyncIterableToBuffer(dl.readableStreamBody, abortSignal)
             return {
               buffer,
               ...(dl.contentType ? { contentType: dl.contentType } : {}),
@@ -1589,53 +2229,213 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     }
   }
 
-  async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+  private async readStreamInternal(
+    effectiveNamespace: string | undefined,
+    storagePath: string,
+    externalSignal?: AbortSignal,
+  ): Promise<Readable> {
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
 
     const { containerClient } = await this.getClients()
     const blobClient = containerClient.getBlockBlobClient(key)
-    try {
-      if (typeof blobClient.download === 'function') {
-        const dl = await blobClient.download(0, undefined)
+
+    if (typeof blobClient.download === 'function') {
+      if (externalSignal?.aborted) {
+        throw classifyAzureError(
+          externalSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+          'download_failed',
+          this.activeSecrets,
+        )
+      }
+      const controller = new AbortController()
+      const onExternalAbort = () => {
+        controller.abort(
+          externalSignal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }),
+        )
+      }
+      if (externalSignal) {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+      const timer = setTimeout(() => {
+        controller.abort(
+          Object.assign(new Error(`Timed out after ${this.timeoutMs}ms`), { name: 'TimeoutError' }),
+        )
+      }, this.timeoutMs)
+      if (typeof timer.unref === 'function') {
+        timer.unref()
+      }
+
+      const cleanupController = () => {
+        clearTimeout(timer)
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort)
+        }
+      }
+
+      let dl: {
+        readonly readableStreamBody?: NodeJS.ReadableStream | AsyncIterable<Uint8Array> | null
+        readonly contentType?: string
+      }
+      try {
+        let rejectAbort: ((reason: unknown) => void) | undefined
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+          rejectAbort = reject
+        })
+        abortPromise.catch(() => undefined)
+        const onDownloadAbort = () => {
+          rejectAbort?.(
+            controller.signal.reason ??
+              Object.assign(new Error(`Timed out after ${this.timeoutMs}ms`), {
+                name: 'TimeoutError',
+              }),
+          )
+        }
+        if (controller.signal.aborted) {
+          onDownloadAbort()
+        } else {
+          controller.signal.addEventListener('abort', onDownloadAbort, { once: true })
+        }
+        try {
+          const dlPromise = Promise.resolve().then(() =>
+            blobClient.download!(0, undefined, { abortSignal: controller.signal }),
+          )
+          dlPromise
+            .then((lateDl) => {
+              if (controller.signal.aborted && lateDl?.readableStreamBody) {
+                const destroyable = lateDl.readableStreamBody as { destroy?: () => void }
+                if (typeof destroyable.destroy === 'function') {
+                  destroyable.destroy()
+                }
+              }
+            })
+            .catch(() => undefined)
+          dl = await Promise.race([dlPromise, abortPromise])
+        } finally {
+          controller.signal.removeEventListener('abort', onDownloadAbort)
+        }
+
         if (!dl.readableStreamBody) {
           throw new StorageDriverError(
             'download_failed',
             'Azure Blob download response did not include a readable stream.',
           )
         }
-        if (dl.readableStreamBody instanceof Readable) {
-          return dl.readableStreamBody
+      } catch (error) {
+        cleanupController()
+        throw classifyAzureError(error, 'download_failed', this.activeSecrets)
+      }
+
+      const source: Readable =
+        dl.readableStreamBody instanceof Readable
+          ? dl.readableStreamBody
+          : Readable.from(dl.readableStreamBody as AsyncIterable<Uint8Array>)
+      const out = new PassThrough()
+      let settled = false
+
+      const finish = () => {
+        if (settled) return
+        settled = true
+        cleanupController()
+        controller.signal.removeEventListener('abort', onStreamAbort)
+      }
+
+      const onStreamAbort = () => {
+        const mapped = classifyAzureError(
+          controller.signal.reason ??
+            Object.assign(new Error(`Timed out after ${this.timeoutMs}ms`), {
+              name: 'TimeoutError',
+            }),
+          'download_failed',
+          this.activeSecrets,
+        )
+        finish()
+        source.unpipe(out)
+        if (!source.destroyed) source.destroy()
+        if (!out.destroyed) out.destroy(mapped)
+      }
+
+      controller.signal.addEventListener('abort', onStreamAbort, { once: true })
+      source.on('error', (err) => {
+        finish()
+        source.unpipe(out)
+        const mapped = classifyAzureError(err, 'download_failed', this.activeSecrets)
+        if (!out.destroyed) out.destroy(mapped)
+      })
+      out.on('end', finish)
+      out.on('close', () => {
+        const wasSettled = settled
+        finish()
+        if (!wasSettled && !controller.signal.aborted) {
+          controller.abort(
+            Object.assign(new Error('Stream closed by consumer'), { name: 'AbortError' }),
+          )
         }
-        return Readable.from(dl.readableStreamBody as AsyncIterable<Uint8Array>)
+        source.unpipe(out)
+        if (!source.destroyed) source.destroy()
+      })
+
+      if (controller.signal.aborted) {
+        onStreamAbort()
+      } else {
+        source.pipe(out)
       }
-      if (typeof blobClient.downloadToBuffer === 'function') {
-        const buffer = await blobClient.downloadToBuffer(0, undefined)
-        return Readable.from([buffer])
-      }
-      throw new StorageDriverError(
-        'download_failed',
-        'Azure Blob client does not support download.',
-      )
-    } catch (error) {
-      throw classifyAzureError(error, 'download_failed', this.activeSecrets)
+      return out
     }
+
+    if (typeof blobClient.downloadToBuffer === 'function') {
+      try {
+        const buffer = await withAbortTimeout(this.timeoutMs, externalSignal, (abortSignal) =>
+          blobClient.downloadToBuffer!(0, undefined, { abortSignal }),
+        )
+        const out = new PassThrough()
+        out.end(buffer)
+        return out
+      } catch (error) {
+        throw classifyAzureError(error, 'download_failed', this.activeSecrets)
+      }
+    }
+
+    throw new StorageDriverError('download_failed', 'Azure Blob client does not support download.')
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
+    return this.readStreamInternal(effectiveNamespace, storagePath)
   }
 
   async toLocalPath(
     partitionCode: string,
     storagePath: string,
   ): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-    const stream = await this.readStream(partitionCode, storagePath)
-    return toLocalPathFromStream(stream, storagePath, { prefix: 'om-azure-' })
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
+    try {
+      return await withAbortTimeout(this.timeoutMs, undefined, async (abortSignal) => {
+        const stream = await this.readStreamInternal(effectiveNamespace, storagePath, abortSignal)
+        try {
+          return await toLocalPathFromStream(stream, storagePath, {
+            prefix: 'om-azure-',
+            signal: abortSignal,
+          })
+        } catch (error) {
+          if (!stream.destroyed) {
+            stream.destroy()
+          }
+          throw error
+        }
+      })
+    } catch (error) {
+      throw classifyAzureError(error, 'download_failed', this.activeSecrets)
+    }
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     try {
       const { containerClient } = await this.getClients()
@@ -1662,9 +2462,10 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
   }
 
   async deleteStrict(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
     try {
       const { containerClient } = await this.getClients()
@@ -1678,10 +2479,20 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
   }
 
   async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    const effectiveNamespace = this.resolveEffectiveNamespace(partitionCode)
     const key = assertStorageKeyScoped(storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      partitionCode: partitionCode || undefined,
+      partitionCode: effectiveNamespace,
     })
+
+    const pending = this.activeUploads.get(key)
+    if (pending) {
+      const abortReason = Object.assign(new Error('Pending upload aborted'), { name: 'AbortError' })
+      for (const controller of pending) {
+        controller.abort(abortReason)
+      }
+    }
+
     try {
       const { containerClient } = await this.getClients()
       const blobClient = containerClient.getBlockBlobClient(key)
@@ -1693,6 +2504,16 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     }
   }
 
+  async close(): Promise<void> {
+    const abortReason = Object.assign(new Error('Storage driver closed'), { name: 'AbortError' })
+    for (const controllers of this.activeUploads.values()) {
+      for (const controller of controllers) {
+        controller.abort(abortReason)
+      }
+    }
+    this.activeUploads.clear()
+  }
+
   async listObjects(input: {
     prefix: string
     maxKeys?: number
@@ -1702,9 +2523,10 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     truncated: boolean
     nextContinuationToken?: string
   }> {
+    const effectiveNamespace = this.resolveEffectiveNamespace()
     const scopedPrefix = assertStorageListPrefixScoped(input.prefix, this.scope, {
       pathPrefix: this.pathPrefix,
-      namespace: this.defaultNamespace,
+      namespace: effectiveNamespace,
     })
     const maxKeys =
       typeof input.maxKeys === 'number' && Number.isFinite(input.maxKeys) && input.maxKeys > 0
@@ -1713,66 +2535,74 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
 
     try {
       const { containerClient } = await this.getClients()
-      const iterable = containerClient.listBlobsFlat({ prefix: scopedPrefix })
-      const rawFiles: Array<{ key: string; size: number; lastModified: Date }> = []
-      let truncated = false
-      let nextContinuationToken: string | undefined
+      return await withAbortTimeout(this.timeoutMs, undefined, async (abortSignal) => {
+        const iterable = containerClient.listBlobsFlat({ prefix: scopedPrefix, abortSignal })
+        const rawFiles: Array<{ key: string; size: number; lastModified: Date }> = []
+        let truncated = false
+        let nextContinuationToken: string | undefined
 
-      if (typeof iterable.byPage === 'function') {
-        const pageIterator = iterable.byPage({
-          maxPageSize: maxKeys,
-          ...(input.continuationToken ? { continuationToken: input.continuationToken } : {}),
+        if (typeof iterable.byPage === 'function') {
+          const pageIterator = iterable.byPage({
+            maxPageSize: maxKeys,
+            ...(input.continuationToken ? { continuationToken: input.continuationToken } : {}),
+          })
+          const firstPage = (await pageIterator.next()).value
+          const items = firstPage?.segment?.blobItems ?? []
+          for (const item of items) {
+            rawFiles.push({
+              key: item.name,
+              size: item.properties?.contentLength ?? 0,
+              lastModified: item.properties?.lastModified
+                ? new Date(item.properties.lastModified)
+                : new Date(0),
+            })
+          }
+          const token = firstPage?.continuationToken?.trim()
+          if (token) {
+            truncated = true
+            nextContinuationToken = token
+          }
+        } else {
+          const startIndex = input.continuationToken
+            ? Math.max(0, Number.parseInt(input.continuationToken, 10) || 0)
+            : 0
+          const collected: AzureBlobListItemLike[] = []
+          for await (const item of iterable) {
+            if (abortSignal.aborted) {
+              throw (
+                abortSignal.reason ??
+                Object.assign(new Error('Aborted'), { name: 'AbortError' })
+              )
+            }
+            collected.push(item)
+          }
+          const slice = collected.slice(startIndex, startIndex + maxKeys)
+          for (const item of slice) {
+            rawFiles.push({
+              key: item.name,
+              size: item.properties?.contentLength ?? 0,
+              lastModified: item.properties?.lastModified
+                ? new Date(item.properties.lastModified)
+                : new Date(0),
+            })
+          }
+          if (startIndex + maxKeys < collected.length) {
+            truncated = true
+            nextContinuationToken = String(startIndex + maxKeys)
+          }
+        }
+
+        const files = filterScopedObjects(rawFiles, this.scope, {
+          pathPrefix: this.pathPrefix,
+          namespace: effectiveNamespace,
         })
-        const firstPage = (await pageIterator.next()).value
-        const items = firstPage?.segment?.blobItems ?? []
-        for (const item of items) {
-          rawFiles.push({
-            key: item.name,
-            size: item.properties?.contentLength ?? 0,
-            lastModified: item.properties?.lastModified
-              ? new Date(item.properties.lastModified)
-              : new Date(0),
-          })
-        }
-        const token = firstPage?.continuationToken?.trim()
-        if (token) {
-          truncated = true
-          nextContinuationToken = token
-        }
-      } else {
-        const startIndex = input.continuationToken
-          ? Math.max(0, Number.parseInt(input.continuationToken, 10) || 0)
-          : 0
-        const collected: AzureBlobListItemLike[] = []
-        for await (const item of iterable) {
-          collected.push(item)
-        }
-        const slice = collected.slice(startIndex, startIndex + maxKeys)
-        for (const item of slice) {
-          rawFiles.push({
-            key: item.name,
-            size: item.properties?.contentLength ?? 0,
-            lastModified: item.properties?.lastModified
-              ? new Date(item.properties.lastModified)
-              : new Date(0),
-          })
-        }
-        if (startIndex + maxKeys < collected.length) {
-          truncated = true
-          nextContinuationToken = String(startIndex + maxKeys)
-        }
-      }
 
-      const files = filterScopedObjects(rawFiles, this.scope, {
-        pathPrefix: this.pathPrefix,
-        namespace: this.defaultNamespace,
+        return {
+          files,
+          truncated,
+          ...(nextContinuationToken ? { nextContinuationToken } : {}),
+        }
       })
-
-      return {
-        files,
-        truncated,
-        ...(nextContinuationToken ? { nextContinuationToken } : {}),
-      }
     } catch (error) {
       throw classifyAzureError(error, 'download_failed', this.activeSecrets)
     }
@@ -1786,15 +2616,17 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     contentLength?: number
     createOnly?: boolean
   }): Promise<string> {
+    const effectiveNamespace = this.resolveEffectiveNamespace()
     const key = assertStorageKeyScoped(input.storagePath, this.scope, {
       pathPrefix: this.pathPrefix,
-      namespace: this.defaultNamespace,
+      namespace: effectiveNamespace,
     })
 
     const expiresInSeconds = input.expiresInSeconds ?? DEFAULT_AZURE_SIGNED_URL_EXPIRES_SECONDS
     if (
+      typeof expiresInSeconds !== 'number' ||
       !Number.isFinite(expiresInSeconds) ||
-      expiresInSeconds <= 0 ||
+      expiresInSeconds < 1 ||
       expiresInSeconds > MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS
     ) {
       throw new StorageDriverError(
@@ -1804,8 +2636,13 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
     }
 
     const nowMs = Date.now()
-    const startsOn = new Date(nowMs - 60_000)
-    const expiresOn = new Date(nowMs + Math.floor(expiresInSeconds) * 1000)
+    const effectiveExpiresSeconds = Math.floor(expiresInSeconds)
+    const expiresOn = new Date(nowMs + effectiveExpiresSeconds * 1000)
+    const maxBackdateMs = Math.max(
+      0,
+      MAX_AZURE_SIGNED_URL_EXPIRES_SECONDS * 1000 - effectiveExpiresSeconds * 1000,
+    )
+    const startsOn = new Date(nowMs - Math.min(60_000, maxBackdateMs))
 
     try {
       const {
@@ -1818,9 +2655,10 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
       const permissions = BlobSASPermissions.parse(
         input.operation === 'upload' ? (input.createOnly ? 'c' : 'cw') : 'r',
       )
-      const protocol = this.auth.endpoint.startsWith('http://')
-        ? SASProtocol.HttpsAndHttp
-        : SASProtocol.Https
+      const protocol =
+        this.allowInternalEndpoints && this.auth.endpoint.startsWith('http://')
+          ? SASProtocol.HttpsAndHttp
+          : SASProtocol.Https
 
       const sasValues = {
         containerName: this.container,
@@ -1829,7 +2667,9 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
         startsOn,
         expiresOn,
         protocol,
-        ...(input.contentType ? { contentType: input.contentType } : {}),
+        ...(input.operation === 'download' && input.contentType
+          ? { contentType: input.contentType }
+          : {}),
       }
 
       const { containerClient, serviceClient } = await this.getClients()
@@ -1929,10 +2769,25 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
     if (!parsedConfig.success) return false
 
     const config = parsedConfig.data
+    const allowInternal = context.settings.allowInternalEndpoints === true
 
     let candidateEndpoint: string | null = null
     if (context.settings.connectionString) {
-      const parsed = parseAzureConnectionStringIdentity(context.settings.connectionString)
+      const parsed = parseAzureConnectionStringInternal(context.settings.connectionString, {
+        allowInternalEndpoints: allowInternal,
+      })
+      if (!parsed.ok) {
+        if (parsed.errorCode === 'unsafe_endpoint') {
+          throw new StorageDriverError('unsafe_endpoint', parsed.error)
+        }
+        return false
+      }
+      if (!allowInternal && parsed.defaultEndpointsProtocol === 'http') {
+        throw new StorageDriverError(
+          'unsafe_endpoint',
+          'DefaultEndpointsProtocol=http is not allowed unless OM_STORAGE_ALLOW_INTERNAL_ENDPOINTS=true.',
+        )
+      }
       candidateEndpoint = parsed.blobEndpoint
     } else if (context.settings.endpoint) {
       candidateEndpoint = context.settings.endpoint
@@ -1943,8 +2798,8 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
     if (candidateEndpoint) {
       // Propagate StorageDriverError('unsafe_endpoint') directly so resolveStorageProvider
       // surfaces `unsafe_endpoint` while sync validator bridges catch it as `false`.
-      assertStaticallySafeStorageEndpoint(candidateEndpoint, {
-        allowInternal: context.settings.allowInternalEndpoints,
+      assertAzureEndpointStaticallySafe(candidateEndpoint, {
+        allowInternal,
       })
     }
 
@@ -1961,6 +2816,10 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
   },
   create({ settings, rawConfig }, host: StorageDriverHost): StorageDriverInstance {
     assertEnterpriseStorageEnabled(host.env, AZURE_BLOB_PACKAGE_NAME)
+    const privilegedHost = host as StorageDriverHost & {
+      readonly isSuperAdmin?: boolean
+      readonly trustedCredentialsEnvPrefix?: boolean
+    }
     return new AzureBlobStorageDriver({
       settings,
       config: rawConfig,
@@ -1968,6 +2827,9 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
       scope: host.scope ?? null,
       namespace: host.namespace ?? host.partitionCode,
       logger: host.logger,
+      isSuperAdmin:
+        privilegedHost.isSuperAdmin === true ||
+        privilegedHost.trustedCredentialsEnvPrefix === true,
     })
   },
 })
