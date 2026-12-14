@@ -961,7 +961,13 @@ export async function resolveBaselineSuiteRun(
   }
   if (suiteRun.evalSetVersion) where.evalSetVersion = suiteRun.evalSetVersion
 
-  const previous = await em.find(AgentEvalSuiteRun, where, { orderBy: { createdAt: 'DESC' }, limit: 1 })
+  const previous = await findWithDecryption(
+    em,
+    AgentEvalSuiteRun,
+    where,
+    { orderBy: { createdAt: 'DESC' }, limit: 1 },
+    scope,
+  )
   return previous[0] ?? null
 }
 
