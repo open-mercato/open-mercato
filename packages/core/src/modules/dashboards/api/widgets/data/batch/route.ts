@@ -112,7 +112,7 @@ export async function POST(req: Request) {
   const cachePartitionKey = buildWidgetDataCachePartitionKey({
     actorUserId: auth.sub,
     userFeatures,
-    isSuperAdmin: auth.isSuperAdmin,
+    isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
   })
 
   const cache = container.resolve<CacheStrategy>('cache')

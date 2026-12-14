@@ -1,6 +1,7 @@
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import ExistingAccountEmail, { type ExistingAccountEmailCopy } from '../emails/ExistingAccountEmail'
 
 const logger = createLogger('onboarding').child({ component: 'existing-account-notice' })
@@ -125,6 +126,14 @@ export async function sendExistingAccountNotice(
       logger.warn('Existing account notice throttle store failed; failing open to preserve parity', {
         err: error,
       })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'onboarding',
+          code: 'onboarding.existing_account_notice_throttle_failed',
+        })
+      } catch {
+        // Never let telemetry failures break fail-open parity.
+      }
     }
   }
 
