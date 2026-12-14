@@ -27,10 +27,17 @@ function request(body: unknown): Request {
 // The route takes an advisory lock inside a transaction; the stub keeps the section running
 // without a database, which is the only thing these cases need from it.
 function createEm() {
-  return {
+  const em = {
+    config: { get: () => ({ max: 2 }) },
+    fork: () => em,
     transactional: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> =>
+<<<<<<< HEAD
       run({ getConnection: () => ({ execute: async () => undefined }) }),
+=======
+      run({ execute: async () => [{ locked: true }] }),
+>>>>>>> d1b6059eae (fix(tillio): reserve pool capacity for locked operations (#8129) (#11003))
   }
+  return em
 }
 
 function createProgressService(overrides: Record<string, jest.Mock> = {}) {
