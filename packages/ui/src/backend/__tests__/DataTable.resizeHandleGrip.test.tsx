@@ -37,13 +37,18 @@ const columns: ColumnDef<Row>[] = [
 
 const rows: Row[] = [{ id: '1', code: 'A-1', region: 'North' }]
 
-function renderTable() {
+function renderTable(options?: { withRowActions?: boolean }) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } })
   queryClient.setQueryData(['feature-check', 'perspectives'], { use: true, roleDefaults: false })
   return render(
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="en" dict={{}}>
-        <DataTable<Row> columns={columns} data={rows} perspective={{ tableId: 'resize-grip-test' }} />
+        <DataTable<Row>
+          columns={columns}
+          data={rows}
+          perspective={{ tableId: 'resize-grip-test' }}
+          rowActions={options?.withRowActions ? () => <span>Edit</span> : undefined}
+        />
       </I18nProvider>
     </QueryClientProvider>,
   )
@@ -91,5 +96,32 @@ describe('DataTable column resize grip', () => {
     const settled = firstGrip().grip
     expect(settled).toHaveClass('h-3.5', 'bg-border')
     expect(settled).not.toHaveClass('bg-muted-foreground')
+  })
+
+  it('keeps the rightmost column resize handle inside the table edge when no actions column follows', () => {
+    renderTable()
+
+    const handles = screen.getAllByRole('separator', { name: 'Resize column' })
+    expect(handles).toHaveLength(2)
+    expect(handles[0]).toHaveClass('translate-x-1/2', 'justify-center')
+    expect(handles[1]).not.toHaveClass('translate-x-1/2')
+    expect(handles[1]).toHaveClass('right-0', 'justify-end', 'pr-0.5')
+
+    fireEvent.pointerDown(handles[1], { button: 0, clientX: 200 })
+    expect(handles[1].firstElementChild).toHaveClass('h-full', 'bg-muted-foreground')
+    act(() => {
+      fireEvent.pointerUp(document)
+    })
+    expect(handles[1].firstElementChild).toHaveClass('h-3.5', 'bg-border')
+  })
+
+  it('keeps translate-x-1/2 on the last data column when an actions column follows it', () => {
+    renderTable({ withRowActions: true })
+
+    const handles = screen.getAllByRole('separator', { name: 'Resize column' })
+    expect(handles).toHaveLength(2)
+    expect(handles[0]).toHaveClass('translate-x-1/2', 'justify-center')
+    expect(handles[1]).toHaveClass('translate-x-1/2', 'justify-center')
+    expect(handles[1]).not.toHaveClass('justify-end')
   })
 })
