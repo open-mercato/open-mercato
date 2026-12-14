@@ -63,5 +63,5 @@ Expose `AgentRun.source` (`'runtime' | 'eval'`) on `GET /api/agent_orchestrator/
 
 ### Phase 3: Automated Tests & Verification
 
-- [ ] 3.1 Add unit tests for runs source filter, facet scope, mapRun, and URL filter parsing
-- [ ] 3.2 Add integration test TC-AGENT-TRACE-009-eval-source-filter.spec.ts
+- [x] 3.1 Add unit tests for runs source filter, facet scope, mapRun, and URL filter parsing — 7f3c7af6ab3
+- [x] 3.2 Add integration test TC-AGENT-TRACE-009-eval-source-filter.spec.ts — eb154f63325
