@@ -431,17 +431,41 @@ describe('createPasswordHasher', () => {
       ])
     })
 
-    it('keeps a correct historical credential valid when padding fails', async () => {
-      const stored = argon2Hash({ ...current, timeCost: 1 })
-      const argon2 = fakeArgon2(timingHash)
-      argon2.verify.mockResolvedValueOnce(true)
-      argon2.hash
-        .mockImplementationOnce(async () => timingHash)
-        .mockRejectedValueOnce(new Error('[internal] Synthetic padding failure'))
-      const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
+    it.each([false, true])('reports a padding failure and keeps the verification result when telemetry throws: %s', async (throws) => {
+      const reportError = jest.fn(() => {
+        if (throws) throw new Error('[internal] Reporter unavailable')
+      })
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, operation) => operation(),
+        recordHttpDuration: () => undefined,
+        reportError,
+        shutdown: async () => undefined,
+      })
+      try {
+        const stored = argon2Hash({ ...current, timeCost: 1 })
+        const argon2 = fakeArgon2(timingHash)
+        argon2.verify.mockImplementation(async (candidate, password) => candidate === stored && password === 'correct')
+        argon2.hash.mockImplementation(async (_password, params) => {
+          if (params.timeCost === current.timeCost) return timingHash
+          throw new Error('[internal] Synthetic padding failure ' + stored)
+        })
+        const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: current }), { loadArgon2: async () => argon2 })
 
-      await expect(hasher.verify('correct', stored)).resolves.toBe(true)
-      expect(argon2.hash).toHaveBeenCalledTimes(2)
+        await expect(hasher.verify('correct', stored)).resolves.toBe(true)
+        await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
+
+        expect(argon2.hash).toHaveBeenCalledTimes(3)
+        expect(reportError).toHaveBeenCalledTimes(2)
+        for (const [error, context] of reportError.mock.calls as unknown as Array<[Error, Record<string, string>]>) {
+          expect(error.message).toBe('[internal] Password verification padding failed')
+          expect(error.cause).toBeUndefined()
+          expect(context).toEqual({ module: 'shared', code: 'shared.password_hash_padding_failed' })
+        }
+      } finally {
+        resetTelemetryRuntime()
+      }
     })
 
     it('uses the configured dummy when the verifier rejects a lower-cost hash', async () => {

@@ -70,8 +70,8 @@ export interface PasswordHasher {
   needsRehash(storedHash: string): boolean
   /**
    * Spend the configured dummy verification work without account data.
-   * Login flows call it on every branch that has no stored hash to compare
-   * against, so response latency does not reveal whether an account exists.
+   * Login flows call it on every failed-login branch that does not verify a stored
+   * hash, so response latency does not reveal whether an account exists.
    */
   equalizeTiming(password: string): Promise<void>
 }
