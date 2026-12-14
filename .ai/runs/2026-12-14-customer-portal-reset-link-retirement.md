@@ -52,8 +52,8 @@ Reset-confirm locks the token row (conditional `UPDATE ... used_at`) and then th
 
 ### Phase 1: Retire links in the services
 
-- [ ] 1.1 updatePassword retires unused reset links before the user write
-- [ ] 1.2 createPasswordReset retires earlier unused links
+- [x] 1.1 updatePassword retires unused reset links before the user write — cbae551ee65
+- [x] 1.2 createPasswordReset retires earlier unused links — 83ecef9439e
 
 ### Phase 2: PostgreSQL coverage
 
