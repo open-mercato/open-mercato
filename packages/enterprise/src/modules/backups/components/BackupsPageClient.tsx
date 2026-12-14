@@ -12,11 +12,14 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupCurrentRunCard } from './BackupCurrentRunCard'
+import { BackupCustodyBar } from './BackupCustodyBar'
 import { BackupDestinationCard } from './BackupDestinationCard'
+import { BackupDestinationsGrid } from './BackupDestinationsGrid'
 import { BackupHistoryTable } from './BackupHistoryTable'
 import { BackupKpiRow } from './BackupKpiRow'
-import { BackupRunNowDialog } from './BackupRunNowDialog'
+import { BackupRunNowDialog, type BackupRunNowConfirmOptions } from './BackupRunNowDialog'
 import { BackupScheduleCard } from './BackupScheduleCard'
+import { BackupSchedulesPanel } from './BackupSchedulesPanel'
 import type {
   BackupRunDto,
   BackupRunsListDto,
@@ -30,6 +33,12 @@ const LIVE_REFRESH_INTERVAL_MS = 2000
 const IDLE_REFRESH_INTERVAL_MS = 15000
 
 type BackupAction = 'create' | 'verify' | 'resume' | 'delete'
+
+type CreateRunPayload = {
+  label?: string
+  destinationId?: string
+  destinationIds?: string[]
+}
 
 const MISSING_ENV_HINTS: Record<string, string> = {
   OM_BACKUP_RECIPIENTS_FILE: 'path to owner-only age X25519 public recipients file',
@@ -53,6 +62,18 @@ const MISSING_ENV_HINTS: Record<string, string> = {
   OM_BACKUP_SSH_PRIVATE_KEY_FILE: 'path to 0600 SSH private key file for SFTP authentication',
   OM_BACKUP_SSH_KNOWN_HOSTS_FILE: 'path to 0600 dedicated OpenSSH known_hosts file pinning the server host key',
   OM_BACKUP_SOURCE_SERVICE: 'PostgreSQL pg_service name for the database to back up',
+}
+
+function buildRunsListUrl(params: {
+  pageSize: number
+  cursor?: string | null
+  destinationId?: string | null
+}): string {
+  const search = new URLSearchParams()
+  search.set('pageSize', String(params.pageSize))
+  if (params.cursor) search.set('cursor', params.cursor)
+  if (params.destinationId) search.set('destinationId', params.destinationId)
+  return `/api/backups/runs?${search.toString()}`
 }
 
 export interface BackupsPageClientProps {
@@ -80,56 +101,92 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [runNowOpen, setRunNowOpen] = React.useState(false)
+  const [runNowInitialDestinationIds, setRunNowInitialDestinationIds] = React.useState<
+    string[] | undefined
+  >(undefined)
   const [submittingRunNow, setSubmittingRunNow] = React.useState(false)
   const [busyRunId, setBusyRunId] = React.useState<string | null>(null)
+  const [selectedDestinationId, setSelectedDestinationId] = React.useState<string | null>(null)
 
-  const loadAll = React.useCallback(async () => {
-    const [statusRes, runsRes, schedulesRes] = await Promise.all([
-      apiCall<BackupStatusDto>('/api/backups/status'),
-      apiCall<BackupRunsListDto>('/api/backups/runs?pageSize=25'),
-      apiCall<BackupSchedulesResponseDto>('/api/backups/schedules'),
-    ])
+  const selectedDestinationIdRef = React.useRef<string | null>(selectedDestinationId)
+  selectedDestinationIdRef.current = selectedDestinationId
 
-    if (!statusRes.ok || !statusRes.result) {
-      setError(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'))
+  const loadAll = React.useCallback(
+    async (overrideDestinationId?: string | null) => {
+      const effectiveDestFilter =
+        overrideDestinationId !== undefined
+          ? overrideDestinationId
+          : selectedDestinationIdRef.current
+
+      const [statusRes, runsRes, schedulesRes] = await Promise.all([
+        apiCall<BackupStatusDto>('/api/backups/status'),
+        apiCall<BackupRunsListDto>(
+          buildRunsListUrl({ pageSize: 25, destinationId: effectiveDestFilter }),
+        ),
+        apiCall<BackupSchedulesResponseDto>('/api/backups/schedules'),
+      ])
+
+      if (!statusRes.ok || !statusRes.result) {
+        setError(t('backups.ui.errors.loadFailed', 'Failed to load backup status.'))
+        setLoading(false)
+        return
+      }
+
+      setError(null)
+      setStatus(statusRes.result)
+
+      let resolvedActive: BackupRunDto | null = null
+      if (runsRes.ok && runsRes.result) {
+        setRuns(runsRes.result.items)
+        setNextCursor(runsRes.result.nextCursor)
+        setHasMore(runsRes.result.hasMore)
+        resolvedActive =
+          runsRes.result.items.find((r) => r.status === 'running') ??
+          runsRes.result.items.find((r) => r.status === 'pending') ??
+          null
+      }
+
+      const statusActiveRunId = statusRes.result.activeRunId
+      if (!resolvedActive && statusActiveRunId) {
+        const activeRes = await apiCall<{ run: BackupRunDto }>(
+          `/api/backups/runs/${statusActiveRunId}`,
+        )
+        if (activeRes.ok && activeRes.result?.run) {
+          const fetched = activeRes.result.run
+          if (fetched.status === 'running' || fetched.status === 'pending') {
+            resolvedActive = fetched
+          }
+        }
+      }
+      setActiveRun(resolvedActive)
+
+      if (schedulesRes.ok && schedulesRes.result) {
+        setSchedulerAvailable(schedulesRes.result.schedulerAvailable)
+        setSchedules(schedulesRes.result.schedules)
+      } else {
+        setSchedulerAvailable(statusRes.result.schedulerAvailable)
+      }
+
       setLoading(false)
-      return
-    }
+    },
+    [t],
+  )
 
-    setError(null)
-    setStatus(statusRes.result)
-
-    if (runsRes.ok && runsRes.result) {
-      setRuns(runsRes.result.items)
-      setNextCursor(runsRes.result.nextCursor)
-      setHasMore(runsRes.result.hasMore)
-      const current =
-        runsRes.result.items.find((r) => r.status === 'running' || r.status === 'pending') ?? null
-      setActiveRun(current)
-    }
-
-    if (schedulesRes.ok && schedulesRes.result) {
-      setSchedulerAvailable(schedulesRes.result.schedulerAvailable)
-      setSchedules(schedulesRes.result.schedules)
-    } else {
-      setSchedulerAvailable(statusRes.result.schedulerAvailable)
-    }
-
-    setLoading(false)
-  }, [t])
-
-  const pollActiveRun = React.useCallback(async (runId: string) => {
-    const res = await apiCall<{ run: BackupRunDto }>(`/api/backups/runs/${runId}`)
-    if (!res.ok || !res.result?.run) return
-    const updated = res.result.run
-    if (updated.status === 'running' || updated.status === 'pending') {
-      setActiveRun(updated)
-      setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
-    } else {
-      setActiveRun(null)
-      await loadAll()
-    }
-  }, [loadAll])
+  const pollActiveRun = React.useCallback(
+    async (runId: string) => {
+      const res = await apiCall<{ run: BackupRunDto }>(`/api/backups/runs/${runId}`)
+      if (!res.ok || !res.result?.run) return
+      const updated = res.result.run
+      if (updated.status === 'running' || updated.status === 'pending') {
+        setActiveRun(updated)
+        setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+      } else {
+        setActiveRun(null)
+        await loadAll()
+      }
+    },
+    [loadAll],
+  )
 
   React.useEffect(() => {
     void loadAll()
@@ -144,6 +201,7 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
   })
 
   const activeRunId = activeRun?.id ?? status?.activeRunId ?? null
+  const hasQueuedRuns = (status?.queuedRuns?.length ?? status?.queuedRunCount ?? 0) > 0
   const hasRunningVerify = runs.some((run) => run.verifyStatus === 'running')
   const latestRunId = runs[0]?.id
   const latestRunUpdatedAt = runs[0]?.updatedAt
@@ -151,19 +209,22 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
   React.useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
-    const interval = activeRunId || hasRunningVerify
-      ? LIVE_REFRESH_INTERVAL_MS
-      : IDLE_REFRESH_INTERVAL_MS
+    const interval =
+      activeRunId || hasQueuedRuns || hasRunningVerify
+        ? LIVE_REFRESH_INTERVAL_MS
+        : IDLE_REFRESH_INTERVAL_MS
 
     const refresh = async () => {
       try {
         if (activeRunId) {
           await pollActiveRun(activeRunId)
-        } else if (hasRunningVerify) {
+        } else if (hasQueuedRuns || hasRunningVerify) {
           await loadAll()
         } else if (document.visibilityState === 'visible') {
           const [result, statusResult] = await Promise.all([
-            apiCall<BackupRunsListDto>('/api/backups/runs?pageSize=1'),
+            apiCall<BackupRunsListDto>(
+              buildRunsListUrl({ pageSize: 1, destinationId: selectedDestinationId }),
+            ),
             apiCall<BackupStatusDto>('/api/backups/status'),
           ])
           if (cancelled) return
@@ -174,8 +235,10 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
             await loadAll()
           }
         }
-      } catch (error) {
-        if (!cancelled) reportTelemetryError(error, { module: 'backups', code: 'backups.refresh_failed' })
+      } catch (refreshError) {
+        if (!cancelled) {
+          reportTelemetryError(refreshError, { module: 'backups', code: 'backups.refresh_failed' })
+        }
       } finally {
         if (!cancelled) timer = setTimeout(() => void refresh(), interval)
       }
@@ -186,14 +249,44 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
       cancelled = true
       clearTimeout(timer)
     }
-  }, [activeRunId, hasRunningVerify, latestRunId, latestRunUpdatedAt, loadAll, pollActiveRun])
+  }, [
+    activeRunId,
+    hasQueuedRuns,
+    hasRunningVerify,
+    latestRunId,
+    latestRunUpdatedAt,
+    loadAll,
+    pollActiveRun,
+    selectedDestinationId,
+  ])
+
+  const handleSelectDestinationFilter = React.useCallback(
+    async (destinationId: string | null) => {
+      setSelectedDestinationId(destinationId)
+      selectedDestinationIdRef.current = destinationId
+      await loadAll(destinationId)
+    },
+    [loadAll],
+  )
+
+  const handleToggleDestinationFilter = React.useCallback(
+    (destinationId: string) => {
+      const next = selectedDestinationIdRef.current === destinationId ? null : destinationId
+      void handleSelectDestinationFilter(next)
+    },
+    [handleSelectDestinationFilter],
+  )
 
   const handleLoadMore = React.useCallback(async () => {
     if (!nextCursor || loadingMore) return
     setLoadingMore(true)
     try {
       const res = await apiCall<BackupRunsListDto>(
-        `/api/backups/runs?pageSize=25&cursor=${encodeURIComponent(nextCursor)}`,
+        buildRunsListUrl({
+          pageSize: 25,
+          cursor: nextCursor,
+          destinationId: selectedDestinationId,
+        }),
       )
       if (res.ok && res.result) {
         setRuns((prev) => [...prev, ...res.result!.items])
@@ -203,87 +296,192 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
     } finally {
       setLoadingMore(false)
     }
-  }, [loadingMore, nextCursor])
+  }, [loadingMore, nextCursor, selectedDestinationId])
 
-  const mutateBackup = React.useCallback(async ({
-    action,
-    runId,
-    payload,
-    failureMessage,
-    successMessage,
-  }: {
-    action: BackupAction
-    runId?: string
-    payload?: { label: string }
-    failureMessage: string
-    successMessage: string
-  }) => {
-    const method = action === 'delete' ? 'DELETE' : 'POST'
-    const runPath = runId ? `/api/backups/runs/${runId}` : '/api/backups/runs'
-    const path = action === 'verify' || action === 'resume' ? `${runPath}/${action}` : runPath
-    let responseMessage = successMessage
-    try {
-      await runMutation({
-        operation: async () => {
-          setBusyRunId(runId ?? null)
-          setSubmittingRunNow(action === 'create')
-          try {
-            const result = await apiCallOrThrow(path, {
-              method,
-              ...(method === 'POST'
-                ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload ?? {}) }
-                : {}),
-            }, { errorMessage: failureMessage })
-            responseMessage = action === 'delete' && result.result?.status === 'deletion_queued'
-              ? t('backups.ui.flash.deletionQueued', 'Backup archive deletion queued.')
-              : successMessage
-          } finally {
-            setSubmittingRunNow(false)
-            setBusyRunId(null)
-          }
-        },
-        context: {
-          formId: BACKUPS_MUTATION_CONTEXT_ID,
-          resourceKind: 'backups.run',
-          resourceId: runId,
-          operation: action === 'create' || action === 'delete' ? action : 'update',
-          retryLastMutation,
-        },
-        mutationPayload: { ...payload, action },
-        onSuccess: async () => {
-          if (action === 'create') setRunNowOpen(false)
-          flash(responseMessage, 'success')
+  const mutateBackup = React.useCallback(
+    async ({
+      action,
+      runId,
+      payload,
+      failureMessage,
+      successMessage,
+    }: {
+      action: BackupAction
+      runId?: string
+      payload?: CreateRunPayload
+      failureMessage: string
+      successMessage: string
+    }) => {
+      const method = action === 'delete' ? 'DELETE' : 'POST'
+      const runPath = runId ? `/api/backups/runs/${runId}` : '/api/backups/runs'
+      const path = action === 'verify' || action === 'resume' ? `${runPath}/${action}` : runPath
+      let responseMessage = successMessage
+      try {
+        await runMutation({
+          operation: async () => {
+            setBusyRunId(runId ?? null)
+            setSubmittingRunNow(action === 'create')
+            try {
+              const result = await apiCallOrThrow<{
+                status?: string
+                runIds?: string[]
+              }>(
+                path,
+                {
+                  method,
+                  ...(method === 'POST'
+                    ? {
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify(payload ?? {}),
+                      }
+                    : {}),
+                },
+                { errorMessage: failureMessage },
+              )
+              if (action === 'delete' && result.result?.status === 'deletion_queued') {
+                responseMessage = t(
+                  'backups.ui.flash.deletionQueued',
+                  'Backup archive deletion queued.',
+                )
+              } else if (action === 'create' && (result.result?.runIds?.length ?? 0) > 1) {
+                responseMessage = t(
+                  'backups.ui.flash.runsQueuedMulti',
+                  'Encrypted backups queued for {count} destinations.',
+                  { count: result.result!.runIds!.length },
+                )
+              }
+            } finally {
+              setSubmittingRunNow(false)
+              setBusyRunId(null)
+            }
+          },
+          context: {
+            formId: BACKUPS_MUTATION_CONTEXT_ID,
+            resourceKind: 'backups.run',
+            resourceId: runId,
+            operation: action === 'create' || action === 'delete' ? action : 'update',
+            retryLastMutation,
+          },
+          mutationPayload: { ...payload, action },
+          onSuccess: async () => {
+            if (action === 'create') setRunNowOpen(false)
+            flash(responseMessage, 'success')
+            await loadAll()
+          },
+        })
+      } catch (err) {
+        const errRecord = err as Error & {
+          status?: number
+          code?: string
+          destinationId?: string
+          queuedRunIds?: string[]
+          failedDestinationIds?: string[]
+        }
+
+        if (
+          action === 'create' &&
+          (errRecord?.status === 409 || errRecord?.code === 'backup_running')
+        ) {
+          const destId = errRecord.destinationId
+          const destLabel =
+            (destId ? status?.destinations?.find((d) => d.id === destId)?.label : null) ?? destId
+          const conflictMessage = destLabel
+            ? t(
+                'backups.ui.errors.destinationBusy',
+                'A backup is already running or queued for {destination}.',
+                { destination: destLabel },
+              )
+            : errRecord.message || t('backups.errors.backup_running', 'Another backup is already running.')
+          flash(conflictMessage, 'error')
           await loadAll()
-        },
+          return
+        }
+
+        if (
+          action === 'create' &&
+          (errRecord?.status === 503 || errRecord?.code === 'enqueue_failed') &&
+          Array.isArray(errRecord.failedDestinationIds) &&
+          errRecord.failedDestinationIds.length > 0
+        ) {
+          const queuedCount = Array.isArray(errRecord.queuedRunIds)
+            ? errRecord.queuedRunIds.length
+            : 0
+          const failedList = errRecord.failedDestinationIds.join(', ')
+          const partialMessage =
+            queuedCount > 0
+              ? t(
+                  'backups.ui.errors.partialEnqueueFailed',
+                  'Queued {queued} backup(s), but failed to enqueue: {failed}.',
+                  { queued: queuedCount, failed: failedList },
+                )
+              : t(
+                  'backups.ui.errors.enqueueFailedDestinations',
+                  'Failed to enqueue backup for: {failed}.',
+                  { failed: failedList },
+                )
+          flash(partialMessage, 'error')
+          setRunNowOpen(false)
+          await loadAll()
+          return
+        }
+
+        flash(err instanceof Error ? err.message : failureMessage, 'error')
+      }
+    },
+    [loadAll, retryLastMutation, runMutation, status?.destinations, t],
+  )
+
+  const handleOpenHeaderRunNow = React.useCallback(() => {
+    setRunNowInitialDestinationIds(undefined)
+    setRunNowOpen(true)
+  }, [])
+
+  const handleOpenDestinationRunNow = React.useCallback((destinationId: string) => {
+    setRunNowInitialDestinationIds([destinationId])
+    setRunNowOpen(true)
+  }, [])
+
+  const handleConfirmRunNow = React.useCallback(
+    async ({ label, destinationIds }: BackupRunNowConfirmOptions) => {
+      const payload: CreateRunPayload = {}
+      if (label) payload.label = label
+      if (destinationIds && destinationIds.length === 1) {
+        payload.destinationId = destinationIds[0]
+      } else if (destinationIds && destinationIds.length > 1) {
+        payload.destinationIds = destinationIds
+      }
+      await mutateBackup({
+        action: 'create',
+        payload: Object.keys(payload).length > 0 ? payload : undefined,
+        failureMessage: t('backups.ui.errors.runStartFailed', 'Could not start backup.'),
+        successMessage: t('backups.ui.flash.runQueued', 'Encrypted backup queued.'),
       })
-    } catch (error) {
-      flash(error instanceof Error ? error.message : failureMessage, 'error')
-    }
-  }, [loadAll, retryLastMutation, runMutation, t])
+    },
+    [mutateBackup, t],
+  )
 
-  const handleConfirmRunNow = (label?: string) => mutateBackup({
-    action: 'create',
-    payload: label ? { label } : undefined,
-    failureMessage: t('backups.ui.errors.runStartFailed', 'Could not start backup.'),
-    successMessage: t('backups.ui.flash.runQueued', 'Encrypted backup queued.'),
-  })
+  const handleVerify = (run: BackupRunDto) =>
+    mutateBackup({
+      action: 'verify',
+      runId: run.id,
+      failureMessage: t('backups.ui.errors.verifyFailed', 'Could not queue verification.'),
+      successMessage: t('backups.ui.flash.verifyQueued', 'Offline verification queued.'),
+    })
 
-  const handleVerify = (run: BackupRunDto) => mutateBackup({
-    action: 'verify',
-    runId: run.id,
-    failureMessage: t('backups.ui.errors.verifyFailed', 'Could not queue verification.'),
-    successMessage: t('backups.ui.flash.verifyQueued', 'Offline verification queued.'),
-  })
-
-  const handleResume = (run: BackupRunDto) => mutateBackup({
-    action: 'resume',
-    runId: run.id,
-    failureMessage: t('backups.ui.errors.resumeFailed', 'Could not resume backup.'),
-    successMessage: t('backups.ui.flash.resumeQueued', 'Backup resume queued.'),
-  })
+  const handleResume = (run: BackupRunDto) =>
+    mutateBackup({
+      action: 'resume',
+      runId: run.id,
+      failureMessage: t('backups.ui.errors.resumeFailed', 'Could not resume backup.'),
+      successMessage: t('backups.ui.flash.resumeQueued', 'Backup resume queued.'),
+    })
 
   const handleDownloadManifest = (run: BackupRunDto) => {
-    window.open(`/api/backups/runs/${run.id}/manifest?download=1`, '_blank', 'noopener,noreferrer')
+    window.open(
+      `/api/backups/runs/${run.id}/manifest?download=1`,
+      '_blank',
+      'noopener,noreferrer',
+    )
   }
 
   const handleDelete = async (run: BackupRunDto) => {
@@ -324,11 +522,21 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
   }
 
   const configured = Boolean(status?.configured)
+  const destinations = status?.destinations ?? []
+  const useMultiDestinationUi = Boolean(status?.multiDestination) || destinations.length > 1
+  const useMultiScheduleUi =
+    useMultiDestinationUi ||
+    schedules.length > 1 ||
+    schedules.some((s) => Boolean(s.destinationMissing))
   const isRunning = Boolean(activeRun || status?.activeRunId)
+  const hasIdleConfiguredDestination = useMultiDestinationUi
+    ? destinations.some((d) => d.configured && !d.activeRunId && !d.pendingRunId)
+    : configured && !isRunning
   const canManage = status?.permissions?.canManage ?? initialPermissions?.canManage ?? false
   const canSchedule = status?.permissions?.canSchedule ?? initialPermissions?.canSchedule ?? false
   const primarySchedule = schedules[0] ?? null
   const extraSchedules = schedules.slice(1)
+  const providerWarnings = status?.providerWarnings ?? []
 
   return (
     <div className="flex flex-col gap-6" data-testid="backups-page">
@@ -356,8 +564,8 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
           ) : null}
           <Button
             type="button"
-            onClick={() => setRunNowOpen(true)}
-            disabled={!canManage || !configured || isRunning}
+            onClick={handleOpenHeaderRunNow}
+            disabled={!canManage || !configured || !hasIdleConfiguredDestination}
             data-testid="backups-run-now-button"
           >
             {t('backups.ui.header.runNow', 'Back up now')}
@@ -400,24 +608,70 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         </Alert>
       ) : null}
 
+      {providerWarnings.length > 0 ? (
+        <Alert status="warning" style="lighter" data-testid="backups-provider-warnings-banner">
+          <AlertTitle>
+            {t('backups.ui.warnings.title', 'Configuration warnings')}
+          </AlertTitle>
+          <AlertDescription>
+            <ul className="list-disc space-y-1 pl-5 text-xs">
+              {providerWarnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <BackupKpiRow status={status} loading={false} />
 
-      <BackupDestinationCard status={status} />
+      {useMultiDestinationUi ? (
+        <>
+          <BackupDestinationsGrid
+            destinations={destinations}
+            schedules={schedules}
+            selectedDestinationId={selectedDestinationId}
+            canManage={canManage}
+            globalConfigured={configured}
+            onRunNowForDestination={handleOpenDestinationRunNow}
+            onToggleFilterDestination={handleToggleDestinationFilter}
+          />
+          <BackupCustodyBar status={status} />
+        </>
+      ) : (
+        <BackupDestinationCard status={status} />
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <BackupScheduleCard
-          configured={configured}
-          schedulerAvailable={schedulerAvailable}
-          schedule={primarySchedule}
-          extraSchedules={extraSchedules}
-          canEdit={canSchedule}
-          onSaved={(updated) => {
-            setSchedulerAvailable(updated.schedulerAvailable)
-            setSchedules(updated.schedules)
-          }}
-        />
+        {useMultiScheduleUi ? (
+          <BackupSchedulesPanel
+            configured={configured}
+            schedulerAvailable={schedulerAvailable}
+            schedules={schedules}
+            destinations={destinations}
+            defaultDestinationId={status?.defaultDestinationId ?? null}
+            canEdit={canSchedule}
+            onSaved={(updated) => {
+              setSchedulerAvailable(updated.schedulerAvailable)
+              setSchedules(updated.schedules)
+            }}
+            onConflictReload={() => loadAll()}
+          />
+        ) : (
+          <BackupScheduleCard
+            configured={configured}
+            schedulerAvailable={schedulerAvailable}
+            schedule={primarySchedule}
+            extraSchedules={extraSchedules}
+            canEdit={canSchedule}
+            onSaved={(updated) => {
+              setSchedulerAvailable(updated.schedulerAvailable)
+              setSchedules(updated.schedules)
+            }}
+          />
+        )}
 
-        <BackupCurrentRunCard activeRun={activeRun} />
+        <BackupCurrentRunCard activeRun={activeRun} queuedRuns={status?.queuedRuns} />
       </div>
 
       <BackupHistoryTable
@@ -429,6 +683,12 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         busyRunId={busyRunId}
         activeProviderId={status?.target?.providerId ?? status?.destination?.providerId ?? null}
         activeTargetMode={status?.target?.mode ?? status?.destination?.mode ?? null}
+        multiDestination={useMultiDestinationUi}
+        destinations={destinations}
+        defaultDestinationId={status?.defaultDestinationId ?? null}
+        foreignArchiveCount={status?.foreignArchiveCount ?? 0}
+        selectedDestinationId={selectedDestinationId}
+        onSelectDestination={(destId) => void handleSelectDestinationFilter(destId)}
         onLoadMore={() => void handleLoadMore()}
         onVerify={(run) => void handleVerify(run)}
         onResume={(run) => void handleResume(run)}
@@ -441,6 +701,10 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         onOpenChange={setRunNowOpen}
         expectedDurationMs={status?.lastCompletedDurationMs ?? null}
         submitting={submittingRunNow}
+        destinations={destinations}
+        initialDestinationIds={runNowInitialDestinationIds}
+        multiDestination={useMultiDestinationUi}
+        globalConfigured={configured}
         onConfirm={handleConfirmRunNow}
       />
 

@@ -185,6 +185,8 @@ export function BackupScheduleCard({
       const cron = buildCronFromPresetAndTime(values.preset, values.timeUtc, values.customCron)
       const preservedExtra = extraSchedules.map((extra) => ({
         id: extra.id,
+        ...(extra.destinationId ? { destinationId: extra.destinationId } : {}),
+        ...(extra.label !== undefined ? { label: extra.label } : {}),
         enabled: extra.enabled,
         preset: extra.preset,
         cron: extra.cron,
@@ -201,6 +203,8 @@ export function BackupScheduleCard({
           schedules: [
             {
               ...(schedule?.id ? { id: schedule.id } : {}),
+              ...(schedule?.destinationId ? { destinationId: schedule.destinationId } : {}),
+              ...(schedule?.label !== undefined ? { label: schedule.label } : {}),
               enabled: Boolean(values.enabled),
               preset: values.preset,
               cron,
