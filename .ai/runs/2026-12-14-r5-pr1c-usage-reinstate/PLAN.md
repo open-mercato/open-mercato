@@ -18,7 +18,7 @@
 | 1 | 1.2 | reinstateCodeUse with cap refusals and the code.exhausted emit | inline | done | 0ef83759a5 |
 | 2 | 2.1 | Notification type promotions.usage.reinstate_blocked with copy and docs | inline | done | 7b6b46f68f |
 | 2 | 2.2 | Reinstate subscribers on sales.order.confirmed and sales.order.revived with the refusal policy | inline | done | a170e0cfda |
-| 3 | 3.1 | Real-Postgres reinstate and refusal lifecycle cases | inline | done | pending |
+| 3 | 3.1 | Real-Postgres reinstate and refusal lifecycle cases | inline | done | 9522738d1c |
 | 3 | 3.2 | TC-PROM-092 revival reinstates promotion and code usage | inline | todo | — |
 | 3 | 3.3 | TC-PROM-093 blocked revival is cancelled again with one notification | inline | todo | — |
 | 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | todo | — |
