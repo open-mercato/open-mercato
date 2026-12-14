@@ -12249,10 +12249,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/event-transport-provider-postgres@workspace:*, @open-mercato/event-transport-provider-postgres@workspace:packages/event-transport-provider-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/event-transport-provider-postgres@workspace:packages/event-transport-provider-postgres"
+  dependencies:
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    pg: "npm:8.23.0"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/events@workspace:*, @open-mercato/events@workspace:packages/events":
   version: 0.0.0-use.local
   resolution: "@open-mercato/events@workspace:packages/events"
   dependencies:
+    "@open-mercato/event-transport-provider-postgres": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@types/jest": "npm:^30.0.0"
