@@ -4,6 +4,7 @@ import type { MikroORM as CoreMikroORM } from '@mikro-orm/core'
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
+import { getTranslationOverlayPlugin, registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
@@ -21,6 +22,8 @@ import '../../../commands/contactPoints'
 import type { ContactPointCreateInput } from '../../../data/validators'
 import { withParentContactTransaction } from '../bridge'
 import type { ContactPointItem } from '../types'
+import { listContactPointTypeOptions } from '../typeOptions'
+import { PERSON_CONTACT_TYPE_DICTIONARY_KIND } from '../constants'
 import { nextVersion } from '../versions'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -89,6 +92,60 @@ describeWithPostgres('contact point command with tenant encryption', () => {
       await postgres?.stop()
       registerEntityIds(priorIds)
       jest.restoreAllMocks()
+    }
+  })
+
+  it('searches translated labels in bounded batches after shadowing and counts matches beyond the requested page', async () => {
+    const target = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const ancestor = randomUUID()
+    const em = orm.em.fork()
+    const { container } = commandContext(em, target)
+    container.register('organizationHierarchyService', asValue({ resolveAncestorIds: async () => [ancestor] }))
+    const kind = PERSON_CONTACT_TYPE_DICTIONARY_KIND
+    await em.getConnection().execute(`
+      insert into customer_dictionary_entries (tenant_id, organization_id, kind, value, normalized_value, label, created_at, updated_at)
+      select ?, ?, ?, 'key-' || num, 'key-' || num, 'Base ' || num, now(), now()
+      from generate_series(1, 1200) as num
+    `, [target.tenantId, target.organizationId, kind])
+    const add = (organizationId: string, value: string, label: string) => em.create(customerEntities.CustomerDictionaryEntry, {
+      ...target, organizationId, kind, value, normalizedValue: value.toLowerCase(), label,
+    })
+    const shadowed = add(ancestor, 'KEY-1', 'Treffer')
+    const hidden = add(target.organizationId, 'hidden', 'Treffer')
+    const inherited = add(ancestor, 'late', 'Inherited')
+    add(ancestor, 'treffer-code', 'Value match')
+    add(randomUUID(), 'sibling', 'Treffer')
+    await em.flush()
+    const previous = getTranslationOverlayPlugin()
+    const batches: number[] = []
+    const owners = new Map<string, string>()
+    const snapshots = new Set<EntityManager>()
+    registerTranslationOverlayPlugin(async (items, options) => {
+      batches.push(items.length)
+      snapshots.add(options.container.resolve<EntityManager>('em'))
+      return items.map(item => {
+        owners.set(String(item.id), String(options.organizationId))
+        if (item.id === inherited.id || item.label === 'Base 799') return { ...item, label: 'Übersetzter Treffer' }
+        if (item.id === hidden.id) return { ...item, label: 'Andere' }
+        return item
+      })
+    }, null)
+    try {
+      const result = await listContactPointTypeOptions(em, container, {
+        ...target, parentKind: 'person', q: ' Treffer ', page: 2, pageSize: 1,
+      })
+      expect(result).toEqual({
+        total: 3, items: [{ value: 'late', label: 'Übersetzter Treffer', icon: null, color: null, isDefault: false }],
+      })
+      expect(owners.has(shadowed.id)).toBe(false)
+      expect(owners.get(inherited.id)).toBe(ancestor)
+      expect(owners.size).toBe(1203)
+      expect(snapshots.size).toBe(1)
+      expect(snapshots.has(em)).toBe(false)
+      expect(Math.max(...batches)).toBeLessThanOrEqual(100)
+    } finally {
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale)
+      await container.dispose()
     }
   })
 

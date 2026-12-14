@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asFunction, asValue, createContainer } from 'awilix'
+import { getTranslationOverlayPlugin, registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry } from '../../../data/entities'
 import { localizeCustomerDictionaryEntries } from '../../dictionaryLabels'
@@ -128,6 +129,38 @@ describe('type options', () => {
     expect((await list(' AFtEr ', 1, 1)).total).toBe(2)
     expect((await list('code', 1, 1)).items[0].value).toBe('case-code')
     expect((await list('obsolete', 1, 1)).total).toBe(0)
+  })
+
+  it('hydrates only the requested translated match and continues counting later batches', async () => {
+    const previous = getTranslationOverlayPlugin()
+    const first = entry('desk', 'Office')
+    const second = entry('night', 'Late', 'root')
+    const third = entry('büro-code', 'Other', 'root')
+    const cursor = jest.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([first])
+      .mockResolvedValueOnce([second])
+      .mockResolvedValueOnce([third])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+    const snapshot = { execute: cursor } as unknown as EntityManager
+    const transactional = jest.fn(async (work: (manager: EntityManager) => Promise<unknown>) => work(snapshot))
+    const manager = { transactional } as unknown as EntityManager
+    localize.mockImplementation(async entries => entries.map(item => ({ ...item, label: 'Büro' })))
+    find.mockResolvedValue([second])
+    registerTranslationOverlayPlugin(async items => items, null)
+    try {
+      const result = await listContactPointTypeOptions(manager, container, { ...parent, q: 'BÜRO', page: 2, pageSize: 1 })
+      expect(result).toEqual({ total: 3, items: [{ value: 'night', label: 'Büro', icon: null, color: null, isDefault: false }] })
+      expect(localize).toHaveBeenCalledTimes(2)
+      expect(find).toHaveBeenCalledTimes(1)
+      expect(find).toHaveBeenCalledWith(snapshot, CustomerDictionaryEntry, {
+        tenantId, organizationId: { $in: ['leaf', 'middle', 'root'] }, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND, id: { $in: [second.id] },
+      }, undefined, scope)
+      expect(cursor).toHaveBeenLastCalledWith('close contact_type_search')
+    } finally {
+      registerTranslationOverlayPlugin(previous.overlay, previous.resolveLocale)
+    }
   })
 
   it('hydrates only the requested page of a large dictionary', async () => {

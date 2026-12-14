@@ -1,3 +1,4 @@
+import { IsolationLevel } from '@mikro-orm/core'
 import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, type AwilixContainer } from 'awilix'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -68,6 +69,8 @@ export function builtInContactTypeOptions(parentKind: CustomerEntityKind, transl
   }))
 }
 
+type ContactTypeRow = Pick<CustomerDictionaryEntry, 'id' | 'value' | 'label' | 'organizationId'>
+
 async function localizedContactTypeEntries(
   container: AwilixContainer,
   input: ParentScope,
@@ -82,17 +85,80 @@ async function localizedContactTypeEntries(
   })
 }
 
-async function contactPointTypeOptions(em: EntityManager, container: AwilixContainer, input: ParentScope): Promise<TypeOption[]> {
-  const { entries } = await loadContactTypeChain(em, container, {
-    ...input, storedKind: contactTypeDictionaryKindForParent(input.parentKind),
-  })
-  const { translate, locale } = await resolveTranslations()
-  if (entries.length) {
-    const localized = await localizedContactTypeEntries(container, input, entries, locale)
-    return localized.map(({ value, label, icon, color }) => ({ value, label, icon, color, isDefault: false }))
-  }
-  return builtInContactTypeOptions(input.parentKind, translate)
-    .sort((left, right) => left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value, locale))
+const nearestContactTypesSql = `
+  with scoped as (
+    select id, value, label, organization_id, array_position(array[?]::uuid[], organization_id) as distance,
+           coalesce(nullif(btrim(normalized_value, ?), ''), lower(btrim(value, ?))) as key
+    from customer_dictionary_entries
+    where tenant_id = ? and organization_id = any(array[?]::uuid[]) and kind = ?
+  ), nearest as (
+    select distinct on (key) id, value, label, organization_id, distance
+    from scoped where key <> '' order by key, distance, label, value, id
+  )
+`
+
+async function loadContactTypePage(
+  em: EntityManager, input: ParentScope, organizations: string[], ids: string[],
+) {
+  if (!ids.length) return []
+  const entries = await findWithDecryption(em, CustomerDictionaryEntry, {
+    tenantId: input.tenantId, organizationId: { $in: organizations },
+    kind: contactTypeDictionaryKindForParent(input.parentKind), id: { $in: ids },
+  }, undefined, { tenantId: input.tenantId, organizationId: input.organizationId })
+  const byId = new Map(entries.map(entry => [entry.id, entry]))
+  return ids.flatMap(id => byId.get(id) ?? [])
+}
+
+async function searchLocalizedContactTypes(
+  em: EntityManager,
+  container: AwilixContainer,
+  input: ParentScope,
+  search: { query: string; pageSize: number; offset: number; locale: string },
+) {
+  const { query, pageSize, offset, locale } = search
+  const kind = contactTypeDictionaryKindForParent(input.parentKind)
+  return em.transactional(async (snapshot) => {
+    const organizations = await contactTypeOrganizationIds(snapshot, container, input)
+    const scopedContainer = container.createScope().register('em', asValue(snapshot))
+    try {
+      await snapshot.execute(`
+        declare contact_type_search no scroll cursor for
+        ${nearestContactTypesSql}
+        select id, value, label, organization_id as "organizationId" from nearest
+        order by distance, label, value, id
+      `, [organizations, trimCharacters, trimCharacters, input.tenantId, organizations, kind])
+      const matches = new Map<string, string>()
+      let total = 0
+      let hasEntries = false
+      for (;;) {
+        const batch = await snapshot.execute<ContactTypeRow[]>(
+          'fetch forward 100 from contact_type_search',
+        )
+        if (!batch.length) break
+        hasEntries = true
+        const candidates = matches.size < pageSize ? batch : batch.filter(({ value }) => !value.toLowerCase().includes(query))
+        total += batch.length - candidates.length
+        if (!candidates.length) continue
+        const localized = await localizeCustomerDictionaryEntries(candidates, {
+          kind, locale, tenantId: input.tenantId, container: scopedContainer,
+        })
+        for (const { id, label, value } of localized) {
+          if (!label.toLowerCase().includes(query) && !value.toLowerCase().includes(query)) continue
+          if (total >= offset && matches.size < pageSize) matches.set(id, label)
+          total++
+        }
+      }
+      await snapshot.execute('close contact_type_search')
+      if (!hasEntries) return null
+      const entries = await loadContactTypePage(snapshot, input, organizations, Array.from(matches.keys()))
+      const items = entries.map(({ id, value, label, icon, color }) => ({
+        value, label: matches.get(id) ?? label, icon: icon ?? null, color: color ?? null, isDefault: false,
+      }))
+      return { items, total }
+    } finally {
+      await scopedContainer.dispose()
+    }
+  }, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true, clear: true })
 }
 
 export async function listContactPointTypeOptions(
@@ -103,42 +169,30 @@ export async function listContactPointTypeOptions(
   const query = input.q?.trim().toLowerCase() ?? ''
   const pageSize = Math.min(input.pageSize ?? 50, 100)
   const offset = ((input.page ?? 1) - 1) * pageSize
-  if (!query || !getTranslationOverlayPlugin().overlay) {
+  const { translate, locale } = await resolveTranslations()
+  if (query && getTranslationOverlayPlugin().overlay) {
+    const page = await searchLocalizedContactTypes(em, container, input, { query, pageSize, offset, locale })
+    if (page) return page
+  } else {
     const organizations = await contactTypeOrganizationIds(em, container, input)
     const kind = contactTypeDictionaryKindForParent(input.parentKind)
     const [page] = await em.execute<{ ids: string[]; total: number; hasEntries: boolean }[]>(`
-      with scoped as (
-        select id, value, label, array_position(array[?]::uuid[], organization_id) as distance,
-               coalesce(nullif(btrim(normalized_value, ?), ''), lower(btrim(value, ?))) as key
-        from customer_dictionary_entries
-        where tenant_id = ? and organization_id = any(array[?]::uuid[]) and kind = ?
-      ), nearest as (
-        select distinct on (key) id, value, label, distance
-        from scoped where key <> '' order by key, distance, label, value, id
-      ), matching as (
+      ${nearestContactTypesSql}, matching as (
         select * from nearest where strpos(lower(label), ?) > 0 or strpos(lower(value), ?) > 0
       )
       select array(select id from matching order by distance, label, value, id limit ? offset ?) as ids,
              (select count(*)::int from matching) as total, exists(select 1 from nearest) as "hasEntries"
     `, [organizations, trimCharacters, trimCharacters, input.tenantId, organizations, kind, query, query, pageSize, offset])
-    const { translate, locale } = await resolveTranslations()
-    if (!page.hasEntries) {
-      const defaults = builtInContactTypeOptions(input.parentKind, translate)
-        .filter(({ label, value }) => label.toLowerCase().includes(query) || value.toLowerCase().includes(query))
-        .sort((left, right) => left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value, locale))
-      return { items: defaults.slice(offset, offset + pageSize), total: defaults.length }
+    if (page.hasEntries) {
+      const ordered = await loadContactTypePage(em, input, organizations, page.ids)
+      const localized = await localizedContactTypeEntries(container, input, ordered, locale)
+      return { items: localized.map(({ value, label, icon, color }) => ({ value, label, icon, color, isDefault: false })), total: page.total }
     }
-    const entries = page.ids.length ? await findWithDecryption(em, CustomerDictionaryEntry, {
-      tenantId: input.tenantId, organizationId: { $in: organizations }, kind, id: { $in: page.ids },
-    }, undefined, { tenantId: input.tenantId, organizationId: input.organizationId }) : []
-    const byId = new Map(entries.map(entry => [entry.id, entry]))
-    const ordered = page.ids.flatMap(id => byId.get(id) ?? [])
-    const localized = await localizedContactTypeEntries(container, input, ordered, locale)
-    return { items: localized.map(({ value, label, icon, color }) => ({ value, label, icon, color, isDefault: false })), total: page.total }
   }
-  const options = await contactPointTypeOptions(em, container, input)
-  const filtered = options.filter(({ value, label }) => label.toLowerCase().includes(query) || value.toLowerCase().includes(query))
-  return { items: filtered.slice(offset, offset + pageSize), total: filtered.length }
+  const defaults = builtInContactTypeOptions(input.parentKind, translate)
+    .filter(({ label, value }) => label.toLowerCase().includes(query) || value.toLowerCase().includes(query))
+    .sort((left, right) => left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value, locale))
+  return { items: defaults.slice(offset, offset + pageSize), total: defaults.length }
 }
 
 export async function resolveTypeEntries(
