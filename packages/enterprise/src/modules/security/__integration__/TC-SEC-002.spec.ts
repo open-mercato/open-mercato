@@ -134,19 +134,19 @@ test.describe('TC-SEC-002: TOTP enrollment, login, and recovery codes', () => {
 const outageLocales = [
   {
     locale: 'en',
-    unavailable: 'Service temporarily unavailable. Please try again in a moment.',
     password: 'Password',
     submit: 'Sign in',
     code: 'Verification code',
     error: 'An error occurred. Please try again.',
+    alert: 'Service temporarily unavailable. Please try again in a moment.',
   },
   {
     locale: 'pl',
-    unavailable: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
     password: 'Hasło',
     submit: 'Zaloguj się',
     code: 'Kod weryfikacyjny',
     error: 'Wystąpił błąd. Spróbuj ponownie.',
+    alert: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.',
   },
 ]
 
@@ -219,7 +219,7 @@ for (const messages of outageLocales) {
       const availabilityAlert = page.getByTestId('login-service-unavailable')
       await expect(availabilityAlert).toBeVisible()
       await expect(availabilityAlert).toHaveRole('alert')
-      await expect(availabilityAlert).toHaveText(messages.unavailable)
+      await expect(availabilityAlert).toHaveText(messages.alert)
       await expect(submit).toBeEnabled()
       await expect(passwordInput).toBeEnabled()
 
