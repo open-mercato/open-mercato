@@ -15,7 +15,7 @@ test('assigns a putaway task to the operator when the user directory denies acce
   const updatedAt = '2026-12-14T09:00:00.000Z'
   const tasksPath = '/api/wms/putaway-tasks'
   const assignPath = `${tasksPath}/${taskId}/assign`
-  let assignedTo = otherUserId
+  let assignedTo: string = otherUserId
 
   await login(page, 'superadmin')
   await ensureEnglishLocale(page)
