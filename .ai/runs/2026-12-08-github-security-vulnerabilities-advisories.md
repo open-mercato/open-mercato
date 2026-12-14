@@ -85,3 +85,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.1 Upload each attachment as its message author and verify the first company save commits before the stale save. — 3d339d1caf
 
 - [x] 6.2 Register the branding checker without importing optional attachments, and accept a stale edit rejected by enterprise validation before PUT — 681c5e7dbd
+
+- [x] 6.3 Parse stored logo references by exact attachment ID and verify the Empty starter against the CI merge with #12542 — a58f9b356f
