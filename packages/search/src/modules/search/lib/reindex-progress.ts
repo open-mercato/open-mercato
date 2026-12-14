@@ -34,12 +34,14 @@ export async function findActiveReindexProgressJob(
   type: ReindexProgressType,
   tenantId: string,
   organizationId?: string | null,
+  generation?: string,
 ): Promise<Pick<ProgressJob, 'id' | 'createdAt'> | null> {
   if (hasEnabledModulesRegistry() && !isModuleEnabled('progress')) return null
   return em.findOne(
     ProgressJob,
     {
       ...buildScopeFilter(type, tenantId, organizationId),
+      ...(generation === undefined ? {} : { meta: { reindexGeneration: generation } }),
       status: { $in: ['pending', 'running'] },
     },
     {
@@ -101,6 +103,7 @@ export async function startReindexProgressJob(params: {
   userId?: string | null
   description?: string | null
   supersededMessage: string
+  generation?: string
 }): Promise<string | null> {
   const progressService = params.progressService
   if (!progressService) return null
@@ -129,6 +132,7 @@ async function createRunningJob(params: {
   userId?: string | null
   totalCount?: number | null
   description?: string | null
+  generation?: string
 }): Promise<string> {
   const config = REINDEX_JOB_CONFIG[params.type]
   const created = await params.progressService.createJob(
@@ -141,6 +145,7 @@ async function createRunningJob(params: {
       meta: {
         source: 'search',
         type: params.type,
+        ...(params.generation === undefined ? {} : { reindexGeneration: params.generation }),
       },
     },
     {
@@ -217,12 +222,12 @@ export async function completeReindexProgress(params: {
   tenantId: string
   organizationId?: string | null
   resultSummary?: Record<string, unknown>
-  progressJobId?: string
+  progressJobId?: string | null
 }): Promise<void> {
   if (!params.progressService) return
-  const jobId = params.progressJobId ?? (
-    await findActiveReindexProgressJob(params.em, params.type, params.tenantId, params.organizationId)
-  )?.id
+  const jobId = params.progressJobId === undefined
+    ? (await findActiveReindexProgressJob(params.em, params.type, params.tenantId, params.organizationId))?.id
+    : params.progressJobId
   if (!jobId) return
   await params.progressService.completeJob(
     jobId,
@@ -242,12 +247,15 @@ export async function failReindexProgress(params: {
   tenantId: string
   organizationId?: string | null
   errorMessage: string
+  progressJobId?: string | null
 }): Promise<void> {
   if (!params.progressService) return
-  const current = await findActiveReindexProgressJob(params.em, params.type, params.tenantId, params.organizationId)
-  if (!current) return
+  const jobId = params.progressJobId === undefined
+    ? (await findActiveReindexProgressJob(params.em, params.type, params.tenantId, params.organizationId))?.id
+    : params.progressJobId
+  if (!jobId) return
   await params.progressService.failJob(
-    current.id,
+    jobId,
     { errorMessage: params.errorMessage },
     {
       tenantId: params.tenantId,

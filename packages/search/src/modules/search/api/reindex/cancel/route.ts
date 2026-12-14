@@ -6,7 +6,7 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import type { Queue } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
-import { clearReindexLock, getActiveFulltextReindexLock } from '../../../lib/reindex-lock'
+import { clearReindexLock, getActiveFulltextReindexLock, isManagedFulltextReindex, withFulltextReindexTransaction } from '../../../lib/reindex-lock'
 import { cancelReindexProgress, findActiveReindexProgressJob } from '../../../lib/reindex-progress'
 import { FULLTEXT_REINDEX_FEATURES, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { tryResolve } from '../../../lib/tryResolve'
@@ -46,12 +46,13 @@ export async function POST(req: Request) {
     }
 
     const expectedGeneration = await getActiveFulltextReindexLock(em.getKysely(), tenantId, organizationId)
-    const jobsRemoved = await em.transactional(async (transaction) => {
+    const jobsRemoved = await withFulltextReindexTransaction(em, tenantId, async (transaction) => {
       const db = transaction.getKysely()
       const generation = await getActiveFulltextReindexLock(db, tenantId, organizationId, { forUpdate: true })
       if (generation !== expectedGeneration) return 0
+      const managedGeneration = generation && isManagedFulltextReindex(generation) ? generation : undefined
       const progressJob = progressService
-        ? await findActiveReindexProgressJob(transaction, 'fulltext', tenantId, organizationId)
+        ? await findActiveReindexProgressJob(transaction, 'fulltext', tenantId, organizationId, managedGeneration)
         : null
 
       let removed = 0

@@ -47,10 +47,11 @@ jest.mock('../modules/search/lib/embedding-config', () => ({
 }))
 
 jest.mock('../modules/search/lib/reindex-lock', () => ({
+  ...jest.requireActual('../modules/search/lib/reindex-lock'),
   getActiveFulltextReindexLock: jest.fn(),
   updateReindexProgress: jest.fn().mockResolvedValue(undefined),
   clearReindexLock: jest.fn().mockResolvedValue(undefined),
-  isReindexLockDrained: jest.requireActual('../modules/search/lib/reindex-lock').isReindexLockDrained,
+  withFulltextReindexTransaction: jest.fn(async (em, _tenantId, callback) => callback(em)),
 }))
 
 jest.mock('../modules/search/lib/reindex-progress', () => ({
@@ -714,6 +715,45 @@ describe('Fulltext Index Worker', () => {
     expect(updateReindexProgress).not.toHaveBeenCalled()
     expect(incrementReindexProgress).not.toHaveBeenCalled()
     expect(clearReindexLock).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, null, 'reindexing:old'])('indexes a batch tagged %s without counting it against a different managed generation', async (reindexGeneration) => {
+    jest.mocked(getActiveFulltextReindexLock).mockResolvedValue('reindexing:new')
+    const containerWithProgress: HandlerContext = {
+      resolve: (name) => name === 'progressService' ? { id: 'progress' } as never : mockContainer.resolve(name),
+    }
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'batch-index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      reindexGeneration,
+      records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), containerWithProgress)
+
+    expect(mockSearchIndexer.indexRecordsById).toHaveBeenCalledTimes(1)
+    expect(findActiveReindexProgressJob).not.toHaveBeenCalled()
+    expect(updateReindexProgress).not.toHaveBeenCalled()
+    expect(clearReindexLock).not.toHaveBeenCalled()
+  })
+
+  it('settles a managed batch against only its tagged generation after the final record is handled', async () => {
+    const reindexGeneration = 'reindexing:matching'
+    jest.mocked(getActiveFulltextReindexLock).mockResolvedValue(reindexGeneration)
+    jest.mocked(updateReindexProgress).mockResolvedValue({ processedCount: 1, totalCount: 1 })
+    const job = createMockJob<FulltextIndexJobPayload>({
+      jobType: 'batch-index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      reindexGeneration,
+      records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+
+    await handleFulltextIndexJob(job, createMockJobContext(), mockContainer)
+
+    expect(updateReindexProgress).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 1, 'org-456', reindexGeneration)
+    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', reindexGeneration)
   })
 
   it('should skip batch-index with empty records', async () => {
