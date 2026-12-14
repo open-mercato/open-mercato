@@ -286,12 +286,12 @@ describe('dynamic loader — one module graph across bootstrap registries (#8634
   it('keeps a lazy chunk that a running process has not imported yet when another process rebuilds', async () => {
     const appRoot = createAppRoot()
     probeInNode(appRoot)
+    const chunkDir = path.join(appRoot, '.mercato/generated/chunks')
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+    for (const chunk of fs.readdirSync(chunkDir)) fs.utimesSync(path.join(chunkDir, chunk), eightDaysAgo, eightDaysAgo)
     const releaseFlag = path.join(appRoot, 'release-long-running-process')
     const longRunning = startLongRunningProcess(appRoot, releaseFlag)
     await longRunning.ready
-    const chunkDir = path.join(appRoot, '.mercato/generated/chunks')
-    const anHourAgo = new Date(Date.now() - 60 * 60 * 1000)
-    for (const chunk of fs.readdirSync(chunkDir)) fs.utimesSync(path.join(chunkDir, chunk), anHourAgo, anHourAgo)
     const commandPath = path.join(appRoot, 'src/modules/probe/commands/probe.ts')
     fs.writeFileSync(commandPath, `${COMMAND_SOURCE}\nexport const edited = true\n`)
 
