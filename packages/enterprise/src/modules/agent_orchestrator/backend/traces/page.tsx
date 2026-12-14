@@ -11,7 +11,6 @@ import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { agentAvatarIcon } from '../../components/agentChips'
 import { useAgentIconMap } from '../../components/useAgentIcons'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
@@ -24,7 +23,7 @@ import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
-import { mapRun, mapOverviewMetrics, mapAgent, formatCostMinor, formatDateTime, formatDurationMs, formatRelativeAge, type RunView, type TracesKpiView } from '../../components/types'
+import { mapRun, mapOverviewMetrics, mapAgent, formatCost, formatDateTime, formatNumber, formatDurationMs, formatRelativeAge, type RunView, type TracesKpiView } from '../../components/types'
 import { runStatusLabelKey } from '../../components/cockpitStatus'
 import {
   TRACES_DEFAULT_SORT,
@@ -35,6 +34,7 @@ import {
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
 import { readTracesUrlFilters, type TracesFacetKey } from '../../components/tracesUrlFilters'
+import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 type RunsResponse = { items?: Array<Record<string, unknown>>; total?: number; totalPages?: number; totalIsCapped?: boolean }
 type WindowKey = '24h' | '7d' | '30d'
@@ -64,6 +64,7 @@ const SORT_PARAMS: Record<SortKey, { sortField: string; sortDir: 'asc' | 'desc' 
 function facetParams(facet: FacetKey): Record<string, string> {
   if (facet === 'errors') return { status: 'error' }
   if (facet === 'needs-review') return { filter: 'needs-review' }
+  if (facet === 'not-applicable') return { filter: 'not-applicable' }
   return {}
 }
 
@@ -112,10 +113,16 @@ export default function AgentTracesPage() {
   const [runs, setRuns] = React.useState<RunView[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [counts, setCounts] = React.useState<{ all: number; errors: number; needsReview: number }>({ all: 0, errors: 0, needsReview: 0 })
+  const [counts, setCounts] = React.useState<{ all: number; errors: number; needsReview: number; notApplicable: number }>({
+    all: 0,
+    errors: 0,
+    needsReview: 0,
+    notApplicable: 0,
+  })
   const [kpis, setKpis] = React.useState<TracesKpiView | null>(null)
   const [kpisForbidden, setKpisForbidden] = React.useState(false)
   const [agentOptions, setAgentOptions] = React.useState<string[]>([])
+  const [agentLabels, setAgentLabels] = React.useState<Map<string, string>>(new Map())
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [window, setWindow] = React.useState<WindowKey>('7d')
@@ -168,13 +175,14 @@ export default function AgentTracesPage() {
           undefined,
           { fallback: { items: [], total: 0 } },
         )
-      const [listCall, allProbe, errorsProbe, reviewProbe, kpiCall, agentsCall] = await Promise.all([
+      const [listCall, allProbe, errorsProbe, reviewProbe, notApplicableProbe, kpiCall, agentsCall] = await Promise.all([
         apiCall<RunsResponse>(`/api/agent_orchestrator/runs?${listParams.toString()}`, undefined, {
           fallback: { items: [], total: 0 },
         }),
         countProbe('all'),
         countProbe('errors'),
         countProbe('needs-review'),
+        countProbe('not-applicable'),
         apiCall<Record<string, unknown>>(`/api/agent_orchestrator/metrics/overview?window=${window}`),
         apiCall<{ items?: Array<Record<string, unknown>> }>('/api/agent_orchestrator/agents', undefined, {
           fallback: { items: [] },
@@ -194,6 +202,7 @@ export default function AgentTracesPage() {
         all: (allProbe.ok && allProbe.result?.total) || 0,
         errors: (errorsProbe.ok && errorsProbe.result?.total) || 0,
         needsReview: (reviewProbe.ok && reviewProbe.result?.total) || 0,
+        notApplicable: (notApplicableProbe.ok && notApplicableProbe.result?.total) || 0,
       })
       // The KPI strip reads /metrics/overview (gate proposals.view) while this
       // page gates trace.view — a forbidden strip renders an inline note, never
@@ -209,11 +218,14 @@ export default function AgentTracesPage() {
       // The agent filter needs the registry (gate agents.view) — hidden when
       // the viewer cannot list agents.
       const agents = agentsCall.ok && Array.isArray(agentsCall.result?.items) ? agentsCall.result.items : []
+      const labels = new Map<string, string>()
+      for (const item of agents) {
+        const agent = mapAgent(item)
+        if (agent) labels.set(agent.id, agent.label || agent.id)
+      }
+      setAgentLabels(labels)
       setAgentOptions(
-        agents
-          .map((item) => mapAgent(item)?.id)
-          .filter((id): id is string => !!id)
-          .sort((a, b) => a.localeCompare(b)),
+        [...labels.keys()].sort((a, b) => (labels.get(a) ?? a).localeCompare(labels.get(b) ?? b)),
       )
       setIsLoading(false)
     }
@@ -269,10 +281,16 @@ export default function AgentTracesPage() {
       meta: { maxWidth: '240px' },
       cell: ({ row }) => {
         const info = agentIcons.get(row.original.agentId)
+        const label = agentLabels.get(row.original.agentId)
         return (
-          <div className="flex items-center gap-2.5">
-            <Avatar label={row.original.agentId} size="sm" variant="monochrome" icon={agentAvatarIcon(info?.icon ?? null, info?.resultKind)} />
-            <span className="truncate text-sm font-medium text-foreground">{row.original.agentId}</span>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Avatar label={label ?? row.original.agentId} size="sm" variant="monochrome" icon={agentAvatarIcon(info?.icon ?? null, info?.resultKind)} />
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium text-foreground" data-testid="trace-row-agent-label">{label ?? row.original.agentId}</div>
+              {label && label !== row.original.agentId ? (
+                <div className="truncate font-mono text-xs text-muted-foreground">{row.original.agentId}</div>
+              ) : null}
+            </div>
           </div>
         )
       },
@@ -325,11 +343,29 @@ export default function AgentTracesPage() {
       },
     },
     {
+      id: 'tokens',
+      accessorFn: (row) => (row.inputTokens ?? 0) + (row.outputTokens ?? 0),
+      enableSorting: false,
+      header: t('agent_orchestrator.traces.col.tokens', 'Tokens'),
+      cell: ({ row }) => {
+        const { inputTokens, outputTokens } = row.original
+        if (inputTokens == null && outputTokens == null) return <span className="text-sm text-muted-foreground">—</span>
+        return (
+          <span
+            className="text-sm tabular-nums text-foreground"
+            title={t('agent_orchestrator.traces.tokensSplit', undefined, { input: formatNumber(inputTokens ?? 0, locale) ?? 0, output: formatNumber(outputTokens ?? 0, locale) ?? 0 })}
+          >
+            {formatNumber((inputTokens ?? 0) + (outputTokens ?? 0), locale)}
+          </span>
+        )
+      },
+    },
+    {
       id: 'cost',
       accessorKey: 'costMinor',
       header: t('agent_orchestrator.traces.col.cost', 'Cost'),
       cell: ({ row }) => {
-        const value = formatCostMinor(row.original.costMinor, row.original.currency)
+        const value = formatCost(row.original.costMicros, row.original.costMinor, row.original.currency, locale)
         return value
           ? <span className="text-sm tabular-nums text-muted-foreground">{value}</span>
           : <span className="text-sm text-muted-foreground">—</span>
@@ -345,7 +381,7 @@ export default function AgentTracesPage() {
         </StatusBadge>
       ),
     },
-  ], [t, locale, agentIcons])
+  ], [t, locale, agentIcons, agentLabels])
 
   // Empty only when the whole window is empty (not just a filtered facet/page
   // or an active run-id search — those get the table's own empty state).
@@ -364,7 +400,8 @@ export default function AgentTracesPage() {
         ) : error ? (
           <ErrorMessage label={error} />
         ) : showEmpty ? (
-          <EmptyState
+          <IllustratedEmptyState
+            kind="mercato-search"
             title={t('agent_orchestrator.traces.empty')}
             description={t('agent_orchestrator.traces.emptyDescription')}
           />
@@ -390,6 +427,7 @@ export default function AgentTracesPage() {
                   <MultiSelectPill
                     allLabel={t('agent_orchestrator.traces.filter.allAgents')}
                     options={agentOptions}
+                    labelFor={(id) => agentLabels.get(id) ?? id}
                     selected={agentFilters}
                     // Single-select: the filter is pushed down to the server
                     // (`agentId` accepts one agent), so toggling replaces the pick.
@@ -418,7 +456,7 @@ export default function AgentTracesPage() {
 
             <KpiStrip kpis={kpis} forbidden={kpisForbidden} />
 
-            <FacetTabs facet={facet} counts={{ errors: counts.errors, needsReview: counts.needsReview }} total={counts.all} onFacetChange={setFacet} />
+            <FacetTabs facet={facet} counts={{ errors: counts.errors, needsReview: counts.needsReview, notApplicable: counts.notApplicable }} total={counts.all} onFacetChange={setFacet} />
 
             <DataTable<RunView>
               columns={columns}
@@ -514,7 +552,7 @@ function FacetTabs({
   onFacetChange,
 }: {
   facet: FacetKey
-  counts: { errors: number; needsReview: number }
+  counts: { errors: number; needsReview: number; notApplicable: number }
   total: number
   onFacetChange: (facet: FacetKey) => void
 }) {
@@ -523,6 +561,7 @@ function FacetTabs({
     { key: 'all', label: t('agent_orchestrator.traces.facet.all'), count: total },
     { key: 'errors', label: t('agent_orchestrator.traces.facet.errors'), count: counts.errors },
     { key: 'needs-review', label: t('agent_orchestrator.traces.facet.needsReview'), count: counts.needsReview },
+    { key: 'not-applicable', label: t('agent_orchestrator.traces.facet.notApplicable'), count: counts.notApplicable },
   ]
   return (
     <div role="tablist" className="flex flex-nowrap items-center gap-4 overflow-x-auto border-b border-border">
@@ -561,18 +600,20 @@ function MultiSelectPill({
   options,
   selected,
   onChange,
+  labelFor = (value) => value,
 }: {
   allLabel: string
   options: string[]
   selected: string[]
   onChange: (next: string[]) => void
+  labelFor?: (value: string) => string
 }) {
   const t = useT()
   const label =
     selected.length === 0
       ? allLabel
       : selected.length === 1
-        ? selected[0]
+        ? labelFor(selected[0])
         : t('agent_orchestrator.traces.filter.selected', undefined, { count: selected.length })
   const toggle = (value: string) =>
     onChange(selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value])
@@ -590,15 +631,13 @@ function MultiSelectPill({
             <p className="px-2 py-1.5 text-sm text-muted-foreground">—</p>
           ) : (
             options.map((value) => (
-              <button
+              <label
                 key={value}
-                type="button"
-                onClick={() => toggle(value)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-muted"
               >
-                <Checkbox checked={selected.includes(value)} className="pointer-events-none" />
-                <span className="truncate">{value}</span>
-              </button>
+                <Checkbox checked={selected.includes(value)} onCheckedChange={() => toggle(value)} />
+                <span className="truncate">{labelFor(value)}</span>
+              </label>
             ))
           )}
         </div>

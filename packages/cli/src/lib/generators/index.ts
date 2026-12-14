@@ -11,3 +11,16 @@ export { generateModuleDi, type ModuleDiOptions } from './module-di'
 export { generateModulePackageSources, type ModulePackageSourcesOptions } from './module-package-sources'
 export { generateOpenApi, type GenerateOpenApiOptions } from './openapi'
 export { generateWebResearchAdapters, type WebResearchAdaptersOptions } from './web-research-adapters'
+export { generateCacheProviders, type CacheProvidersOptions } from './cache-providers'
+export { generateKmsDrivers, type KmsDriversOptions } from './kms-drivers'
+export { generateOcrProviders, type OcrProvidersOptions } from './ocr-providers'
+export { generateQueueProviders } from './queue-providers'
+export { generateBackupStorageProviders, type BackupStorageProvidersOptions } from './backup-storage-providers'
+export { generateSearchTokenProviders, type SearchTokenProvidersOptions } from './search-token-providers'
+export { generateSchedulerProviders, type SchedulerProvidersOptions } from './scheduler-providers'
+export {
+  generateRateLimitAdmissionProviders,
+  type RateLimitAdmissionProvidersOptions,
+} from './rate-limit-admission-providers'
+export { generateRateLimitProviders, type RateLimitProvidersOptions } from './rate-limit-providers'
+export { generateEventTransportProviders, type EventTransportProvidersOptions } from './event-transport-providers'

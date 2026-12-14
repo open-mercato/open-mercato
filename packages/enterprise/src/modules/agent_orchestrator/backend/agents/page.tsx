@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Download, Bot, ShieldCheck, Pencil, Wallet } from 'lucide-react'
@@ -10,7 +11,6 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
@@ -22,6 +22,7 @@ import {
   mapAgent,
   mapAgentWindowMetrics,
   formatCostMinor,
+  formatDurationMs,
   formatNumber,
   type AgentView,
   type AgentRuntime,
@@ -29,8 +30,9 @@ import {
 } from '../../components/types'
 import { Chip, TYPE_ICON, AGENT_TYPE_ICON, RUNTIME_ICON, AUTONOMY_ICON, agentAvatarIcon } from '../../components/agentChips'
 import { isAgentPreviewUiEnabled } from '../../lib/featureFlags'
-import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows } from './agentListFilters'
+import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows, orderByActivity } from './agentListFilters'
 import type { AgentType } from '../../data/validators'
+import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 
 const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker', 'action']
 
@@ -56,6 +58,7 @@ type AgentRow = AgentView & {
   costPerRun: number | null
   costTotal: number
   currency: string | null
+  avgLatencyMs: number | null
   status: Health
 }
 
@@ -92,7 +95,7 @@ export default function AgentsRegistryPage() {
   const [error, setError] = React.useState<string | null>(null)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const previewUi = isAgentPreviewUiEnabled()
   const codeOnly = t(
@@ -147,10 +150,11 @@ export default function AgentsRegistryPage() {
           costPerRun: metrics?.avgCostMinor ?? null,
           costTotal: metrics?.costMinorTotal ?? 0,
           currency: metrics?.currency ?? null,
+          avgLatencyMs: metrics?.avgLatencyMs ?? null,
           status,
         }
       })
-      setRows(built)
+      setRows(orderByActivity(built))
       setIsLoading(false)
     }
     load()
@@ -176,6 +180,11 @@ export default function AgentsRegistryPage() {
             />
             <div className="min-w-0">
               <div className="truncate text-sm font-medium text-foreground">{agent.label || agent.id}</div>
+              {agent.description ? (
+                <div className="truncate text-xs text-muted-foreground" title={agent.description}>{agent.description}</div>
+              ) : (
+                <div className="truncate font-mono text-xs text-muted-foreground">{agent.id}</div>
+              )}
             </div>
           </div>
         )
@@ -239,6 +248,21 @@ export default function AgentsRegistryPage() {
       accessorKey: 'runs',
       header: t('agent_orchestrator.agents.list.col.runs', 'Runs'),
       cell: ({ row }) => <div className="text-right text-sm tabular-nums">{formatNumber(row.original.runs, locale) ?? '0'}</div>,
+    },
+    {
+      id: 'tools',
+      accessorFn: (row) => row.tools.length,
+      header: t('agent_orchestrator.agents.list.col.tools', 'Tools'),
+      cell: ({ row }) => <div className="text-right text-sm tabular-nums text-muted-foreground">{row.original.tools.length}</div>,
+    },
+    {
+      accessorKey: 'avgLatencyMs',
+      header: t('agent_orchestrator.agents.list.col.avgLatency', 'Avg duration'),
+      cell: ({ row }) => {
+        const value = formatDurationMs(row.original.avgLatencyMs)
+        if (!value) return <PendingChip label={t('agent_orchestrator.agents.list.pending.noData', 'No data')} />
+        return <span className="text-sm tabular-nums text-muted-foreground">{value}</span>
+      },
     },
     {
       accessorKey: 'evalPass',
@@ -462,7 +486,7 @@ export default function AgentsRegistryPage() {
         </div>
 
         {rows.length === 0 ? (
-          <EmptyState
+          <IllustratedEmptyState
             title={t('agent_orchestrator.agents.list.empty')}
             description={t('agent_orchestrator.agents.list.emptyDescription')}
           />
@@ -495,6 +519,7 @@ export default function AgentsRegistryPage() {
               onPageSizeChange: (next) => { setPageSize(next); setPage(1) },
             }}
             columnChooser={{ auto: true }}
+            stickyActionsColumn
             perspective={{ tableId: 'agent_orchestrator.agents.list', align: 'right' }}
             onRowClick={(row) => router.push(`/backend/agents/${encodeURIComponent(row.id)}`)}
             rowActions={(row) => (
@@ -546,4 +571,3 @@ function StatCard({ icon: Icon, label, sub, children }: { icon: React.ComponentT
     </div>
   )
 }
-

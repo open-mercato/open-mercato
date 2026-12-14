@@ -1,109 +1,86 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import type { Queue } from '@open-mercato/queue'
-
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely } from 'kysely'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { clearReindexLock } from '../../../lib/reindex-lock'
 import { cancelReindexProgress } from '../../../lib/reindex-progress'
+import { FULLTEXT_REINDEX_FEATURES, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { tryResolve } from '../../../lib/tryResolve'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { reindexCancelOpenApi } from '../../openapi'
 
-async function disposeContainer(container: unknown): Promise<void> {
-  try {
-    const disposable = container as { dispose?: () => Promise<void> }
-    if (typeof disposable.dispose === 'function') {
-      await disposable.dispose()
-    }
-  } catch {
-    // Ignore disposal errors
-  }
-}
-
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['search.reindex'] },
+  POST: { requireAuth: true, requireFeatures: FULLTEXT_REINDEX_FEATURES },
 }
 
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.tenantId || !auth.sub) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
+  const tenantId = auth.tenantId
   const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const progressService = tryResolve<ProgressService>(container, 'progressService')
-  const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
-
-  let queue: Queue | undefined
   try {
-    queue = container.resolve<Queue>('fulltextIndexQueue')
-  } catch {
-    // Queue not available - just clear the lock
-  }
-
-  let jobsRemoved = 0
-  if (queue) {
-    if (typeof queue.removeQueuedJobsByScope !== 'function') {
-      await disposeContainer(container)
-      return NextResponse.json({
-        error: t('search.api.errors.scopedQueueCancelUnavailable', 'Scoped queue cancellation is not available.'),
+    const em = container.resolve<EntityManager>('em')
+    const scope = await resolveReindexOrganizationScope(container, em, req, auth, tenantId)
+    const forbidden = () => NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    if (!scope.ok) {
+      return scope.status === 403 ? forbidden() : NextResponse.json({
+        error: t('search.api.errors.serviceUnavailable', 'Search service unavailable'),
       }, { status: 503 })
     }
+    const { organizationId, organizationIds } = scope
+    if (organizationId === null && organizationIds !== null) return forbidden()
 
-    try {
-      const scope = typeof auth.orgId === 'string'
-        ? { tenantId: auth.tenantId, organizationId: auth.orgId, jobTypes: ['batch-index'] }
-        : { tenantId: auth.tenantId, jobTypes: ['batch-index'] }
-      const result = await queue.removeQueuedJobsByScope(scope)
-      jobsRemoved = result.removed
-    } catch {
-      await disposeContainer(container)
-      return NextResponse.json({
-        error: t('search.api.errors.scopedQueueCancelFailed', 'Failed to cancel queued reindex jobs.'),
-      }, { status: 503 })
+    const progressService = tryResolve<ProgressService>(container, 'progressService')
+    const queue = tryResolve<Queue>(container, 'fulltextIndexQueue')
+    let jobsRemoved = 0
+    if (queue) {
+      if (typeof queue.removeQueuedJobsByScope !== 'function') {
+        return NextResponse.json({
+          error: t('search.api.errors.scopedQueueCancelUnavailable', 'Scoped queue cancellation is not available.'),
+        }, { status: 503 })
+      }
+      try {
+        const result = await queue.removeQueuedJobsByScope({
+          tenantId,
+          organizationId,
+          jobTypes: ['batch-index'],
+        })
+        jobsRemoved = result.removed
+      } catch {
+        return NextResponse.json({
+          error: t('search.api.errors.scopedQueueCancelFailed', 'Failed to cancel queued reindex jobs.'),
+        }, { status: 503 })
+      }
     }
-  }
 
-  await clearReindexLock(db, auth.tenantId, 'fulltext', auth.orgId ?? null)
-  await cancelReindexProgress({
-    em,
-    progressService,
-    type: 'fulltext',
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
-    userId: auth.sub ?? null,
-  })
+    await clearReindexLock(em.getKysely(), tenantId, 'fulltext', organizationId)
+    await cancelReindexProgress({
+      em, progressService, type: 'fulltext', tenantId, organizationId, userId: auth.sub,
+    })
 
-  // Log the cancellation
-  try {
-    const em = container.resolve('em')
     await recordIndexerLog(
       { em },
       {
         source: 'fulltext',
         handler: 'api:search.reindex.cancel',
         message: `Cancelled fulltext reindex operation (${jobsRemoved} jobs removed)`,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        tenantId,
+        organizationId,
         details: { jobsRemoved },
       },
     )
-  } catch {
-    // Logging failure should not fail the cancel operation
+
+    return NextResponse.json({ ok: true, jobsRemoved })
+  } finally {
+    await container.dispose?.()
   }
-
-  await disposeContainer(container)
-
-  return NextResponse.json({
-    ok: true,
-    jobsRemoved,
-  })
 }
 
 export const openApi = reindexCancelOpenApi

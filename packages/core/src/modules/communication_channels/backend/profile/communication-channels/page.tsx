@@ -31,7 +31,13 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
+import { InboundSourcesDialog } from './InboundSourcesDialog'
+import {
+  isInboundSourceIssueError,
+  parseInboundSourceIssueError,
+} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -63,6 +69,12 @@ type ChannelRow = {
   supportsRealtimePush: boolean
   /** `true` when the adapter implements `registerPush` (Gmail-style subscriptions). */
   supportsPushRegistration: boolean
+  /** Selected IMAP folders / Gmail labels; `null` reads INBOX. */
+  inboundSources?: string[] | null
+  /** Version token of `inboundSources` for its optimistic-lock header. */
+  inboundSourcesVersion?: string | null
+  /** `true` when the adapter can read selected inbound sources. */
+  supportsInboundSources?: boolean
   createdAt: string | null
 }
 
@@ -88,10 +100,12 @@ export default function ProfileCommunicationChannelsPage() {
   const [rows, setRows] = React.useState<ChannelRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const [setupError, setSetupError] = React.useState<{ providerKey?: string } | null>(null)
   const [reloadKey, setReloadKey] = React.useState(0)
   const [automaticSyncEnabled, setAutomaticSyncEnabled] = React.useState(true)
   const [importChannel, setImportChannel] = React.useState<ChannelRow | null>(null)
   const [disconnectChannel, setDisconnectChannel] = React.useState<ChannelRow | null>(null)
+  const [sourcesChannel, setSourcesChannel] = React.useState<ChannelRow | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: PROFILE_CHANNELS_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -102,6 +116,7 @@ export default function ProfileCommunicationChannelsPage() {
 
   React.useEffect(() => {
     if (flashType === 'connected') {
+      setSetupError(null)
       const providerLabel = flashProvider
         ? t(`communication_channels.channel.providers.${flashProvider}`, '')
         : ''
@@ -113,29 +128,27 @@ export default function ProfileCommunicationChannelsPage() {
           : t('communication_channels.profile.flash.connected', 'Channel connected.'),
         'success',
       )
+    } else if (flashType === 'error' && flashCode === 'oauth_client_not_configured') {
+      setSetupError({ providerKey: flashProvider ?? undefined })
     } else if (flashType === 'error') {
+      setSetupError(null)
       flash(
-        flashCode === 'oauth_client_not_configured'
+        flashCode === 'mailbox_already_connected'
           ? t(
-              'communication_channels.profile.connect.notConfigured',
-              'This provider is not configured yet. Ask an administrator to add the OAuth Client ID and Secret under Integrations before connecting a mailbox.',
+              'communication_channels.profile.connect.mailboxAlreadyConnected',
+              'This mailbox is already connected through another provider. Disconnect it first to reconnect it with a different one.',
             )
-          : flashCode === 'mailbox_already_connected'
+          : flashCode === 'replay'
             ? t(
-                'communication_channels.profile.connect.mailboxAlreadyConnected',
-                'This mailbox is already connected through another provider. Disconnect it first to reconnect it with a different one.',
+                'communication_channels.profile.flash.replayedState',
+                'This connection link was already used — please start the connection again.',
               )
-            : flashCode === 'replay'
+            : flashCode === 'state_store_unavailable'
               ? t(
-                  'communication_channels.profile.flash.replayedState',
-                  'This connection link was already used — please start the connection again.',
+                  'communication_channels.profile.flash.stateStoreUnavailable',
+                  'A server error prevented completing the connection. Please try again in a moment.',
                 )
-              : flashCode === 'state_store_unavailable'
-                ? t(
-                    'communication_channels.profile.flash.stateStoreUnavailable',
-                    'A server error prevented completing the connection. Please try again in a moment.',
-                  )
-                : t('communication_channels.profile.flash.error', 'Failed to connect channel.'),
+              : t('communication_channels.profile.flash.error', 'Failed to connect channel.'),
         'error',
       )
     } else {
@@ -441,7 +454,24 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
-        cell: ({ row }) => statusTag(row.original.status, t),
+        cell: ({ row }) => {
+          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
+            ? parseInboundSourceIssueError(row.original.lastError)
+            : []
+          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          return (
+            <div className="flex flex-col items-start gap-1">
+              {statusTag(row.original.status, t)}
+              <Tag variant="warning" dot className="max-w-60">
+                {t(
+                  'communication_channels.profile.inboundSources.unavailable',
+                  'Source not found or unreadable: {sources}. Update the inbound sources.',
+                  { sources: sourceIssues.join(', ') },
+                )}
+              </Tag>
+            </div>
+          )
+        },
       },
       {
         id: 'pushStatus',
@@ -592,6 +622,20 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      if (
+        channel.supportsInboundSources &&
+        channel.isActive &&
+        (channel.status === 'connected' || channel.status === 'error')
+      ) {
+        items.push({
+          id: 'inbound-sources',
+          label: channel.providerKey === 'gmail'
+            ? t('communication_channels.profile.actions.inboundLabels', 'Inbound labels')
+            : t('communication_channels.profile.actions.inboundFolders', 'Inbound folders'),
+          onSelect: () => setSourcesChannel(channel),
+        })
+      }
+
       // Same eligibility the History column enforced.
       if (channel.isActive && channel.status === 'connected' && channel.channelType === 'email') {
         items.push({
@@ -652,6 +696,20 @@ export default function ProfileCommunicationChannelsPage() {
           <ConnectChannelMenu onConnected={reloadChannels} />
         </header>
 
+        {setupError ? (
+          <Alert
+            status="error"
+            className="mb-4"
+            dismissible
+            dismissAriaLabel={t('common.close', 'Close')}
+            onDismiss={() => setSetupError(null)}
+          >
+            <AlertDescription>
+              <OAuthProviderSetupHint providerKey={setupError.providerKey} verifyProvider />
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {showAutomaticSyncOff ? (
           <Alert status="warning" className="mb-4">
             <AlertDescription>
@@ -702,6 +760,14 @@ export default function ProfileCommunicationChannelsPage() {
           onQueued={() => {
             setImportChannel(null)
             router.refresh()
+          }}
+        />
+        <InboundSourcesDialog
+          channel={sourcesChannel}
+          onClose={() => setSourcesChannel(null)}
+          onSaved={() => {
+            setSourcesChannel(null)
+            setReloadKey((k) => k + 1)
           }}
         />
         <DisconnectChannelDialog
@@ -1055,7 +1121,7 @@ function DisconnectChannelDialog({
           <DialogDescription>
             {t(
               'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime.',
+              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
             )}
           </DialogDescription>
         </DialogHeader>

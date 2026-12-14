@@ -8,6 +8,11 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useCurrentOrganization: () => ({ id: 'org-1' }),
 }))
 
+const useModuleEnabled = jest.fn()
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: (moduleId: string) => useModuleEnabled(moduleId),
+}))
+
 const fetchAssignableStaffMembers = jest.fn()
 jest.mock('../../../lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: (...args: unknown[]) => fetchAssignableStaffMembers(...args),
@@ -24,6 +29,7 @@ function getInput(container: HTMLElement): HTMLInputElement {
 }
 
 beforeEach(() => {
+  useModuleEnabled.mockReset().mockReturnValue(true)
   fetchAssignableStaffMembers.mockReset()
   fetchAssignableStaffMembers.mockResolvedValue([])
 })
@@ -65,8 +71,24 @@ describe('DealOwnerSelect', () => {
     await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalled())
     // activeOrgId scopes the staff-module-absent fallback; without it the roster spans
     // every organization.
-    expect(fetchAssignableStaffMembers.mock.calls[0][1]).toMatchObject({ pageSize: 20, activeOrgId: 'org-1' })
+    expect(fetchAssignableStaffMembers.mock.calls[0][1]).toMatchObject({
+      pageSize: 20,
+      activeOrgId: 'org-1',
+      staffEnabled: true,
+    })
     await waitFor(() => expect(screen.getByText('Grace Hopper')).toBeTruthy())
+  })
+
+  it.each([null, false])('uses the organization fallback while Staff availability is %s', async (enabled) => {
+    useModuleEnabled.mockReturnValue(enabled)
+    const { container } = render(<DealOwnerSelect value={null} onChange={() => {}} />)
+    fireEvent.change(getInput(container), { target: { value: 'grace' } })
+
+    await waitFor(() => expect(fetchAssignableStaffMembers).toHaveBeenCalledWith('grace', {
+      pageSize: 20,
+      activeOrgId: 'org-1',
+      staffEnabled: false,
+    }))
   })
 
   // Spec D5: clearing an owner is supported, so the picker must offer the clear control and

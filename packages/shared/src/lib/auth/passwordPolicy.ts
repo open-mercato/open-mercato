@@ -8,7 +8,7 @@ export type PasswordPolicy = {
   requireSpecial: boolean
 }
 
-export type PasswordRequirementId = 'minLength' | 'digit' | 'uppercase' | 'special'
+export type PasswordRequirementId = 'minLength' | 'maxBytes' | 'digit' | 'uppercase' | 'special'
 
 export type PasswordRequirement = {
   id: PasswordRequirementId
@@ -27,10 +27,23 @@ export type PasswordRequirementFormatter = (
 ) => string
 
 const DEFAULT_POLICY: PasswordPolicy = {
-  minLength: 6,
+  minLength: 12,
   requireDigit: true,
   requireUppercase: true,
   requireSpecial: true,
+}
+
+export const PASSWORD_MAX_BYTES = 72
+
+export function isWithinPasswordByteLimit(password: string): boolean {
+  if (password.length > PASSWORD_MAX_BYTES) return false
+  let bytes = 0
+  for (const character of password) {
+    const codePoint = character.codePointAt(0) ?? 0
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4
+    if (bytes > PASSWORD_MAX_BYTES) return false
+  }
+  return true
 }
 
 const ENV_KEYS = {
@@ -41,6 +54,7 @@ const ENV_KEYS = {
 } as const
 
 const PUBLIC_PREFIX = 'NEXT_PUBLIC_'
+const AUTH_REQUIREMENTS_KEY_PREFIX = 'auth.password.requirements'
 
 function readEnvValue(env: NodeJS.ProcessEnv, key: keyof typeof ENV_KEYS): string | undefined {
   const rawKey = ENV_KEYS[key]
@@ -83,7 +97,10 @@ export function getPasswordPolicy(env: NodeJS.ProcessEnv = process.env): Passwor
 }
 
 export function getPasswordRequirements(policy: PasswordPolicy = getPasswordPolicy()): PasswordRequirement[] {
-  const requirements: PasswordRequirement[] = [{ id: 'minLength', value: policy.minLength }]
+  const requirements: PasswordRequirement[] = [
+    { id: 'minLength', value: policy.minLength },
+    { id: 'maxBytes', value: PASSWORD_MAX_BYTES },
+  ]
   if (policy.requireDigit) requirements.push({ id: 'digit' })
   if (policy.requireUppercase) requirements.push({ id: 'uppercase' })
   if (policy.requireSpecial) requirements.push({ id: 'special' })
@@ -93,7 +110,7 @@ export function getPasswordRequirements(policy: PasswordPolicy = getPasswordPoli
 export function formatPasswordRequirements(
   policy: PasswordPolicy,
   translate: PasswordRequirementFormatter,
-  keyPrefix = 'auth.password.requirements',
+  keyPrefix = AUTH_REQUIREMENTS_KEY_PREFIX,
 ): string {
   const items = getPasswordRequirements(policy).map((requirement) => {
     switch (requirement.id) {
@@ -103,6 +120,12 @@ export function formatPasswordRequirements(
           'At least {min} characters',
           { min: requirement.value ?? policy.minLength },
         )
+      case 'maxBytes': {
+        const fallback = keyPrefix === AUTH_REQUIREMENTS_KEY_PREFIX
+          ? 'Up to {max} characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)'
+          : 'At most {max} bytes (UTF-8)'
+        return translate(`${keyPrefix}.maxBytes`, fallback, { max: PASSWORD_MAX_BYTES })
+      }
       case 'digit':
         return translate(`${keyPrefix}.digit`, 'One number')
       case 'uppercase':
@@ -125,6 +148,7 @@ export function validatePassword(
 ): PasswordValidationResult {
   const violations: PasswordRequirementId[] = []
   if (password.length < policy.minLength) violations.push('minLength')
+  if (!isWithinPasswordByteLimit(password)) violations.push('maxBytes')
   if (policy.requireDigit && !/[0-9]/.test(password)) violations.push('digit')
   if (policy.requireUppercase && !/[A-Z]/.test(password)) violations.push('uppercase')
   if (policy.requireSpecial && !/[^A-Za-z0-9]/.test(password)) violations.push('special')

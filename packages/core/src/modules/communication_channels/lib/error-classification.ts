@@ -17,6 +17,12 @@ export type ErrorClassification = {
   message: string
 }
 
+export function isCredentialsKeyUnavailableError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const candidate = error as Error & { code?: unknown; reason?: unknown }
+  return candidate.code === 'CREDENTIALS_ENCRYPTION_UNAVAILABLE' && candidate.reason === 'no-dek'
+}
+
 const TRANSIENT_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524])
 
 /**

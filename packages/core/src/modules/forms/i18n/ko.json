@@ -499,6 +499,7 @@
   "forms.studio.logic.visibility.combineLabel": "Combine with:",
   "forms.studio.logic.visibility.compiledJson": "Compiled jsonlogic",
   "forms.studio.logic.visibility.heading": "Show when",
+  "forms.studio.logic.visibility.invalidNumber": "이 규칙을 저장하려면 유효한 숫자를 입력하세요.",
   "forms.studio.logic.visibility.op.contains": "contains",
   "forms.studio.logic.visibility.op.eq": "equals",
   "forms.studio.logic.visibility.op.gt": "is greater than",

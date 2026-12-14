@@ -61,7 +61,7 @@ and is out of scope here.
   holds its `scripts/` folder (`dev.mjs` and `dev-ephemeral.ts` both live in
   `<project>/scripts/`); the resolver walks up to the nearest directory with a
   `package.json` and falls back to the sanitized launch directory. This yields
-  the monorepo root for `yarn dev` / `yarn dev:greenfield` /
+  the monorepo root for `yarn setup`, `yarn dev`, `yarn dev:greenfield` and
   `yarn dev:ephemeral`, the app root for a generated app (`yarn setup` /
   `yarn dev`), and the worktree root when run from a git worktree.
 - Duplicate clicks: the client ignores clicks while a request is in flight,
@@ -78,18 +78,11 @@ and is out of scope here.
 
 ### Splash UI
 
-- One **Start building with Cezar** split control sits next to the login
-  button in the status card. Clicking its main label launches Cezar during
-  starting, setup, failed and ready states whenever the coding flow is enabled.
-- Once the app is ready, hovering the control with a mouse opens the existing
-  VS Code, Cursor, Claude Code and Codex options. A localized **Other coding
-  agents** toggle supports click/touch and keyboard access. Arrow Down opens
-  the options and focuses the first agent; Escape, focus leaving the control,
-  or an outside click closes them. Mouse leave closes the options unless
-  focus remains in the control. Agent buttons remain stable across status polls.
-- Other agents keep their existing readiness gate. Both actions disable each
-  other while a launch request is in flight. An unavailable Cezar launcher
-  does not prevent using other available agents.
+- **Launch Cezar** sits next to **Sign in to the app** when the application
+  is ready and the coding flow is enabled. The control is disabled during
+  another splash action or when the Cezar launcher is unavailable.
+- The splash presents Cezar as its single coding action. The prior coding-agent
+  menu is removed from the splash UI.
 - A status line under the button shows starting / started / already started /
   busy / failed / unavailable messages. All strings are localized in the
   splash dictionaries (`en`, `pl`, `es`, `de`); server results carry a stable
@@ -259,3 +252,22 @@ Browser QA: load the splash during startup and after ready, click
   Cezar**: default click launches Cezar, hover reveals other agents, and an
   explicit dropdown toggle supports keyboard and touch. Mirrored the standalone
   template and added hover, keyboard, busy/readiness and polling regression tests.
+
+
+### 2026-12-08
+
+- Replaced the split control with **Launch Cezar** in the ready state. The splash
+  no longer presents launch actions for other agents.
+- Added opt-in demo autofill on the login screen. On an isolated development
+  instance, set `OM_LOGIN_DEMO_ACCOUNTS=true` and provide the intended scope
+  through `OM_LOGIN_DEMO_TENANT_ID` and `OM_LOGIN_DEMO_ORGANIZATION_ID`.
+  Only eligible accounts in that scope that still accept the documented demo
+  password are listed. The list is unavailable outside development.
+- Integration coverage verifies API registration and cache controls, and uses a
+  browser fixture to verify that selecting a demo account fills both login fields.
+
+### Migration & Backward Compatibility
+
+The splash removes an optional UI entry point. Existing launcher routes and
+commands retain their contracts. The demo account API is additive and disabled
+by default.

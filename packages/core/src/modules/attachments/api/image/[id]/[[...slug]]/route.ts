@@ -1,31 +1,23 @@
+import { resolveAttachmentPartition } from '../../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { assertAttachmentStoragePartitionExists } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../../../../lib/access-runner'
 import { attachmentAccessErrorResponse } from '../../../../lib/access-errors'
 import { NextRequest, NextResponse } from 'next/server'
-import sharp, { type ResizeOptions } from 'sharp'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
-import {
-  buildThumbnailCacheKey,
-  readThumbnailCache,
-  writeThumbnailCache,
-} from '@open-mercato/core/modules/attachments/lib/thumbnailCache'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { renderImageRendition } from '@open-mercato/core/modules/attachments/lib/imageRendition'
 import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
 import { checkAttachmentAccess, isSuperAdminAuth } from '@open-mercato/core/modules/attachments/lib/access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { attachmentsTag, imageQuerySchema, attachmentErrorSchema } from '../../../openapi'
-import {
-  MAX_IMAGE_SOURCE_PIXELS,
-  validateImageDimensions,
-  validateImageMagicBytes,
-} from '@open-mercato/core/modules/attachments/lib/imageSafety'
 import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('attachments').child({ component: 'image' })
 
@@ -75,13 +67,13 @@ async function readAttachmentImage(
   if (!attachment) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
-  const partition = await em.findOne(AttachmentPartition, { code: attachment.partitionCode })
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment)
   assertAttachmentStoragePartitionExists(Boolean(partition))
   if (!partition) {
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, action: 'render', context: createAttachmentAccessContext(container),
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, action: 'render', context: createAttachmentAccessContext(container),
   })
   if (!access.ok) return attachmentAccessErrorResponse(access)
   if (!canRenderInlineAttachment(attachment.mimeType)) {
@@ -92,50 +84,19 @@ async function readAttachmentImage(
     tenantId: attachment.tenantId ?? '',
     organizationId: attachment.organizationId ?? '',
   })
-  const cacheKey = buildThumbnailCacheKey(width, height, cropType)
   try {
-    let buffer: Buffer | null = null
-    if (cacheKey) {
-      buffer = await readThumbnailCache(attachment.partitionCode, attachment.id, cacheKey)
+    const rendition = await renderImageRendition({
+      attachment,
+      readSource: async () => (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer,
+      size: { width, height, cropType },
+    })
+    if (!rendition.ok) {
+      const error = 'reason' in rendition
+        ? (await resolveTranslations()).t('attachments.errors.imageDecodeFailed', 'Image could not be rendered')
+        : rendition.error
+      return NextResponse.json({ error }, { status: rendition.status })
     }
-    if (!buffer) {
-      const { buffer: input } = await driver.read(attachment.partitionCode, attachment.storagePath)
-      const magicBytesValidation = validateImageMagicBytes(input, attachment.mimeType)
-      if (!magicBytesValidation.ok) {
-        return NextResponse.json({ error: magicBytesValidation.error }, { status: magicBytesValidation.status })
-      }
-
-      const dimensionsValidation = await validateImageDimensions(input)
-      if (!dimensionsValidation.ok) {
-        return NextResponse.json({ error: dimensionsValidation.error }, { status: dimensionsValidation.status })
-      }
-
-      let transformer = sharp(input, {
-        failOn: 'error',
-        limitInputPixels: MAX_IMAGE_SOURCE_PIXELS,
-      })
-      if (width || height) {
-        const resizeOptions: ResizeOptions = {
-          width: width || undefined,
-          height: height || undefined,
-          fit: cropType === 'contain' ? 'contain' : 'cover',
-        }
-        if (cropType === 'contain') {
-          resizeOptions.background = { r: 0, g: 0, b: 0, alpha: 0 }
-        }
-        transformer = transformer.resize(resizeOptions)
-      }
-      buffer = await transformer.toBuffer()
-      if (cacheKey) {
-        void writeThumbnailCache(attachment.partitionCode, attachment.id, cacheKey, buffer).catch((cacheError) => {
-          logger.error('Thumbnail cache write failed', { err: cacheError })
-        })
-      }
-    }
-    if (!buffer) {
-      return NextResponse.json({ error: 'Failed to render image' }, { status: 500 })
-    }
-    const responseBody = new Uint8Array(buffer)
+    const responseBody = new Uint8Array(rendition.buffer)
 
     return new NextResponse(responseBody, {
       headers: {
@@ -158,7 +119,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Serve image with optional resizing',
-      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
+      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
       responses: [
         {
           status: 200,
@@ -172,6 +133,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized - authentication required for private partitions', schema: attachmentErrorSchema },
         { status: 403, description: 'Forbidden - insufficient permissions', schema: attachmentErrorSchema },
         { status: 404, description: 'Image not found', schema: attachmentErrorSchema },
+        { status: 422, description: 'Stored image cannot be decoded', schema: attachmentErrorSchema },
         { status: 500, description: 'Partition misconfigured or image rendering failed', schema: attachmentErrorSchema },
         { status: 504, description: 'Owner authorization timed out', schema: attachmentErrorSchema },
       ],

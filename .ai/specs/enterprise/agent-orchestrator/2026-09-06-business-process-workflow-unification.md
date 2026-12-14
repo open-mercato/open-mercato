@@ -205,6 +205,11 @@ GET  /api/agent_orchestrator/executions/{executionId}
   → { status, milestonesReached[], proposals[], dispositions[], outcome | null }
 ```
 
+When workflows is disabled, a valid request for a new execution returns
+`503 { error, code: "workflows_unavailable" }` without inserting an execution or
+publishing its start. A matching idempotency key still returns the previously
+accepted execution ID with `202`.
+
 Plus the existing lifecycle events, renamed: `agent_orchestrator.process.execution.started` /
 `.completed` / `.failed`.
 
@@ -222,6 +227,24 @@ diagnostics primitive — an engineering primitive, not a business orchestration
 
 Correlation is always an explicit identifier. `agentRuntime.run()` therefore returns
 `{ runId, result }` rather than a bare result, and every temporal lookup is deleted.
+
+### Durable process start (#11092)
+
+The start command commits the process row and its publication intent together. A committed
+start still returns its execution ID when a broker call fails. The command and the worker
+reconciler claim due intents with an expiring database lease. They checkpoint the started
+event and starter enqueue separately, using execution-derived job IDs for each stage. A
+broker can discard a completed job before a retry, so event delivery remains at least once.
+
+The starter locks the scoped process row and commits the workflow instance and projection
+link with its initial stage. The workflow executor publishes its initial lifecycle events
+after that commit. It records initial execution under its workflow row lock so a replay
+can finish kickoff after linking. Only step advances update the stage through the workflow
+started-event subscriber.
+
+An all-queue worker sweeps up to 20 due intents per pass. It scans only execution IDs and
+scopes, and rechecks tenant, organization, and running status before publication. The
+reconciler uses the same lease and checkpoints as a request-driven retry.
 
 ## §6 Milestones are business events
 
@@ -275,13 +298,51 @@ preserved exactly.
 nothing in this spec gives an agent a write path that skips
 proposal → disposition → effector → command.
 
-## Migration
+## Migration & Backward Compatibility
 
-Migrations in this module are **squashed, not stacked**. The single create-schema file and
-`migrations/.snapshot-open-mercato.json` are regenerated together from `data/entities.ts`; the
+The original unpublished schema used a single create-schema file and
+`migrations/.snapshot-open-mercato.json` generated from `data/entities.ts`. The
 `to_regclass`-guarded data rewrites that touch core `workflows` tables are carried over
 verbatim. No data migration from `agent_process_runs` is written: the branch is unpublished,
 so the table is dropped.
+
+#11092 adds a forward migration to the published baseline and updates its schema snapshot.
+Apply it before updating the worker fleet. Upgrade all consumers of
+`agent-process-executions` before deploying the new producers, and keep an all-queue worker
+running with the same queue backend as the producers. The starter still accepts
+`{ executionId }` and the scheduled tick payload. The start command ID, execution ID
+response, idempotency key, and lifecycle event contract stay compatible.
+
+#11295 rejects new starts synchronously when workflows is disabled. Clients that
+previously polled a failed execution in this configuration should handle
+`workflows_unavailable` on the POST and retry after workflows is enabled. A
+previously accepted request remains replayable with its existing key.
+
+#11418 uses the existing process executions endpoint for Run now. Browser coverage
+submits the dialog against a new manual-trigger fixture and reads the accepted run back.
+Per-definition history bypasses the CRUD list cache because process commands and
+workflow projection updates write outside the CRUD factory.
+
+#11419 marks generated single-agent transitions as automatic and opts their agent step
+into using business fields from the workflow context when there is no explicit input
+mapping. The data migration repairs matching legacy graphs in place, using the
+process owner and scope. Runs already stranded at Start require operator review before
+restart. Unit coverage verifies the generated graph, forwarded input, and preservation
+of explicit mappings.
+
+#11408 requires a provisioned workflow execution grant for event-triggered
+`INVOKE_AGENT` steps. Without one, the step reports a grant error before enqueuing the
+agent. Configure only the permissions the agent and its tools need. The principal
+resolution and dispatch tests cover both the granted and refused paths.
+
+Pre-upgrade rows have no publication intent. Existing queued jobs can drain normally.
+Investigate an unlinked legacy row against the existing queue and workflow audit before
+starting it again. A missing projection link alone cannot show whether a workflow exists.
+
+The broker matrix in `process-start-publication.integration.test.ts` runs with
+`OM_PROCESS_START_TEST_DATABASE_URL` set to a disposable PostgreSQL database.
+Set `OM_QUEUE_TEST_REDIS_URL` to a disposable Redis server to run the BullMQ cases
+alongside the local queue cases.
 
 `encryption.ts` keys `defaultEncryptionMaps` by a plain-string `entityId` that nothing
 type-checks — the map entries move with the entity renames, and
@@ -296,6 +357,8 @@ architectural gain.
 ## Changelog
 
 - 2026-09-06 — spec written.
+- 2026-11-30 — Added durable process-start publication and replay-safe workflow kickoff (#11092).
+- 2026-12-01 — Documented the disabled-workflows response and idempotent replay (#11295).
 - 2026-09-14 — **implementation audit against the tree.** The structural core of this spec has
   landed: `AgentProcessRun`/`agent_process_runs`, `resolveWorkflowProcessRun.ts`, the three
   `task-run-workflow-*` subscribers, `executionPrincipal.ts`, `backend/agentic-tasks/*` and

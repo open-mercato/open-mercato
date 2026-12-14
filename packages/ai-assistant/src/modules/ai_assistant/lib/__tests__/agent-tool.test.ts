@@ -158,6 +158,29 @@ describe('defineAgentTool', () => {
     )
   })
 
+  it('passes the key principal of the calling context to the nested agent run', async () => {
+    seedAgent()
+    await buildTool().handler(
+      { input: 'Review product 42' },
+      buildContext({ principalApiKeyId: 'key-1', apiKeyUserId: 'user-9' }),
+    )
+
+    expect(runAiAgentObjectMock.mock.calls[0][0].authContext).toMatchObject({
+      userId: 'user-1',
+      principalApiKeyId: 'key-1',
+      apiKeyUserId: 'user-9',
+    })
+  })
+
+  it('passes no key principal to the nested agent run for a caller without one', async () => {
+    seedAgent()
+    await buildTool().handler({ input: 'Review product 42' }, buildContext({ apiKeyUserId: 'user-9' }))
+
+    const authContext = runAiAgentObjectMock.mock.calls[0][0].authContext
+    expect(authContext).not.toHaveProperty('principalApiKeyId')
+    expect(authContext).not.toHaveProperty('apiKeyUserId')
+  })
+
   it('maps the in-process agent channel to the chat run channel and uses toPrompt', async () => {
     seedAgent()
     const tool = defineAgentTool({
@@ -183,6 +206,15 @@ describe('defineAgentTool', () => {
     expect(error).toBeInstanceOf(AgentToolError)
     expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'agent_features_denied' })
     expect(error.message).not.toContain('catalog.products.view')
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses to start a nested agent run on the external-runtime channel', async () => {
+    seedAgent()
+    const error = await buildTool()
+      .handler({ input: 'x' }, buildContext({ channel: 'external-runtime' }))
+      .catch((caught) => caught)
+    expect(error).toMatchObject({ code: 'AGENT_POLICY_DENIED', denyCode: 'execution_mode_not_supported' })
     expect(runAiAgentObjectMock).not.toHaveBeenCalled()
   })
 

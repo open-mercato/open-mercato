@@ -45,18 +45,20 @@ describe('RunGantt', () => {
     const threeDays = 3 * 24 * 60 * 60
     renderWithProviders(
       <RunGantt
-        stepInstances={[step('validate', 0, 1), step('approve', 1, threeDays), step('ship', 1 + threeDays, 1)]}
+        stepInstances={[step('validate', 0, 10), step('check', 10, 20), step('approve', 30, threeDays)]}
       />
     )
 
     expect(screen.getByRole('button', { name: /approve — completed, 3d 0h/i })).toBeInTheDocument()
-    expect(screen.getByText(/waiting time collapsed/i)).toBeInTheDocument()
+    expect(screen.getByText(/shortened on the chart/i)).toBeInTheDocument()
+    expect(screen.getAllByTestId('gantt-break')).toHaveLength(1)
     expect(screen.getByText(/durations shown are always the real elapsed time/i)).toBeInTheDocument()
   })
 
   it('does not advertise collapsing when nothing was collapsed', () => {
     renderWithProviders(<RunGantt stepInstances={[step('a', 0, 1), step('b', 1, 1)]} />)
-    expect(screen.queryByText(/waiting time collapsed/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/shortened on the chart/i)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('gantt-break')).not.toBeInTheDocument()
   })
 
   it('selects the step when a bar is activated', () => {
