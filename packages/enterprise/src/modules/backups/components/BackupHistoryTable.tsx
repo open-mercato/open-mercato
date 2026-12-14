@@ -76,13 +76,14 @@ export function BackupHistoryTable({
       {
         id: 'startedAt',
         header: t('backups.ui.history.columns.started', 'Started'),
+        size: 220,
         cell: ({ row }) => (
-          <div className="flex flex-col">
+          <div className="flex min-w-44 flex-col">
             <span className="whitespace-nowrap text-sm font-medium text-foreground">
               {formatUtcTimestamp(row.original.startedAt ?? row.original.createdAt, locale)}
             </span>
             {row.original.label ? (
-              <span className="text-xs text-muted-foreground">{row.original.label}</span>
+              <span className="truncate text-xs text-muted-foreground">{row.original.label}</span>
             ) : null}
           </div>
         ),

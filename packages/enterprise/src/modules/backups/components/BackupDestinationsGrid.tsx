@@ -191,46 +191,50 @@ export function BackupDestinationsGrid({
             >
               <div className="flex flex-col gap-3">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
                       {renderKindIcon(destination.kind)}
                     </div>
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-sm font-semibold text-foreground">
-                          {destination.label}
-                        </h3>
-                        {destination.isDefault && destinations.length > 1 ? (
-                          <StatusBadge variant="neutral" appearance="stroke">
-                            {t('backups.ui.destinations.defaultBadge', 'Default')}
-                          </StatusBadge>
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span
-                          className="inline-flex items-center rounded-md border border-border bg-muted/50 px-2 py-1 font-mono text-xs text-foreground"
-                          data-testid={`backups-destination-slug-${destination.id}`}
-                        >
-                          {destination.providerId
-                            ? `${destination.id} — ${destination.providerId}`
-                            : destination.id}
-                        </span>
-                      </div>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <h3 className="truncate text-sm font-semibold text-foreground">
+                        {destination.label}
+                      </h3>
+                      {destination.isDefault && destinations.length > 1 ? (
+                        <StatusBadge variant="neutral" appearance="stroke">
+                          {t('backups.ui.destinations.defaultBadge', 'Default')}
+                        </StatusBadge>
+                      ) : null}
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                    {destination.mode ? (
-                      <StatusBadge variant="neutral">
-                        {destination.mode === 'remote'
-                          ? t('backups.ui.kpi.target.modeRemote', 'Remote')
-                          : t('backups.ui.kpi.target.modeLocal', 'Local')}
-                      </StatusBadge>
-                    ) : null}
+                  <div className="flex shrink-0 items-center justify-end gap-2">
                     <StatusBadge variant={statusBadge.variant} dot>
                       {statusBadge.label}
                     </StatusBadge>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="inline-flex max-w-full items-center truncate rounded-md border border-border bg-muted/50 px-2 py-1 font-mono text-xs text-foreground"
+                    data-testid={`backups-destination-slug-${destination.id}`}
+                    title={
+                      destination.providerId
+                        ? `${destination.id} — ${destination.providerId}`
+                        : destination.id
+                    }
+                  >
+                    {destination.providerId
+                      ? `${destination.id} — ${destination.providerId}`
+                      : destination.id}
+                  </span>
+                  {destination.mode ? (
+                    <StatusBadge variant="neutral">
+                      {destination.mode === 'remote'
+                        ? t('backups.ui.kpi.target.modeRemote', 'Remote')
+                        : t('backups.ui.kpi.target.modeLocal', 'Local')}
+                    </StatusBadge>
+                  ) : null}
                 </div>
 
                 <dl className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
