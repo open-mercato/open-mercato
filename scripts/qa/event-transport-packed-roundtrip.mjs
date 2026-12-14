@@ -180,7 +180,8 @@ try {
     while (received.length < eventIds.length && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-    assert.deepEqual(received.sort(), eventIds.map(event => event + ':' + namespace).sort())
+    const compareEvents = (left, right) => left.localeCompare(right)
+    assert.deepEqual(received.sort(compareEvents), eventIds.map(event => event + ':' + namespace).sort(compareEvents))
   } else {
     for (const event of eventIds) {
       await publishCrossProcessEvent(event, { id: namespace, tenantId: 't1' }, { tenantId: 't1' })
