@@ -1,7 +1,10 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import polish from '../../../../i18n/pl.json'
 import { GET, PUT, DELETE } from '../[id]'
 
@@ -11,8 +14,10 @@ const FOREIGN_ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174003'
 const ROLE_ID = '123e4567-e89b-12d3-a456-426614174080'
 const CURRENT_VERSION = '2026-06-01T10:00:00.000Z'
 const STALE_VERSION = '2026-06-01T09:00:00.000Z'
+const SELECTED_ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174004'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrganizationScope = jest.fn()
 const mockTranslate = createFallbackTranslator(polish)
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -48,6 +53,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (args: unknown) => mockResolveOrganizationScope(args),
+}))
+
 function request(method: string, headerVersion: string | null, body?: unknown) {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (headerVersion) headers[OPTIMISTIC_LOCK_HEADER_NAME] = headerVersion
@@ -65,6 +74,7 @@ describe('customer_accounts admin role optimistic locking', () => {
     jest.clearAllMocks()
     delete process.env.OM_OPTIMISTIC_LOCK
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
+    mockResolveOrganizationScope.mockResolvedValue({ selectedId: ORGANIZATION_ID, tenantId: TENANT_ID })
     mockEm.findOne.mockResolvedValue({
       id: ROLE_ID,
       name: 'Reviewer',
@@ -72,6 +82,41 @@ describe('customer_accounts admin role optimistic locking', () => {
       isSystem: false,
       updatedAt: new Date(CURRENT_VERSION),
     })
+  })
+
+  it.each([
+    ['GET', GET, undefined, 'customer_accounts.view'],
+    ['PUT', PUT, { name: 'Renamed' }, 'customer_accounts.roles.manage'],
+    ['DELETE', DELETE, undefined, 'customer_accounts.roles.manage'],
+  ] as const)('%s uses the selected organization for permission and role access', async (method, handler, body, feature) => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: SELECTED_ORGANIZATION_ID, tenantId: TENANT_ID })
+    const scope = { tenantId: TENANT_ID, organizationId: SELECTED_ORGANIZATION_ID }
+
+    expect((await handler(request(method, CURRENT_VERSION, body), params)).status).toBe(200)
+    expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], scope)
+    const roleFilter = { id: ROLE_ID, ...scope, deletedAt: null }
+    if (method === 'GET') {
+      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter)
+    } else {
+      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter, {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        refresh: true,
+      })
+      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope }, expect.anything())
+      expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+        method === 'PUT' ? 'customer_accounts.role.updated' : 'customer_accounts.role.deleted',
+        expect.objectContaining({ id: ROLE_ID, ...scope }),
+      )
+    }
+  })
+
+  it('requires the selected organization manage grant before editing', async () => {
+    mockResolveOrganizationScope.mockResolvedValueOnce({ selectedId: SELECTED_ORGANIZATION_ID, tenantId: TENANT_ID })
+    mockRbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+
+    expect((await PUT(request('PUT', CURRENT_VERSION, { name: 'Renamed' }), params)).status).toBe(403)
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it('PUT returns 409 with the structured conflict body when the expected version is stale', async () => {

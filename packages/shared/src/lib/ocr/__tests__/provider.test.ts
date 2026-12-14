@@ -19,6 +19,7 @@ import {
   OCR_PROVIDER_ENV,
   ocrOutboundFetch,
   probeManagedOcrProvider,
+  readBoundedResponseText,
   readSelectedOcrProvider,
   resetOcrProviderRuntimeForTests,
   resolveManagedOcrProvider,
@@ -85,6 +86,15 @@ describe('shared OCR provider contract and runtime', () => {
   afterEach(async () => {
     await resetOcrProviderRuntimeForTests()
     mockReportError.mockClear()
+  })
+
+  it('keeps bounded OCR response reads compatible with existing text and errors', async () => {
+    await expect(readBoundedResponseText(new Response('a€'), 1024)).resolves.toBe('a€')
+    const oversized = new Response('é'.repeat(513))
+    await expect(readBoundedResponseText(oversized, 1024)).rejects.toMatchObject({
+      code: 'transient',
+      message: '[ocr] Provider response exceeded maximum allowed size.',
+    })
   })
 
   it('parses OM_DOCUMENT_OCR_PROVIDER selection modes strictly', () => {
