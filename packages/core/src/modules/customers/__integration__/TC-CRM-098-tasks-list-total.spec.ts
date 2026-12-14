@@ -99,6 +99,32 @@ test.describe('TC-CRM-098: customer task list reports the real total in compatib
       expect(
         listed.filter((item) => taskIds.includes(item.todoId)).map((item) => item.todoId).sort(),
       ).toEqual([...liveTaskIds].sort())
+
+      // The global list (no entityId) is the view where the old per-page fetch
+      // cap was most visible: its total used to shift with the page number.
+      const globalListUrl = (page: number, pageSize: number) =>
+        `/api/customers/interactions/tasks?page=${page}&pageSize=${pageSize}`
+      const globalConsistencyPages: TaskListResponse[] = []
+      for (const page of [1, 2, 3]) {
+        const listResponse = await apiRequest(request, 'GET', globalListUrl(page, 2), { token })
+        expect(listResponse.ok(), `GET /api/customers/interactions/tasks returned ${listResponse.status()}`).toBeTruthy()
+        globalConsistencyPages.push((await readJsonSafe<TaskListResponse>(listResponse)) ?? {})
+      }
+      expect(new Set(globalConsistencyPages.map((page) => page.total)).size).toBe(1)
+      expect(new Set(globalConsistencyPages.map((page) => page.totalPages)).size).toBe(1)
+
+      const globalFirstPageResponse = await apiRequest(request, 'GET', globalListUrl(1, 50), { token })
+      expect(
+        globalFirstPageResponse.ok(),
+        `GET /api/customers/interactions/tasks returned ${globalFirstPageResponse.status()}`,
+      ).toBeTruthy()
+      const globalItems = ((await readJsonSafe<TaskListResponse>(globalFirstPageResponse)) ?? {}).items ?? []
+      const globalIds = globalItems.map((item) => item.todoId)
+      for (const liveTaskId of liveTaskIds) {
+        expect(globalIds).toContain(liveTaskId)
+      }
+      expect(globalIds).not.toContain(taskIds[5])
+      expect(globalItems.filter((item) => item.todoSource === 'workflows:user_task')).toHaveLength(1)
     } finally {
       await cancelWorkflowInstanceIfExists(request, token, instanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)

@@ -53,7 +53,9 @@ describe('listMergedTodoPage', () => {
       expect(query.parameters.filter((value) => value === ORG)).toHaveLength(3)
       expect(query.parameters.filter((value) => value === PERSON)).toHaveLength(3)
     }
-    expect(queries[1].sql).toMatch(/order by "heads"\."created_at" desc, "heads"\."id" desc limit \$\d+ offset \$\d+$/)
+    expect(queries[1].sql).toMatch(
+      /order by date_trunc\('milliseconds', heads\.created_at\) desc, "heads"\."id" desc limit \$\d+ offset \$\d+$/,
+    )
     expect(queries[1].parameters.slice(-2)).toEqual([50, 100])
   })
 

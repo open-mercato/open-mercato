@@ -843,7 +843,7 @@ export async function listMergedTodoPage(
   const pageHeads = await db
     .selectFrom(heads.as('heads'))
     .select(['heads.id', 'heads.legacy'])
-    .orderBy('heads.created_at', 'desc')
+    .orderBy(sql`date_trunc('milliseconds', heads.created_at)`, 'desc')
     .orderBy('heads.id', 'desc')
     .limit(limit)
     .offset(start)

@@ -23,6 +23,21 @@ jest.mock('../../../../lib/interactionFeatureFlags', () => ({
   resolveCustomerInteractionFeatureFlags: jest.fn(),
 }))
 
+type TaskReadGuardStub = {
+  isActive: boolean
+  ormScope: () => Promise<{ kind: 'unrestricted' }>
+  filterIds: (entityId: string, ids: readonly string[]) => Promise<string[]>
+}
+let mockReadGuard: TaskReadGuardStub | null = null
+jest.mock('@open-mercato/shared/lib/access/route', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/access/route')
+  return {
+    ...actual,
+    resolveRouteRecordReadGuard: (...args: unknown[]) =>
+      mockReadGuard ?? actual.resolveRouteRecordReadGuard(...args),
+  }
+})
+
 jest.mock('../../../../lib/interactionReadModel', () => ({
   hydrateCanonicalInteractions: jest.fn(async ({ interactions }) =>
     interactions.map((interaction: FakeInteraction) => ({
@@ -295,6 +310,7 @@ async function callRoute(query = ''): Promise<{ status: number; body: AggregateR
 describe('GET /api/customers/interactions/tasks', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockReadGuard = null
   })
 
   it('returns a canonical task written without a source in compatibility mode', async () => {
@@ -656,6 +672,67 @@ describe('GET /api/customers/interactions/tasks', () => {
     expect(status).toBe(200)
     expect(body).toMatchObject({ total: 3, page: 1, pageSize: 3, totalPages: 1 })
     expect(body.items).toHaveLength(3)
+  })
+
+  it('drops a denied canonical task and a task owned by a denied parent customer from the default page', async () => {
+    const DENIED_CUSTOMER = '00000000-0000-4000-8000-000000000012'
+    const deniedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000012'
+    const deniedParentCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000013'
+    const keptCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000014'
+    const keptLegacyTodoId = 'dddddddd-0000-0000-0000-000000000004'
+    const store: FakeStore = {
+      interactions: [
+        makeInteraction({
+          id: deniedCanonicalId,
+          title: 'Denied canonical task',
+          createdAt: new Date('2026-08-07T10:00:00.000Z'),
+        }),
+        makeInteraction({
+          id: deniedParentCanonicalId,
+          title: 'Task owned by a denied customer',
+          entity: DENIED_CUSTOMER,
+          createdAt: new Date('2026-08-07T09:30:00.000Z'),
+        }),
+        makeInteraction({
+          id: keptCanonicalId,
+          title: 'Kept canonical task',
+          createdAt: new Date('2026-08-07T09:00:00.000Z'),
+        }),
+      ],
+      links: [
+        makeTodoLink({
+          id: 'cccccccc-0000-0000-0000-000000000006',
+          todoId: keptLegacyTodoId,
+          entity: COMPANY,
+          createdAt: new Date('2026-08-07T08:00:00.000Z'),
+        }),
+      ],
+    }
+    primeRequestContext(store)
+    setUnified(false)
+    mockReadGuard = {
+      isActive: true,
+      ormScope: async () => ({ kind: 'unrestricted' }),
+      filterIds: async (entityId, ids) => {
+        if (entityId === 'customers:customer_interaction') {
+          return ids.filter((id) => id !== deniedCanonicalId)
+        }
+        if (entityId === 'customers:customer_entity') {
+          return ids.filter((id) => id !== DENIED_CUSTOMER)
+        }
+        return [...ids]
+      },
+    }
+
+    const { status, body } = await callRoute('?page=1&pageSize=50')
+
+    expect(status).toBe(200)
+    expect(body.total).toBe(2)
+    const todoIds = body.items.map((item) => item.todoId)
+    expect(todoIds).toContain(keptCanonicalId)
+    expect(todoIds).toContain(keptLegacyTodoId)
+    expect(todoIds).not.toContain(deniedCanonicalId)
+    expect(todoIds).not.toContain(deniedParentCanonicalId)
   })
 
   describe('compatibility mode beyond the merge fetch window', () => {
