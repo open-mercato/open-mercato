@@ -20,7 +20,7 @@
 | 1 | 1.3 | Privacy data class for checkout sessions and the events exemption | inline | done | 037b1b42cf |
 | 1 | 1.4 | Session status machine, token and redacted session-event writer | inline | done | bce745c673 |
 | 1 | 1.5 | Session events, ACL features and grants | inline | done | 0c75b14ef4 |
-| 2 | 2.1 | Strict session validators | inline | todo | — |
+| 2 | 2.1 | Strict session validators | inline | done | pending |
 | 2 | 2.2 | Cart checkout-view reader, buyer identity, consistency and sales-channel checks | inline | todo | — |
 | 2 | 2.3 | Session create, update and cancel commands | inline | todo | — |
 | 2 | 2.4 | Real-Postgres schema, backfill and concurrent-create suites | inline | todo | — |

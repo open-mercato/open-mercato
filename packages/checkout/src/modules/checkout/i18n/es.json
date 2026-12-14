@@ -454,6 +454,7 @@
   "checkout.transaction.sessionStarted": "Payment session started",
   "checkout.validation.common.integer": "Introduce un numero entero.",
   "checkout.validation.common.invalidColor": "Introduce un color hex valido con el formato #RRGGBB.",
+  "checkout.validation.common.invalidCountryCode": "Introduce un código de país válido de 2 letras.",
   "checkout.validation.common.invalidCurrencyCode": "Introduce un codigo de moneda valido de 3 letras.",
   "checkout.validation.common.invalidFieldsetCode": "Introduce un codigo de conjunto de campos valido.",
   "checkout.validation.common.invalidNumber": "Introduce un numero valido.",

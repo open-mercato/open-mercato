@@ -454,6 +454,7 @@
   "checkout.transaction.sessionStarted": "결제 세션 시작됨",
   "checkout.validation.common.integer": "정수를 입력하세요.",
   "checkout.validation.common.invalidColor": "#RRGGBB 형식의 유효한 16진수 색상을 입력하세요.",
+  "checkout.validation.common.invalidCountryCode": "유효한 2자리 국가 코드를 입력하세요.",
   "checkout.validation.common.invalidCurrencyCode": "유효한 3자리 통화 코드를 입력하세요.",
   "checkout.validation.common.invalidFieldsetCode": "유효한 필드셋 코드를 입력하세요.",
   "checkout.validation.common.invalidNumber": "유효한 숫자를 입력하세요.",

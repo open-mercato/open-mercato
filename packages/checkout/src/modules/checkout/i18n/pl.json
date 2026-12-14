@@ -454,6 +454,7 @@
   "checkout.transaction.sessionStarted": "Rozpoczęto sesję płatności",
   "checkout.validation.common.integer": "Wpisz liczbę całkowitą.",
   "checkout.validation.common.invalidColor": "Wpisz prawidłowy kolor hex w formacie #RRGGBB.",
+  "checkout.validation.common.invalidCountryCode": "Wpisz prawidłowy dwuliterowy kod kraju.",
   "checkout.validation.common.invalidCurrencyCode": "Wpisz prawidłowy 3-literowy kod waluty.",
   "checkout.validation.common.invalidFieldsetCode": "Wpisz prawidłowy kod zestawu pól.",
   "checkout.validation.common.invalidNumber": "Wpisz prawidłową liczbę.",
