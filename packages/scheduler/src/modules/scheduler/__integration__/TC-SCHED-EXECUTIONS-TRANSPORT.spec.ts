@@ -55,7 +55,7 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
       const unauthExec = await request.get(`/api/scheduler/jobs/${scheduleId}/executions`)
       expect(unauthExec.status()).toBe(401)
 
-      const execRes = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?page=1&pageSize=10`, {
+      const execRes = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?view=durable&page=1&pageSize=10`, {
         token,
       })
       expect([200, 400]).toContain(execRes.status())
@@ -82,7 +82,7 @@ test.describe('TC-SCHED-EXECUTIONS-TRANSPORT: Scheduler executions DTO and staff
           [unrelatedScheduleId, scheduleId],
         ))
         for (const page of [1, 2]) {
-          const response = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?page=${page}&pageSize=10`, { token })
+          const response = await apiRequest(request, 'GET', `/api/scheduler/jobs/${scheduleId}/executions?view=durable&page=${page}&pageSize=10`, { token })
           expect(response.status()).toBe(200)
           const history = await readJsonSafe<ExecutionsResponse>(response)
           expect(history?.total).toBe(11)

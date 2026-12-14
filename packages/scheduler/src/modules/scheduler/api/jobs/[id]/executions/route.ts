@@ -9,6 +9,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
 import { listScheduleExecutionHistory } from '../../../../lib/executionHistory.js'
 import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
+import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
 import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -80,8 +81,15 @@ export async function GET(
       }, { status: 400 })
     }
 
-    const page = pageSchema.catch(1).parse(req.nextUrl.searchParams.get('page') ?? undefined)
-    const pageSize = pageSizeSchema.catch(20).parse(req.nextUrl.searchParams.get('pageSize') ?? undefined)
+    const query = req.nextUrl.searchParams
+    const pageSize = pageSizeSchema.catch(20).parse(query.get('pageSize') ?? undefined)
+    if (!usesPostgresOccurrences && query.get('view') !== 'durable') {
+      const executions = await listScheduleExecutions({ scheduleId: schedule.id, limit: pageSize })
+      const items = executions.filter((execution) => execution.scheduleId === schedule.id)
+      return NextResponse.json({ items, total: items.length, page: 1, pageSize })
+    }
+
+    const page = pageSchema.catch(1).parse(query.get('page') ?? undefined)
     const result = await listScheduleExecutionHistory(em, schedule, page, pageSize)
 
     return NextResponse.json({ ...result, page, pageSize })
@@ -104,7 +112,11 @@ const scheduleIdSchema = z.guid()
 
 const pageSchema = z.coerce.number().int().min(1).max(2_147_483_647).default(1)
 const pageSizeSchema = z.coerce.number().int().min(1).max(100).default(20)
-const executionsQuerySchema = z.object({ page: pageSchema, pageSize: pageSizeSchema })
+const executionsQuerySchema = z.object({
+  page: pageSchema.describe('Page of durable history. Provider inspection always returns page 1.'),
+  pageSize: pageSizeSchema,
+  view: z.literal('durable').optional().describe('Read paginated durable history instead of the legacy provider sample.'),
+})
 
 // Response schemas
 const executionItemSchema = z.object({
@@ -144,12 +156,12 @@ const errorResponseSchema = z.object({
 export const openApi: OpenApiRouteDoc = {
   tag: 'Scheduler',
   summary: 'Get execution history',
-  description: 'Fetches persisted, paginated execution history for a scheduled job.',
+  description: 'Fetches execution history for a scheduled job.',
   methods: {
     GET: {
       operationId: 'getScheduleExecutions',
       summary: 'Get execution history for a schedule',
-      description: 'Fetch recent runs in descending start order for a schedule using a supported execution route.',
+      description: 'Use view=durable for paginated scheduler history and its total. Async queues return the legacy BullMQ or trigger-provider sample by default. PostgreSQL occurrence and external execution routes serve durable history by default.',
       query: executionsQuerySchema,
       responses: [
         {
