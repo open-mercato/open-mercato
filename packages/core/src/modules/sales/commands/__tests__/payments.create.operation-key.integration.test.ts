@@ -297,6 +297,56 @@ describeWithPostgres('sales.payments.create operation key against PostgreSQL', (
     expect(await ledger(orderId)).toEqual([expect.objectContaining({ paymentId: result.paymentId })])
   }, 60_000)
 
+  it('undoes an order edit on an order that carries a keyed payment and keeps the key linked', async () => {
+    const { scope, orderId } = await seedOrder()
+    const bus = new CommandBus()
+    const operationKey = `checkout:${randomUUID()}:payment`
+    const { result } = await createPayment(bus, scope, orderId, { operationKey })
+
+    const edit = await bus.execute('sales.orders.update', {
+      input: { id: orderId, comments: 'edited after the payment' },
+      ctx: buildCtx(scope),
+    })
+    await bus.undo(edit.logEntry!.undoToken!, buildCtx(scope))
+
+    expect((await orm.em.fork().findOne(SalesOrder, { id: orderId }))?.comments ?? null).toBeNull()
+    expect((await payments(orderId)).map((row) => ({ id: row.id, operationKey: row.operationKey }))).toEqual([
+      { id: result.paymentId, operationKey },
+    ])
+    expect(await ledger(orderId)).toEqual([expect.objectContaining({ operationKey, paymentId: result.paymentId })])
+  }, 60_000)
+
+  it('keeps a keyed payment moved to another order answerable: a conflict on the target and a re-link after delete and undo', async () => {
+    const source = await seedOrder()
+    const target = await seedOrder(source.scope)
+    const { scope } = source
+    const bus = new CommandBus()
+    const operationKey = `checkout:${randomUUID()}:payment`
+    const { result } = await createPayment(bus, scope, source.orderId, { operationKey })
+
+    await bus.execute('sales.payments.update', {
+      input: { id: result.paymentId, orderId: target.orderId, ...scope },
+      ctx: buildCtx(scope),
+    })
+    expect((await payments(target.orderId)).map((row) => row.operationKey)).toEqual([operationKey])
+    expect(await ledger(source.orderId)).toEqual([expect.objectContaining({ paymentId: result.paymentId })])
+
+    await expect(createPayment(bus, scope, target.orderId, { operationKey })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_operation_key_conflict' },
+    })
+    expect(await payments(target.orderId)).toHaveLength(1)
+
+    const removal = await bus.execute('sales.payments.delete', {
+      input: { id: result.paymentId, ...scope },
+      ctx: buildCtx(scope),
+    })
+    expect(await ledger(source.orderId)).toEqual([expect.objectContaining({ paymentId: null })])
+    await bus.undo(removal.logEntry!.undoToken!, buildCtx(scope))
+    expect((await payments(target.orderId)).map((row) => row.id)).toEqual([result.paymentId])
+    expect(await ledger(source.orderId)).toEqual([expect.objectContaining({ paymentId: result.paymentId })])
+  }, 60_000)
+
   it('leaves unkeyed payments as before: a repeated reference makes two rows, no ledger rows, and undo, redo and delete work', async () => {
     const { scope, orderId } = await seedOrder()
     const bus = new CommandBus()

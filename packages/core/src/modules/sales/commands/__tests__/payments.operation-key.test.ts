@@ -78,6 +78,10 @@ describe('payment operation key — validators', () => {
     expect(paymentCreateSchema.safeParse({ ...base, operationKey: 'k'.repeat(191) }).success).toBe(true)
   })
 
+  it('reads an explicit null key as no key', () => {
+    expect(paymentCreateSchema.parse({ ...base, operationKey: null }).operationKey).toBeNull()
+  })
+
   it('never carries a key into an update', () => {
     const parsed = paymentUpdateSchema.parse({ id: PAYMENT_ID, operationKey: 'checkout:t1:payment', paymentReference: 'INV-1' })
     expect(parsed).not.toHaveProperty('operationKey')
@@ -283,8 +287,19 @@ describe('sales.payments.create with an operation key', () => {
     },
   )
 
-  it('rethrows a unique violation it cannot answer from the ledger, and any other violation', async () => {
+  it('answers 409 conflict when the order holds the key on a payment moved in from another order', async () => {
     const violation = Object.assign(new Error('duplicate key'), { code: '23505', constraint: PAYMENT_OPERATION_KEY_INDEX })
+    const { em } = buildEm({ afterRollback: null })
+    em.transactional.mockRejectedValue(violation)
+    await expect(create(buildCtx(em).ctx, { operationKey: KEY })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_operation_key_conflict' },
+    })
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows a ledger violation it cannot answer from the ledger, and any other violation', async () => {
+    const violation = Object.assign(new Error('duplicate key'), { code: '23505', constraint: PAYMENT_OPERATION_KEY_LEDGER_UNIQUE })
     const { em } = buildEm({ afterRollback: null })
     em.transactional.mockRejectedValue(violation)
     await expect(create(buildCtx(em).ctx, { operationKey: KEY })).rejects.toBe(violation)
@@ -310,6 +325,22 @@ describe('sales.payments.create with an operation key', () => {
       paymentId: PAYMENT_ID,
       duplicate: true,
     })
+  })
+
+  it('reports a currency that does not match the order before an unresolvable one', async () => {
+    const { em } = buildEm()
+    await expect(create(buildCtx(em, { currencies: {} }).ctx, { operationKey: KEY, currencyCode: 'EUR' })).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'sales.payments.currency_mismatch' },
+    })
+  })
+
+  it('surfaces a failed currency lookup as an error that a retry can clear, not a 400', async () => {
+    const { em, tx } = buildEm()
+    const { ctx, currencyPrecisionService } = buildCtx(em)
+    currencyPrecisionService.getCurrency.mockRejectedValue(new Error('connection reset'))
+    await expect(create(ctx, { operationKey: KEY })).rejects.toMatchObject({ name: 'CurrencyNotResolvedError' })
+    expect(tx.create).not.toHaveBeenCalled()
   })
 })
 

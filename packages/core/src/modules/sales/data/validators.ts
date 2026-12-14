@@ -1232,7 +1232,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
-  operationKey: z.string().trim().min(1).max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).nullish(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),

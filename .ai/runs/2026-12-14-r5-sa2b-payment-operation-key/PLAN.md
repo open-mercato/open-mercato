@@ -20,6 +20,7 @@
 | 2 | 2.1 | Real-Postgres proof of the operation key (parallel creates, undo, redo, delete) | inline | done | ea044f33cd |
 | 2 | 2.2 | Playwright API spec TC-SALES-R5-SA2b | inline | done | pending |
 | 2 | 2.3 | Upgrade note fragment and spec changelog line | inline | done | pending |
+| 3 | 3.1-review-fix | Review fixes: order-graph restore outside the identity map, currency check order, moved keyed payments, null key | inline | done | pending |
 
 ## Goal
 
@@ -112,3 +113,11 @@ Kept from the reference (`git diff b7b5309ccc bdb747c36a -- …/commands/payment
 
 #### Step 2.3 — Upgrade note fragment and spec changelog line
 - `upgrade-notes/unreleased/2026-12-14-sales-payment-operation-key.md`; checkout spec §21 "SA2b implemented" with the clarifications above.
+
+### Phase 3 — review fixes
+
+#### Step 3.1-review-fix — Review fixes: order-graph restore outside the identity map, currency check order, moved keyed payments, null key
+- Blocker (independent review, confirmed on real PG): `retireOrderPaymentOperationKeys` loaded the keyed payments into the identity map after `tx.clear()`, so `restoreOrderGraph` re-created them as UPDATEs of a stale entity and the undo of an order edit failed with a 500 on any order with a keyed payment. The read now uses `disableIdentityMap: true`; a real-PG case (keyed payment → `sales.orders.update` → undo) fails without it.
+- Minor: the currency 400 is checked after `currency_mismatch`, and a failed lookup (an error with a `cause`) is rethrown instead of turning into a 400.
+- Minor: a keyed payment moved to another order: a 23505 on the payments index without a ledger row answers `409 payment_operation_key_conflict` (was a 500); `relinkPaymentOperationKey` falls back to the one retired row with the key. Real-PG case added (index violation recognised by constraint name on real PG).
+- Nit: `operationKey: null` reads as no key (`.nullish()`).

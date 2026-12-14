@@ -73,7 +73,9 @@ export async function retireOrderPaymentOperationKeys(
       organizationId: scope.organizationId,
       operationKey: { $ne: null },
     },
-    { fields: ['id'] },
+    // Kept out of the identity map: the order-graph restore recreates these payments
+    // under the same ids right after they are native-deleted.
+    { fields: ['id'], disableIdentityMap: true },
   )
   await retirePaymentOperationKeys(em, { ...scope, paymentIds: keyed.map((payment) => payment.id) })
 }
@@ -83,15 +85,26 @@ export async function relinkPaymentOperationKey(
   em: EntityManager,
   link: PaymentOperationKeyScope & { orderId: string; operationKey: string; paymentId: string },
 ): Promise<void> {
+  const scope = { tenantId: link.tenantId, organizationId: link.organizationId }
+  const relinked = await em.nativeUpdate(
+    SalesPaymentOperationKey,
+    { ...scope, orderId: link.orderId, operationKey: link.operationKey, paymentId: null },
+    { paymentId: link.paymentId, updatedAt: new Date() },
+  )
+  if (relinked > 0) return
+  if ((await em.count(SalesPaymentOperationKey, { ...scope, paymentId: link.paymentId })) > 0) return
+  // sales.payments.update can move a keyed payment to another order; its ledger row
+  // keeps the order that created it. Re-link that row only when it is the one retired
+  // row with this key.
+  const retired = await em.find(
+    SalesPaymentOperationKey,
+    { ...scope, operationKey: link.operationKey, paymentId: null },
+    { fields: ['id'], limit: 2, disableIdentityMap: true },
+  )
+  if (retired.length !== 1) return
   await em.nativeUpdate(
     SalesPaymentOperationKey,
-    {
-      tenantId: link.tenantId,
-      organizationId: link.organizationId,
-      orderId: link.orderId,
-      operationKey: link.operationKey,
-      paymentId: null,
-    },
+    { ...scope, id: retired[0].id, paymentId: null },
     { paymentId: link.paymentId, updatedAt: new Date() },
   )
 }

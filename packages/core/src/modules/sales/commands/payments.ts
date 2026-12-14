@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import {
@@ -51,6 +51,7 @@ import {
 } from '@open-mercato/shared/lib/decimal'
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import {
+  PAYMENT_OPERATION_KEY_INDEX,
   findPaymentOperationKey,
   isPaymentOperationKeyViolation,
   relinkPaymentOperationKey,
@@ -592,18 +593,46 @@ type Translate = (key: string, fallback: string) => string
 
 type OperationKeyRequest = PaymentScope & { orderId: string; operationKey: string; amount: string; currencyCode: string }
 
+type OperationKeyCurrency = { currency: Currency | null; failure?: unknown }
+
 // Resolved before the transaction opens: a lookup while the order row lock is held
-// would need a second pooled connection per waiting create.
+// would need a second pooled connection per waiting create. Only a fresh create
+// needs it, so the outcome is kept and acted on there.
 async function resolveOperationKeyCurrency(
   container: Parameters<typeof resolveCurrency>[0],
   scope: PaymentScope,
   currencyCode: string,
-): Promise<Currency | null> {
+): Promise<OperationKeyCurrency> {
   try {
-    return await resolveCurrency(container, { ...scope, code: currencyCode })
-  } catch {
-    return null
+    return { currency: await resolveCurrency(container, { ...scope, code: currencyCode }) }
+  } catch (error) {
+    // A lookup that failed (it carries a cause) may succeed on a retry; an unknown or
+    // inactive currency will not.
+    const failed = Boolean(error && typeof error === 'object' && (error as { cause?: unknown }).cause !== undefined)
+    return failed ? { currency: null, failure: error } : { currency: null }
   }
+}
+
+function assertOperationKeyCurrency(resolved: OperationKeyCurrency | null, translate: Translate): Currency {
+  if (resolved?.currency) return resolved.currency
+  if (resolved?.failure !== undefined) throw resolved.failure
+  throw new CrudHttpError(400, {
+    error: translate('sales.payments.operation_key_currency_unresolved', 'The payment currency is not configured for this organization.'),
+    code: 'payment_operation_key_currency_unresolved',
+  })
+}
+
+function operationKeyConflict(request: OperationKeyRequest, translate: Translate): CrudHttpError {
+  const conflict = new CrudHttpError(409, {
+    error: translate('sales.payments.operation_key_conflict', 'This operation key was already used for a payment with a different amount or currency.'),
+    code: 'payment_operation_key_conflict',
+  })
+  reportTelemetryError(conflict, {
+    module: 'sales',
+    code: 'sales.payment_operation_key_conflict',
+    attributes: { tenantId: request.tenantId, organizationId: request.organizationId, orderId: request.orderId },
+  })
+  return conflict
 }
 
 function answerRecordedOperationKey(
@@ -619,16 +648,7 @@ function answerRecordedOperationKey(
       code: 'payment_operation_key_retired',
     })
   }
-  const conflict = new CrudHttpError(409, {
-    error: translate('sales.payments.operation_key_conflict', 'This operation key was already used for a payment with a different amount or currency.'),
-    code: 'payment_operation_key_conflict',
-  })
-  reportTelemetryError(conflict, {
-    module: 'sales',
-    code: 'sales.payment_operation_key_conflict',
-    attributes: { tenantId: request.tenantId, organizationId: request.organizationId, orderId: request.orderId },
-  })
-  throw conflict
+  throw operationKeyConflict(request, translate)
 }
 
 const createPaymentCommand: CommandHandler<
@@ -685,12 +705,6 @@ const createPaymentCommand: CommandHandler<
         // A fast path only: the two unique indexes are the guard.
         const recorded = await findPaymentOperationKey(tx, { ...scope, orderId: order.id, operationKey: operationKeyRequest.operationKey })
         if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
-        if (!operationKeyCurrency) {
-          throw new CrudHttpError(400, {
-            error: translate('sales.payments.operation_key_currency_unresolved', 'The payment currency is not configured for this organization.'),
-            code: 'payment_operation_key_currency_unresolved',
-          })
-        }
       }
       // Guard the parent order's aggregate version (Gap A): a payment mutation
       // recalculates the order totals, so a stale parent must 409 before we touch it.
@@ -723,6 +737,7 @@ const createPaymentCommand: CommandHandler<
           error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
         })
       }
+      const ledgerCurrency = operationKeyRequest ? assertOperationKeyCurrency(operationKeyCurrency, translate) : null
       let paymentMethod = null
       if (input.paymentMethodId) {
         const method = await findOneWithDecryption(tx, SalesPaymentMethod, { id: input.paymentMethodId, ...scope, deletedAt: null }, {}, scope)
@@ -882,7 +897,7 @@ const createPaymentCommand: CommandHandler<
           values: normalizeCustomFieldsInput(input.customFields),
         })
       }
-      if (operationKeyRequest && operationKeyCurrency) {
+      if (operationKeyRequest && ledgerCurrency) {
         if (!payment.id) await tx.flush()
         tx.persist(
           tx.create(SalesPaymentOperationKey, {
@@ -891,7 +906,7 @@ const createPaymentCommand: CommandHandler<
             orderId: order.id,
             operationKey: operationKeyRequest.operationKey,
             paymentId: payment.id,
-            amount: moneyToColumns(createMoney(operationKeyRequest.amount, operationKeyCurrency)),
+            amount: moneyToColumns(createMoney(operationKeyRequest.amount, ledgerCurrency)),
           }),
         )
       }
@@ -904,8 +919,11 @@ const createPaymentCommand: CommandHandler<
       if (!operationKeyRequest || !isPaymentOperationKeyViolation(err)) throw err
       const fresh = (ctx.container.resolve('em') as EntityManager).fork()
       const recorded = await findPaymentOperationKey(fresh, { ...scope, orderId: operationKeyRequest.orderId, operationKey: operationKeyRequest.operationKey })
-      if (!recorded) throw err
-      return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
+      if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
+      // The order already holds a payment with this key that sales.payments.update moved
+      // here from the order that recorded it; this order has no ledger row of its own.
+      if (isUniqueViolation(err, PAYMENT_OPERATION_KEY_INDEX)) throw operationKeyConflict(operationKeyRequest, translate)
+      throw err
     })
     if (committed.recordedPaymentId) {
       statusTransition = null
