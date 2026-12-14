@@ -64,8 +64,8 @@ Implement app-owned npm vector-store providers (`@open-mercato/search/vector/pro
 
 ### Phase 2: Provider packages
 
-- [ ] 2.1 Extract `@open-mercato/vector-store-pgvector` package with host compatibility wrapper
-- [ ] 2.2 Implement and qualify `@open-mercato/vector-store-qdrant` package against a real Qdrant container
+- [x] 2.1 Extract `@open-mercato/vector-store-pgvector` package with host compatibility wrapper — 63a51d1531
+- [x] 2.2 Implement and qualify `@open-mercato/vector-store-qdrant` package against a real Qdrant container — 304943eaed
 
 ### Phase 3: Core search consumer migration & diagnostics APIs
 
