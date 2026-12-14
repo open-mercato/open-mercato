@@ -211,6 +211,20 @@ describe('RecordList', () => {
     expect(within(first).getByRole('button', { name: 'Actions for Warehouse team lead' })).toBeInTheDocument()
   })
 
+  it('runs a row menu action from the keyboard', async () => {
+    const onItemAction = jest.fn()
+    renderList({ ...recordListFixtures.childRecords, onItemAction })
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: 'Actions for Warehouse team lead' }))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    const focused = document.activeElement as HTMLElement
+    expect(focused).toHaveAttribute('cmdk-root')
+    fireEvent.keyDown(focused, { key: 'ArrowDown' })
+    fireEvent.keyDown(focused, { key: 'Enter' })
+    expect(onItemAction).toHaveBeenCalledWith('job-1', 'delete')
+  })
+
   it('keeps a destructive only action out of the inline slot', () => {
     renderList({
       title: 'Jobs',

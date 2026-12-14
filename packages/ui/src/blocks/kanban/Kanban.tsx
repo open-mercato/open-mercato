@@ -132,15 +132,6 @@ function InsertionLine() {
   return <li aria-hidden="true" data-slot="kanban-insertion-line" className="h-0.5 rounded-full bg-primary" />
 }
 
-function focusMenuList(event: Event) {
-  const content = event.currentTarget
-  if (!(content instanceof HTMLElement)) return
-  const list = content.querySelector<HTMLElement>('[cmdk-root]')
-  if (!list) return
-  event.preventDefault()
-  list.focus()
-}
-
 type MoveMenuProps = {
   targets: MoveTarget[]
   disabled: boolean
@@ -162,7 +153,7 @@ function MoveMenu({ targets, disabled, onSelect, t }: MoveMenuProps) {
           <Move aria-hidden="true" />
         </IconButton>
       </DropdownTrigger>
-      <DropdownContent align="end" className="w-72" onOpenAutoFocus={focusMenuList}>
+      <DropdownContent align="end" className="w-72">
         <DropdownCaption>{t('ui.blocks.kanban.moveTo', 'Move to')}</DropdownCaption>
         <DropdownList>
           {targets.map((target) => (
