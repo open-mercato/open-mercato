@@ -294,13 +294,16 @@ function notifyStateListeners(): void {
   for (const listener of Array.from(host.stateListeners)) {
     try {
       listener(diagnostics.state, diagnostics)
-    } catch (error) {
-      logger.warn('Browser event transport state listener error', {
+    } catch {
+      const message = 'Browser event transport state listener error'
+      const code = 'events.browser_transport_state_listener_failed'
+      logger.warn(message, {
         providerId: diagnostics.providerId,
         lane: diagnostics.lane,
         state: diagnostics.state,
-        err: error,
+        code,
       })
+      reportTelemetryError(new Error(message), { module: 'events', code })
     }
   }
 }

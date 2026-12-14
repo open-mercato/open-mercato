@@ -524,7 +524,12 @@ async function ensureCrossProcessListener(): Promise<void> {
       try {
         const parsed = JSON.parse(message.payload) as BridgeEnvelope
         if (!parsed || typeof parsed.event !== 'string') return
-        void dispatchEnvelope(parsed, 'postgres').catch((error: unknown) => logger.warn('Cross-process event boundary rejected', { err: error }))
+        void dispatchEnvelope(parsed, 'postgres').catch(() => {
+          const message = 'Cross-process event boundary rejected'
+          const code = 'events.postgres_dispatch_rejected'
+          logger.warn(message, { code })
+          reportTelemetryError(new Error(message), { module: 'events', code })
+        })
       } catch (error) {
         logger.warn('Failed to parse cross-process bridge payload', { err: error })
       }

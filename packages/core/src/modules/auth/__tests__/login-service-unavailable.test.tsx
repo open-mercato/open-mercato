@@ -18,6 +18,9 @@ jest.mock('next/image', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
+  useLocaleLocked: () => false,
+  useSupportedLocales: () => ['en', 'pl'],
   useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
 

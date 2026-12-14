@@ -28,6 +28,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
@@ -122,7 +123,10 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       externalExecution = isExternalQueueSelected('scheduler-execution')
       queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
     } catch (error) {
-      logger.error('Failed to resolve scheduler execution queue routing', { err: error, scheduleId: schedule.id })
+      const message = 'Failed to resolve scheduler execution queue routing'
+      const code = 'scheduler.execution_routing_failed'
+      logger.error(message, { code, scheduleId: schedule.id })
+      reportTelemetryError(new Error(message), { module: 'scheduler', code })
       return {
         ...details,
         outcome: 'failed',
@@ -223,7 +227,10 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
         })
         return { ...details, outcome: 'enqueued', queueJobId: reservation.queueJobId, error: null }
       } catch (error) {
-        logger.error('Manual trigger occurrence reservation failed', { err: error, scheduleId: schedule.id })
+        const message = 'Manual trigger occurrence reservation failed'
+        const code = 'scheduler.manual_occurrence_reservation_failed'
+        logger.error(message, { code, scheduleId: schedule.id })
+        reportTelemetryError(new Error(message), { module: 'scheduler', code })
         return {
           ...details,
           outcome: 'failed',

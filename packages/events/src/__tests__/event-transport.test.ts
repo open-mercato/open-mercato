@@ -24,6 +24,7 @@ jest.mock('pg', () => ({
   })),
 }))
 
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import {
   CROSS_PROCESS_EVENT_INSTANCE_ID,
@@ -40,6 +41,7 @@ import {
   getBrowserEventTransportState,
   initializeEventTransports,
   onBrowserEventTransportStateChange,
+  reportBrowserEventTransportSubscriptionState,
   resetEventTransportRuntimeForTests,
   type EventTransportDefinition,
   type EventTransportRuntime,
@@ -157,6 +159,26 @@ describe('OSS browser event transport host seam', () => {
   afterEach(async () => {
     await resetEventTransportRuntimeForTests()
     process.env = { ...originalEnv }
+  })
+
+  it('reports a sanitized state listener failure and continues notifying listeners', async () => {
+    await initializeEventTransports([])
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    const unsubscribe = onBrowserEventTransportStateChange(() => { throw new Error('private provider details') })
+    const nextListener = jest.fn()
+    const unsubscribeNext = onBrowserEventTransportStateChange(nextListener)
+    try {
+      reportBrowserEventTransportSubscriptionState('ready')
+      expect(nextListener).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledWith(new Error('Browser event transport state listener error'), {
+        module: 'events', code: 'events.browser_transport_state_listener_failed',
+      })
+    } finally {
+      unsubscribe()
+      unsubscribeNext()
+      unregister()
+    }
   })
 
   it('defaults to ready PostgreSQL bridge when OM_BROWSER_EVENT_TRANSPORT is unset', async () => {
