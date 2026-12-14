@@ -338,6 +338,12 @@ export class StorageDriverFactory {
   private resolveValidatedSync(driverKey: string, config: Record<string, unknown>): StorageDriver {
     if (driverKey === 'legacyPublic') return this.legacyPublicDriver ??= new LegacyPublicStorageDriver()
     if (driverKey === 'local') {
+      try {
+        const preloaded = resolvePreloadedStorageProviderSync('local', { config, trustedPartitionConfig: true })
+        if (preloaded.status === 'resolved') return preloaded.driver
+      } catch {
+        // Fall through to compatibility LocalStorageDriver bridge
+      }
       return this.localDriver ??= new LocalStorageDriver()
     }
     if (isRetiredStorageProviderKeySync(driverKey)) {

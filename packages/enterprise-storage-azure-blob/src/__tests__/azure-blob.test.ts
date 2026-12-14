@@ -1732,6 +1732,21 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         expect(authErr.code).toBe('permission_denied')
       }
 
+      // OM_STORAGE_AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES alias authorizes non-superadmin prefix
+      const aliasEnv = createBaseEnv({
+        OM_STORAGE_AZURE_ACCOUNT_NAME: undefined,
+        OM_STORAGE_AZURE_ACCOUNT_KEY: undefined,
+        OM_STORAGE_AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES: 'UNLISTED_AZ',
+        UNLISTED_AZ_CONNECTION_STRING: tenantConn,
+      })
+      const aliasResolved = resolveAzureBlobAuth({
+        settings: { container: 'attachments' },
+        credentialsEnvPrefix: 'UNLISTED_AZ',
+        env: aliasEnv,
+      })
+      expect(aliasResolved.mode).toBe('connection_string')
+      expect(aliasResolved.accountName).toBe('tenanta')
+
       // Constructor with isSuperAdmin omitted -> permission_denied
       let ctorErr: unknown
       try {

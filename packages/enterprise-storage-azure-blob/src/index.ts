@@ -45,6 +45,8 @@ export const AZURE_BLOB_AUTH_MODES = [
 ] as const
 export const AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_AZURE_ALLOWED_CREDENTIAL_PREFIXES' as const
+export const AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS =
+  'OM_STORAGE_AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES' as const
 
 export const DEFAULT_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 8 * 1024 * 1024 // 8 MiB
 export const MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 256 * 1024 // 256 KiB
@@ -947,7 +949,11 @@ export function readAzureBlobSettingsFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): Record<string, unknown> {
   const allowInternal = isAllowInternalStorageEndpointsEnabled(env)
-  const rawAllowedPrefixes = env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV]?.trim()
+  const mergedAllowedPrefixes = [
+    ...parseAllowedCredentialPrefixes(env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV]),
+    ...parseAllowedCredentialPrefixes(env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]),
+  ]
+  const rawAllowedPrefixes = mergedAllowedPrefixes.length > 0 ? mergedAllowedPrefixes.join(',') : undefined
   return {
     container: env.OM_STORAGE_AZURE_CONTAINER?.trim() || undefined,
     authMode: env.OM_STORAGE_AZURE_AUTH_MODE?.trim().toLowerCase() || undefined,
@@ -1098,6 +1104,7 @@ export function resolveAzureBlobAuth(
         ...(options.allowedCredentialPrefixes ?? []),
         ...(options.settings.allowedCredentialPrefixes ?? []),
         ...parseAllowedCredentialPrefixes(env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV]),
+        ...parseAllowedCredentialPrefixes(env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]),
       ]
       assertCredentialsEnvPrefixAllowed(prefix, {
         allowedPrefixes: mergedAllowlist,
