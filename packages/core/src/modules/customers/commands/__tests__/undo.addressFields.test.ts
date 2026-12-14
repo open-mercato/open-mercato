@@ -9,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
-import { LockMode } from '@mikro-orm/core'
+import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -378,7 +378,8 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     const input = { body: { id: ENTITY_ID } }
     const context = createContext(manager)
     await handler.prepare!(input, context)
-    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, undefined)
+    const entityOptions = kind === 'person' ? undefined : { populate: ['companyProfile'], strategy: LoadStrategy.JOINED }
+    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, entityOptions)
 
     const profile = kind === 'person' ? CustomerPersonProfile : CustomerCompanyProfile
     const options = kind === 'person' ? { populate: ['company'] } : undefined
@@ -399,16 +400,17 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     })
   })
 
-  it('only captures address custom values for parent deletion and decodes the decrypted JSON', async () => {
+  it('omits addresses from update snapshots and decodes their custom values for delete undo', async () => {
     const { manager, state } = createManager(kind, true)
     state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
     const ctx = createContext(manager)
     const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
     const update = commandRegistry.get(`${commands}.update`) as CommandHandler
     const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
-    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before
     const deleteSnapshot = (await remove.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
-    expect(updateSnapshot.addresses[0]).not.toHaveProperty('addressCustomValues')
+    expect(updateSnapshot).toBeDefined()
+    expect(updateSnapshot).not.toHaveProperty('addresses')
     expect(deleteSnapshot.addresses[0].addressCustomValues).toEqual({ delivery_note: 'Reception' })
   })
 

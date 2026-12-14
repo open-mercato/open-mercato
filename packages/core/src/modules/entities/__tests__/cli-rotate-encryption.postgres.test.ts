@@ -62,7 +62,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
   beforeAll(async () => {
     pool = new Pool({ connectionString: databaseUrl, options: '-c search_path=' + schema + ',public' })
     await pool.query('CREATE SCHEMA "' + schema + '"')
-    await pool.query('CREATE TABLE access_logs (id text PRIMARY KEY, tenant_id text, organization_id text, context_json jsonb, legacy_json json)')
+    await pool.query('CREATE TABLE access_logs (id text PRIMARY KEY, tenant_id uuid, organization_id uuid, context_json jsonb, legacy_json json)')
     await pool.query('CREATE TABLE encryption_maps (id text PRIMARY KEY, entity_id text, tenant_id uuid, organization_id uuid, fields_json jsonb, is_active boolean, deleted_at timestamptz, created_at timestamptz)')
     const fieldsJson = [{ field: 'context_json' }, { field: 'legacy_json' }]
     const map = Object.assign(new EncryptionMap(), { entityId: 'audit_logs:access_log', tenantId, organizationId, fieldsJson })
@@ -73,8 +73,11 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const metadata = {
       className: 'AccessLog', name: 'AccessLog', tableName: 'access_logs', schema, primaryKeys: ['id'],
       properties: {
+        tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+        organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
         contextJson: { name: 'contextJson', fieldNames: ['context_json'], columnTypes: ['jsonb'] },
         legacyJson: { name: 'legacyJson', fieldNames: ['legacy_json'], columnTypes: ['json'] },
+        resourceId: { name: 'resourceId', fieldNames: ['resource_id'], columnTypes: ['text'] },
       },
     }
     const execute = async (sql: string, parameters: unknown[] = []) => {
@@ -143,6 +146,111 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const commands = (await import('../cli')).default
     await commands.find((candidate) => candidate.command === command)!.run([...scope, ...flags])
   }
+
+  test('previews and rotates organization-less audit rows covered by an active map for their tenant', async () => {
+    mockDeclaredMaps = [{ entityId: 'audit_logs:access_log', fields: [{ field: 'context_json' }] }]
+    const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const plaintext = '{"fixture":"audit context","exact":9007199254740993}'
+    const original = encryptWithAesGcm(plaintext, previousKey).raw
+    await pool.query('INSERT INTO access_logs VALUES ($1,$2,NULL,$3,NULL),($4,$2,NULL,$5,NULL)', [
+      'aggregate', tenantId, JSON.stringify(original), 'plaintext', plaintext,
+    ])
+    const commands = (await import('../cli')).default
+    const rotate = commands.find((candidate) => candidate.command === 'rotate-encryption-key')!
+    const previous = process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = oldRoot
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const read = async () => (await pool.query('SELECT id, context_json FROM access_logs ORDER BY id')).rows
+    const before = await read()
+    try {
+      await rotate.run(['--tenant', tenantId, '--org', organizationId, '--dry-run'])
+      expect(log).not.toHaveBeenCalledWith(expect.stringContaining('org=null'))
+      for (const [rowTenant, rowOrganization] of [[randomUUID(), null], [tenantId, randomUUID()]] as const) {
+        await pool.query('INSERT INTO access_logs VALUES ($1,$2,$3,$4,NULL)', ['uncovered', rowTenant, rowOrganization, JSON.stringify(original)])
+        const uncovered = await read()
+        await expect(rotate.run(['--dry-run'])).rejects.toThrow('lack a tenant encryption map')
+        expect(await read()).toEqual(uncovered)
+        await pool.query('DELETE FROM access_logs WHERE id = $1', ['uncovered'])
+      }
+      await pool.query('UPDATE encryption_maps SET is_active = false WHERE id = $1', ['test-map'])
+      try {
+        await expect(rotate.run(['--tenant', tenantId, '--dry-run'])).rejects.toThrow('lack a tenant encryption map')
+        expect(await read()).toEqual(before)
+      } finally {
+        await pool.query('UPDATE encryption_maps SET is_active = true WHERE id = $1', ['test-map'])
+      }
+      for (const flags of [[], ['--tenant', tenantId]]) {
+        await rotate.run([...flags, '--dry-run'])
+        expect(log).toHaveBeenCalledWith(expect.stringContaining('Encrypted 1 record(s) for audit_logs:access_log org=null'))
+        expect(await read()).toEqual(before)
+        log.mockClear()
+      }
+      await rotate.run(['--tenant', tenantId, '--acknowledge-unprotected-key-rotation'])
+      const after = await read()
+      expect(decryptWithAesGcm(after[0].context_json, mockKey)).toBe(plaintext)
+      expect(after[1]).toEqual(before[1])
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = previous
+      log.mockRestore()
+    }
+  })
+
+  test('counts and writes a mixed tenant/organization null-scope audit row only once', async () => {
+    mockDeclaredMaps = [{ entityId: 'audit_logs:access_log', fields: [{ field: 'context_json' }, { field: 'resource_id' }] }]
+    const fieldsJson = [{ field: 'resource_id' }]
+    stockMaps.push(Object.assign(new EncryptionMap(), {
+      id: 'tenant-audit-map', entityId: 'audit_logs:access_log', tenantId, organizationId: null, fieldsJson,
+    }))
+    const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const contextPlaintext = '{"fixture":"mixed audit context"}'
+    const resourcePlaintext = 'mixed-audit-resource'
+    const contextCiphertext = encryptWithAesGcm(contextPlaintext, previousKey).raw
+    const resourceCiphertext = encryptWithAesGcm(resourcePlaintext, previousKey).raw
+    const previous = process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = oldRoot
+
+    try {
+      await pool.query('ALTER TABLE access_logs ADD COLUMN resource_id text')
+      await pool.query('CREATE TABLE rotation_write_counts(id text)')
+      await pool.query(`CREATE FUNCTION count_rotation_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN INSERT INTO rotation_write_counts VALUES (NEW.id); RETURN NEW; END $$`)
+      await pool.query('CREATE TRIGGER count_rotation_write AFTER UPDATE ON access_logs FOR EACH ROW EXECUTE FUNCTION count_rotation_write()')
+      await pool.query('INSERT INTO encryption_maps VALUES ($1,$2,$3,NULL,$4,true,NULL,now())',
+        ['tenant-audit-map', 'audit_logs:access_log', tenantId, JSON.stringify(fieldsJson)])
+      await pool.query('INSERT INTO access_logs(id,tenant_id,organization_id,context_json,resource_id) VALUES ($1,$2,NULL,$3,$4)',
+        ['mixed', tenantId, JSON.stringify(contextCiphertext), resourceCiphertext])
+      const read = async () => (await pool.query<{ context_json: string; resource_id: string }>(
+        'SELECT context_json,resource_id FROM access_logs WHERE id=$1', ['mixed'],
+      )).rows[0]
+      const writes = async () => Number((await pool.query<{ count: string }>('SELECT count(*) AS count FROM rotation_write_counts')).rows[0].count)
+      const before = await read()
+      const rotate = (await import('../cli')).default.find(candidate => candidate.command === 'rotate-encryption-key')!
+
+      await rotate.run(['--tenant', tenantId, '--dry-run'])
+      expect(log).toHaveBeenCalledWith('Encrypted 1 record(s) across mapped entities.')
+      expect(await read()).toEqual(before)
+      expect(await writes()).toBe(0)
+      log.mockClear()
+
+      await rotate.run(['--tenant', tenantId, '--acknowledge-unprotected-key-rotation'])
+      expect(log).toHaveBeenCalledWith('Encrypted 1 record(s) across mapped entities.')
+      expect(await writes()).toBe(1)
+      const after = await read()
+      expect(decryptWithAesGcm(after.context_json, mockKey)).toBe(contextPlaintext)
+      expect(decryptWithAesGcm(after.resource_id, mockKey)).toBe(resourcePlaintext)
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = previous
+      log.mockRestore()
+      await pool.query('DROP TRIGGER IF EXISTS count_rotation_write ON access_logs')
+      await pool.query('DROP FUNCTION IF EXISTS count_rotation_write()')
+      await pool.query('DROP TABLE IF EXISTS rotation_write_counts')
+      await pool.query('ALTER TABLE access_logs DROP COLUMN IF EXISTS resource_id')
+      await pool.query('DELETE FROM encryption_maps WHERE id=$1', ['tenant-audit-map'])
+    }
+  })
 
   test('rotates system records only for an unscoped run and refuses mapless tenant ciphertext before writing', async () => {
     mockDeclaredMaps = [
