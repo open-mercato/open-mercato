@@ -1,0 +1,626 @@
+import {
+  QdrantClientError,
+  QdrantRestClient,
+  type QdrantFilter,
+  type QdrantFilterCondition,
+} from './client'
+import { computeQdrantPointId } from './uuidv5'
+
+export type QdrantDriverSettings = {
+  readonly url: string
+  readonly apiKey?: string
+  readonly collection: string
+  readonly dimension: number
+  readonly distance: 'Cosine' | 'Euclid' | 'Dot'
+  readonly timeoutMs: number
+  readonly fetchImpl?: typeof fetch
+  readonly healthCacheTtlMs?: number
+}
+
+export type QdrantDriverDocument = {
+  entityId: string
+  recordId: string
+  tenantId: string
+  organizationId?: string | null
+  checksum: string
+  embedding: number[]
+  url?: string | null
+  presenter?: unknown | null
+  links?: unknown[] | null
+  payload?: Record<string, unknown> | null
+  driverId: 'pgvector' | 'qdrant' | 'chromadb'
+  resultTitle: string
+  resultSubtitle?: string | null
+  resultIcon?: string | null
+  resultBadge?: string | null
+  resultSnapshot?: string | null
+  primaryLinkHref?: string | null
+  primaryLinkLabel?: string | null
+}
+
+export type QdrantDriverQuery = {
+  vector: number[]
+  limit?: number
+  filter?: {
+    entityIds?: string[]
+    organizationId?: string | null
+    organizationIds?: string[] | null
+    tenantId: string
+    indexDocFilter?: unknown
+    accessRestrictions?: unknown
+  }
+}
+
+export type QdrantDriverQueryResult = {
+  entityId: string
+  recordId: string
+  organizationId?: string | null
+  score: number
+  checksum: string
+  url?: string | null
+  presenter?: any | null
+  links?: any[] | null
+  payload?: Record<string, unknown> | null
+  resultTitle: string
+  resultSubtitle?: string | null
+  resultIcon?: string | null
+  resultBadge?: string | null
+  resultSnapshot?: string | null
+  primaryLinkHref?: string | null
+  primaryLinkLabel?: string | null
+}
+
+export type QdrantDriverListParams = {
+  tenantId: string
+  organizationId?: string | null
+  organizationIds?: string[] | null
+  entityId?: string
+  limit?: number
+  offset?: number
+  orderBy?: 'created' | 'updated'
+  entityAccess?: Array<{ organizationId: string | null; entityIds: string[] | null }>
+}
+
+export type QdrantDriverCountParams = {
+  tenantId: string
+  organizationId?: string | null
+  entityId?: string
+}
+
+export type QdrantDriverRemoveOrphansParams = {
+  entityId: string
+  tenantId?: string | null
+  organizationId?: string | null
+  olderThan: Date
+}
+
+export type QdrantIndexEntry = {
+  entityId: string
+  recordId: string
+  driverId: 'qdrant'
+  tenantId: string
+  organizationId: string | null
+  checksum: string
+  url: string | null
+  presenter: any | null
+  links: any[] | null
+  payload: Record<string, unknown> | null
+  metadata: Record<string, unknown> | null
+  resultTitle: string
+  resultSubtitle: string | null
+  resultIcon: string | null
+  resultBadge: string | null
+  resultSnapshot: string | null
+  primaryLinkHref: string | null
+  primaryLinkLabel: string | null
+  createdAt: string
+  updatedAt: string
+  score: null
+}
+
+export type QdrantDriverStatus = {
+  available: boolean
+  reason?: string
+}
+
+export type QdrantVectorDriver = {
+  readonly id: 'qdrant'
+  readonly supportsIndexDocFilter: false
+  readonly supportsAccessTerms: false
+  ensureReady(): Promise<void>
+  close(): Promise<void>
+  isHealthy(): Promise<boolean>
+  getStatus(options?: { fresh?: boolean; timeoutMs?: number }): Promise<QdrantDriverStatus>
+  upsert(doc: QdrantDriverDocument): Promise<void>
+  delete(entityId: string, recordId: string, tenantId: string): Promise<void>
+  deleteForPrivacy(entityId: string, recordId: string, tenantId: string): Promise<void>
+  getChecksum(entityId: string, recordId: string, tenantId: string): Promise<string | null>
+  purge(entityId: string, tenantId: string, organizationId?: string | null): Promise<void>
+  query(input: QdrantDriverQuery): Promise<QdrantDriverQueryResult[]>
+  list(params: QdrantDriverListParams): Promise<QdrantIndexEntry[]>
+  count(params: QdrantDriverCountParams): Promise<number>
+  removeOrphans(params: QdrantDriverRemoveOrphansParams): Promise<number>
+  getTableDimension(): Promise<number | null>
+  recreateWithDimension(newDimension: number): Promise<void>
+}
+
+const DRIVER_ID = 'qdrant' as const
+const DEFAULT_HEALTH_CACHE_TTL_MS = 15_000
+const MAX_LIST_LIMIT = 200
+const LIST_TIE_BUFFER = 64
+const MAX_SCROLL_WINDOW = 10_000
+
+function normalizeOrganizationId(value?: string | null): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function normalizeOrganizationIds(
+  single?: string | null,
+  list?: string[] | null,
+): string[] | null {
+  const normalizedSingle = normalizeOrganizationId(single)
+  if (normalizedSingle) return [normalizedSingle]
+  if (!Array.isArray(list)) return null
+  return Array.from(
+    new Set(
+      list
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter((value) => value.length > 0),
+    ),
+  )
+}
+
+function sanitizeVector(values: number[]): number[] {
+  return values.map((value) => (Number.isFinite(value) ? value : 0))
+}
+
+function readStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+function readObjectOrNull(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function readArrayOrNull(value: unknown): unknown[] | null {
+  return Array.isArray(value) ? value : null
+}
+
+function readNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function buildEntityAccessCondition(
+  entityAccess: Array<{ organizationId: string | null; entityIds: string[] | null }>,
+): { kind: 'empty' } | { kind: 'unrestricted' } | { kind: 'condition'; condition: QdrantFilterCondition } {
+  if (entityAccess.length === 0) {
+    return { kind: 'empty' }
+  }
+  const branches: QdrantFilterCondition[] = []
+  for (const entry of entityAccess) {
+    const orgId = normalizeOrganizationId(entry.organizationId)
+    const must: QdrantFilterCondition[] = []
+    if (orgId !== null) {
+      must.push({ key: 'organization_id', match: { value: orgId } })
+    }
+    if (entry.entityIds !== null) {
+      if (entry.entityIds.length === 0) {
+        continue
+      }
+      must.push({ key: 'entity_id', match: { any: entry.entityIds } })
+    }
+    if (must.length === 0) {
+      return { kind: 'unrestricted' }
+    }
+    branches.push({ must })
+  }
+  if (branches.length === 0) {
+    return { kind: 'empty' }
+  }
+  return { kind: 'condition', condition: { should: branches } }
+}
+
+export function createQdrantVectorDriver(settings: QdrantDriverSettings): QdrantVectorDriver {
+  const client = new QdrantRestClient({
+    url: settings.url,
+    apiKey: settings.apiKey,
+    timeoutMs: settings.timeoutMs,
+    fetchImpl: settings.fetchImpl,
+  })
+  const collection = settings.collection
+  const healthCacheTtlMs = settings.healthCacheTtlMs ?? DEFAULT_HEALTH_CACHE_TTL_MS
+
+  let closed = false
+  let readyPromise: Promise<void> | null = null
+  let cachedStatus: { value: QdrantDriverStatus; at: number } | null = null
+
+  const assertOpen = () => {
+    if (closed) {
+      throw new QdrantClientError('store_unreachable')
+    }
+  }
+
+  const ensureCollectionAndIndexes = async (): Promise<void> => {
+    const existing = await client.getCollection(collection)
+    if (!existing) {
+      await client.createCollection(collection, settings.dimension, settings.distance)
+    }
+    await Promise.all([
+      client.createPayloadIndex(collection, 'tenant_id', { type: 'keyword', is_tenant: true }),
+      client.createPayloadIndex(collection, 'organization_id', 'keyword'),
+      client.createPayloadIndex(collection, 'entity_id', 'keyword'),
+      client.createPayloadIndex(collection, 'updated_at_ms', 'integer'),
+      client.createPayloadIndex(collection, 'created_at_ms', 'integer'),
+    ])
+  }
+
+  const ensureReady = async (): Promise<void> => {
+    assertOpen()
+    if (!readyPromise) {
+      readyPromise = ensureCollectionAndIndexes()
+        .then(() => {
+          cachedStatus = { value: { available: true }, at: Date.now() }
+        })
+        .catch((error) => {
+          readyPromise = null
+          const reason = error instanceof QdrantClientError ? error.reasonCode : 'store_unreachable'
+          cachedStatus = { value: { available: false, reason }, at: Date.now() }
+          throw error
+        })
+    }
+    return readyPromise
+  }
+
+  const getStatus = async (options?: {
+    fresh?: boolean
+    timeoutMs?: number
+  }): Promise<QdrantDriverStatus> => {
+    if (closed) {
+      return { available: false, reason: 'store_unreachable' }
+    }
+    if (
+      !options?.fresh
+      && cachedStatus
+      && Date.now() - cachedStatus.at < healthCacheTtlMs
+    ) {
+      return cachedStatus.value
+    }
+    try {
+      await client.checkReady(options?.timeoutMs)
+      const value: QdrantDriverStatus = { available: true }
+      cachedStatus = { value, at: Date.now() }
+      return value
+    } catch (error) {
+      const reason = error instanceof QdrantClientError ? error.reasonCode : 'store_unreachable'
+      const value: QdrantDriverStatus = { available: false, reason }
+      cachedStatus = { value, at: Date.now() }
+      return value
+    }
+  }
+
+  const isHealthy = async (): Promise<boolean> => (await getStatus()).available
+
+  const upsert = async (doc: QdrantDriverDocument): Promise<void> => {
+    await ensureReady()
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const pointId = computeQdrantPointId(doc.tenantId, doc.entityId, doc.recordId)
+    await client.upsertPoint(collection, {
+      id: pointId,
+      vector: sanitizeVector(doc.embedding),
+      payload: {
+        driver_id: DRIVER_ID,
+        entity_id: doc.entityId,
+        record_id: doc.recordId,
+        tenant_id: doc.tenantId,
+        organization_id: normalizeOrganizationId(doc.organizationId),
+        checksum: doc.checksum,
+        url: doc.url ?? null,
+        presenter: doc.presenter ?? null,
+        links: doc.links ?? null,
+        payload: doc.payload ?? null,
+        result_title: doc.resultTitle,
+        result_subtitle: doc.resultSubtitle ?? null,
+        result_icon: doc.resultIcon ?? null,
+        result_badge: doc.resultBadge ?? null,
+        result_snapshot: doc.resultSnapshot ?? null,
+        primary_link_href: doc.primaryLinkHref ?? null,
+        primary_link_label: doc.primaryLinkLabel ?? null,
+        created_at: nowIso,
+        updated_at: nowIso,
+        created_at_ms: nowMs,
+        updated_at_ms: nowMs,
+      },
+    })
+  }
+
+  const remove = async (entityId: string, recordId: string, tenantId: string): Promise<void> => {
+    await ensureReady()
+    const pointId = computeQdrantPointId(tenantId, entityId, recordId)
+    await client.deletePointsByIds(collection, [pointId])
+  }
+
+  const deleteForPrivacy = async (
+    entityId: string,
+    recordId: string,
+    tenantId: string,
+  ): Promise<void> => {
+    assertOpen()
+    const pointId = computeQdrantPointId(tenantId, entityId, recordId)
+    await client.deletePointsByIds(collection, [pointId], { allowMissingCollection: true })
+  }
+
+  const getChecksum = async (
+    entityId: string,
+    recordId: string,
+    tenantId: string,
+  ): Promise<string | null> => {
+    await ensureReady()
+    const pointId = computeQdrantPointId(tenantId, entityId, recordId)
+    const point = await client.getPoint(collection, pointId)
+    const p = point?.payload
+    if (!p) return null
+    if (p.tenant_id !== tenantId || p.entity_id !== entityId || p.record_id !== recordId) {
+      return null
+    }
+    return typeof p.checksum === 'string' ? p.checksum : null
+  }
+
+  const purge = async (
+    entityId: string,
+    tenantId: string,
+    organizationId?: string | null,
+  ): Promise<void> => {
+    await ensureReady()
+    const must: QdrantFilterCondition[] = [
+      { key: 'tenant_id', match: { value: tenantId } },
+      { key: 'entity_id', match: { value: entityId } },
+    ]
+    const normalizedOrgId = normalizeOrganizationId(organizationId)
+    if (normalizedOrgId !== null) {
+      must.push({ key: 'organization_id', match: { value: normalizedOrgId } })
+    }
+    await client.deletePointsByFilter(collection, { must })
+  }
+
+  const query = async (input: QdrantDriverQuery): Promise<QdrantDriverQueryResult[]> => {
+    await ensureReady()
+    const filter = input.filter ?? { tenantId: '' }
+    const orgIds = normalizeOrganizationIds(filter.organizationId, filter.organizationIds)
+    if (orgIds && orgIds.length === 0) {
+      return []
+    }
+
+    const must: QdrantFilterCondition[] = [{ key: 'tenant_id', match: { value: filter.tenantId } }]
+    if (orgIds) {
+      if (orgIds.length === 1) {
+        must.push({ key: 'organization_id', match: { value: orgIds[0] } })
+      } else {
+        must.push({ key: 'organization_id', match: { any: orgIds } })
+      }
+    }
+    if (Array.isArray(filter.entityIds) && filter.entityIds.length > 0) {
+      must.push({ key: 'entity_id', match: { any: filter.entityIds } })
+    }
+
+    const hits = await client.searchPoints(collection, {
+      vector: sanitizeVector(input.vector),
+      limit: Math.max(1, input.limit ?? 20),
+      filter: { must },
+    })
+
+    const results: QdrantDriverQueryResult[] = []
+    for (const hit of hits) {
+      const p = hit.payload
+      if (!p) continue
+      const entityId = readStringOrNull(p.entity_id)
+      const recordId = readStringOrNull(p.record_id)
+      const hitTenantId = readStringOrNull(p.tenant_id)
+      if (!entityId || !recordId || hitTenantId !== filter.tenantId) continue
+      const orgId = readStringOrNull(p.organization_id)
+      if (orgIds && (!orgId || !orgIds.includes(orgId))) continue
+      if (Array.isArray(filter.entityIds) && filter.entityIds.length > 0 && !filter.entityIds.includes(entityId)) {
+        continue
+      }
+      results.push({
+        entityId,
+        recordId,
+        organizationId: orgId,
+        checksum: readStringOrNull(p.checksum) ?? '',
+        url: readStringOrNull(p.url),
+        presenter: p.presenter ?? null,
+        links: readArrayOrNull(p.links),
+        payload: readObjectOrNull(p.payload),
+        resultTitle: readStringOrNull(p.result_title) ?? '',
+        resultSubtitle: readStringOrNull(p.result_subtitle),
+        resultIcon: readStringOrNull(p.result_icon),
+        resultBadge: readStringOrNull(p.result_badge),
+        resultSnapshot: readStringOrNull(p.result_snapshot),
+        primaryLinkHref: readStringOrNull(p.primary_link_href),
+        primaryLinkLabel: readStringOrNull(p.primary_link_label),
+        score: typeof hit.score === 'number' && Number.isFinite(hit.score) ? hit.score : 0,
+      })
+    }
+    return results
+  }
+
+  const list = async (params: QdrantDriverListParams): Promise<QdrantIndexEntry[]> => {
+    await ensureReady()
+    const limit = Math.max(1, Math.min(params.limit ?? 50, MAX_LIST_LIMIT))
+    const offset = Math.max(0, params.offset ?? 0)
+    const orderKey = params.orderBy === 'created' ? 'created_at_ms' : 'updated_at_ms'
+
+    const orgIds = normalizeOrganizationIds(params.organizationId, params.organizationIds)
+    if (orgIds && orgIds.length === 0) {
+      return []
+    }
+
+    const must: QdrantFilterCondition[] = [{ key: 'tenant_id', match: { value: params.tenantId } }]
+    if (orgIds) {
+      if (orgIds.length === 1) {
+        must.push({ key: 'organization_id', match: { value: orgIds[0] } })
+      } else {
+        must.push({ key: 'organization_id', match: { any: orgIds } })
+      }
+    }
+    if (params.entityId) {
+      must.push({ key: 'entity_id', match: { value: params.entityId } })
+    }
+    if (params.entityAccess !== undefined) {
+      const access = buildEntityAccessCondition(params.entityAccess)
+      if (access.kind === 'empty') return []
+      if (access.kind === 'condition') {
+        must.push(access.condition)
+      }
+    }
+
+    const windowSize = Math.min(offset + limit + LIST_TIE_BUFFER, MAX_SCROLL_WINDOW)
+    const points = await client.scrollPoints(collection, {
+      filter: { must },
+      limit: windowSize,
+      orderBy: { key: orderKey, direction: 'desc' },
+    })
+
+    const mapped = points
+      .map((point) => {
+        const p = point.payload
+        if (!p) return null
+        const entityId = readStringOrNull(p.entity_id)
+        const recordId = readStringOrNull(p.record_id)
+        const tenantId = readStringOrNull(p.tenant_id)
+        if (!entityId || !recordId || tenantId !== params.tenantId) return null
+        const createdAtMs = readNumber(p.created_at_ms, 0)
+        const updatedAtMs = readNumber(p.updated_at_ms, createdAtMs)
+        const payload = readObjectOrNull(p.payload)
+        const entry: QdrantIndexEntry = {
+          entityId,
+          recordId,
+          driverId: DRIVER_ID,
+          tenantId,
+          organizationId: readStringOrNull(p.organization_id),
+          checksum: readStringOrNull(p.checksum) ?? '',
+          url: readStringOrNull(p.url),
+          presenter: p.presenter ?? null,
+          links: readArrayOrNull(p.links),
+          payload,
+          metadata: payload,
+          resultTitle: readStringOrNull(p.result_title) ?? '',
+          resultSubtitle: readStringOrNull(p.result_subtitle),
+          resultIcon: readStringOrNull(p.result_icon),
+          resultBadge: readStringOrNull(p.result_badge),
+          resultSnapshot: readStringOrNull(p.result_snapshot),
+          primaryLinkHref: readStringOrNull(p.primary_link_href),
+          primaryLinkLabel: readStringOrNull(p.primary_link_label),
+          createdAt: readStringOrNull(p.created_at) ?? new Date(createdAtMs).toISOString(),
+          updatedAt: readStringOrNull(p.updated_at) ?? new Date(updatedAtMs).toISOString(),
+          score: null,
+        }
+        return {
+          sortMs: params.orderBy === 'created' ? createdAtMs : updatedAtMs,
+          entry,
+        }
+      })
+      .filter((item): item is { sortMs: number; entry: QdrantIndexEntry } => item !== null)
+
+    mapped.sort((a, b) => {
+      if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs
+      if (a.entry.entityId !== b.entry.entityId) {
+        return a.entry.entityId.localeCompare(b.entry.entityId)
+      }
+      return a.entry.recordId.localeCompare(b.entry.recordId)
+    })
+
+    return mapped.slice(offset, offset + limit).map((item) => item.entry)
+  }
+
+  const count = async (params: QdrantDriverCountParams): Promise<number> => {
+    await ensureReady()
+    const must: QdrantFilterCondition[] = [{ key: 'tenant_id', match: { value: params.tenantId } }]
+    const orgId = normalizeOrganizationId(params.organizationId)
+    if (orgId !== null) {
+      must.push({ key: 'organization_id', match: { value: orgId } })
+    }
+    if (params.entityId) {
+      must.push({ key: 'entity_id', match: { value: params.entityId } })
+    }
+    return client.countPoints(collection, { must })
+  }
+
+  const removeOrphans = async (params: QdrantDriverRemoveOrphansParams): Promise<number> => {
+    await ensureReady()
+    const cutoffMs = (
+      params.olderThan instanceof Date ? params.olderThan : new Date(params.olderThan)
+    ).getTime()
+    const must: QdrantFilterCondition[] = [
+      { key: 'entity_id', match: { value: params.entityId } },
+      { key: 'updated_at_ms', range: { lt: cutoffMs } },
+    ]
+    if (params.tenantId !== undefined) {
+      if (params.tenantId === null) {
+        must.push({ is_null: { key: 'tenant_id' } })
+      } else {
+        must.push({ key: 'tenant_id', match: { value: params.tenantId } })
+      }
+    }
+    if (params.organizationId !== undefined) {
+      if (params.organizationId === null) {
+        must.push({ is_null: { key: 'organization_id' } })
+      } else {
+        must.push({ key: 'organization_id', match: { value: params.organizationId } })
+      }
+    }
+    const filter: QdrantFilter = { must }
+    const matching = await client.countPoints(collection, filter)
+    if (matching > 0) {
+      await client.deletePointsByFilter(collection, filter)
+    }
+    return matching
+  }
+
+  const getTableDimension = async (): Promise<number | null> => {
+    assertOpen()
+    const info = await client.getCollection(collection)
+    return info?.vectorSize ?? null
+  }
+
+  const recreateWithDimension = async (newDimension: number): Promise<void> => {
+    const currentDimension = await getTableDimension()
+    if (currentDimension !== null && currentDimension !== newDimension) {
+      throw new Error(
+        '[internal] Changing the Qdrant collection dimension requires recreating the collection through operator-managed migration',
+      )
+    }
+    await ensureReady()
+  }
+
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    readyPromise = null
+    cachedStatus = null
+    client.close()
+  }
+
+  return {
+    id: DRIVER_ID,
+    supportsIndexDocFilter: false,
+    supportsAccessTerms: false,
+    ensureReady,
+    close,
+    isHealthy,
+    getStatus,
+    upsert,
+    delete: remove,
+    deleteForPrivacy,
+    getChecksum,
+    purge,
+    query,
+    list,
+    count,
+    removeOrphans,
+    getTableDimension,
+    recreateWithDimension,
+  }
+}
