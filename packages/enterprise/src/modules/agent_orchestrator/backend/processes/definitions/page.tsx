@@ -6,8 +6,9 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { z } from 'zod'
 import { Plus, Bot, Workflow as WorkflowIcon, CalendarClock, Hand, Radio, X, TriangleAlert } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
-import { RowActions } from '@open-mercato/ui/backend/RowActions'
+import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import {
   CrudForm,
@@ -29,6 +30,7 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatRelativeAge } from '../../../components/types'
 import { useProcessDefinitionsLiveUpdates } from '../../../components/useProcessDefinitionsLiveUpdates'
@@ -363,6 +365,8 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
 export default function ProcessDefinitionsPage() {
   const t = useT()
   const router = useRouter()
+  const { features } = useBackendChromePolicy()
+  const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -408,6 +412,7 @@ export default function ProcessDefinitionsPage() {
   )
 
   React.useEffect(() => {
+    if (!canManage) return
     let cancelled = false
     void apiCall<{ items?: Array<Record<string, unknown>> }>(
       '/api/agent_orchestrator/agents',
@@ -460,9 +465,10 @@ export default function ProcessDefinitionsPage() {
       )
     })
     return () => { cancelled = true }
-  }, [])
+  }, [canManage])
 
   const toggleEnabled = React.useCallback(async (row: ProcessDefinitionRow, next: boolean) => {
+    if (!canManage) return
     setRows((prev) => prev.map((item) => (item.id === row.id ? { ...item, enabled: next } : item)))
     try {
       await withScopedApiRequestHeaders(
@@ -484,7 +490,7 @@ export default function ProcessDefinitionsPage() {
       if (surfaceRecordConflict(err, t)) return
       flash(t('agent_orchestrator.processDefinitions.flash.toggleError'), 'error')
     }
-  }, [load, t])
+  }, [canManage, load, t])
 
   const formSchema = React.useMemo(
     () =>
@@ -697,7 +703,7 @@ export default function ProcessDefinitionsPage() {
         accessorKey: 'enabled',
         header: t('agent_orchestrator.processDefinitions.list.col.enabled'),
         enableSorting: false,
-        cell: ({ row }) => (
+        cell: ({ row }) => canManage ? (
           <div className="flex items-center" onClick={(event) => event.stopPropagation()}>
             <Switch
               checked={row.original.enabled}
@@ -705,10 +711,16 @@ export default function ProcessDefinitionsPage() {
               aria-label={t('agent_orchestrator.processDefinitions.list.col.enabled')}
             />
           </div>
+        ) : (
+          <StatusBadge variant={row.original.enabled ? 'success' : 'neutral'}>
+            {row.original.enabled
+              ? t('agent_orchestrator.processDefinitions.list.col.enabled')
+              : t('agent_orchestrator.processDefinitions.detail.disabled')}
+          </StatusBadge>
         ),
       },
     ],
-    [t, toggleEnabled],
+    [canManage, t, toggleEnabled],
   )
 
   function buildBody(values: FormValues): Record<string, unknown> {
@@ -737,7 +749,7 @@ export default function ProcessDefinitionsPage() {
     }
   }
 
-  if (mode !== 'list') {
+  if (canManage && mode !== 'list') {
     const isEdit = mode === 'edit' && editing
     const initialValues: Partial<FormValues> = isEdit
       ? {
@@ -839,10 +851,12 @@ export default function ProcessDefinitionsPage() {
             <h1 className="text-lg font-semibold">{t('agent_orchestrator.processDefinitions.list.title')}</h1>
             <p className="text-sm text-muted-foreground">{t('agent_orchestrator.processDefinitions.list.subtitle')}</p>
           </div>
-          <Button size="sm" onClick={() => { setEditing(null); setMode('create') }}>
-            <Plus className="mr-2 size-4" />
-            {t('agent_orchestrator.processDefinitions.actions.new')}
-          </Button>
+          {canManage ? (
+            <Button size="sm" onClick={() => { setEditing(null); setMode('create') }}>
+              <Plus className="mr-2 size-4" />
+              {t('agent_orchestrator.processDefinitions.actions.new')}
+            </Button>
+          ) : null}
         </div>
 
         {rows.length === 0 ? (
@@ -856,14 +870,14 @@ export default function ProcessDefinitionsPage() {
             data={rows}
             sortable
             onRowClick={(row) => router.push(`/backend/processes/definitions/${encodeURIComponent(row.id)}`)}
-            rowActions={(row) => (
-              <RowActions
-                items={[
-                  {
-                    id: 'open',
-                    label: t('agent_orchestrator.processDefinitions.list.actions.open'),
-                    onSelect: () => router.push(`/backend/processes/definitions/${encodeURIComponent(row.id)}`),
-                  },
+            rowActions={(row) => {
+              const items: RowActionItem[] = [{
+                id: 'open',
+                label: t('agent_orchestrator.processDefinitions.list.actions.open'),
+                onSelect: () => router.push(`/backend/processes/definitions/${encodeURIComponent(row.id)}`),
+              }]
+              if (canManage) {
+                items.push(
                   {
                     id: 'edit',
                     label: t('agent_orchestrator.processDefinitions.list.actions.edit'),
@@ -893,12 +907,13 @@ export default function ProcessDefinitionsPage() {
                       }
                     },
                   },
-                ]}
-              />
-            )}
+                )
+              }
+              return <RowActions items={items} />
+            }}
           />
         )}
-        {ConfirmDialogElement}
+        {canManage ? ConfirmDialogElement : null}
       </PageBody>
     </Page>
   )

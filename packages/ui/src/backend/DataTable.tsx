@@ -61,6 +61,7 @@ import { Popover, PopoverTrigger, PopoverContent } from '../primitives/popover'
 import { parseISO } from 'date-fns/parseISO'
 import { formatDisplayDateTime } from '../primitives/date-format'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { tourAnchorProps, type TourAnchorParams } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { readVersionedPreference, writeVersionedPreference, clearVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT, useLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from './FlashMessages'
@@ -479,6 +480,7 @@ export type DataTableProps<T extends RowData> = {
    */
   showSaveViewButton?: boolean
   embedded?: boolean
+  tourAnchor?: { anchor: string; params?: (row: T) => TourAnchorParams }
   onCustomFieldFilterFieldsetChange?: (fieldset: string | null, entityId?: string) => void
   customFieldFilterKeyExtras?: Array<string | number | boolean | null | undefined>
   injectionSpotId?: string
@@ -1551,6 +1553,7 @@ function DataTableImpl<T extends RowData>({
   injectionContext,
   replacementHandle,
   extensionTableId: extensionTableIdProp,
+  tourAnchor,
   stickyFirstColumn = false,
   stickyActionsColumn = false,
   actionsColumnAlign = 'right',
@@ -4389,6 +4392,14 @@ function DataTableImpl<T extends RowData>({
                   <TableRow 
                     key={row.id} 
                     data-state={row.getIsSelected() && 'selected'}
+                    {...(tourAnchor
+                      ? tourAnchorProps(
+                          tourAnchor.anchor,
+                          tourAnchor.params
+                            ? tourAnchor.params(row.original as T)
+                            : { id: resolveDataTableRowId(row.original as T, row.index) },
+                        )
+                      : {})}
                     className={cn('group/row', isClickable && 'cursor-pointer hover:bg-muted/50 transition-colors')}
                     onClick={isClickable ? (e) => {
                       // Don't trigger row click if clicking on actions cell

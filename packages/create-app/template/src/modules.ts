@@ -254,6 +254,12 @@ export const enabledModules: ModuleEntry[] = [
   // { id: 'carrier_inpost', from: '@open-mercato/carrier-inpost' },
   { id: 'eudr', from: '@open-mercato/core' },
   { id: 'webhooks', from: '@open-mercato/webhooks' },
+  // Guided tours (.ai/specs/2026-12-10-guided-tours-module.md). The package ships
+  // as an opt-in module and stays disabled in the scaffold: a module enabled in the
+  // template ships a generated fact sheet that the standalone AI harness must cover
+  // with an evaluation case (src/lib/module-facts-build.test.ts), so enabling it is
+  // a maintainer call. Install @open-mercato/guided-tours and uncomment the line.
+  // { id: 'guided_tours', from: '@open-mercato/guided-tours' },
   // Same-origin OTLP proxy for browser RUM spans; inert unless
   // TELEMETRY_BROWSER_ENABLED is set alongside an active telemetry backend.
   { id: 'telemetry', from: '@open-mercato/telemetry' },

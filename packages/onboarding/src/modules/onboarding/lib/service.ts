@@ -6,8 +6,15 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
 
+export type OnboardingTermsSnapshot = {
+  termsDocumentId: string | null
+  termsDocumentVersion: number | null
+  termsDocumentContentHash: string | null
+}
+
 type CreateRequestOptions = {
   expiresInHours?: number
+  termsSnapshot?: OnboardingTermsSnapshot | null
 }
 
 export class OnboardingService {
@@ -43,6 +50,9 @@ export class OnboardingService {
       existing.locale = input.locale ?? existing.locale ?? 'en'
       existing.termsAccepted = true
       existing.marketingConsent = input.marketingConsent ?? false
+      existing.termsDocumentId = options.termsSnapshot?.termsDocumentId ?? null
+      existing.termsDocumentVersion = options.termsSnapshot?.termsDocumentVersion ?? null
+      existing.termsDocumentContentHash = options.termsSnapshot?.termsDocumentContentHash ?? null
       existing.passwordHash = passwordHash
       existing.emailHash = emailHash
       existing.expiresAt = expiresAt
@@ -70,6 +80,9 @@ export class OnboardingService {
       locale: input.locale ?? 'en',
       termsAccepted: true,
       marketingConsent: input.marketingConsent ?? false,
+      termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
+      termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
+      termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
       passwordHash,
       expiresAt,
       processingStartedAt: null,
