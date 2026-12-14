@@ -1,3 +1,4 @@
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resetGuidedTourConfigForTests } from '../lib/config'
@@ -171,6 +172,23 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
     expect(res.status).toBe(409)
     expect(await res.json()).toMatchObject({ code: 'optimistic_lock_conflict' })
     expect(runAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns the interceptor refusal with its status and body', async () => {
+    const body = { error: 'Action refused', code: 'example_policy' }
+    execute.mockRejectedValue(new CommandInterceptorError('Action refused', { status: 422, body }))
+    const res = await put({ tourVersion: 1, status: 'completed' })
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual(body)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(runAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the 500 fallback for an interceptor rejection without a status', async () => {
+    execute.mockRejectedValue(new CommandInterceptorError('Action refused'))
+    const res = await put({ tourVersion: 1, status: 'completed' })
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'Internal server error' })
   })
 
   it('returns 422 for a malformed tour id', async () => {
