@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { stripDeferredEnvelope } from './invoke-agent-deferred-envelope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getLookupValuesByKind,
@@ -372,7 +373,7 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             stepType: step.stepType,
             status: step.status,
             inputData: step.inputData ?? null,
-            outputData: step.outputData ?? null,
+            outputData: stripDeferredEnvelope(step.outputData ?? null),
             enteredAt: toIso(step.enteredAt),
             exitedAt: toIso(step.exitedAt),
           })),
