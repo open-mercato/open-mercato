@@ -24,6 +24,11 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
 import type { AssertionRow } from './EvaluationTab'
+<<<<<<< HEAD
+=======
+import { TargetedRubricLibraryField } from './RubricLibraryField'
+import { findConfigLengthError, mapAssertionConfigError } from './assertionConfigErrors'
+>>>>>>> 007efee8ef (fix(agent_orchestrator): bound evaluation regex matching (#9160) (#9581))
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
@@ -399,6 +404,15 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
                 const message = t('agent_orchestrator.evalAssertions.form.errors.keyRequired')
                 throw createCrudFormError(message, { key: message })
               }
+              const scorerFields = descriptors.find((entry) => entry.scorerKey === values.scorerKey)?.fields ?? []
+              const lengthError = findConfigLengthError(
+                scorerFields,
+                (configField) => values[configFieldId(values.scorerKey, configField)],
+                isEdit && assertion!.scorerKey === values.scorerKey ? assertion!.config : null,
+                (configField) => configFieldId(values.scorerKey, configField),
+                t,
+              )
+              if (lengthError) throw createCrudFormError(lengthError.message, lengthError.fieldErrors)
               const body = buildBody(values)
               try {
                 if (isEdit) {
@@ -411,6 +425,12 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
                 }
               } catch (err) {
                 if (surfaceRecordConflict(err, t)) return
+                const configError = mapAssertionConfigError(
+                  err,
+                  (configField) => configFieldId(values.scorerKey, configField),
+                  t,
+                )
+                if (configError) throw createCrudFormError(configError.message, configError.fieldErrors)
                 throw err
               }
               flash(t('agent_orchestrator.evalAssertions.flash.saved'), 'success')
