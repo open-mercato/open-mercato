@@ -90,6 +90,15 @@ export interface ChannelCapabilities {
    * which is the correct outcome for a request with nowhere to go.
    */
   recipientFormat?: 'email' | 'provider-native'
+
+  /**
+   * `true` when the channel can read inbound mail from selected provider
+   * sources (IMAP mailboxes, Gmail labels) instead of the default INBOX. The
+   * adapter then implements `listInboundSources` and honours `inboundSources`
+   * on `fetchHistory`, `applyPushNotification`, `importHistory` and
+   * `registerPush`. Optional; absent means the hub rejects the setting.
+   */
+  inboundSources?: boolean
 }
 
 // ── Send / status / sender listing ────────────────────────────
@@ -314,12 +323,66 @@ export interface FetchHistoryInput {
     addresses: string[]
     sinceDays?: number
   }
+  /**
+   * Sources the channel reads (IMAP mailbox paths, Gmail label ids). Absent or
+   * `null` means the provider default (INBOX) with the provider calls and
+   * cursor shape the adapter used before this field existed.
+   */
+  inboundSources?: string[] | null
 }
 
 export interface HistoryPage {
   messages: NormalizedInboundMessage[]
   nextCursor?: string
   hasMore: boolean
+  /**
+   * Configured inbound sources the adapter could not read on this call (a
+   * folder or label that no longer exists). The other sources still synced.
+   */
+  sourceIssues?: InboundSourceIssue[]
+}
+
+// ── Inbound sources ──────────────────────────────────────────
+
+export interface InboundSourceIssue {
+  source: string
+  code: 'not_found' | 'unavailable'
+  message?: string
+}
+
+export interface InboundSourceOption {
+  /** Value stored in `inboundSources`: IMAP mailbox path or Gmail label id. */
+  id: string
+  /** Human-readable name shown in the UI. */
+  name: string
+  selectable: boolean
+  unselectableReason?: 'not_inbound' | 'not_selectable' | 'unsupported'
+}
+
+export interface ListInboundSourcesInput {
+  credentials: Record<string, unknown>
+  scope: ChannelScope
+}
+
+export interface PrepareInboundSourcesChangeInput {
+  credentials: Record<string, unknown>
+  scope: ChannelScope
+  previousSources: string[] | null
+  nextSources: string[] | null
+}
+
+/** Provider data captured before the hub locks the channel row; opaque to the hub. */
+export interface InboundSourcesChangePlan {
+  data?: Record<string, unknown>
+  /** Sources whose start position could not be captured; they bootstrap on the next poll. */
+  issues?: InboundSourceIssue[]
+}
+
+export interface ApplyInboundSourcesChangeInput {
+  channelState: Record<string, unknown>
+  previousSources: string[] | null
+  nextSources: string[] | null
+  plan: InboundSourcesChangePlan
 }
 
 // ── Provider push delivery (Spec C) ──────────────────────────
@@ -355,6 +418,8 @@ export interface RegisterPushInput {
   notificationUrl: string
   /** Provider-specific tenant configuration (e.g. Gmail Pub/Sub topic). */
   providerConfig?: Record<string, unknown>
+  /** Configured inbound sources; absent or `null` registers the provider default. */
+  inboundSources?: string[] | null
 }
 
 export interface UnregisterPushInput {
@@ -376,6 +441,8 @@ export interface ApplyPushNotificationInput {
   channelState: Record<string, unknown>
   /** Provider-shaped notification payload. */
   notification: Record<string, unknown>
+  /** Configured inbound sources; absent or `null` means the provider default. */
+  inboundSources?: string[] | null
 }
 
 // ── Import history (operator-triggered backlog) ──────────────
@@ -419,6 +486,8 @@ export interface ImportHistoryInput {
   maxMessages?: number
   /** Opaque resumption cursor returned by the previous page. */
   cursor?: string
+  /** Configured inbound sources; absent or `null` imports from the provider default. */
+  inboundSources?: string[] | null
 }
 
 export interface ImportHistoryPage {
@@ -431,6 +500,11 @@ export interface ImportHistoryPage {
    * the first page so the operator sees an accurate progress bar.
    */
   totalCandidates?: number
+  /**
+   * Configured inbound sources the adapter skipped on this page because it
+   * could not read them. The hub reports the import as incomplete.
+   */
+  sourceIssues?: InboundSourceIssue[]
 }
 
 // ── Contact resolution ───────────────────────────────────────
@@ -680,6 +754,25 @@ export interface ChannelAdapter {
    */
   applyPushNotification?(input: ApplyPushNotificationInput): Promise<HistoryPage>
   resolveContact?(input: ResolveContactInput): Promise<ContactHint | null>
+
+  /**
+   * List the provider sources a channel can read inbound mail from (IMAP
+   * `LIST`, Gmail `users.labels.list`), including the ones that cannot be
+   * selected and why. Required when `capabilities.inboundSources` is `true`.
+   */
+  listInboundSources?(input: ListInboundSourcesInput): Promise<InboundSourceOption[]>
+
+  /**
+   * Capture provider data a change of inbound sources needs (IMAP start
+   * positions of added mailboxes). Runs before the hub locks the channel row.
+   */
+  prepareInboundSourcesChange?(input: PrepareInboundSourcesChangeInput): Promise<InboundSourcesChangePlan>
+
+  /**
+   * Rebase the sync cursor for a change of inbound sources. Pure; runs under the
+   * channel row lock on the current `channelState` and returns the next state.
+   */
+  applyInboundSourcesChange?(input: ApplyInboundSourcesChangeInput): Record<string, unknown>
 
   /**
    * Build the authorize URL the user should be redirected to in the OAuth
