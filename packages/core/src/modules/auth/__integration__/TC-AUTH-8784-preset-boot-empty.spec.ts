@@ -40,3 +40,58 @@ test('the Empty preset can provision a user and open global search', async ({ pa
     await deleteRoleIfExists(request, token, roleId)
   }
 })
+
+test('the Empty preset omits Attachments and supports URL-only organization branding', async ({ page, request }) => {
+  test.skip(process.env.OM_PRESET_BOOT !== 'empty', 'Covers the Empty starter preset')
+  const token = await getAuthToken(request, 'superadmin')
+  const { organizationId } = getTokenScope(token)
+  const logoUrl = `https://example.com/open-mercato/empty-branding-${randomUUID().slice(0, 8)}.svg`
+
+  const navResponse = await apiRequest(request, 'GET', '/api/auth/admin/nav', { token })
+  expect(navResponse.status()).toBe(200)
+  const navBody = await navResponse.json() as {
+    groups?: Array<{ id?: string; items?: Array<{ href?: string }> }>
+  }
+  const navHrefs = (navBody.groups ?? []).flatMap((group) => (group.items ?? []).map((item) => item.href ?? ''))
+  expect(navHrefs.some((href) => href.includes('/backend/attachments'))).toBe(false)
+  expect((navBody.groups ?? []).some((group) => group.id === 'attachments.nav.group')).toBe(false)
+
+  const attachmentsList = await apiRequest(request, 'GET', '/api/attachments', { token })
+  expect(attachmentsList.status()).toBe(404)
+
+  const attachmentRequests: string[] = []
+  page.on('request', (req) => {
+    if (req.url().includes('/api/attachments')) {
+      attachmentRequests.push(`${req.method()} ${req.url()}`)
+    }
+  })
+
+  try {
+    await login(page, 'superadmin')
+    await page.goto('/backend/directory/branding', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Organization branding' })).toBeVisible()
+    await expect(page.locator('#organization-logo-file')).toHaveCount(0)
+    await expect(page.getByLabel('Logo URL')).toBeVisible()
+
+    await page.getByLabel('Logo URL').fill(logoUrl)
+    await page.getByRole('button', { name: 'Save branding' }).click()
+    await expect(page.getByText('Organization branding updated').first()).toBeVisible()
+
+    const brandingGet = await apiRequest(request, 'GET', '/api/directory/organization-branding', {
+      token,
+      headers: { cookie: `om_selected_org=${organizationId}` },
+    })
+    expect(brandingGet.status()).toBe(200)
+    expect(await brandingGet.json()).toMatchObject({ logoUrl })
+
+    await page.getByRole('button', { name: 'Use default logo' }).click()
+    await expect(page.getByText('Organization branding updated').first()).toBeVisible()
+    expect(attachmentRequests).toEqual([])
+  } finally {
+    await apiRequest(request, 'PUT', '/api/directory/organization-branding', {
+      token,
+      headers: { cookie: `om_selected_org=${organizationId}` },
+      data: { logoUrl: null, logoPreserveAspectRatio: false },
+    }).catch(() => undefined)
+  }
+})
