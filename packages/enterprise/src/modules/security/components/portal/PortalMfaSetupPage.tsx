@@ -103,7 +103,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
         await loadProviders('pending', false)
         return
       }
-      if (challenge.status === 401) {
+      if (EXPIRED_STATUSES.has(challenge.status)) {
         const status = await apiCall<PortalMfaStatus>(portalMfaPath('status'))
         if (cancelled) return
         if (status.ok && status.result) {

@@ -120,6 +120,49 @@ describe('PortalMfaSetupPage', () => {
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/acme/portal/login')
   })
 
+  it('shows the expired state when a spent pending sign-in has no customer session behind it', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.endsWith('/challenge')) {
+        return { ok: false, status: 410, result: { ok: false } }
+      }
+      return { ok: false, status: 401, result: { ok: false } }
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('Your sign-in expired')).toBeInTheDocument()
+    expect(mockApiCall).toHaveBeenCalledWith('/api/security/portal/mfa/status')
+  })
+
+  it('falls back to grace-period enrolment when a leftover spent pending sign-in answers 410 for a signed-in customer', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.endsWith('/challenge')) {
+        return { ok: false, status: 410, result: { ok: false } }
+      }
+      if (url.endsWith('/status')) {
+        return {
+          ok: true,
+          status: 200,
+          result: { enrolled: false, enforced: true, deadline: '2999-12-01T00:00:00.000Z', compliant: false, canManage: true },
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          providers: [{ type: 'totp', label: 'Authenticator app', icon: 'Smartphone', allowMultiple: false }],
+          policy: { enforced: true, allowedMethods: ['totp'], deadline: '2999-12-01T00:00:00.000Z' },
+        },
+      }
+    })
+
+    renderPage()
+
+    expect(await screen.findByRole('link', { name: 'Back to dashboard' })).toHaveAttribute('href', '/acme/portal/dashboard')
+    expect(screen.queryByText('Your sign-in expired')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Authenticator app' })).toBeInTheDocument()
+  })
+
   it('supports authenticated grace-period enrolment with re-authentication for customers without portal.security.mfa.manage', async () => {
     mockApiCall.mockImplementation(async (url: string) => {
       if (url.endsWith('/challenge')) {
