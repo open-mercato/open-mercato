@@ -6,6 +6,7 @@ import {
   hasNamedExport,
   namedObjectLiteralDeclaresProperty,
   resolveNamedObjectExport,
+  workerMetadataHasDynamicConcurrency,
 } from '../module-registry'
 
 let tmpDir: string
@@ -260,5 +261,92 @@ describe('namedObjectLiteralDeclaresProperty', () => {
       export const metadata = base
     `)
     expect(namedObjectLiteralDeclaresProperty(file, 'metadata', 'onJobAbandoned')).toBe(false)
+  })
+})
+
+describe('workerMetadataHasDynamicConcurrency', () => {
+  it('returns true for conditional env expressions with local constants', () => {
+    const file = writeSource('invoke-agent.worker.ts', `
+      const DEFAULT_CONCURRENCY = 5
+      const envConcurrency = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
+      export const metadata = {
+        queue: 'workflow-invoke-agent',
+        id: 'workflows:workflow-invoke-agent',
+        concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+      }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
+  })
+
+  it('returns true for inline process.env expressions without evaluating them at generate time', () => {
+    const file = writeSource('inline-env.worker.ts', `
+      export const metadata = {
+        queue: 'inline-env',
+        concurrency: process.env.INLINE_CONCURRENCY ? parseInt(process.env.INLINE_CONCURRENCY, 10) : 5,
+      }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
+  })
+
+  it('returns true for function call concurrency resolvers', () => {
+    const file = writeSource('ocr.ts', `
+      import { resolveAttachmentOcrWorkerConcurrency } from '../lib/ocr'
+      export const metadata = {
+        queue: 'attachment-ocr',
+        concurrency: resolveAttachmentOcrWorkerConcurrency(),
+      }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
+  })
+
+  it('returns true for compiled standalone .js modules with env-driven concurrency', () => {
+    const file = writeSource('workflow-invoke-agent.worker.js', `
+      const DEFAULT_CONCURRENCY = 5;
+      const envConcurrency = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY;
+      export const metadata = {
+        queue: 'workflow-invoke-agent',
+        id: 'workflows:workflow-invoke-agent',
+        concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+      };
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
+  })
+
+  it('returns true for shorthand dynamic concurrency properties', () => {
+    const file = writeSource('shorthand.worker.ts', `
+      const concurrency = process.env.DEMO_CONCURRENCY ? 4 : 2
+      export const metadata = { queue: 'demo', concurrency }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(true)
+  })
+
+  it('returns false for literal numeric concurrency and static local constants', () => {
+    const literalFile = writeSource('literal.worker.ts', `
+      export const metadata = { queue: 'literal', concurrency: 5 }
+    `)
+    const constFile = writeSource('const.worker.ts', `
+      const FIXED_CONCURRENCY = 3
+      export const metadata = { queue: 'const', concurrency: FIXED_CONCURRENCY }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(literalFile)).toBe(false)
+    expect(workerMetadataHasDynamicConcurrency(constFile)).toBe(false)
+  })
+
+  it('returns false when concurrency is omitted', () => {
+    const file = writeSource('omitted.worker.ts', `
+      export const metadata = { queue: 'omitted' }
+    `)
+    expect(workerMetadataHasDynamicConcurrency(file)).toBe(false)
+  })
+
+  it('distinguishes literal vs dynamic concurrency in CommonJS modules', () => {
+    const staticCjs = writeSource('static.cjs.js', `
+      exports.metadata = { queue: 'static', concurrency: 4 };
+    `)
+    const dynamicCjs = writeSource('dynamic.cjs.js', `
+      exports.metadata = { queue: 'dynamic', concurrency: resolveConcurrency() };
+    `)
+    expect(workerMetadataHasDynamicConcurrency(staticCjs)).toBe(false)
+    expect(workerMetadataHasDynamicConcurrency(dynamicCjs)).toBe(true)
   })
 })
