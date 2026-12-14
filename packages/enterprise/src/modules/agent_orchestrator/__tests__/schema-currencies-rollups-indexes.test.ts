@@ -102,7 +102,7 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
     expect(upSql).toContain('alter table "process_instances" drop column "currency"')
     expect(downSql).toContain('drop column "subject_currency", drop column "cost_currency"')
     expect(upSql).toMatch(/"cost_currency" = case when "cost_minor" is not null then "currency"/)
-    expect(upSql).toMatch(/"subject_currency" = case when "subject_value_minor" is not null then "currency"/)
+    expect(upSql).toMatch(/"subject_currency" = case when "subject_value_minor" is not null and "cost_minor" is null then "currency"/)
     expect(upSql.indexOf('"cost_currency" = case')).toBeLessThan(upSql.indexOf('drop column "currency"'))
     expect(downSql).toContain('set "currency" = coalesce("cost_currency", "subject_currency")')
   })

@@ -11,7 +11,7 @@ export class Migration20261214120000_agent_orchestrator_currencies_rollups_index
       update "process_instances"
       set
         "cost_currency" = case when "cost_minor" is not null then "currency" else null end,
-        "subject_currency" = case when "subject_value_minor" is not null then "currency" else null end
+        "subject_currency" = case when "subject_value_minor" is not null and "cost_minor" is null then "currency" else null end
       where "currency" is not null;
     `)
     this.addSql(`alter table "process_instances" drop column "currency";`)

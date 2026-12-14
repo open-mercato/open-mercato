@@ -167,6 +167,7 @@ function freshRollup(agentId: string, metrics: Record<string, unknown>, window: 
       overrideRate: null,
       avgLatencyMs: null,
       costMinorTotal: 0,
+      costMinorByCurrency: {},
       disposedProposals: 0,
       approveUnchangedRate: null,
       errorRuns: 0,
@@ -190,7 +191,7 @@ describe('GET /api/agent_orchestrator/metrics/agents', () => {
   it('serves rollup-preferred items and computes avgCostMinor from the total', async () => {
     const rows = new Map<unknown, Array<Record<string, unknown>>>()
     rows.set(AgentMetricRollup, [
-      freshRollup('agent-a', { totalRuns: 10, errorRate: 0.1, overrideRate: 0.2, evalPassRate: 0.9, avgLatencyMs: 800, costMinorTotal: 500, disposedProposals: 5 }),
+      freshRollup('agent-a', { totalRuns: 10, errorRate: 0.1, overrideRate: 0.2, evalPassRate: 0.9, avgLatencyMs: 800, costMinorTotal: 500, costMinorByCurrency: { EUR: 500 }, currency: 'EUR', disposedProposals: 5 }),
     ])
     await setup(rows)
 
@@ -233,11 +234,15 @@ describe('GET /api/agent_orchestrator/metrics/agents', () => {
     expect(await detail.json()).toMatchObject({ agentId: 'agent-a', totalRuns: 14, source: 'rollup' })
   })
 
-  it.each(['stale match', 'other window', 'no rollups'])('both readers compute live with %s', async (scenario) => {
+  it.each(['stale match', 'other window', 'legacy cost total', 'no rollups'])('both readers compute live with %s', async (scenario) => {
     const rows = new Map<unknown, Array<Record<string, unknown>>>()
     if (scenario === 'stale match') {
       rows.set(AgentMetricRollup, [
         { ...freshRollup('agent-a', { totalRuns: 7 }), computedAt: new Date(Date.now() - 3 * ROLLUP_BUCKET_MS) },
+      ])
+    } else if (scenario === 'legacy cost total') {
+      rows.set(AgentMetricRollup, [
+        freshRollup('agent-a', { totalRuns: 2, costMinorTotal: 500, costMinorByCurrency: undefined }),
       ])
     } else if (scenario === 'other window') {
       rows.set(AgentMetricRollup, [freshRollup('agent-a', { totalRuns: 1 }, '24h')])

@@ -288,7 +288,7 @@ export async function recomputeProcessInstance(
   row.currentStage = currentStage
   row.agentIds = agentIds
   row.costMinor = costMinor
-  row.costCurrency = hasMixedCostCurrencies ? null : (costCurrency ?? row.costCurrency ?? null)
+  row.costCurrency = costCurrency
   row.runCount = runs.length
   row.pendingProposalCount = pendingProposals.length
   row.waitingSince = waitingSince

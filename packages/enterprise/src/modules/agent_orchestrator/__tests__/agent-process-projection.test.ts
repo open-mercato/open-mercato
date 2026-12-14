@@ -333,6 +333,15 @@ describe('recomputeProcessInstance — idempotent upsert', () => {
     expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: null, costCurrency: null })
   })
 
+  it('clears the previous cost currency when the remaining spend is untagged', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedRun(storeFor, { costMinor: 120, currency: 'USD' })
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    storeFor(AgentRun)[0].currency = null
+    await recomputeProcessInstance(em, SCOPE, PROCESS)
+    expect(storeFor(ProcessInstance)[0]).toMatchObject({ costMinor: 120, costCurrency: null })
+  })
+
   it('replaying the same event is a no-op on row count and aggregates', async () => {
     const { em, storeFor } = createFakeEm()
     seedRun(storeFor)

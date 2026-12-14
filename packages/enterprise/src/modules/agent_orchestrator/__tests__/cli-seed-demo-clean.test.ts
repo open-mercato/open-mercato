@@ -15,7 +15,7 @@ describe('cli seed-demo --clean over encrypted agent_runs.input', () => {
     expect(buildDemoExternalRunId('run-123')).toBe('demo:run-123')
   })
 
-  it('deletes dependent rows and demo agent_runs using external_run_id without querying encrypted input', async () => {
+  it('deletes dependent rows and demo agent_runs only for an exact match between the seed marker and each run ID', async () => {
     const executed: Array<{ sql: string; params: unknown[] }> = []
     const connection = {
       execute: jest.fn(async (sql: string, params: unknown[] = []) => {
@@ -41,12 +41,12 @@ describe('cli seed-demo --clean over encrypted agent_runs.input', () => {
     ])
 
     for (const entry of executed) {
-      expect(entry.sql).toContain('external_run_id like ?')
+      expect(entry.sql).toContain('external_run_id = concat(?::text, id::text)')
       expect(entry.sql).toContain('tenant_id = ? and organization_id = ?')
       expect(entry.sql).not.toMatch(/input\s*->>|input\s*->/)
       expect(entry.params).toContain(TENANT)
       expect(entry.params).toContain(ORG)
-      expect(entry.params).toContain('demo:%')
+      expect(entry.params).toContain(DEMO_EXTERNAL_RUN_ID_PREFIX)
     }
   })
 

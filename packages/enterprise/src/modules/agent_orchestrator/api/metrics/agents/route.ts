@@ -95,7 +95,7 @@ export async function GET(req: Request) {
       const rollupMetrics = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
       // Rows written before the additive keys existed fall back to live so the
       // item stays internally consistent (rollup key drift).
-      if (rollupMetrics.success && rollupMetrics.data.errorRate !== undefined) {
+      if (rollupMetrics.success && rollupMetrics.data.errorRate !== undefined && rollupMetrics.data.costMinorByCurrency !== undefined) {
         const m = rollupMetrics.data
         const costCurrency = m.costMinorTotal === null ? null : (m.currency ?? fallbackCurrency)
         items.push({

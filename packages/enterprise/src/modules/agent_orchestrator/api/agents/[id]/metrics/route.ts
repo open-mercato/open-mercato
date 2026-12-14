@@ -52,7 +52,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const candidate = freshByAgent.get(agentId)
   if (candidate) {
     const parsed = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
-    if (parsed.success) {
+    if (parsed.success && parsed.data.costMinorByCurrency !== undefined) {
       return NextResponse.json({
         agentId,
         window,
