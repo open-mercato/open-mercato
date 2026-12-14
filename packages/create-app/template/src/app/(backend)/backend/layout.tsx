@@ -53,6 +53,9 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
+  // The root layout's settings are not re-rendered by a client-side navigation, so a login
+  // redirect into the backend would keep the anonymous defaults without this nested provider.
+  const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
   const cookieStore = await cookies()
   const headerStore = await headers()
   const nonce = headerStore.get('x-nonce') ?? undefined
@@ -93,9 +96,6 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // let the admin subtree render a locale the root layout already rejected.
   const supportedLocales = await resolveSupportedLocalesForServerRender()
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
-  // The root layout's settings are not re-rendered by a client-side navigation, so a login
-  // redirect into the backend would keep the anonymous defaults without this nested provider.
-  const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
   const embeddingConfigured = Boolean(
     process.env.OPENAI_API_KEY ||
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
