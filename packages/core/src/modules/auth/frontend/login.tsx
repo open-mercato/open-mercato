@@ -368,16 +368,13 @@ export default function LoginPage() {
               {tenantId ? (
                 <input type="hidden" name="tenantId" value={tenantId} />
               ) : null}
-<<<<<<< HEAD
-=======
-              {(sessionCheckUnavailable || loginServiceUnavailable) && (
+              {loginServiceUnavailable && (
                 <Alert status="warning" className="text-center" data-testid="login-service-unavailable">
                   <AlertDescription>
                     {translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')}
                   </AlertDescription>
                 </Alert>
               )}
->>>>>>> ec1cebabc4 (fix(auth): show service unavailability on failed staff sign-in (#12416) (#12427))
               {!!translatedRoles.length && (
                 <Alert status="information" className="text-center">
                   <AlertDescription>
