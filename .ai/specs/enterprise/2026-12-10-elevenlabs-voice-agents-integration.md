@@ -8,6 +8,8 @@ conversation in the OSS `phone_calls` hub
 - [`../2026-06-09-phone-calls-core-hub-and-tillio-provider.md`](../2026-06-09-phone-calls-core-hub-and-tillio-provider.md) - `phone_calls` hub; its Phase 8 (transcripts, `web` direction, detail page) is Part B.
 - [`../2026-12-11-ai-tools-external-runtime-channel.md`](../2026-12-11-ai-tools-external-runtime-channel.md) - Part B: `external` tool opt-in and the `external-runtime` channel.
 - [`../2026-12-11-workflows-invoke-agent-deferred-outcome.md`](../2026-12-11-workflows-invoke-agent-deferred-outcome.md) - Part B: `pending` outcome and deferred completion in workflows.
+- The two `2026-12-11-*` Part B specs above land with PR #12292. Merge #12292 before this spec, or together with it,
+  so these links resolve.
 - [`agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md`](agent-orchestrator/next/gap-analysis/gap-15-dispatch-adapters-a2a.md) - no runtime adapter abstraction today; this spec adds a narrow one.
 - [`agent-orchestrator/2026-11-24-trace-ingest-scope.md`](agent-orchestrator/2026-11-24-trace-ingest-scope.md) - trace ingest scope rules re-used for post-call traces.
 - [`../2026-10-21-agent-platform-capabilities-roadmap.md`](../2026-10-21-agent-platform-capabilities-roadmap.md) - AO re-squash debt (no AO DDL until the next squash).
@@ -130,7 +132,7 @@ Gaps of the motivating demo that are **out of scope** (D1): booking domain, wait
 | End of call | post-call webhook `post_call_transcription`, `call_initiation_failure`; `GET /v1/convai/conversations/{id}` fallback | `ElevenLabs-Signature` HMAC with timestamp on the raw body; workspace webhook with per-agent override; dedupe by `conversation_id` |
 | Regression tests (Phase 8) | Tests API, simulate conversation | |
 
-Regional hosts (US, EU, India, Singapore) exist. **To verify in Phase 3:** availability of system variables
+Regional hosts (US, EU, India, Singapore) exist. **To verify in the Phase 0 spike:** availability of system variables
 (`system__conversation_id`) in tool parameters, server-tool response timeout setting, and webhook creation via API.
 
 ### Call channels (D6)
@@ -248,7 +250,11 @@ second one.
 - `link` - a signed, single-use accept link (TTL = ring timeout) for a customer without an OM session.
 Portal-authenticated customers (`requireCustomerAuth`) are a follow-up.
 
-Ring timeout without accept/decline → status `missed` → run completed with outcome `missed`.
+Ring timeout without accept/decline → status `missed` → run completed with outcome `missed`. The package owns this
+timer: `start()` enqueues a delayed job `elevenlabs-ring-timeout` (delay = `ring_timeout_seconds`). If the conversation
+is still `requested` when the job runs, the job moves it to `missed` and calls `agentExternalRunService.complete()`.
+The runner returns `expiresAt` = ring timeout + `max_duration_seconds` + grace (the final `deadline_at`). The AO
+sweeper therefore fires only as a backstop, after the package's own timers and the post-call fallback have failed.
 
 ### Flow 2 - server tool call during the conversation
 
@@ -294,6 +300,12 @@ The browser "client ended" report moves the conversation to `ending` and enqueue
 `elevenlabs-post-call-fallback` (2 min) that fetches the conversation from the ElevenLabs API if the webhook has
 not arrived.
 
+**Late webhook after a terminal run.** The post-call webhook can arrive after the run has already ended, for example
+when the sweeper failed it with `external_timeout`, or after a decline or a miss. The worker still records the call and
+transcript in `phone_calls`, ingests the traces into the existing run, and marks the conversation `completed`.
+`complete()` on a terminal run is a no-op that returns the stored result. The run status and the workflow outcome
+never change after the run is terminal.
+
 ### AO external runtime contract
 
 ```ts
@@ -326,8 +338,8 @@ export function registerAgentRuntimeRunner(runner: AgentRuntimeRunner): () => vo
   `proposal.ready` itself for an external run, and `workflows` never subscribes to AO events. AO cancels the
   external run when it sees `workflows.instance.cancelled` for a run it is waiting on.
 - `agentExternalRunService` (DI): `complete(runId, payload)`, `fail(runId, code)`, `progress(runId, data)`,
-  `findByExternalRunId(runtime, externalRunId)`. `complete` is idempotent per run; a second call returns the
-  stored result.
+  `findByExternalRunId(runtime, externalRunId)`. `complete` is idempotent per run: a second call, or a call on a run
+  already failed or cancelled, returns the stored result and changes nothing.
 - `agentExternalToolGateway` (DI): `execute({ runId, toolName, args, allowedTools, idempotencyKey })`.
   Idempotency key = ElevenLabs tool call id (or `conversation_id + toolName + args hash`) so a retried tool call
   never double-books.
@@ -561,7 +573,9 @@ Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5), to
 
 ## Implementation plan
 
-### Phase 0 - ElevenLabs verification spike (blocks Phase 1)
+### Phase 0 - ElevenLabs verification spike (blocks Phase 3)
+Part A (Phase 1) is provider-neutral and can proceed in parallel. The spike gates only the ElevenLabs security
+model: server tools (Flow 2) and tool provisioning.
 Against a real ElevenLabs workspace, confirm and record in this spec:
 1. `system__conversation_id` is set by ElevenLabs in server-tool parameters and cannot be overridden by the client.
 2. Whether a tool call carries a stable call id (idempotency key); otherwise use `conversation_id + toolName +
@@ -590,7 +604,7 @@ Outcome decides between the primary design and the tool-token fallback in Flow 2
 
 ### Phase 3 - Part C: browser conversations and server tools
 1. `ElevenLabsRuntimeRunner`, generic agent `elevenlabs.voice_conversation`, conversation entity and lifecycle.
-2. Accept / decline / client-ended routes, conversation token, invitee binding, server-side context (tool token only if Phase 0 requires the fallback).
+2. Accept / decline / client-ended routes, conversation token, invitee binding, server-side context (tool token only if Phase 0 requires the fallback), `elevenlabs-ring-timeout` job.
 3. Server-tool route + tool provisioning in ElevenLabs.
 4. Test call panel (binding detail + AO "Voice" tab).
 
@@ -629,7 +643,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | `POST /api/elevenlabs/conversations` → accept → tools → post-call | full browser flow, run `waiting_external` → `ok`, phone call + transcript recorded |
 | decline / ring timeout | `declined`, `missed`, run completed, workflow resumes |
 | `POST /api/elevenlabs/b/{key}/tools/{tool}` | wrong secret 401, rotated secret in grace window, conversation of another binding, ended conversation, tool not allow-listed, argument naming another subject rejected, duplicate call idempotent, `OM_MCP_MUTATION_MODE=approval` refuses writes |
-| `POST /api/elevenlabs/webhooks/post-call/{key}` | bad signature, duplicate delivery, unknown conversation, attaches to the existing AO run (no duplicate run row) |
+| `POST /api/elevenlabs/webhooks/post-call/{key}` | bad signature, duplicate delivery, unknown conversation, attaches to the existing AO run (no duplicate run row), late delivery after `external_timeout` records the call without changing the run |
 | accept by a non-invitee | 403 for another user, another API key, reused or expired link |
 | workflow `INVOKE_AGENT` with the voice agent | parked step resumes with outcome; sweeper fails expired run |
 | integration disabled | every route returns `integration_disabled` |
@@ -693,3 +707,6 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   documents (tool channel spec, workflows deferred outcome spec, `phone_calls` Phase 8). Workflow resume now goes
   through `workflowDeferredAgentCompletion` instead of an AO-sent `proposal.ready`, so `outputMapping`, outcome
   routing and fail-stop keep working; added the `deferrable` flag and cancellation on `workflows.instance.cancelled`.
+- 2026-12-14 - Review fixes: Part B specs ship with #12292 (merge order); Phase 0 gates Phase 3, not Part A; the
+  package owns the ring-timeout timer, and the AO `expiresAt` is only a backstop; defined the late post-call webhook
+  after a terminal run.
