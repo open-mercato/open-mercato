@@ -51,6 +51,13 @@
       "resolvedPath": "src/providers/scheduler.ts"
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/storage.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/storage.ts",
+      "resolvedPath": "src/providers/storage.ts"
+    },
+    {
       "topicId": "guides/framework-contracts:node_modules/@open-mercato/shared/src/lib/commands/types.ts",
       "owner": ".ai/guides/framework-contracts.md",
       "requirement": "source-required",
