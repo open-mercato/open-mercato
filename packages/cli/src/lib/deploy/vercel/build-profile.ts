@@ -11,13 +11,7 @@ const settings = {
   outputDirectory: '.mercato/next',
 }
 const resolverStart = 'export default function resolveNextConfig(phase: string): typeof nextConfig {'
-const resolverRest = `  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig
-  return {
-    ...nextConfig,
-    env: { ...nextConfig.env, OM_DEV_SERVER_LOOPBACK_FRAMING: '1' },
-    headers: async () => buildSecurityHeaders(true),
-  }
-}`
+const productionReturn = '  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig'
 const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DEVELOPMENT_SERVER) {
     if (nextConfig.distDir !== '.mercato/next') throw new Error('Vercel requires .mercato/next as distDir.')
     return {
@@ -39,16 +33,16 @@ const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DE
 
 function withNextProfile(source: string): string {
   const newline = source.includes('\r\n') ? '\r\n' : '\n'
-  const original = [resolverStart, resolverRest].join('\n').replaceAll('\n', newline)
-  const upgraded = [resolverStart, hostedNextConfig, resolverRest].join('\n').replaceAll('\n', newline)
+  const original = [resolverStart, productionReturn].join('\n').replaceAll('\n', newline)
+  const upgraded = [resolverStart, hostedNextConfig, productionReturn].join('\n').replaceAll('\n', newline)
   if (!/^\s*distDir:\s*['"]\.mercato\/next['"],?\s*$/m.test(source)) {
     throw new Error('The Vercel profile requires .mercato/next as the Next.js distDir. Review next.config.ts.')
   }
-  if (source.trimEnd().endsWith(upgraded)) return source
-  if (!source.trimEnd().endsWith(original)) {
+  if (source.includes(upgraded + newline)) return source
+  if (!source.includes(original + newline)) {
     throw new Error('This custom next.config.ts does not use the supported standalone config resolver. Merge the Vercel settings into the staged config resolver before deploying.')
   }
-  return source.slice(0, source.lastIndexOf(original)) + upgraded + source.slice(source.trimEnd().length)
+  return source.replace(original + newline, upgraded + newline)
 }
 
 function withVercelSettings(source: string | null): string {

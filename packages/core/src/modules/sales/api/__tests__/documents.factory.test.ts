@@ -11,6 +11,7 @@ jest.mock('@open-mercato/core/generated/entities.ids.generated', () => ({
     sales: {
       sales_order: 'sales:sales_order',
       sales_quote: 'sales:sales_quote',
+      sales_document_address: 'sales:sales_document_address',
     },
   },
 }))
@@ -450,6 +451,14 @@ describe('buildDocumentCrudOptions', () => {
       mockRecalculateOrderTotalsForDisplay.mockReset()
     })
 
+    const periodQuery = {
+      selectFrom: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      distinct: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      execute: jest.fn(async () => []),
+    }
+
     const orderBinding = {
       kind: 'order' as const,
       entity: SalesOrder,
@@ -474,6 +483,43 @@ describe('buildDocumentCrudOptions', () => {
       expect(payload.items[0].address_custom_values).toBe('Document custom field')
     })
 
+    it('combines detail address custom values, recurrence, and organization-scoped manage permission', async () => {
+      const options = buildDocumentCrudOptions(orderBinding)
+      const id = '11111111-1111-4111-8111-111111111111'
+      const tenantId = '22222222-2222-4222-8222-222222222222'
+      const organizationId = '33333333-3333-4333-8333-333333333333'
+      const userHasAllFeatures = jest.fn(async () => true)
+      const document = { id, tenantId, organizationId, addressCustomValues: { shipping: { note: 'Loading dock' } } }
+      const em = {
+        getKysely: () => periodQuery,
+        find: jest.fn(async (entity: { name?: string }) => {
+          if (entity.name === 'SalesOrder') return [document]
+          if (entity.name === 'CustomFieldDef') return [{ key: 'note', kind: 'text', isActive: true, tenantId, organizationId }]
+          if (entity.name === 'SalesOrderRecurrence') return [{
+            orderId: id, frequency: 'monthly', startsOn: '2027-01-31', anchorDay: null, periodCount: 3,
+            endsOn: '2027-04-29', nextInvoiceOn: '2027-01-31', status: 'scheduled', scheduleVersion: 1,
+          }]
+          return []
+        }),
+      }
+      const ctx = {
+        query: options.list.schema.parse({ id }),
+        auth: { sub: 'user-1', tenantId, orgId: organizationId },
+        selectedOrganizationId: organizationId,
+        container: { resolve: (token: string) => token === 'em' ? em : { userHasAllFeatures } },
+      }
+      const payload = { items: [{ id, tenantId, organizationId }] as Array<Record<string, unknown>> }
+
+      await options.hooks.afterList(payload, ctx as never)
+
+      expect(payload.items[0]).toMatchObject({
+        shippingAddressCustomValues: { note: 'Loading dock' },
+        recurrence: { frequency: 'monthly', startsOn: '2027-01-31', locked: false },
+        canManageRecurrence: true,
+      })
+      expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.manage'], { tenantId, organizationId })
+    })
+
     // The channel-name resolution is appended to an afterList hook that already attaches tags.
     // Assigning the hook instead of extending it would silently drop that work, so this pins
     // that both still run off one list payload.
@@ -486,6 +532,7 @@ describe('buildDocumentCrudOptions', () => {
       const channels = [{ id: channelId, name: 'Web shop', code: 'web-shop' }]
       const entitiesSeen: string[] = []
       const em = {
+        getKysely: () => periodQuery,
         find: (entity: { name?: string }, where: Record<string, unknown>) => {
           const name = entity?.name ?? ''
           entitiesSeen.push(name)
@@ -511,7 +558,13 @@ describe('buildDocumentCrudOptions', () => {
 
       expect(payload.items[0].tags).toEqual([{ id: 'tag-1', label: 'Priority', color: '#fff' }])
       expect(payload.items[0].channelName).toBe('Web shop')
-      expect(entitiesSeen).toEqual(['SalesDocumentTagAssignment', 'SalesChannel', 'SalesOrder'])
+      expect(payload.items[0].recurrence).toBeNull()
+      expect(entitiesSeen).toEqual([
+        'SalesDocumentTagAssignment',
+        'SalesChannel',
+        'SalesOrderRecurrence',
+        'SalesOrder',
+      ])
     })
 
     it('keeps persisted totals when the response contains exactly one order (#5438)', async () => {
@@ -532,6 +585,7 @@ describe('buildDocumentCrudOptions', () => {
 
       const options = buildDocumentCrudOptions(orderBinding)
       const em = {
+        getKysely: () => periodQuery,
         find: jest.fn(async () => []),
         fork: jest.fn(function fork(this: { find: unknown }) {
           return this

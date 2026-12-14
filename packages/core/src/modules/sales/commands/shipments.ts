@@ -52,6 +52,8 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
+import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
+import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -434,6 +436,21 @@ async function lockOrderBeforeLines(em: EntityManager, order: SalesOrder): Promi
   })
 }
 
+async function assertShipmentOrderStatusAllowed(
+  em: EntityManager,
+  order: SalesOrder,
+  documentStatusEntryId: string | null | undefined,
+): Promise<void> {
+  if (!documentStatusEntryId) return
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  await lockOrderBeforeLines(em, order)
+  await findOneWithDecryption(em, SalesOrder, { id: order.id, ...scope }, { refresh: true }, scope)
+  const requestedStatus = await resolveDictionaryEntryValue(em, documentStatusEntryId, { tenantId: order.tenantId })
+  if (requestedStatus !== (order.status ?? null)) {
+    await assertRecurringOrderStatusAllowed(em, order, requestedStatus)
+  }
+}
+
 async function recomputeFulfilledQuantities(em: EntityManager, order: SalesOrder): Promise<void> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
   await lockOrderBeforeLines(em, order)
@@ -601,6 +618,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     ensureOrganizationScope(ctx, input.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
+    let statusTransition = null as OrderStatusTransition | null
     const shipment = await em.transactional(async (tx) => {
       const order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
@@ -621,6 +639,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
@@ -716,6 +735,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
+        statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
         order.updatedAt = new Date()
@@ -741,6 +761,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       return entity
     })
 
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -865,6 +886,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
+    let statusTransition = null as OrderStatusTransition | null
     const shipment = await em.transactional(async (tx) => {
       const shipmentEntity = await findOneWithDecryption(
         tx,
@@ -935,6 +957,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (input.statusEntryId && !resolvedShipmentStatus) {
         throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
       }
+      await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
@@ -1039,6 +1062,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
+        statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
         order.updatedAt = new Date()
@@ -1091,6 +1115,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       return shipmentEntity
     })
 
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,

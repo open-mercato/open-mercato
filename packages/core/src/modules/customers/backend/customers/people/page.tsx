@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
@@ -412,13 +413,12 @@ export default function CustomersPeoplePage() {
         const fallback: PeopleResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.people.list.error.load')
+          if (cancelled) return
+          const payload = call.result as { error?: string } | undefined
+          const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
+          setCacheStatus(null)
+          setLoadError(message)
           flash(message, 'error')
-          if (!cancelled) {
-            setCacheStatus(null)
-            setLoadError(message)
-          }
           return
         }
         const payload = call.result ?? fallback
@@ -433,11 +433,9 @@ export default function CustomersPeoplePage() {
       } catch (err) {
         if (!cancelled) {
           setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.people.list.error.load')
-          flash(message, 'error')
+          const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
+          flash(message, 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -896,6 +894,7 @@ export default function CustomersPeoplePage() {
     <Page>
       <PageBody>
         <DataTableWithFieldDefinitions<PersonRow>
+          tourAnchor={{ anchor: 'customers.people.row' }}
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
@@ -906,7 +905,7 @@ export default function CustomersPeoplePage() {
             onRefresh: () => { setSearch(''); setPage(1); handleRefresh() },
           }}
           actions={canManagePeople ? (
-            <Button asChild>
+            <Button asChild {...tourAnchorProps('customers.people.create-button')}>
               <Link href="/backend/customers/people/create">
                 {t('customers.people.list.actions.new')}
               </Link>
@@ -935,6 +934,7 @@ export default function CustomersPeoplePage() {
               onExecute: handleBulkDelete,
             },
           ] : undefined}
+          rowSelectionLabel={(row) => t('customers.people.list.rowSelectionLabel', 'Select: {name}', { name: row.name })}
           rowActions={(row) => (
             <RowActions
               items={[

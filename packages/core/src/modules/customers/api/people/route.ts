@@ -15,7 +15,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
   resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
@@ -337,34 +336,7 @@ const crud = makeCrudRoute({
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'people.list', err })
         }
       }
-      if (ctx && advancedFilterTree) {
-        const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-        const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-          ctx,
-          entityId: E.customers.customer_entity,
-          filters: advancedFilters,
-          customFieldSources: [
-            {
-              entityId: E.customers.customer_person_profile,
-              table: 'customer_people',
-              alias: 'person_profile',
-              recordIdColumn: 'id',
-              join: { fromField: 'id', toField: 'entity_id' },
-            },
-          ],
-          joins: [
-            {
-              alias: 'tag_assignments',
-              table: 'customer_tag_assignments',
-              from: { field: 'id' },
-              to: { field: 'entity_id' },
-              type: 'left',
-            },
-          ],
-        })
-        applyEntityIdRestriction(filters, matchedIds)
-      }
-      return filters
+      return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
     },
     customFieldSources: [
       {

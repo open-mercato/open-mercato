@@ -688,7 +688,7 @@ export function validateExampleReadPolicyDeclaration(caseRecord, appRoot) {
     }
     if (seenRoots.has(root)) errors.push(`example root is declared more than once: ${root}`)
     seenRoots.add(root)
-    for (const [key, maximum] of [['maxFiles', 64], ['maxBytes', 262_144]]) {
+    for (const [key, maximum] of [['maxFiles', 64], ['maxBytes', 327_680]]) {
       if (!Number.isInteger(declaration[key]) || declaration[key] < 1 || declaration[key] > maximum) {
         errors.push(`example root ${key} must be a positive bounded integer`)
       }

@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -165,7 +166,7 @@ export async function GET(req: Request) {
       viewer: { auth, container },
     }
 
-    const rawResults = await searchService.search(query, searchOptions)
+    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api', module: 'search' })
 
     // Defense in depth: a strategy that ignores `entityTypes` must still not leak
     // a presenter title, subtitle or deep link past the per-entity gate.

@@ -419,6 +419,14 @@ my-store/
 - **`src/di.ts`** — register app-level DI overrides that run after all module registrars.
 - **`src/i18n/`** — locale files (`en`, `pl`, `es`, `de`). At runtime the active locale is resolved server-side by the `locale` cookie, then the `Accept-Language` header, then the default (`en`).
 
+### Optional Attachments (`empty` preset)
+
+Fresh `--preset empty` scaffolds omit the `attachments` module so the minimal starter boots without the Media navigation group or file-upload routes. While `attachments` is disabled, the backend sidebar always uses the default Open Mercato logo and organization branding customization is disabled (hidden from Settings navigation and rejected on `PUT /api/directory/organization-branding`). The `classic`, `crm`, `wms`, and `wms-inventory` presets still enable `attachments` explicitly.
+
+- **Opt in:** add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, then run `yarn generate`, apply any pending database migrations (`yarn db:migrate`), and rebuild/restart your app and workers. Organization branding customization becomes available automatically once `attachments` is enabled.
+- **Opt out:** confirm no enabled module declares a hard dependency on `attachments` (for example `catalog`, `documents`, `forms`, or `data_exit`), stop or drain attachment workers, remove the `attachments` entry from `src/modules.ts`, regenerate with `yarn generate`, and redeploy web and worker processes together. Existing organization logo URLs remain preserved in the database while the sidebar falls back to the default Open Mercato logo without issuing stale image requests.
+- **Rollback:** re-add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, keep your existing attachment tables and storage configuration intact, run `yarn generate`, and redeploy; previously stored logos, customization controls, and files become accessible again under their original permissions.
+
 ### Response security headers
 
 New standalone apps include the maintained Open Mercato browser-security baseline in `next.config.ts`: Content Security Policy (CSP), strict referrer handling, MIME-sniffing protection, same-origin framing, and a separate sandboxed policy for attachment downloads. The default CSP includes the Stripe script and frame origins used by the bundled payment integration.
@@ -461,6 +469,12 @@ starts exactly what it always did. See
 The scaffolded app ships the Agent Orchestrator wiring switched off. It is a
 commercial module — the package installs from npm without a key, but production
 use requires a licence (see `packages/enterprise/LICENSE.md`).
+
+Agent Orchestrator is pre-GA, although it has shipped since 0.8.0. Until GA is
+announced, its APIs, database schema, events, ACL features and import paths may
+change or be removed without a deprecation period. Read the
+[upgrade notes](https://github.com/open-mercato/open-mercato/tree/main/upgrade-notes)
+before you upgrade.
 
 Turn on the in-process (`native`) runtime with two flags in `.env`:
 

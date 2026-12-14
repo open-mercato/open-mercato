@@ -17,9 +17,26 @@ const mockGetClientIp = jest.fn()
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args),
   getClientIp: (...args: unknown[]) => mockGetClientIp(...args),
+  rateLimitUnavailableResponse: (message = 'Service temporarily unavailable. Please try again later.') =>
+    NextResponse.json({ error: message }, { status: 503 }),
   RATE_LIMIT_FALLBACK_KEY: 'global',
   RATE_LIMIT_ERROR_KEY: 'api.errors.rateLimit',
   RATE_LIMIT_ERROR_FALLBACK: 'Too many requests. Please try again later.',
+  RATE_LIMIT_UNAVAILABLE_KEY: 'api.errors.rateLimitUnavailable',
+  RATE_LIMIT_UNAVAILABLE_FALLBACK: 'Service temporarily unavailable. Please try again later.',
+}))
+
+const mockLoggerWarn = jest.fn()
+const mockLogger: Record<string, jest.Mock> = {
+  warn: (...args: unknown[]) => mockLoggerWarn(...args),
+  error: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+  child: jest.fn(),
+}
+mockLogger.child.mockReturnValue(mockLogger)
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: jest.fn(() => mockLogger),
 }))
 
 const mockComputeEmailHash = jest.fn()
@@ -27,7 +44,15 @@ jest.mock('@open-mercato/core/modules/auth/lib/emailHash', () => ({
   computeEmailHash: (...args: unknown[]) => mockComputeEmailHash(...args),
 }))
 
-import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  checkAuthRateLimit,
+  resetAuthRateLimit,
+  resetTrustProxyDepthWarning,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  AUTH_RATE_LIMIT_CLIENT_COOKIE,
+  createAuthRateLimitClientToken,
+} from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
 
 const ipConfig: RateLimitConfig = { points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip' }
 const compoundConfig: RateLimitConfig = { points: 5, duration: 60, blockDuration: 60, keyPrefix: 'login' }
@@ -45,6 +70,7 @@ function makeFakeService(overrides?: Partial<{ trustProxyDepth: number; delete: 
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resetTrustProxyDepthWarning()
   mockResolveTranslations.mockResolvedValue({
     translate: (_key: string, fallback?: string) => fallback ?? '',
   })
@@ -248,6 +274,144 @@ describe('checkAuthRateLimit', () => {
       '5.5.5.5:sha256abc',
       expect.any(String),
     )
+  })
+
+  it('isolates direct-mode buckets using a valid email-bound om_rl_client cookie', async () => {
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 0 }))
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const token = createAuthRateLimitClientToken('user@example.com')
+    expect(token).toBeTruthy()
+    const clientId = token!.split('.')[1]
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${token}` },
+    })
+
+    const result = await checkAuthRateLimit({
+      req,
+      ipConfig,
+      compoundConfig,
+      compoundIdentifier: 'user@example.com',
+      isolateByIdentifierWithoutTrustedIp: true,
+      useSignedClientCookieWithoutTrustedIp: true,
+    })
+
+    expect(result).toEqual({
+      error: null,
+      compoundKey: `client:${clientId}:hash_user@example.com`,
+    })
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, `identifier:client:${clientId}:hash_user@example.com`],
+      [compoundConfig, `client:${clientId}:hash_user@example.com`],
+    ])
+  })
+
+  it('ignores forged, malformed, or wrong-email om_rl_client cookies and falls back to global:<emailHash>', async () => {
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 0 }))
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const otherUserToken = createAuthRateLimitClientToken('attacker@example.com')!
+    const forgedToken = `v1.${'a'.repeat(32)}.${'b'.repeat(64)}`
+
+    for (const cookieValue of [otherUserToken, forgedToken, 'garbage']) {
+      mockCheckRateLimit.mockClear()
+      const req = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${cookieValue}` },
+      })
+
+      const result = await checkAuthRateLimit({
+        req,
+        ipConfig,
+        compoundConfig,
+        compoundIdentifier: 'victim@example.com',
+        isolateByIdentifierWithoutTrustedIp: true,
+        useSignedClientCookieWithoutTrustedIp: true,
+      })
+
+      expect(result).toEqual({
+        error: null,
+        compoundKey: 'global:hash_victim@example.com',
+      })
+      expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+        [ipConfig, 'identifier:global:hash_victim@example.com'],
+        [compoundConfig, 'global:hash_victim@example.com'],
+      ])
+    }
+  })
+
+  it('ignores om_rl_client cookie when a trusted client IP is present', async () => {
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.5')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const token = createAuthRateLimitClientToken('user@example.com')!
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${token}` },
+    })
+
+    const result = await checkAuthRateLimit({
+      req,
+      ipConfig,
+      compoundConfig,
+      compoundIdentifier: 'user@example.com',
+      isolateByIdentifierWithoutTrustedIp: true,
+      useSignedClientCookieWithoutTrustedIp: true,
+    })
+
+    expect(result.error).toBeNull()
+    expect(result.compoundKey).toBe('203.0.113.5:hash_user@example.com')
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs a one-time warning in production when trustProxyDepth is 0', async () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    try {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+      mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 0 }))
+      mockGetClientIp.mockReturnValue(null)
+      mockCheckRateLimit.mockResolvedValue(null)
+
+      await checkAuthRateLimit({ req: makeRequest(), ipConfig })
+      await checkAuthRateLimit({ req: makeRequest(), ipConfig })
+
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1)
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining('RATE_LIMIT_TRUST_PROXY_DEPTH'),
+        expect.objectContaining({
+          code: 'auth.rate_limit_trust_proxy_depth_zero',
+          trustProxyDepth: 0,
+        }),
+      )
+    } finally {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv
+    }
+  })
+
+  it('does not log the trustProxyDepth=0 warning outside production or when trustProxyDepth > 0', async () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    try {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = 'test'
+      mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 0 }))
+      mockGetClientIp.mockReturnValue(null)
+      mockCheckRateLimit.mockResolvedValue(null)
+
+      await checkAuthRateLimit({ req: makeRequest(), ipConfig })
+      expect(mockLoggerWarn).not.toHaveBeenCalled()
+
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
+      mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+      mockGetClientIp.mockReturnValue('203.0.113.10')
+
+      await checkAuthRateLimit({ req: makeRequest(), ipConfig })
+      expect(mockLoggerWarn).not.toHaveBeenCalled()
+    } finally {
+      ;(process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv
+    }
   })
 })
 
