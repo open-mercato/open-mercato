@@ -20,7 +20,7 @@ Command id uniqueness across files is already enforced at generation time (`rend
 - `packages/shared/src/lib/commands/registry.ts` — outside development, a duplicate `register()` / `registerLoaders()` keeps the first entry and warns once per id/key instead of throwing. Development behaviour (last wins, HMR debug log) is unchanged.
 - `packages/cli/src/lib/generators/module-registry.ts` — `yarn generate` warns when an app module's `di.ts`, `cli.ts` or `setup.ts` statically imports from `./commands/`.
 - Tests: registry unit tests; a regression test that compiles a fixture app with the real `compileAppSourceFile` and reproduces both the startup and the lazy path; generator warning test.
-- `packages/shared/AGENTS.md` — short note on the hazard.
+- Documentation note on the hazard. `packages/shared/AGENTS.md` is over the agent instruction budget (`yarn agents:check-budget` allows it only to shrink), so step 4.1 landed in `.ai/docs/module-development.md` → Module Rules instead.
 
 ## Non-goals
 
@@ -58,18 +58,18 @@ Command id uniqueness across files is already enforced at generation time (`rend
 
 ### Phase 1: Registry tolerance
 
-- [ ] 1.1 Keep the first handler/loader on duplicate registration outside development and warn once per id
-- [ ] 1.2 Update registry unit tests
+- [x] 1.1 Keep the first handler/loader on duplicate registration outside development and warn once per id — c21c72c04fc
+- [x] 1.2 Update registry unit tests — c21c72c04fc
 
 ### Phase 2: Regression through the real bundler
 
-- [ ] 2.1 Add dynamicLoader regression test for startup and lazy duplicate paths
+- [x] 2.1 Add dynamicLoader regression test for startup and lazy duplicate paths — c7873efbbad
 
 ### Phase 3: Generator warning
 
-- [ ] 3.1 Warn when an app module's di.ts, cli.ts or setup.ts imports from ./commands/
-- [ ] 3.2 Cover the generator warning in silent-convention-warnings tests
+- [x] 3.1 Warn when an app module's di.ts, cli.ts or setup.ts imports from ./commands/ — f925029ff1e
+- [x] 3.2 Cover the generator warning in silent-convention-warnings tests — f925029ff1e
 
 ### Phase 4: Documentation
 
-- [ ] 4.1 Note the hazard in packages/shared/AGENTS.md
+- [x] 4.1 Note the hazard in packages/shared/AGENTS.md — 446bd88a8db
