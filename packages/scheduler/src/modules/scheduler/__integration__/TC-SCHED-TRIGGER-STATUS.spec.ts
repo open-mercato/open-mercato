@@ -265,6 +265,8 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
         [incidentId],
       ))
       const original = await readAudit()
+      const updatedAt = original.rows[0]?.updated_at
+      if (!(updatedAt instanceof Date)) throw new Error('[internal] Missing resolution timestamp')
       const stale = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
         token, data: { ...requestBody, outcome: 'confirmed_completed' },
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: version },
@@ -272,7 +274,7 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       expect(stale.status()).toBe(409)
       expect(await stale.json()).toMatchObject({
         code: OPTIMISTIC_LOCK_CONFLICT_CODE, expectedUpdatedAt: version,
-        currentUpdatedAt: new Date(original.rows[0].updated_at).toISOString(),
+        currentUpdatedAt: updatedAt.toISOString(),
       })
       const repeated = await apiRequest(request, 'PUT', INCIDENTS_PATH, {
         token, data: { ...requestBody, outcome: 'confirmed_completed' },
