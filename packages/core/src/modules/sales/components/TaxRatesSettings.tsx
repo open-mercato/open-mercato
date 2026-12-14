@@ -8,7 +8,7 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
-import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow, apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -297,6 +297,11 @@ export function TaxRatesSettings() {
     },
   ], [translations.table])
 
+  const groups = React.useMemo<CrudFormGroup[]>(() => [
+    { id: 'scope', fields: fields.map(({ id }) => id) },
+    { id: 'customFields', kind: 'customFields' },
+  ], [fields])
+
   const dialogValues = React.useMemo(() => {
     if (!dialog || dialog.mode === 'create') return { ...DEFAULT_FORM_VALUES }
     return {
@@ -376,6 +381,7 @@ export function TaxRatesSettings() {
             schema={taxRateFormSchema}
             entityId="sales.sales_tax_rate"
             fields={fields}
+            groups={groups}
             initialValues={dialogValues}
             submitLabel={translations.form.save}
             cancelHref={undefined}

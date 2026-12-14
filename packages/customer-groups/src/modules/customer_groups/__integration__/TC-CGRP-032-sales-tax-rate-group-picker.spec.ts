@@ -87,6 +87,7 @@ test.describe('TC-CGRP-032: sales tax-rate customer-group picker', () => {
       await page.locator('[data-crud-field-id="code"] input').fill(rateCode);
       await page.locator('[data-crud-field-id="rate"] input').fill('21');
       await pickComboboxByText(page, 'customerGroupId', searchStamp, new RegExp(groupName));
+      await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Customer group ID' })).toHaveCount(0);
 
       const createResponse = page.waitForResponse((response) =>
         new URL(response.url()).pathname === TAX_RATES_PATH && response.request().method() === 'POST',
