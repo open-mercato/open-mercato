@@ -1,5 +1,5 @@
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
-import { PhoneCall, PhoneCallParticipant } from '../data/entities'
+import { PhoneCall, PhoneCallParticipant, PhoneCallTranscriptVersion } from '../data/entities'
 import { createPhoneCallsPrivacyHandler } from '../lib/privacy'
 import privacy from '../privacy'
 
@@ -14,6 +14,7 @@ describe('phone_calls privacy', () => {
     const validated = validatePrivacyDeclaration('phone_calls', privacy)
     expect(validated.dataClasses[0]?.id).toBe('phone_calls.calls')
     expect(validated.dataClasses[0]?.identifierKinds).toEqual(['person_id', 'phone', 'email'])
+    expect(validated.dataClasses[1]?.id).toBe('phone_calls.transcripts')
   })
 
   it.each(['anonymize', 'hard_delete', 'shared'] as const)('handles %s with participant ownership checks', async (scenario) => {
@@ -124,5 +125,72 @@ describe('phone_calls privacy', () => {
     expect(caller.displayName).toBeNull()
     expect(caller.email).toBeNull()
     expect(caller.metadata).toBeNull()
+  })
+
+  it.each(['anonymize', 'hard_delete'] as const)('deletes transcript versions of erased calls in %s mode', async (mode) => {
+    const call = Object.assign(new PhoneCall(), {
+      id: CALL_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'tillio',
+      externalCallId: 'call-ext-2',
+      direction: 'inbound',
+      status: 'completed',
+      activeTranscriptVersionId: '77777777-7777-4777-8777-777777777771',
+    })
+    const caller = Object.assign(new PhoneCallParticipant(), {
+      id: '66666666-6666-4666-8666-666666666663',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      phoneCallId: CALL_ID,
+      role: 'caller',
+      phoneNumber: '+48 123-456-789',
+      metadata: { personId: PERSON_ID },
+    })
+    const transcript = Object.assign(new PhoneCallTranscriptVersion(), {
+      id: '77777777-7777-4777-8777-777777777771',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      phoneCallId: CALL_ID,
+      version: 1,
+    })
+    const em = {
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === PhoneCallParticipant) {
+          if (where.id && typeof where.id === 'object' && '$gt' in (where.id as object)) return []
+          return [caller]
+        }
+        if (entity === PhoneCall) return [call]
+        if (entity === PhoneCallTranscriptVersion) return [transcript]
+        return []
+      }),
+      nativeDelete: jest.fn(async () => 1),
+      flush: jest.fn(async () => undefined),
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
+    }
+
+    const handler = createPhoneCallsPrivacyHandler(em as never)
+    const request = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      subject: { kind: 'customers:person', id: PERSON_ID },
+      lookup: { phones: ['+48123456789'] },
+    }
+
+    const preview = await handler.eraseSubject!(request, { dryRun: true, mode })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(preview.tableBreakdown).toContainEqual({ table: 'phone_call_transcript_versions', action: 'delete', count: 1 })
+
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode })
+    expect(em.nativeDelete).toHaveBeenCalledWith(PhoneCallTranscriptVersion, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      id: { $in: [transcript.id] },
+    })
+    expect(result.deletedRefs).toContainEqual({
+      entityType: 'phone_calls:phone_call_transcript_version',
+      recordId: transcript.id,
+      organizationId: ORG_ID,
+    })
+    expect(result.deleted).toBe(mode === 'hard_delete' ? 3 : 1)
   })
 })

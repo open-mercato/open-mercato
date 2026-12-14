@@ -16,11 +16,11 @@ const SESSION_TOKEN_ARG_KEY = '_sessionToken'
 const CORRELATION_ID_MAX_LENGTH = 128
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
 
-export type McpAuditChannel = 'mcp' | 'tools-api'
+export type McpAuditChannel = 'mcp' | 'tools-api' | 'external-runtime'
 
 export type McpAuditServer = 'http' | 'dev' | 'stdio'
 
-export type McpAuditPrincipal = 'session' | 'api_key'
+export type McpAuditPrincipal = 'session' | 'api_key' | 'external_runtime'
 
 export type McpAuditOutcome =
   | 'ok'
@@ -99,6 +99,9 @@ const ERROR_CODE_OUTCOMES: Record<string, McpAuditOutcome> = {
   AGENT_POLICY_DENIED: 'denied',
   RATE_LIMITED: 'denied',
   RATE_LIMIT_UNAVAILABLE: 'error',
+  NOT_EXPOSED: 'denied',
+  SUBJECT_MISMATCH: 'denied',
+  MUTATION_NOT_ALLOWED: 'mutation_denied',
 }
 
 export function extractArgKeys(input: unknown): string[] {

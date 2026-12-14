@@ -14,6 +14,18 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase'],
     },
+    {
+      id: 'onboarding.existing_account_notices',
+      subjectKinds: ['auth:user'],
+      identifierKinds: ['email'],
+      tables: ['onboarding_existing_account_notices'],
+      handler: 'onboardingPrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'dependant',
+      eraseOrder: 60,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['erase'],
+    },
   ],
 }
 
