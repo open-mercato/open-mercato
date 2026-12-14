@@ -49,6 +49,10 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/modules/catalog/__tests__/crud-review-fixes.test.ts',
+        scans: 'all package routes and commands for missing entity change marks on indexed CRUD mutations (#12554)',
+      },
+      {
         path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
