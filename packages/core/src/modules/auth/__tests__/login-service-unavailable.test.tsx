@@ -18,7 +18,9 @@ jest.mock('next/image', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
   useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useLocale: () => 'en',
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
