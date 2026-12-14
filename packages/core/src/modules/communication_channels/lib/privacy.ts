@@ -343,6 +343,7 @@ export function createCommunicationChannelsPrivacyHandler(
             channelType: ch.channelType,
             displayName: ch.displayName,
             externalIdentifier: ch.externalIdentifier ?? null,
+            inboundSources: ch.inboundSources ?? null,
             status: ch.status,
             isActive: ch.isActive,
             createdAt: toIso(ch.createdAt),
@@ -488,6 +489,8 @@ export function createCommunicationChannelsPrivacyHandler(
           ch.credentialsRef = null
           ch.externalIdentifier = null
           ch.channelState = null
+          ch.inboundSources = null
+          ch.inboundSourcesUpdatedAt = now
           ch.lastError = 'privacy-erased'
           ch.lastPolledAt = now
         }

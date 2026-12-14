@@ -3,13 +3,13 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
-import { Check, X, MinusCircle, ChevronRight, Target, Timer, Hash, Coins, Wrench, Play, Flag, Cpu, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
+import Link from 'next/link'
+import { Check, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@open-mercato/ui/primitives/popover'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -23,12 +23,11 @@ import {
   formatDateTime,
   formatDurationMs,
   formatTokens,
-  formatCostMinor,
+  formatCost,
+  formatNumber,
   type ContextBundleView,
   type ProposalView,
   type RunDetailView,
-  type SpanView,
-  type ToolCallView,
 } from '../../../components/types'
 import { deriveReasoning } from '../../../components/proposalFactsData'
 import {
@@ -37,7 +36,6 @@ import {
   proposalCaseStatusVariant,
 } from '../../../components/proposalCaseStatus'
 import { findProposalOption, normalizeProposalEnvelope, rankProposalOptions } from '../../../data/proposalEnvelope'
-import { buildSpanTimeline, truncateSpanName } from '../../../lib/trace/spanTimeline'
 import { runStatusVariant, runStatusLabelKey, confidenceFace, confidencePctOf, ConfidenceFaceValue } from '../../../components/cockpitStatus'
 import { EmptyArt } from '../../../components/EmptyArt'
 import { RunManifestCard } from '../../../components/RunManifestCard'
@@ -48,39 +46,11 @@ import { RunCopyMenu } from '../../../components/trace/RunCopyMenu'
 import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
 import { RunFilesCard } from '../../../components/trace/RunFilesCard'
-import { OffloadStatusNote } from '../../../components/trace/OffloadStatusNote'
+import { TraceExplorer } from '../../../components/trace/TraceExplorer'
+import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
 
-// llm / tool / system get distinct DS tokens so the waterfall reads at a glance
-// without inventing colors (brand-violet / accent-indigo / muted neutral).
-const SPAN_KIND_BAR: Record<string, string> = {
-  llm: 'bg-brand-violet',
-  tool: 'bg-accent-indigo',
-  system: 'bg-muted-foreground',
-}
-
 const RunCompareDialog = dynamic(() => import('../../../components/trace/RunCompareDialog'), { ssr: false })
-
-function spanBarClass(kind: string): string {
-  return SPAN_KIND_BAR[kind] ?? 'bg-muted-foreground'
-}
-
-function hasSummary(value: unknown): boolean {
-  if (value == null) return false
-  if (typeof value === 'string') return value.trim().length > 0
-  if (Array.isArray(value)) return value.length > 0
-  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0
-  return true
-}
-
-function formatSummary(value: unknown): string {
-  if (typeof value === 'string') return value
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
 
 function parseTime(value: string | null): number | null {
   if (!value) return null
@@ -88,7 +58,7 @@ function parseTime(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function StatCell({
+function MetricItem({
   label,
   value,
   icon: Icon,
@@ -100,12 +70,10 @@ function StatCell({
   iconClassName?: string
 }) {
   return (
-    <div className="bg-card p-4">
-      <div className="flex items-center gap-1.5 text-muted-foreground">
-        <Icon className={`size-3.5 shrink-0 ${iconClassName ?? ''}`} />
-        <p className="text-xs font-medium uppercase tracking-wide">{label}</p>
-      </div>
-      <p className="mt-1 text-xl font-bold tabular-nums tracking-tight text-foreground">{value}</p>
+    <div className="flex items-center gap-1.5" data-testid="run-metric">
+      <Icon className={`size-3.5 shrink-0 text-muted-foreground ${iconClassName ?? ''}`} />
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="text-sm font-medium tabular-nums text-foreground">{value}</span>
     </div>
   )
 }
@@ -243,140 +211,6 @@ function ModelComparisonCard({ currentModel }: { currentModel: string | null }) 
 
 // Tool calls as an accordion — each row expands to its captured request and
 // response (both are real, redacted summaries from the trace).
-/**
- * On-demand loader for a full offloaded trace artifact (F1). When the row
- * carries an artifact key, the inline view is a redacted preview; this fetches
- * and renders the full decrypted payload through the secured artifact endpoint.
- * Renders nothing when there is no key (the payload was stored inline).
- */
-function ArtifactExpander({
-  runId,
-  artifactKey,
-  kind,
-}: {
-  runId: string
-  artifactKey: string | null
-  kind: 'output' | 'tool_request' | 'tool_response'
-}) {
-  const t = useT()
-  const [full, setFull] = React.useState<unknown>(undefined)
-  const [isLoading, setIsLoading] = React.useState(false)
-
-  if (!artifactKey) return null
-
-  const loadFull = async () => {
-    setIsLoading(true)
-    const call = await apiCall<{ payload: unknown }>(
-      `/api/agent_orchestrator/runs/${encodeURIComponent(runId)}/artifact?key=${encodeURIComponent(artifactKey)}&kind=${kind}`,
-      undefined,
-      { fallback: { payload: undefined } },
-    )
-    setIsLoading(false)
-    if (!call.ok) {
-      flash(t('agent_orchestrator.traces.detail.artifactError'), 'error')
-      return
-    }
-    setFull(call.result?.payload ?? null)
-  }
-
-  if (full !== undefined) {
-    return (
-      <div className="space-y-1">
-        <JsonDisplay data={full} />
-        <Button variant="outline" size="sm" onClick={() => setFull(undefined)}>
-          {t('agent_orchestrator.traces.detail.collapseArtifact')}
-        </Button>
-      </div>
-    )
-  }
-
-  return (
-    <Button variant="outline" size="sm" className="mt-1" onClick={loadFull} disabled={isLoading}>
-      {isLoading
-        ? t('agent_orchestrator.traces.detail.artifactLoading')
-        : t('agent_orchestrator.traces.detail.loadFullArtifact')}
-    </Button>
-  )
-}
-
-/** Object/array summaries get the copy-affordance JSON view; strings keep the raw pre. */
-function SummaryDisplay({ value }: { value: unknown }) {
-  if (value != null && typeof value === 'object') {
-    return <JsonDisplay data={value} />
-  }
-  return <pre className="max-h-40 overflow-auto rounded bg-muted px-2 py-1 text-xs">{formatSummary(value)}</pre>
-}
-
-function ToolCallsCard({ toolCalls, runId }: { toolCalls: ToolCallView[]; runId: string }) {
-  const t = useT()
-  const [openId, setOpenId] = React.useState<string | null>(toolCalls[0]?.id ?? null)
-  return (
-    <InspectorCard title={t('agent_orchestrator.traces.detail.toolCalls')}>
-      {toolCalls.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('agent_orchestrator.traces.detail.noToolCalls')}</p>
-      ) : (
-        <div className="space-y-2">
-          {toolCalls.map((toolCall) => {
-            const open = openId === toolCall.id
-            return (
-              <div key={toolCall.id} className="overflow-hidden rounded-lg border border-border">
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  onClick={() => setOpenId(open ? null : toolCall.id)}
-                  className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/40"
-                >
-                  <span className="size-2 shrink-0 rounded-sm bg-accent-indigo" />
-                  <span className="flex-1 truncate font-mono text-sm text-foreground">{toolCall.toolName}</span>
-                  {toolCall.latencyMs != null ? (
-                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{toolCall.latencyMs}ms</span>
-                  ) : null}
-                  <StatusBadge variant={toolCall.status === 'error' ? 'error' : 'success'}>
-                    {t(`agent_orchestrator.traces.detail.toolStatus.${toolCall.status ?? 'ok'}`, toolCall.status ?? 'ok')}
-                  </StatusBadge>
-                  <ChevronRight
-                    className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`}
-                  />
-                </button>
-                {open ? (
-                  <div className="space-y-3 border-t border-border bg-muted/30 px-3 py-3">
-                    {toolCall.errorMessage ? (
-                      <p className="text-xs text-status-error-text">
-                        <span className="font-medium">{t('agent_orchestrator.traces.detail.toolError')}:</span>{' '}
-                        {toolCall.errorMessage}
-                      </p>
-                    ) : null}
-                    {hasSummary(toolCall.requestSummary) ? (
-                      <div>
-                        <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                          {t('agent_orchestrator.traces.detail.toolRequest')}
-                        </p>
-                        <SummaryDisplay value={toolCall.requestSummary} />
-                        <ArtifactExpander runId={runId} artifactKey={toolCall.requestArtifactKey} kind="tool_request" />
-                        <OffloadStatusNote summary={toolCall.requestSummary} />
-                      </div>
-                    ) : null}
-                    {hasSummary(toolCall.responseSummary) ? (
-                      <div>
-                        <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                          {t('agent_orchestrator.traces.detail.toolResponse')}
-                        </p>
-                        <SummaryDisplay value={toolCall.responseSummary} />
-                        <ArtifactExpander runId={runId} artifactKey={toolCall.responseArtifactKey} kind="tool_response" />
-                        <OffloadStatusNote summary={toolCall.responseSummary} />
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </InspectorCard>
-  )
-}
-
 // Real reasoning chain: the persisted rationale(s) of the run's proposal(s),
 // then rationales of nested upstream findings carried in the run input — the
 // same derivation the Caseload decision panel uses (`deriveReasoning`).
@@ -691,10 +525,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     [runId],
   )
 
-  const timeline = React.useMemo(
-    () => (detail ? buildSpanTimeline(detail.spans, detail.run.latencyMs) : null),
-    [detail],
-  )
+  const agentLabels = useAgentLabelMap()
 
   return (
     <Page>
@@ -752,19 +583,16 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                 ? (run.inputTokens ?? 0) + (run.outputTokens ?? 0)
                 : null
             const tokensLabel = formatTokens(tokensTotal)
-            const costLabel = formatCostMinor(run.costMinor, run.currency)
+            const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
             const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
             const runLabel = run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
             const subtitle = [
+              run.agentId,
               run.agentVersion ? `v${run.agentVersion}` : null,
               run.model,
               run.runtime,
             ].filter(Boolean).join(' — ')
-            const axisTicks = timeline
-              ? [0, 0.25, 0.5, 0.75, 1].map(
-                  (fraction) => formatDurationMs(timeline.timeAtRatio(fraction) - timeline.startMs) ?? '',
-                )
-              : []
+            const agentLabel = agentLabelFor(agentLabels, run.agentId)
             return (
               <div className="space-y-6">
                 {/* Header + run stats — one card */}
@@ -773,9 +601,6 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono font-medium text-brand-violet">{runLabel}</span>
-                      <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-muted-foreground">
-                        {t('agent_orchestrator.traces.detail.spansCount', undefined, { count: detail.spans.length })}
-                      </span>
                       <StatusBadge variant={runStatusVariant(run.status)}>
                         {t(runStatusLabelKey(run.status))}
                       </StatusBadge>
@@ -802,7 +627,15 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
 
                   <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h1 className="text-2xl font-bold tracking-tight text-foreground">{run.agentId}</h1>
+                      <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                        <Link
+                          href={`/backend/agents/${encodeURIComponent(run.agentId)}`}
+                          className="underline-offset-4 hover:underline"
+                          data-testid="run-agent-link"
+                        >
+                          {agentLabel}
+                        </Link>
+                      </h1>
                       {subtitle ? <p className="mt-0.5 font-mono text-sm text-muted-foreground">{subtitle}</p> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -938,248 +771,146 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   ) : null}
                   </div>
 
-                  {/* Run stats — same card, hairline-divided spec grid */}
-                  <div className="grid grid-cols-2 gap-px border-t border-border bg-border sm:grid-cols-4">
-                    <StatCell
-                      icon={run.confidence != null ? confidenceFace(confidencePctOf(run.confidence)!).Icon : Target}
-                      iconClassName={run.confidence != null ? confidenceFace(confidencePctOf(run.confidence)!).color : undefined}
-                      label={t('agent_orchestrator.traces.detail.confidence')}
-                      value={formatConfidence(run.confidence) ?? '—'}
-                    />
-                    <StatCell
-                      icon={Timer}
-                      label={t('agent_orchestrator.traces.detail.duration')}
-                      value={formatDurationMs(run.latencyMs) ?? '—'}
-                    />
-                    {/* Tokens and cost are runtime-reported; the opencode runtime
-                        supplies neither, and a permanent '—' tile reads as a bug
-                        rather than as an absent metric. Timing tiles keep their
-                        dash — those are expected to fill in. */}
-                    {tokensLabel ? (
-                      <StatCell icon={Hash} label={t('agent_orchestrator.traces.detail.tokens')} value={tokensLabel} />
-                    ) : null}
-                    {costLabel ? (
-                      <StatCell icon={Coins} label={t('agent_orchestrator.traces.detail.cost')} value={costLabel} />
-                    ) : null}
-                    <StatCell
-                      icon={Wrench}
-                      label={t('agent_orchestrator.traces.detail.toolCalls')}
-                      value={String(detail.toolCalls.length)}
-                    />
-                    <StatCell
+                  {/* Run stats — one compact strip; tokens, cost and confidence
+                      appear only when the runtime reported them, so an absent
+                      metric never reads as a broken one. */}
+                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border bg-muted/30 px-5 py-3">
+                    <MetricItem
                       icon={Play}
                       label={t('agent_orchestrator.traces.detail.started')}
                       value={formatDateTime(run.createdAt, locale) ?? '—'}
                     />
-                    <StatCell
-                      icon={Flag}
-                      label={t('agent_orchestrator.traces.detail.finished')}
-                      value={formatDateTime(run.completedAt, locale) ?? '—'}
+                    <MetricItem
+                      icon={Timer}
+                      label={t('agent_orchestrator.traces.detail.duration')}
+                      value={formatDurationMs(run.latencyMs) ?? '—'}
                     />
-                    <StatCell
-                      icon={Cpu}
-                      label={t('agent_orchestrator.traces.detail.runtimeLabel')}
-                      value={run.runtime ?? '—'}
+                    {tokensLabel ? (
+                      <MetricItem
+                        icon={Hash}
+                        label={t('agent_orchestrator.traces.detail.tokens')}
+                        value={`${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}`}
+                      />
+                    ) : null}
+                    {costLabel ? (
+                      <MetricItem icon={Coins} label={t('agent_orchestrator.traces.detail.cost')} value={costLabel} />
+                    ) : null}
+                    <MetricItem
+                      icon={Wrench}
+                      label={t('agent_orchestrator.traces.detail.toolCalls')}
+                      value={String(detail.toolCalls.length)}
                     />
+                    <MetricItem
+                      icon={ListTree}
+                      label={t('agent_orchestrator.traces.detail.spansLabel', 'Spans')}
+                      value={String(detail.spans.length)}
+                    />
+                    {run.confidence != null ? (
+                      <MetricItem
+                        icon={confidenceFace(confidencePctOf(run.confidence)!).Icon}
+                        iconClassName={confidenceFace(confidencePctOf(run.confidence)!).color}
+                        label={t('agent_orchestrator.traces.detail.confidence')}
+                        value={formatConfidence(run.confidence) ?? '—'}
+                      />
+                    ) : null}
                   </div>
                 </section>
 
-                {/* Execution timeline + Evaluation results — two columns */}
-                <div className="grid gap-6 lg:grid-cols-2">
-                <InspectorCard
-                      title={t('agent_orchestrator.traces.detail.timeline')}
-                      hint={
-                        timeline
-                          ? t('agent_orchestrator.traces.detail.timelineTotal', undefined, {
-                              total: formatDurationMs(timeline.totalMs) ?? '',
-                            })
-                          : undefined
-                      }
-                    >
-                      {detail.spans.length === 0 || !timeline ? (
-                        <p className="text-sm text-muted-foreground">
-                          {t('agent_orchestrator.traces.detail.noSpans')}
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5">
-                          {detail.spans.map((span) => {
-                            // Geometry comes from the piecewise model, never from
-                            // duration/total — see lib/trace/spanTimeline.ts. The
-                            // duration on the right is always the TRUE one.
-                            const bar = timeline.bars.find((candidate) => candidate.id === span.id)
-                            if (!bar) return null
-                            const leftPct = bar.offsetRatio * 100
-                            const widthPct = Math.max(0.75, Math.min(100 - leftPct, bar.widthRatio * 100))
-                            return (
-                              <div key={span.id} className="flex items-center gap-3">
-                                <div className="flex w-44 shrink-0 items-center gap-2">
-                                  <span className={`size-2 shrink-0 rounded-sm ${spanBarClass(span.kind)}`} />
-                                  <SimpleTooltip side="right" content={span.name}>
-                                    <span className="font-mono text-xs text-foreground">
-                                      {truncateSpanName(span.name)}
-                                    </span>
-                                  </SimpleTooltip>
-                                </div>
-                                <div className="relative h-5 flex-1 rounded bg-muted/60">
-                                  {timeline.gaps.map((gap, index) => (
-                                    <span
-                                      key={index}
-                                      aria-hidden="true"
-                                      className="absolute inset-y-0 bg-muted"
-                                      style={{ left: `${gap.offsetRatio * 100}%`, width: `${gap.widthRatio * 100}%` }}
-                                    />
-                                  ))}
-                                  <div
-                                    className={`absolute top-1/2 h-2.5 -translate-y-1/2 rounded ${spanBarClass(span.kind)} ${span.status === 'error' ? 'opacity-60 ring-1 ring-status-error-border' : ''}`}
-                                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                                  />
-                                </div>
-                                <span className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                                  {formatDurationMs(span.durationMs) ?? ''}
-                                </span>
-                              </div>
-                            )
-                          })}
-                          {/* Compressing a wait without saying so would trade one
-                              dishonest picture for another. */}
-                          {timeline.compressedMs > 0 ? (
-                            <p className="pt-1 text-xs text-muted-foreground">
-                              {t('agent_orchestrator.traces.detail.timelineCompressed', undefined, {
-                                duration: formatDurationMs(timeline.compressedMs) ?? '',
-                              })}
-                            </p>
-                          ) : null}
-                          <div className="flex items-center gap-3 pt-1.5">
-                            <div className="w-44 shrink-0" />
-                            <div className="flex flex-1 justify-between text-xs tabular-nums text-muted-foreground">
-                              {axisTicks.map((tick, index) => (
-                                <span key={index}>{tick}</span>
-                              ))}
-                            </div>
-                            <div className="w-14 shrink-0" />
-                          </div>
-                          {/* Span-kind legend — teaches the bar colors without changing them. */}
-                          <div className="flex items-center gap-4 pt-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-1.5">
-                              <span className={`size-2 rounded-sm ${SPAN_KIND_BAR.llm}`} />
-                              {t('agent_orchestrator.traces.detail.legend.llm')}
-                            </span>
-                            <span className="flex items-center gap-1.5">
-                              <span className={`size-2 rounded-sm ${SPAN_KIND_BAR.tool}`} />
-                              {t('agent_orchestrator.traces.detail.legend.tool')}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-                </InspectorCard>
+                <TraceExplorer
+                  run={run}
+                  agentLabel={agentLabel}
+                  spans={detail.spans}
+                  toolCalls={detail.toolCalls}
+                  canViewContent={canViewContent}
+                />
 
-                {/* Eval assertions — the trust verdict */}
-                <InspectorCard title={t('agent_orchestrator.traces.detail.evalResults')}>
-                      {dedupedEvalResults.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
-                          <EmptyArt className="size-28 text-muted-foreground" />
-                          <p className="text-sm text-muted-foreground">
-                            {t('agent_orchestrator.traces.detail.noEvalResults')}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {evalTotal === 0 ? (
-                            // Every assertion skipped — neither a pass nor a fail.
-                            <div className="flex items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2.5">
-                              <span className="text-sm text-muted-foreground">
-                                {t('agent_orchestrator.traces.detail.evalAllSkipped', undefined, {
-                                  skipped: evalSkipped,
-                                })}
-                              </span>
-                            </div>
-                          ) : (
-                          <div
-                            className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 ${allPassed ? 'border-status-success-border bg-status-success-bg' : 'border-status-error-border bg-status-error-bg'}`}
-                          >
-                            <span
-                              className={`text-xl font-bold tabular-nums ${allPassed ? 'text-status-success-text' : 'text-status-error-text'}`}
-                            >
-                              {evalPass}/{evalTotal}
-                            </span>
-                            <span
-                              className={`text-sm ${allPassed ? 'text-status-success-text' : 'text-status-error-text'}`}
-                            >
-                              {allPassed
-                                ? t('agent_orchestrator.traces.detail.evalAllPassed')
-                                : t('agent_orchestrator.traces.detail.evalSomeFailed', undefined, {
-                                    failed: evalTotal - evalPass,
-                                    total: evalTotal,
-                                  })}
-                            </span>
-                            {evalSkipped > 0 ? (
-                              <span className="ml-auto text-xs text-muted-foreground">
-                                {t('agent_orchestrator.traces.detail.evalSkippedCount', undefined, {
-                                  skipped: evalSkipped,
-                                })}
-                              </span>
-                            ) : null}
-                          </div>
-                          )}
-                          <ul className="space-y-1.5">
-                            {dedupedEvalResults.map((result) => (
-                              <li key={result.id} className="flex items-center gap-2">
-                                {result.passed === null ? (
-                                  <MinusCircle
-                                    className="size-4 shrink-0 text-muted-foreground"
-                                    aria-label={t('agent_orchestrator.traces.detail.evalSkipped')}
-                                  />
-                                ) : result.passed ? (
-                                  <Check className="size-4 shrink-0 text-status-success-text" />
-                                ) : (
-                                  <X className="size-4 shrink-0 text-status-error-text" />
-                                )}
-                                <span
-                                  className={
-                                    result.passed === null
-                                      ? 'truncate font-mono text-xs text-muted-foreground'
-                                      : 'truncate font-mono text-xs text-foreground'
-                                  }
-                                >
-                                  {result.assertionKey}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                </InspectorCard>
-                </div>
-
-                <LlmStepMetadataCard runId={runId} spans={detail.spans} currency={run.currency} />
-
-                {/* Tool calls + Output — two columns */}
-                <div className="grid gap-6 lg:grid-cols-2">
-                  <ToolCallsCard toolCalls={detail.toolCalls} runId={run.id} />
-                  <InspectorCard title={t('agent_orchestrator.traces.detail.output')}>
-                    {run.output != null ? (
-                      <div className="space-y-1">
-                        <JsonDisplay data={run.output} />
-                        <ArtifactExpander runId={run.id} artifactKey={run.outputArtifactKey} kind="output" />
-                        <OffloadStatusNote summary={run.output} />
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
-                        <EmptyArt className="size-28 text-muted-foreground" />
-                        <p className="text-sm text-muted-foreground">{t('agent_orchestrator.traces.detail.noOutput')}</p>
-                      </div>
-                    )}
-                  </InspectorCard>
-                </div>
+                <LlmStepMetadataCard runId={run.id} spans={detail.spans} currency={run.currency} />
 
                 {/* Run analysis: Reasoning + Guardrails + Context assembled (TDCR) — three columns */}
                 <div className="grid gap-6 lg:grid-cols-3">
+                  {/* Eval assertions — the trust verdict */}
+                  <InspectorCard title={t('agent_orchestrator.traces.detail.evalResults')}>
+                        {dedupedEvalResults.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
+                            <EmptyArt className="size-28 text-muted-foreground" />
+                            <p className="text-sm text-muted-foreground">
+                              {t('agent_orchestrator.traces.detail.noEvalResults')}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {evalTotal === 0 ? (
+                              // Every assertion skipped — neither a pass nor a fail.
+                              <div className="flex items-center gap-3 rounded-lg border border-border bg-muted px-3 py-2.5">
+                                <span className="text-sm text-muted-foreground">
+                                  {t('agent_orchestrator.traces.detail.evalAllSkipped', undefined, {
+                                    skipped: evalSkipped,
+                                  })}
+                                </span>
+                              </div>
+                            ) : (
+                            <div
+                              className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 ${allPassed ? 'border-status-success-border bg-status-success-bg' : 'border-status-error-border bg-status-error-bg'}`}
+                            >
+                              <span
+                                className={`text-xl font-bold tabular-nums ${allPassed ? 'text-status-success-text' : 'text-status-error-text'}`}
+                              >
+                                {evalPass}/{evalTotal}
+                              </span>
+                              <span
+                                className={`text-sm ${allPassed ? 'text-status-success-text' : 'text-status-error-text'}`}
+                              >
+                                {allPassed
+                                  ? t('agent_orchestrator.traces.detail.evalAllPassed')
+                                  : t('agent_orchestrator.traces.detail.evalSomeFailed', undefined, {
+                                      failed: evalTotal - evalPass,
+                                      total: evalTotal,
+                                    })}
+                              </span>
+                              {evalSkipped > 0 ? (
+                                <span className="ml-auto text-xs text-muted-foreground">
+                                  {t('agent_orchestrator.traces.detail.evalSkippedCount', undefined, {
+                                    skipped: evalSkipped,
+                                  })}
+                                </span>
+                              ) : null}
+                            </div>
+                            )}
+                            <ul className="space-y-1.5">
+                              {dedupedEvalResults.map((result) => (
+                                <li key={result.id} className="flex items-center gap-2">
+                                  {result.passed === null ? (
+                                    <MinusCircle
+                                      className="size-4 shrink-0 text-muted-foreground"
+                                      aria-label={t('agent_orchestrator.traces.detail.evalSkipped')}
+                                    />
+                                  ) : result.passed ? (
+                                    <Check className="size-4 shrink-0 text-status-success-text" />
+                                  ) : (
+                                    <X className="size-4 shrink-0 text-status-error-text" />
+                                  )}
+                                  <span
+                                    className={
+                                      result.passed === null
+                                        ? 'truncate font-mono text-xs text-muted-foreground'
+                                        : 'truncate font-mono text-xs text-foreground'
+                                    }
+                                  >
+                                    {result.assertionKey}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                  </InspectorCard>
                   <ReasoningCard proposals={detail.proposals} input={run.input} output={run.output} />
                   <DispositionCard proposals={detail.proposals} />
                   {detail.guardrailChecks.length > 0 ? (
                     <GuardrailsCard
                       checks={detail.guardrailChecks}
                       runId={run.id}
+                      agentId={run.agentId}
                       integrityOutcome={detail.integrityOutcome}
                       rawOutputKey={detail.rawOutputKey}
                       returnedOutput={run.output}

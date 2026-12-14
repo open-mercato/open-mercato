@@ -1,5 +1,6 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
@@ -191,6 +192,7 @@ export async function runPendingActionCleanup(
     tenants = await discoverTenants(options.em, clock)
   } catch (error) {
     logger.error('Failed to discover tenants', { err: error })
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_discovery_failed' })
     return summary
   }
 
@@ -218,6 +220,7 @@ export async function runPendingActionCleanup(
           )
         } catch (error) {
           logger.error('listExpired failed for tenant', { tenantId: scope.tenantId, err: error })
+          reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_list_expired_failed' })
           break
         }
 
@@ -234,7 +237,7 @@ export async function runPendingActionCleanup(
                 organizationId: scope.organizationId,
                 userId: null,
               },
-              { resolvedByUserId: null, now: clock },
+              { expectedStatus: 'pending', resolvedByUserId: null, now: clock },
             )
             summary.rowsExpired += 1
             const payload = buildExpiredPayload(updated, scope, clock)
@@ -242,12 +245,14 @@ export async function runPendingActionCleanup(
               await emitter('ai.action.expired', payload)
             } catch (emitError) {
               logger.warn('Failed to emit ai.action.expired', { pendingActionId: row.id, err: emitError })
+              reportTelemetryError(emitError, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_emit_failed' })
             }
             if (clearNotifications && isPendingActionNotifiable(updated)) {
               try {
                 await clearNotifications(updated.id, scope)
               } catch (clearError) {
                 logger.warn('Failed to clear pending action notifications', { pendingActionId: row.id, err: clearError })
+                reportTelemetryError(clearError, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_clear_notifications_failed' })
               }
             }
           } catch (error) {
@@ -258,6 +263,7 @@ export async function runPendingActionCleanup(
             }
             summary.rowsErrored += 1
             logger.error('Failed to expire pending action', { pendingActionId: row.id, err: error })
+            reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.pending_action_cleanup_expire_failed' })
           }
         }
 

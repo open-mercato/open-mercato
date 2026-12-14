@@ -85,7 +85,7 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body.data).toEqual(steps)
+    expect(body.data).toEqual(steps.map((step) => ({ ...step, deferredAgent: null })))
     expect(body.pagination).toEqual({
       total: 1,
       limit: STEP_INSTANCE_PAGE_SIZE_MAX,
@@ -208,5 +208,53 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
       expect.objectContaining({ limit: 10, offset: 100000 }),
     )
     expect(body.pagination).toMatchObject({ limit: 10, offset: 100000, hasMore: false })
+  })
+
+  test('never returns the deferred INVOKE_AGENT envelope and summarises it instead', async () => {
+    const envelope = {
+      version: 1,
+      state: 'pending',
+      runId: 'run-42',
+      job: { kind: 'invoke_agent', stepInstanceId: 'step-instance-2', agentId: 'voice.caller', userId: 'user-1', subject: { id: 'secret' } },
+    }
+    mockEm.findAndCount.mockResolvedValue([
+      [
+        {
+          id: 'step-instance-2',
+          workflowInstanceId: testInstanceId,
+          stepId: 'call_customer',
+          stepName: 'Call customer',
+          stepType: 'AUTOMATED',
+          status: 'ACTIVE',
+          outputData: { deferredInvokeAgent: envelope },
+          retryCount: 0,
+        },
+        {
+          id: 'step-instance-3',
+          workflowInstanceId: testInstanceId,
+          stepId: 'other',
+          stepName: 'Other',
+          stepType: 'AUTOMATED',
+          status: 'ACTIVE',
+          outputData: { kept: true, deferredInvokeAgent: { ...envelope, state: 'invoking', runId: undefined } },
+          retryCount: 0,
+        },
+      ],
+      2,
+    ])
+
+    const response = await listSteps(
+      new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/steps`),
+      makeContext()
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(JSON.stringify(body)).not.toContain('deferredInvokeAgent')
+    expect(JSON.stringify(body)).not.toContain('secret')
+    expect(body.data[0].outputData).toBeNull()
+    expect(body.data[0].deferredAgent).toEqual({ state: 'pending', runId: 'run-42' })
+    expect(body.data[1].outputData).toEqual({ kept: true })
+    expect(body.data[1].deferredAgent).toEqual({ state: 'invoking', runId: null })
   })
 })

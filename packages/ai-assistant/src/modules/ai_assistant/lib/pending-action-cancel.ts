@@ -139,7 +139,10 @@ export async function executePendingActionCancel(
   const expiresAt =
     action.expiresAt instanceof Date ? action.expiresAt : new Date(action.expiresAt)
   if (expiresAt.getTime() <= clock.getTime()) {
-    const expiredRow = await repo.setStatus(action.id, 'expired', scope, { now: clock })
+    const expiredRow = await repo.setStatus(action.id, 'expired', scope, {
+      expectedStatus: 'pending',
+      now: clock,
+    })
     const resolvedAtIso =
       (expiredRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString()
     const expiresAtIso =

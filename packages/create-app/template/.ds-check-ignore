@@ -404,18 +404,6 @@
       "reason": "Existing scaffold styling retained as a bounded migration baseline."
     },
     {
-      "file": "src/modules/example/backend/umes-handlers/page.tsx",
-      "rule": "hardcoded-palette",
-      "match": "text-green-700",
-      "reason": "Existing scaffold styling retained as a bounded migration baseline."
-    },
-    {
-      "file": "src/modules/example/backend/umes-handlers/page.tsx",
-      "rule": "hardcoded-palette",
-      "match": "text-amber-700",
-      "reason": "Existing scaffold styling retained as a bounded migration baseline."
-    },
-    {
       "file": "src/modules/example/backend/umes-integrations/page.tsx",
       "rule": "hardcoded-palette",
       "match": "bg-green-500",
