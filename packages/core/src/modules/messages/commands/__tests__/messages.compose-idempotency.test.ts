@@ -167,6 +167,25 @@ describe('messages.messages.compose idempotency', () => {
     expect(emFork.transactional).toHaveBeenCalledTimes(1)
   })
 
+  it('runs the caller transaction guard first inside the compose transaction and writes nothing when it throws', async () => {
+    const { command, emFork, ctx } = createHarness()
+    const trx = { ...emFork, create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+    emFork.transactional.mockImplementation((async (callback: (transaction: unknown) => Promise<unknown>) => callback(trx)) as never)
+    const guard = jest.fn(async () => {
+      throw new Error('[internal] precondition failed')
+    })
+
+    await expect(
+      command.execute(composeInput({ idempotencyKey: undefined }), { ...ctx, composeTransactionGuard: guard }),
+    ).rejects.toThrow('precondition failed')
+
+    expect(guard).toHaveBeenCalledWith(trx)
+    expect(trx.create).not.toHaveBeenCalled()
+    expect(trx.persist).not.toHaveBeenCalled()
+    expect(trx.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
   it('rejects an external compose before opening a transaction when the budget rejects it', async () => {
     const { command, emFork, ctx } = createHarness()
     const rejection = new Error('budget exceeded')

@@ -1,6 +1,7 @@
 # Enterprise distributed rate-limit providers (AWS, GCP, Azure, Cloudflare, Vercel)
 
 Extends: .ai/specs/2026-12-07-distributed-rate-limit-providers.md
+Related follow-up: `.ai/specs/enterprise/2026-12-12-enterprise-rate-limit-vercel-firewall.md` (complementary regional request-admission provider via native `@vercel/firewall` SDK behind `OM_RATE_LIMIT_ADMISSION_PROVIDER`, separate from the full counter-store Vercel Marketplace Upstash Redis package below)
 
 ## 📝 TLDR
 
