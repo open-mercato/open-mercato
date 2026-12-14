@@ -5,6 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isS3KeyAddressableByScope } from '../../../../lib/key-scope'
+import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 
@@ -44,7 +45,12 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.') }, { status: 403 })
   }
 
-  const driver = await resolveDriver(auth.tenantId, auth.orgId)
+  let driver: S3StorageDriver | null
+  try {
+    driver = await resolveDriver(auth.tenantId, auth.orgId)
+  } catch (error) {
+    return credentialsErrorResponse(error, t, auth.tenantId)
+  }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
@@ -79,6 +85,8 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: requestSchema },
       responses: [{ status: 204, description: 'File deleted', schema: z.null() }],
       errors: [
+        { status: 409, description: 'Stored S3 credentials cannot be opened', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid payload or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Key not scoped to this tenant', schema: z.object({ error: z.string() }) },

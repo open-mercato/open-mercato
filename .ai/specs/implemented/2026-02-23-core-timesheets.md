@@ -534,6 +534,7 @@ All user-facing strings MUST use locale keys. Locale file: `i18n/en.json` under 
   - My Timesheets: `/backend/staff/timesheets`
   - Projects: `/backend/staff/timesheets/projects`
   - Team Approvals (Phase 2): `/backend/staff/timesheets/approvals`
+- My leave requests uses `GET` and `PUT /api/staff/leave-requests?mine=true`. The API limits personal reads, updates, and deletes to the signed-in user's staff membership in the resolved tenant and organization, including for managers. The management screen uses the existing organization-scoped API.
 
 ### "My Timesheets" Tab (Employee Time Entry)
 

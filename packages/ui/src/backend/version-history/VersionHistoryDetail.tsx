@@ -67,7 +67,7 @@ export function VersionHistoryDetail({ entry, t }: VersionHistoryDetailProps) {
         </dl>
       </section>
 
-      <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} />
+      <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} resourceKind={entry.resourceKind} />
 
       {hasContext ? (
         <section>

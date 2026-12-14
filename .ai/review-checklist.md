@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search
@@ -40,8 +41,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 ## 3. Data Integrity & ORM
 
-- [ ] No hand-written migrations — entities updated, `yarn db:generate` used
-- [ ] When entities changed, corresponding generated migration file is included in the diff
+- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted; schema changes must come with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
+- [ ] When entities changed, the corresponding migration file and updated `.snapshot-open-mercato.json` are included in the diff
 - [ ] UUID primary keys with `defaultRaw: 'gen_random_uuid()'`
 - [ ] Standard columns present: `id`, `created_at`, `updated_at`, `organization_id`, `tenant_id`
 - [ ] Soft delete via `deleted_at` (not hard delete for historical records)
@@ -53,6 +54,9 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Scalar changes flushed BEFORE relation syncs that query on same `EntityManager`
 - [ ] No `em.find`/`em.findOne` between scalar mutations and `em.flush()` without `withAtomicFlush`
 - [ ] Transactions are atomic — all-or-nothing semantics
+- [ ] **New monetary values use the Money shapes** (`@open-mercato/shared/lib/money`): `Money` in domain code (service signatures, command internals, calculations), `MoneyInput` (`moneyInputSchema`, resolved with `resolveMoney`) in validated request and response payloads, `MoneySnapshot` (`snapshotMoney`/`restoreMoney`) in trusted messages (queues, caches, events, JSON state), and `MoneyColumns` for persisted fields (`@open-mercato/shared/lib/db/moneyColumns`) — no new `number` or bare decimal-string money fields and no new `<field>Exact` pairs. Code that only touches existing money fields is exempt. `yarn money:check-new-code` lists likely misses (advisory; exceptions in `.ai/money-allowlist.json`)
+- [ ] A `Currency` comes only from `resolveCurrency(container, { code, tenantId, organizationId })` — never built by hand or from the ISO table; `restoreMoney` / `moneyFromColumns` read only snapshots the system wrote itself (request input goes through `moneyInputSchema` + `resolveMoney`, and a field that must be in minor units rejects `!fitsCurrencyPrecision(money)` with a 400)
+- [ ] Every `divideMoney`, `convertMoney`, `rescaleMoney`, `roundMoney` and `allocateMoney` call passes an explicit rounding / `decimalPlaces`; a `CurrencyMismatchError` is not swallowed by a `try`/`catch`
 
 ## 4. API Routes
 
@@ -95,6 +99,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Side effects (`emitCrudSideEffects`) called OUTSIDE `withAtomicFlush`
 - [ ] Both `emitCrudSideEffects` and `emitCrudUndoSideEffects` include `indexer: { entityType, cacheAliases }`
 - [ ] Availability/uniqueness decisions that race use a database constraint, lock, compare-and-swap, or one atomic claim seam; no read/check followed by an unguarded create
+- [ ] Upsert/settings pages (row created by the first save) send `buildUpsertOptimisticLockHeader(updatedAt)` (or `optimisticLockUpdatedAt={updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}`); the server checks before create and maps a unique violation to the standard 409 (`optimisticLockConflictFromUniqueViolation`)
 - [ ] Idempotency retries return the original outcome and concurrent contenders have a deterministic single winner
 
 ## 7. Search Configuration
@@ -251,6 +256,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS.md`). A violation is **Critical** unless the deprecation protocol is fully followed.
 
+Modules listed under "Pre-GA Modules Exemption" in `BACKWARD_COMPATIBILITY.md` are exempt from this section for their own surfaces, except the `upgrade-notes/unreleased/` fragment, which is still required; shared/core contracts they touch are not exempt.
+
 ### Convention Files & Auto-Discovery
 - [ ] No convention file renamed or removed (`index.ts`, `acl.ts`, `setup.ts`, `ce.ts`, `search.ts`, `events.ts`, `translations.ts`, `notifications.ts`, `di.ts`, `cli.ts`, etc.)
 - [ ] No convention file export name renamed (e.g., `features`, `setup`, `searchConfig`, `eventsConfig`, `translatableFields`)
@@ -321,9 +328,9 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 - [ ] No required fields removed from `BootstrapData`
 
 ### Deprecation Protocol (when changing any of the above)
-- [ ] `@deprecated` JSDoc added with migration guidance and target removal version
+- [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
-- [ ] Documented in UPGRADE_NOTES.md
+- [ ] Documented in `upgrade-notes/unreleased/` (plus `upgrade-notes/compatibility-records/` for contract-surface records or `upgrade-notes/security-exceptions/` for Emergency Security Exceptions; never edit `UPGRADE_NOTES.md` directly or append dated entries / manual index links to `BACKWARD_COMPATIBILITY.md` in feature/fix PRs)
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
 
 ## 23. Observability & Error Reporting
@@ -342,6 +349,7 @@ Flag any of these patterns as violations:
 | Anti-Pattern | Severity | Fix |
 |---|---|---|
 | Removed/renamed event ID without deprecation bridge | Critical | Keep old ID, emit both, deprecate after one minor version |
+| New money field as `number`, bare decimal string or `<field>Exact` pair | High | Use the Money shapes from `@open-mercato/shared/lib/money`: `Money` in domain code, `MoneyInput` in payloads, `MoneySnapshot` in messages, `MoneyColumns` in entities |
 | Removed/renamed widget spot ID | Critical | Keep old spot ID, add new one additively |
 | Removed field from API response schema | Critical | Keep field (set to null/default if no longer meaningful), deprecate |
 | Renamed/removed DB column or table | Critical | Keep old column, add new one, backfill, deprecate old |
@@ -358,7 +366,7 @@ Flag any of these patterns as violations:
 | Custom table instead of `DataTable` | Medium | Refactor to use `DataTable` |
 | `any` type | Medium | Use zod + `z.infer` |
 | Hardcoded user-facing string | Medium | Use i18n translation key |
-| Hand-written migration | Medium | Delete and run `yarn db:generate` |
+| Unsynced or unscoped hand-written migration (schema change without a `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
 | Behavior change without unit/integration test coverage | High | Add focused unit/integration tests for changed paths |
 | `alert()` or custom toast | Medium | Use `flash()` |
 | One-letter variable name | Low | Use descriptive name |

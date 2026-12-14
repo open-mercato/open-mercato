@@ -1,7 +1,10 @@
 /** @jest-environment node */
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+
+const validateGuard = jest.fn()
+const afterSuccess = jest.fn()
+const getGrantedFeatures = jest.fn(async (subject: string) => subject === 'api_key:test-key' ? ['entities.test-key-guard'] : [])
 
 type Where = Record<string, unknown>
 
@@ -10,7 +13,7 @@ const mockEm = {
   commit: jest.fn(async () => {}),
   rollback: jest.fn(async () => {}),
   find: jest.fn(async (_entity: unknown, _where: Where) => [] as unknown[]),
-  findOne: jest.fn(async () => null),
+  findOne: jest.fn(async (): Promise<Where | null> => null),
   create: jest.fn((_entity: unknown, data: Where) => ({ id: 'created-id', ...data })),
   persist: jest.fn(),
   flush: jest.fn(async () => {}),
@@ -24,6 +27,7 @@ const mockCache = {
 
 const container = {
   resolve: (key: string) => {
+    if (key === 'rbacService') return { getGrantedFeatures }
     if (key === 'em') return mockEm
     if (key === 'cache') return mockCache
     return null
@@ -36,17 +40,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({
-    sub: 'user-1',
+    sub: 'api_key:test-key',
+    isApiKey: true,
     userId: 'user-1',
     tenantId: 'tenant-1',
     orgId: 'org-1',
     roles: ['admin'],
   }),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/entities/data/entities', () => ({
@@ -96,8 +96,8 @@ import { POST as DEFINITIONS_POST, DELETE as DEFINITIONS_DELETE } from '../defin
 import { POST as DEFINITIONS_BATCH_POST } from '../definitions.batch'
 import { POST as DEFINITIONS_RESTORE_POST } from '../definitions.restore'
 
-const allow = () => validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-const block = () => validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 423, body: { error: 'blocked by guard' } })
+const allow = () => validateGuard.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+const block = () => validateGuard.mockResolvedValue({ ok: false, status: 423, body: { error: 'blocked by guard' } })
 
 const jsonRequest = (url: string, method: string, body: unknown) =>
   new Request(url, {
@@ -109,10 +109,23 @@ const jsonRequest = (url: string, method: string, body: unknown) =>
 describe('entities write routes — mutation guard lifecycle (issue #3226)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    registerMutationGuards([{
+      moduleId: 'entities',
+      guards: [{
+        id: 'entities.test-guard',
+        targetEntity: 'entities.*',
+        features: ['entities.test-key-guard'],
+        operations: ['create', 'update', 'delete'],
+        validate: validateGuard,
+        afterSuccess,
+      }],
+    }])
     mockEm.find.mockResolvedValue([] as unknown[])
     mockEm.findOne.mockResolvedValue(null)
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    afterSuccess.mockResolvedValue(undefined)
   })
+
+  afterEach(() => registerMutationGuards([]))
 
   describe('POST /api/entities/entities', () => {
     const body = { entityId: 'mod:thing', label: 'Thing' }
@@ -121,12 +134,12 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       block()
       const response = await ENTITIES_POST(jsonRequest('http://x/api/entities/entities', 'POST', body))
       expect(response.status).toBe(423)
-      expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-        container,
-        expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create', tenantId: 'tenant-1' }),
+      expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:test-key', { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(validateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create', tenantId: 'tenant-1', userId: 'user-1' }),
       )
       expect(mockEm.flush).not.toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
     })
 
     it('runs the after-success hook once the write succeeds', async () => {
@@ -134,8 +147,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       const response = await ENTITIES_POST(jsonRequest('http://x/api/entities/entities', 'POST', body))
       expect(response.status).toBe(200)
       expect(mockEm.flush).toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-        container,
+      expect(afterSuccess).toHaveBeenCalledWith(
         expect.objectContaining({ resourceKind: 'entities.entity', operation: 'create' }),
       )
     })
@@ -149,8 +161,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       mockEm.findOne.mockResolvedValue({ id: 'ent-1', updatedAt: new Date() })
       const response = await ENTITIES_DELETE(jsonRequest('http://x/api/entities/entities', 'DELETE', body))
       expect(response.status).toBe(423)
-      expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-        container,
+      expect(validateGuard).toHaveBeenCalledWith(
         expect.objectContaining({ resourceKind: 'entities.entity', operation: 'delete' }),
       )
       expect(mockEm.flush).not.toHaveBeenCalled()
@@ -162,7 +173,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       const response = await ENTITIES_DELETE(jsonRequest('http://x/api/entities/entities', 'DELETE', body))
       expect(response.status).toBe(200)
       expect(mockEm.flush).toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+      expect(afterSuccess).toHaveBeenCalled()
     })
   })
 
@@ -173,8 +184,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       block()
       const response = await DEFINITIONS_POST(jsonRequest('http://x/api/entities/definitions', 'POST', body))
       expect(response.status).toBe(423)
-      expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-        container,
+      expect(validateGuard).toHaveBeenCalledWith(
         expect.objectContaining({ resourceKind: 'entities.field_definition', operation: 'create' }),
       )
       expect(mockEm.flush).not.toHaveBeenCalled()
@@ -185,7 +195,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       const response = await DEFINITIONS_POST(jsonRequest('http://x/api/entities/definitions', 'POST', body))
       expect(response.status).toBe(200)
       expect(mockEm.flush).toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+      expect(afterSuccess).toHaveBeenCalled()
     })
   })
 
@@ -205,7 +215,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       mockEm.findOne.mockResolvedValue({ id: 'def-1', updatedAt: new Date() })
       const response = await DEFINITIONS_DELETE(jsonRequest('http://x/api/entities/definitions', 'DELETE', body))
       expect(response.status).toBe(200)
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+      expect(afterSuccess).toHaveBeenCalled()
     })
   })
 
@@ -216,9 +226,8 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       block()
       const response = await DEFINITIONS_BATCH_POST(jsonRequest('http://x/api/entities/definitions/batch', 'POST', body))
       expect(response.status).toBe(423)
-      expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-        container,
-        expect.objectContaining({ resourceKind: 'entities.field_definition', operation: 'custom' }),
+      expect(validateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({ resourceKind: 'entities.field_definition', operation: 'update' }),
       )
       expect(mockEm.begin).not.toHaveBeenCalled()
       expect(mockEm.flush).not.toHaveBeenCalled()
@@ -229,12 +238,22 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       const response = await DEFINITIONS_BATCH_POST(jsonRequest('http://x/api/entities/definitions/batch', 'POST', body))
       expect(response.status).toBe(200)
       expect(mockEm.commit).toHaveBeenCalled()
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+      expect(afterSuccess).toHaveBeenCalled()
     })
   })
 
   describe('POST /api/entities/definitions/restore', () => {
     const body = { entityId: 'mod:thing', key: 'color' }
+
+    it('keeps a reserved address definition inactive on restore', async () => {
+      allow()
+      const request = { entityId: 'customers:customer_address', key: 'tax_id' }
+      mockEm.findOne.mockResolvedValue({ ...request, id: 'def-1', kind: 'text', isActive: false })
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', request))
+      expect(response.status).toBe(400)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
+    })
 
     it('blocks the restore when the guard rejects the mutation', async () => {
       block()
@@ -249,7 +268,7 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
       mockEm.findOne.mockResolvedValue({ id: 'def-1', updatedAt: new Date() })
       const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', body))
       expect(response.status).toBe(200)
-      expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+      expect(afterSuccess).toHaveBeenCalled()
     })
   })
 })

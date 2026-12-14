@@ -422,6 +422,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -437,6 +438,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     PutawayTask,
     {
+      tenantId: scope.tenantId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -1617,6 +1619,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         if (attempt.applyQty > 0.000001 && priorReceivedQty === toNumber(line.receivedQty)) {
           if (serialNumbers.length > 0 && priorReceivedQty > 0.000001) {
             assertIncomingSerialsAreNew(serialNumbers, line.serialNumbers)
+          }
+          if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
+            throw new CrudHttpError(422, { error: 'tracking_required' })
           }
           line.receivedQty = toNumericString(attempt.targetReceivedQty)
           line.qcStatus = 'failed'

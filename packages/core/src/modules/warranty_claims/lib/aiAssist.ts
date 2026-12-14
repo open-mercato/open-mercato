@@ -1,4 +1,4 @@
-import { generateObject, generateText } from 'ai'
+import { convertToModelMessages, generateObject, generateText, type UIMessage } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -14,6 +14,8 @@ import {
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WarrantyClaim, WarrantyClaimEvent, WarrantyClaimLine } from '../data/entities'
 import type {
   WarrantyClaimDisposition,
@@ -27,6 +29,7 @@ import type {
 } from '../data/validators'
 
 const MODULE_ID = 'warranty_claims'
+const logger = createLogger(MODULE_ID)
 const AI_TIMEOUT_MS = 30_000
 
 type GenerateTextModel = Parameters<typeof generateText>[0]['model']
@@ -55,12 +58,15 @@ export function isWarrantyAiUnavailableError(err: unknown): boolean {
 
 export type ClaimReplyTone = 'formal' | 'friendly' | 'concise'
 
+export type WarrantyLoadedClaimRef = { id: string; claimNumber: string }
+
 export type ClaimReplyDraftInput = {
   em: EntityManager
   container: AwilixContainer
   scope: { tenantId: string; organizationId: string }
   claimId: string
   tone?: ClaimReplyTone
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }
 
 export type ClaimSummaryInput = Omit<ClaimReplyDraftInput, 'tone'>
@@ -91,6 +97,7 @@ export type AssessDamagePhotoInput = {
   lineId: string
   attachmentId: string
   authContext: AiChatRequestContext
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }
 
 export type ExtractProofOfPurchaseInput = {
@@ -377,6 +384,8 @@ function resolveWarrantyObjectModel(container: AwilixContainer): GenerateObjectM
   return resolveWarrantyModel(container) as GenerateObjectModel
 }
 
+export const ATTACHMENT_CONVERSION_FAILED_CODE = 'warranty_claims.ai_attachment_conversion_failed'
+
 async function buildAttachmentMessages(input: {
   container: AwilixContainer
   attachmentId: string
@@ -394,15 +403,32 @@ async function buildAttachmentMessages(input: {
   if (fileParts.length === 0) {
     throw new WarrantyAiUnavailableError('[internal] warranty ai attachment content unavailable')
   }
-  return [
-    {
-      role: 'user',
-      content: [
-        { type: 'text', text: input.prompt },
-        ...fileParts,
-      ],
-    },
-  ] as GenerateObjectMessages
+  try {
+    return await toWarrantyModelMessages(input.prompt, fileParts)
+  } catch {
+    const error = new WarrantyAiUnavailableError('[internal] warranty ai attachment conversion failed')
+    logger.warn('warranty_claims.ai.attachment_conversion_failed', {
+      attachmentId: input.attachmentId,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: MODULE_ID,
+      code: ATTACHMENT_CONVERSION_FAILED_CODE,
+      attributes: { attachmentId: input.attachmentId },
+    })
+    throw error
+  }
+}
+
+export async function toWarrantyModelMessages(
+  prompt: string,
+  fileParts: ReturnType<typeof attachmentPartsToUiFileParts>,
+): Promise<GenerateObjectMessages> {
+  const message: UIMessage = {
+    id: 'warranty-ai-attachment',
+    role: 'user',
+    parts: [{ type: 'text', text: prompt }, ...fileParts],
+  }
+  return convertToModelMessages([message])
 }
 
 async function generateWarrantyObject<T extends Record<string, unknown>>(input: {
@@ -476,6 +502,7 @@ async function loadDamageAssessmentFacts(input: AssessDamagePhotoInput): Promise
   if (!line) {
     throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
   }
+  input.onClaimLoaded?.({ id: claim.id, claimNumber: claim.claimNumber })
   return { claim, line }
 }
 
@@ -485,6 +512,7 @@ async function loadClaimPromptFacts(input: {
   claimId: string
   visibility?: WarrantyClaimEventVisibility
   tone?: ClaimReplyTone
+  onClaimLoaded?: (claim: WarrantyLoadedClaimRef) => void
 }): Promise<ClaimPromptFacts> {
   const claim = await findOneWithDecryption(
     input.em,
@@ -501,6 +529,7 @@ async function loadClaimPromptFacts(input: {
   if (!claim) {
     throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
   }
+  input.onClaimLoaded?.({ id: claim.id, claimNumber: claim.claimNumber })
 
   const eventWhere: {
     claim: string
@@ -647,6 +676,7 @@ export async function buildClaimReplyDraft(input: ClaimReplyDraftInput): Promise
     claimId: input.claimId,
     visibility: 'customer',
     tone: input.tone,
+    onClaimLoaded: input.onClaimLoaded,
   })
   const { system, prompt } = assembleClaimReplyPrompt(facts)
   return {
@@ -664,6 +694,7 @@ export async function buildClaimSummary(input: ClaimSummaryInput): Promise<{ sum
     em: input.em,
     scope: input.scope,
     claimId: input.claimId,
+    onClaimLoaded: input.onClaimLoaded,
   })
   const { system, prompt } = assembleClaimSummaryPrompt(facts)
   return {

@@ -24,9 +24,11 @@ skip decryption entirely, see [Declining decryption per query](#declining-decryp
 
 - `TENANT_DATA_ENCRYPTION` – `yes|no` (default `yes`). Set to `no` to run unencrypted (hooks no-op, validation stays).
 - `TENANT_DATA_ENCRYPTION_DEBUG` – `yes` to log map evaluation, Vault calls, cache hits, and fallback selection.
-- `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`.
+- `VAULT_ADDR` and either `VAULT_TOKEN` or `VAULT_TOKEN_FILE` configure HashiCorp Vault KMS. Use an HTTPS address such as `https://vault.example.com`. If you set `VAULT_ADDR` without either credential source, the startup summary reports a configuration error and Vault cannot supply tenant keys.
 - `VAULT_KV_PATH` – KV v2 mount for tenant keys (default `secret/data`).
-- Fallback (dev / when Vault is down): set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
+- Fallback key: set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. Without Vault it is the tenant key source; with Vault configured it is read-only (see [Vault with a fallback key](#vault-with-a-fallback-key)). `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
+- `OM_ENCRYPTION_UNAVAILABLE_POLICY` – `reject|plaintext` (default `reject`; a blank or unknown value counts as `reject` and logs one warning). Decides what a write does when encryption is on but no tenant key is available. See [When no key is available](#when-no-key-is-available).
+- `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` – time budget of the encryption compatibility check that runs before init and migrations (default `300000`, allowed `1000`-`3600000`). Raise it for a very large database; running out of time or an invalid value blocks setup.
 
 Note: changing encryption maps or toggling the **Encrypted** flag on a custom field only applies to data written after the change; previously stored values stay as they were unless you re-save or migrate them.
 
@@ -39,17 +41,169 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 - Avoid embedding raw PII/high-sensitivity text; redact or transform inputs in your module’s `buildSource`.
 - Limit database access to the vector store and rely on disk-level / managed database encryption-at-rest where possible.
 
+## When no key is available
+
+With encryption on, every write of an encrypted field needs a usable tenant key. When none is available (Vault unreachable, sealed, refusing the token or unable to create a missing key, also with a fallback key configured; no key configured at all), `OM_ENCRYPTION_UNAVAILABLE_POLICY` decides:
+
+- **`reject` (default)** – the write is refused. CRUD routes answer HTTP 503 with `{ "error": "<translated message>", "code": "ENCRYPTION_UNAVAILABLE" }`. While Vault is configured but down they add `Retry-After` (the Vault recovery cooldown, 30 seconds by default); with no key configured at all the header is omitted, because retrying will not help. Nothing is written: no row, no custom field value, no audit entry, no event.
+- **`plaintext`** – the encrypted fields are stored unencrypted and a throttled warning is logged. This is the behaviour before this policy existed; use it only as a temporary bridge.
+
+What the rule covers:
+
+- **Commands.** A tenant-scoped command checks for the key before its handler runs and holds that key until it returns, so its custom fields, audit entry and index document are sealed with the same key even if Vault fails half-way.
+- **Logged reads.** List and detail reads that write an access-log entry check the key first and answer 503 instead of serving data they cannot log.
+- **Reads during an outage.** A tenant whose key is already cached keeps reading and writing normally. A tenant with no cached key gets 503 for reads that would otherwise return ciphertext, also under `plaintext` (the policy covers writes only); the runtime does not call Vault for every row while it is down. A value that no available key opens while the tenant's current key is in hand is still returned as stored.
+- **Signed-in staff sessions** keep working during an outage: the session and permission checks need no key, so each page loads, pages without encrypted data keep working, and a page shows its own 503 for the data it cannot read. If the session cannot be checked at all (for example a selected KMS driver that never started), the browser lands on the sign-in page with a "Service temporarily unavailable" notice and keeps its session cookies.
+- **Custom fields and web-search secrets** follow the policy: refused under `reject`, stored in plaintext under `plaintext`. Mapped secret fields in ordinary encryption maps follow it too.
+- **Clearing a value** (empty string, `{}` or `[]`) needs no key, so erasing credentials works during an outage.
+- **New tenants** get their key before anything is written; without a key under `reject`, tenant creation and first-tenant setup fail and leave no rows.
+- **Rows with no tenant** (system records written before a tenant exists) are not covered: they have no tenant key and stay as they are today.
+- **Public sign-in routes** keep their generic error during a key outage, so the answer never reveals whether an account exists: staff login, staff password reset, customer portal login and customer signup answer HTTP 500 with the generic sign-in message and no `code`; onboarding start answers its own generic error. The cause is logged and reported. Under a selected KMS driver one gap remains: when the tenant key is cold, staff login, portal login and staff reset answer the generic error for an existing account but their normal answer for an unknown address, and onboarding start does the same.
+- **Search** fails as a whole with 503 `ENCRYPTION_UNAVAILABLE` when any part of it needs a key it cannot get (a strategy, a visibility filter or the messages access check); it never returns partial results or ciphertext. Other search errors still degrade as before.
+- **API keys** of a user whose tenant key is unavailable get the retryable 503 `Service temporarily unavailable` (with `Retry-After`, no `code`) instead of 401.
+- **Custom API routes** that let the error escape answer 503 with the untranslated message key and without `Retry-After`; only CRUD routes and routes that build their own response forward the header.
+- **Background jobs** that hit the error fail like any other job error and follow the queue's normal retry rules; there is no dedicated back-off yet.
+
+A selected KMS driver (`OM_KMS_DRIVER`) ignores the policy: a driver outage always refuses with 503, for reads with no cached key too.
+
+### Startup message and `mercato init` check
+
+Every process prints one line at startup naming the KMS mode (`vault`, `vault+env-fallback`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy. In `vault+env-fallback` it marks the fallback key as read-only, and under `plaintext` it warns that encrypted fields are stored without encryption while Vault is unavailable. With `VAULT_ADDR` set and no Vault credential source it reports a configuration error naming the variables, never their values.
+
+In the `vault+env-fallback` mode the web server also checks, once at web server start, whether the token can `read` and `create` tenant keys, and logs the result. It is a boot-time snapshot and refuses nothing; if it reports Vault unreachable, run `vault token capabilities <VAULT_KV_PATH>/tenant_key_<any tenant id>` with the app's token yourself.
+
+`mercato init` checks the key source before it migrates or, with `--reinstall`, before it drops anything:
+
+- Vault configured: it checks `sys/health` (a standby node counts as up), the token (`auth/token/lookup-self`) and the token's `read` and `create` capabilities on the tenant-key path (`sys/capabilities-self`). The token's policy therefore needs at least `read` and `create` on `<VAULT_KV_PATH>/tenant_key_*`.
+- A selected driver: it starts the driver.
+- Neither: it needs `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY`, or (outside production) `ALLOW_DERIVED_KMS_FALLBACK=true`.
+
+A failed check exits with code 78 and names the failed check and the fix under `reject`, and only warns under `plaintext`. `init --skip-if-initialized` on an initialized database exits 0 without checking.
+
+### Fresh installs fill the key
+
+`.env.example` ships an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line. When you copy it to `.env`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into that line, but only when all of these hold: the key is empty in the file and the environment, `NODE_ENV` is not `production`, neither Vault nor `OM_KMS_DRIVER` is configured, `ALLOW_DERIVED_KMS_FALLBACK` is not on, and the database holds no tenant. No other line changes and nothing is appended; this is the only change these tools make to an existing `.env`. On a database that already has data no key is generated, because a new key would change the lookup hashes of the existing rows. Keep the generated key: data encrypted with it cannot be read without it.
+
+- A quoted empty value (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY=""` or `''`) counts as no key line: nothing is written and `init` exits 78, asking for an unquoted empty line. A defined but blank `OM_KMS_DRIVER` is a configuration error: nothing is filled and `init` exits 78 with that error.
+- `yarn dev:greenfield` and standalone `yarn setup --reinstall` on a keyless database that already holds tenant data stop at the encryption preflight and write or drop nothing. Set the key the data was written with in the app `.env` and run the command again. `yarn reinstall` and `mercato init --reinstall` fill the key before they drop the tables.
+- After every `initialize` stage the launchers re-read the app `.env`, so a key filled by `init` reaches the server, workers and scheduler. A key already set in the environment is never replaced.
+- In the monorepo, `yarn initialize`, `yarn reinstall` and `yarn db:migrate` pass the encryption variables (`TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK`, `LOOKUP_HASH_PEPPER`) from your shell to `init`, so `init` uses the same key as the server.
+- `yarn dev:ephemeral` uses a generated in-memory key when your `apps/mercato/.env` has none and never writes that file.
+- The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` from the existing `apps/mercato/.env` when it regenerates the file on a rebuild. Set the key in `.env`, not in `.env.local`: an empty key line in `.env` hides a key set in `.env.local`.
+
 ## Vault setup (KMS)
 
 1. Enable KV v2 and pick a mount, e.g. `secret/`:
    - `vault secrets enable -path=secret kv-v2`
 2. Export envs for the backend:
    - `VAULT_ADDR=https://vault.example.com`
-   - `VAULT_TOKEN=<token>`
+   - `VAULT_TOKEN=<token>` or `VAULT_TOKEN_FILE=/run/secrets/vault-token`
    - `VAULT_KV_PATH=secret/data`
    - `TENANT_DATA_ENCRYPTION=yes`
-3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`.
+3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`, on the tenant's first encrypted write if setup did not create one. The token needs `read` and `create` on `<VAULT_KV_PATH>/tenant_key_*`.
 4. To pre-create a key manually (optional): `vault kv put secret/tenant_key_<tenantId> key=$(openssl rand -base64 32)`.
+
+A non-empty `VAULT_TOKEN_FILE` takes precedence over `VAULT_TOKEN` in both default Vault mode and explicit `OM_KMS_DRIVER=open-mercato/vault` mode. Put one token in the file. Open Mercato trims surrounding whitespace and reads the file again before each authenticated Vault request. A missing, unreadable, empty or malformed file fails the request without trying the static token. Existing DEK caches and the Vault outage policy still apply.
+
+Give the app, workers, scheduler and init CLI read access to the file at the configured path. For Compose, mount the containing directory read-only into each service that uses KMS, including database setup. Mounting the directory lets the deployment rotate the token by atomically replacing the file at the same path. Your deployment supplies and rotates the token.
+
+A key is created only after Vault answers that it does not exist (404 with an empty error list), with check-and-set 0, so an existing key is never overwritten. A denied or expired token (401/403), a `VAULT_KV_PATH` with no KV v2 route behind it, rate limiting (429) and server errors count as Vault being unavailable: the runtime stops calling Vault for `VAULT_RECOVERY_COOLDOWN_MS` (30 s by default), logs the reason, creates nothing and applies the policy. If you repair the policy for the same token, requests can resume after the cooldown. For a static token, update `VAULT_TOKEN` and restart the affected processes. With a token file, replace the file and allow the breaker cooldown to elapse before retrying. A key whose latest version was deleted or destroyed in Vault is never replaced: writes follow the policy, and the log says whether `vault kv undelete` can restore it or only a backup of the original key can.
+
+### Vault with a fallback key
+
+With Vault configured and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` also set (mode `vault+env-fallback`), new values are sealed only with the tenant's Vault key. The key derived from the fallback secret is read-only: values sealed with it (written before this rule, or by an older release during a Vault outage) stay readable and are re-sealed under the Vault key on their next write.
+
+- During a Vault outage a tenant whose Vault key the process already holds keeps working; other tenants get the policy (503 under `reject`, plaintext under `plaintext`). Integration credentials, API keys, OAuth connections and MCP chat sessions of such a tenant cannot be saved until Vault recovers.
+- A tenant that has no Vault key yet gets one on its first encrypted write; reads never create a key.
+- The first write after Vault recovers is sealed with the Vault key, without a restart.
+- `mercato entities rotate-encryption-key` with `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret>` re-seals the derived-sealed values it covers and creates a missing Vault key on the real run; the dry run reports `no Vault key yet, created on the real run` or `no write key available (Vault unreachable or denied)` and creates nothing. Keep the fallback secret until no data needs it.
+
+### Selecting a KMS driver explicitly
+
+Both app templates register the packaged Vault driver in `src/providers/kms.ts`. Leaving `OM_KMS_DRIVER` unset keeps the behavior above. Upgraded deployments need no key rotation; verify that previously encrypted records still read before accepting writes.
+
+If the deployment ran with Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, anything an earlier release wrote while Vault was unreachable, or before the tenant had a Vault key, is sealed with the fallback-derived key. An explicit driver never reads that key, so those records show as ciphertext after the switch. Move them onto the Vault key first, with Vault up, `OM_KMS_DRIVER` still unset and writers paused:
+
+1. Take a recoverable database backup.
+2. With the target Vault keys available, inject the fallback secret as `TENANT_DATA_ENCRYPTION_OLD_KEY` through your secret manager. Run `yarn mercato entities rotate-encryption-key --dry-run`, then repeat without `--dry-run` when the selected stores all share that previous root. A deployment-wide run also rotates declared system records with their own system keys. To isolate one tenant, use `--tenant <tenantId>`; this covers its integration credentials, standalone custom fields, AI/MCP session secrets, and web-search adapter secrets.
+3. Rebuild the entity index with `yarn mercato query_index reindex --tenant <tenantId> --force` for each affected tenant. If vector search is enabled, also run `yarn mercato search reindex --tenant <tenantId> --force` and let the vector jobs finish.
+4. Address any fields reported without a tenant encryption map and rerun rotation. Review historical customer session metadata separately because its table has no tenant column. For old unsealed system records, use the system backfill described below.
+5. Enable the driver, then check that people, companies and integration credentials read in clear before accepting writes. Retain the fallback secret for rollback until the checks and index rebuilds are complete.
+
+To make Vault (or another installed driver) authoritative with no fallback:
+
+1. Install the driver package as a direct app dependency and add its documented registration to `src/providers/kms.ts` (the Vault registration ships by default).
+2. Run `yarn generate` and rebuild the app.
+3. Set the same `OM_KMS_DRIVER` value on the web app, workers, scheduler and every CLI process that uses tenant keys, for example `OM_KMS_DRIVER=open-mercato/vault`, together with the driver's settings (`VAULT_*` for Vault).
+4. Restart every process. Startup fails with a configuration error when the id is unknown, the settings are invalid or the driver is unreachable; `/api/healthz` returns `503` while the driver is not ready.
+
+With an explicit driver a key-store outage fails protected writes instead of using the derived fallback key. Changing key custody (switching to a different driver for an existing database) is a separate maintenance operation: keep a recoverable backup and the old keys, pause writers, and follow the target driver's adoption procedure.
+
+### Opt-in OpenBao driver (`open-mercato/openbao`)
+
+`@open-mercato/kms-driver-openbao` is an OSS driver backed by OpenBao Transit (`aes256-gcm96`, non-exportable) and KV v2 (`cas: 0` create-only wrapped DEK slots). Only Transit ciphertext (`vault:vN:...`) is stored in OpenBao KV v2, authenticated with a versioned scope context (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`).
+
+For the full step-by-step setup (OpenBao Transit + KV v2 provisioning, least-privilege ACL policy, Docker Compose replacement for Vault, token-file rotation, KEK rotation, Vault-to-OpenBao migration, and live QA scripts), see [Running OpenBao instead of Vault](./encryption-openbao.mdx).
+
+1. Install the package and add its registration to `src/providers/kms.ts`:
+
+```ts
+import openBaoPackageMetadata from '@open-mercato/kms-driver-openbao/package.json'
+import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
+
+export const kmsDrivers = [
+  // keep default Vault registration, then append:
+  defineKmsDriverRegistration({
+    packageMetadata: openBaoPackageMetadata,
+    load: () => import('@open-mercato/kms-driver-openbao').then(({ kmsDriver }) => kmsDriver),
+    settings: () => ({
+      openBaoAddr: process.env.OPENBAO_ADDR,
+      openBaoToken: process.env.OPENBAO_TOKEN,
+      openBaoTokenFile: process.env.OPENBAO_TOKEN_FILE,
+      openBaoNamespace: process.env.OPENBAO_NAMESPACE,
+      deploymentNamespace: process.env.OPENBAO_DEPLOYMENT_NAMESPACE,
+      transitMount: process.env.OPENBAO_TRANSIT_MOUNT,
+      transitKeyName: process.env.OPENBAO_TRANSIT_KEY_NAME,
+      kvMount: process.env.OPENBAO_KV_MOUNT,
+      kvPrefix: process.env.OPENBAO_KV_PREFIX,
+    }),
+  }),
+]
+```
+
+2. Run `yarn generate`, rebuild, and configure the same settings on web, workers, scheduler, and CLI:
+   - `TENANT_DATA_ENCRYPTION=true`
+   - `OM_KMS_DRIVER=open-mercato/openbao`
+   - `OPENBAO_ADDR=https://openbao.internal:8200` (HTTPS is required for non-loopback hosts)
+   - `OPENBAO_TOKEN_FILE=/var/run/secrets/openbao/token` (or `OPENBAO_TOKEN` injected from a secret manager)
+   - `OPENBAO_DEPLOYMENT_NAMESPACE`, `OPENBAO_TRANSIT_KEY_NAME`, and optional `OPENBAO_TRANSIT_MOUNT` / `OPENBAO_KV_MOUNT` / `OPENBAO_KV_PREFIX`
+3. Grant the runtime token least-privilege capabilities (`update` on `transit/encrypt/<key>` and `transit/decrypt/<key>`, `create` + `read` on `secret/data/<prefix>/<namespace>/*`; no key creation, export, or deletion). Back up both Transit key history and KV v2 storage together.
+4. To verify locally with Docker Testcontainers:
+
+```bash
+yarn workspace @open-mercato/kms-driver-openbao test:qa
+```
+
+### Enterprise cloud KMS drivers (AWS KMS, Google Cloud KMS, Azure Key Vault)
+
+Open Mercato Enterprise (`OM_ENABLE_ENTERPRISE_MODULES=true`) includes the `encryption_keys` PostgreSQL envelope key store (`enterprise_kms_bindings`, `enterprise_kms_scopes`, `enterprise_kms_dek_envelopes`, `enterprise_kms_maintenance_checkpoints`) and three optional commercial driver packages that authenticate via cloud-native workload or managed identity (no static credentials required):
+
+| Package | `OM_KMS_DRIVER` ID | Key reference & integrity | Workload identity |
+|---|---|---|---|
+| `@open-mercato/enterprise-kms-driver-aws` | `open-mercato/aws-kms` | Canonical symmetric key ARN (`arn:aws:kms:...`), opaque SHA-256 `EncryptionContext` | AWS SDK v3 default chain (IRSA, EKS Pod Identity, ECS Task Role, IMDSv2) |
+| `@open-mercato/enterprise-kms-driver-gcp` | `open-mercato/gcp-kms` | Symmetric `ENCRYPT_DECRYPT` `CryptoKey` + recorded `CryptoKeyVersion`, canonical AAD, CRC32C checks | Google Cloud ADC / Workload Identity Federation |
+| `@open-mercato/enterprise-kms-driver-azure` | `open-mercato/azure-key-vault` | Versioned RSA (≥ 2048-bit) Key Vault URI + allowlisted vault origins, forced remote `RSA-OAEP-256` over a 72-byte context-bound frame | Microsoft Entra Workload Identity / Managed Identity |
+
+To adopt or switch providers on an existing deployment:
+
+1. Take a verified encrypted backup (`mercato backups create`) and confirm source custody before stopping serving writers.
+2. Register the driver(s) in `kmsDrivers` and declare explicit named `kmsMaintenanceProfiles` in `src/providers/kms.ts`, then run `yarn generate`.
+3. Preview without mutating state:
+   - `yarn mercato encryption_keys rewrap --source-profile <source> --target-profile <target> --dry-run`
+4. Pause writers and apply the staged rewrap with fresh target read-back verification:
+   - `yarn mercato encryption_keys rewrap --source-profile <source> --target-profile <target> --ack-offline-fence`
+5. Inspect or resume a checkpoint with `yarn mercato encryption_keys status <run-id>` / `--resume <run-id>`, then update `OM_KMS_DRIVER` across every process and restart.
+6. For protected DEK rotation (`mercato entities rotate-encryption-key`), set `OM_ROTATION_SOURCE_PROVIDER` and `OM_ROTATION_TARGET_PROVIDER` to exact registered maintenance profile names (or legacy `derived` / `vault`). Restored backups remain quarantined until source key custody and authenticated reads pass verification.
 
 ## Define encryption maps in code
 
@@ -172,6 +326,8 @@ Previously stored plaintext documents remain readable. Re-save them, or run the 
 
 Use the CLI to encrypt plaintext rows or rotate a previous fallback key to the current KMS/fallback.
 
+The [maintenance screen](../enterprise/maintenance-mode.mdx#encryption-key-rotation) is Enterprise-only. With the Enterprise maintenance module enabled, open a drained window with `yarn mercato maintenance on --wait-drain` before a write, or pass `--enter-maintenance` to the rotation command. Configure `OM_MAINTENANCE_EXPECTED_PROCESSES` with your deployment's actual process counts first. The operation holds the window exclusively and blocks bypass. Verify the result before reopening with `yarn mercato maintenance off`. For the recovery artifact used by protected Enterprise rotation, see [backup and recovery](../deployment/enterprise-backup-recovery.mdx#rotation-and-retirement).
+
 Auth users:
 ```bash
 # Encrypt existing plaintext emails:
@@ -194,14 +350,16 @@ Notes:
 - These commands are potentially destructive; run a backup first and prefer `--dry-run`.
 - Without a previous key, commands only encrypt plaintext values and skip already encrypted fields.
 - For both commands, provide the previous key through `TENANT_DATA_ENCRYPTION_OLD_KEY`; do not put key material in command arguments. The deprecated `--old-key` form requires the explicit `--allow-unsafe-old-key` compatibility bridge and warns because shell history and process listings can expose it. No removal is scheduled.
-- While `TENANT_DATA_ENCRYPTION_OLD_KEY` is set to a non-empty value, both commands run in rotation mode and leave plaintext values alone; unset it to encrypt plaintext rows.
+- While `TENANT_DATA_ENCRYPTION_OLD_KEY` is set to a non-empty value, both commands run in rotation mode. The entities command also rotates inner credential blobs stored in otherwise plaintext JSON containers. Unset the previous key to backfill ordinary plaintext fields.
 - Entity rotation only updates fields that can be decrypted with the previous key; mismatched rows are left untouched and make the command fail so automation cannot mistake a partial rotation for success.
 - Custom document rotation also runs when there are no ORM encryption maps. It stops on ciphertext that neither the old nor current tenant key can open, and on a concurrent change to the document; restore the correct key or retry the operation. `--dry-run` never writes documents or provisions keys.
-- Always pass `--tenant` (and `--org` when possible) during rotation to avoid accidental cross-tenant use.
+- Pass `--tenant` (and `--org` when possible) for tenant-specific repairs. Use an unscoped entity rotation only when the previous root holds for all affected tenants, and add `--include-system` when declared system records also share that previous root; preview the scope first.
 - Both commands preflight every selected encryption map before touching a row, and refuse to start when a map declares encrypted fields that cannot be located — most often a map left behind by a module that is no longer enabled. The error names every offending map with its `encryption_maps.id`; resolve each one by re-enabling the module that owns the entity, or, once that entity's data is confirmed gone, by soft-deleting the row (`UPDATE encryption_maps SET deleted_at = now() WHERE id = '…'`). Maps that declare no encrypted fields, and tenantless (system-scoped) maps, are reported and skipped rather than treated as errors.
-- Protected key rotation checks soft-deleted maps for historical encrypted data. If it reports a map without usable entity metadata, restore the module that registered the entity and verify coverage before retrying. Deleting the map can leave encrypted data outside verification.
+- Rotation ignores the retired `catalog_snapshot` field on stock sales headers when their metadata has no such column. It reports stock customer session metadata without tenant columns and the vector projection as outside its scope. Unknown unmappable fields still stop rotation.
+- Protected key rotation checks soft-deleted maps for historical encrypted data and verifies both layers of mapped integration credentials with the target key after rotation. If it reports a map without usable entity metadata, restore the module that registered the entity and verify coverage before retrying. Deleting the map can leave encrypted data outside verification.
+- Rebuild `entity_indexes` and the vector projection, where configured, after a successful rotation. The command prints the scoped reindex commands.
 - Rotation always re-encrypts with the current KMS/fallback key. Ensure the new key is already active (Vault configured or `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` set) before running these commands.
-- These commands are tenant-scoped. They skip entities whose map is system-scoped (see the next section) and say so, because a tenant key cannot open system-scoped ciphertext.
+- By default, `rotate-encryption-key` leaves system-scoped records alone. Pass `--include-system` on an unscoped rotation with a previous key to also rotate declared system maps using their own system key IDs (`--include-system` cannot be combined with `--tenant` or `--org`).
 
 ### Rotating the lookup hash pepper
 
@@ -218,13 +376,56 @@ The lookup pepper keys the hashes used for exact matches such as sign-in by emai
    yarn mercato entities rehash-lookups --tenantless
    ```
 
-4. Re-run the previews and check that they report zero rows to update. Verify email sign-in and remove `LOOKUP_HASH_OLD_PEPPER` from every instance.
+4. Run the [CRM person phone backfill](#backfilling-crm-person-phone-lookup) for each tenant and organization with indexed contacts.
+5. Re-run the previews and check that they report zero rows to update. Verify email sign-in and other exact lookups. Finish any search token transition before removing `LOOKUP_HASH_OLD_PEPPER` from every instance.
+6. To require a dedicated pepper, set `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true` after verification and recreate the production Compose services with their preflight dependency. The preflight requires an explicit `LOOKUP_HASH_PEPPER` that meets its existing secret checks and differs from both configured encryption key variables, including the legacy key when the preferred fallback is set. The setting defaults to `false`.
+
+#### Search tokens during a pepper change
+
+Tenant search tokens use tenant DEKs when encryption is active. When encryption is disabled, tenant tokens can use the instance secret from `OM_SEARCH_TOKEN_INSTANCE_KEY`, then the lookup pepper, then the encryption fallback or legacy key. Null-tenant tokens prefer the explicit instance key, otherwise they use a system DEK in Vault or selected-driver mode, or the effective environment secret when available. Inventory which scopes depend on the old pepper or its fallback before switching.
+
+- To preserve affected indexes, pin the exact previously effective search secret in `OM_SEARCH_TOKEN_INSTANCE_KEY` before changing the lookup pepper. Apply it only where it preserves the existing token key. In particular, setting an instance key also overrides the system DEK for null-tenant tokens.
+- To rotate affected token keys, retain the previous environment-based token secret as `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY` for dual reads. Rebuild the affected scopes from readable source data. For compact token storage use the existing `yarn mercato query_index search-tokens:rekey --tenant <tenantId> --force` for each affected tenant and `yarn mercato query_index search-tokens:rekey --global --force` for affected null-tenant tokens. For legacy storage run `yarn mercato query_index reindex --tenant <tenantId> --force` for affected tenants and `yarn mercato query_index reindex --entity <module:entity> --force` without a tenant filter for affected tenant-global entities. Verify search results and check compact key versions with `yarn mercato query_index search-tokens:status` before retiring old read secrets.
+
+Pass any transition settings to all relevant processes, including workers and maintenance CLI invocations. In production Compose, forward the search instance keys and `LOOKUP_HASH_OLD_PEPPER` through your deployment overlay or secret injection. The shipped Compose preflight covers production full-app stacks, including the root compatibility file and standalone template. The flag is evaluated by the `encryption-preflight` service before its dependent app, MCP, and Documents collaboration services start. Direct web and worker starts, init CLI, database compatibility checks, and dev Compose do not enforce it. The preflight checks configuration only and cannot verify stored lookup hashes or search indexes.
 
 The command uses the existing data-encryption keys to read encrypted sources and updates their existing hash columns in batches. It verifies each stored digest against a mapped source and the configured peppers, including legacy unkeyed digests. A preview reads the same rows without writing hashes or provisioning keys. If a source cannot be decrypted or verified, or a concurrent edit changes a row, resolve the error and re-run the same scope. Keep the previous pepper configured until every scope is complete. Coordinate any changes to encryption maps separately from the rehash.
 
+### Backfilling CRM person phone lookup
+
+After applying the Customers schema migrations, run the application backfill for each tenant and organization with existing contacts. Use the same lookup pepper and tenant encryption keys as the application.
+
+```bash
+yarn mercato customers phone-digests:backfill --tenant <tenant-uuid> --org <organization-uuid> --dry-run
+yarn mercato customers phone-digests:backfill --tenant <tenant-uuid> --org <organization-uuid>
+```
+
+The dry run reports how many digests need updating. The write run stores digests for readable plaintext and encrypted phones and reports unreadable rows and concurrent edits. Resolve key or encryption-policy issues, then rerun to cover unreadable rows. Rerun after concurrent edits or after rotating the lookup pepper, while the application still accepts the previous pepper.
+
+The CRM phone check uses indexed matches as soon as they are available. During a rolling deployment, an older writer can change a phone while leaving its previous digest in place. With encryption disabled, the plaintext lookup checks the current digits regardless of the digest. With encryption enabled, lookup checks up to 500 of the newest contacts by creation time and, on a miss, up to 500 recently updated indexed contacts for a stale digest. After all older writers have stopped, rerun the backfill for each organization to restore indexed lookups for all readable phones.
+
+## Backfilling CRM email and company domain lookup hashes
+
+Stop older index workers before deploying the new application, or pause tenant and organization provisioning until those workers are replaced. Provisioning seeds the new rules automatically. Wait for every index worker to run the new release before activating rules on existing organizations or running the backfill.
+
+Set a strong, stable `LOOKUP_HASH_PEPPER` on all app and CLI instances. A Vault-only installation needs this dedicated secret alongside the data-encryption keys provided by Vault. The encryption fallback key can also serve as the pepper. The digest is deterministic across tenants in one installation, so equal values can be correlated by someone with access to the hash columns. Application queries scope matches to one tenant and organization.
+
+After installing the new schema, run the **Enable encrypted customer lookups** upgrade action for each affected organization. This updates the active policy so subsequent writes include a keyed lookup hash. If upgrade actions are unavailable, edit the two existing policies in **Configuration → Encryption** and set `primary_email_hash` as the hash field for `primary_email` and `domain_hash` for `domain`. Keep the other field rules when saving the policies.
+
+Preview the hash backfill, then run it.
+
+~~~bash
+yarn mercato customers lookup-hashes:backfill --tenant-id <tenantId> --organization-id <organizationId> --dry-run
+yarn mercato customers lookup-hashes:backfill --tenant-id <tenantId> --organization-id <organizationId>
+~~~
+
+Omit `--organization-id` to process a tenant's organizations, or both scope flags to process all organizations. The command fills missing hashes for both encrypted and previously plaintext values without rewriting the source fields. Re-run it after an interruption. It skips fields without an active encryption rule and reports scopes that need reconciliation, a configured pepper, or a key to decrypt existing rows. Until policy reconciliation and the backfill finish, exact matching may fall back to scanning the newest 500 candidate rows. New CRM writes leave the lookup digest blank if no keyed pepper is available.
+
+For a rollback, stop the app and workers before reverting the migration. The rollback removes the two managed hash rules and their upgrade-action records before dropping the columns. Resume the older release after the rollback completes.
+
 ## Backfilling system-scoped records
 
-Some records exist before any tenant does — a self-service onboarding request is created while the person filling the form still has no workspace. Those entities are encrypted under a **system-scoped** map (`keyScope: 'system'`) declared in module code rather than under a per-tenant map in the database, so `rotate-encryption-key` never sees them: it walks the `encryption_maps` table and skips every row without a tenant.
+Some records exist before any tenant does — a self-service onboarding request is created while the person filling the form still has no workspace. Those entities are encrypted under a **system-scoped** map (`keyScope: 'system'`) declared in module code. By default `rotate-encryption-key` skips them; pass `--include-system` on an unscoped rotation run with a previous key to rotate already-encrypted system values. Plaintext backfill remains a separate operation.
 
 Use `backfill-system-encryption` to encrypt rows of that kind that were written before the map existed:
 
@@ -282,9 +483,9 @@ Malformed ciphertext makes the command exit non-zero. When `--deactivate-maps` i
 ## Debugging
 
 - Turn on `TENANT_DATA_ENCRYPTION_DEBUG=yes` to see KMS cache hits/misses, Vault calls, and which fields were encrypted.
-- Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, `VAULT_TOKEN`, and `VAULT_KV_PATH` without exposing the token value.
-- If Vault is unreachable, the runtime logs a warning and falls back to the derived-key KMS when a dedicated fallback secret is present; otherwise it becomes a noop KMS. Integration credentials and encrypted tenant custom-field writes reject when no usable key is available.
-- With tenant data encryption enabled, a non-null value in an encrypted tenant custom field requires a usable tenant key. If the key cannot be read or created, the CRUD API returns HTTP 503 with code `ENCRYPTION_UNAVAILABLE`. Restore tenant key access before retrying. Clearing a field still works without a key. Rejections are logged once per tenant, entity, and field until the tenant key recovers. The warning contains the field key and omits the submitted value.
+- Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, the Vault credential source, and `VAULT_KV_PATH` without exposing the token value.
+- If Vault is unreachable, writes of encrypted fields for tenants whose key is not cached follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` ([When no key is available](#when-no-key-is-available)). A configured fallback secret only keeps values sealed with it readable; it is never used to write while Vault is configured.
+- An HTTP 503 with code `ENCRYPTION_UNAVAILABLE` means no usable tenant key was available for the request. Check the startup line for the KMS mode, then restore Vault or configure a key before retrying. Clearing an encrypted custom field still works without a key. Custom-field rejections are logged once per tenant, entity, and field until the tenant key recovers; the warning contains the field key and omits the submitted value.
 - Use **Configuration → System status** to confirm the active values of the encryption env vars in the running instance.
 
 ## Running without Vault
@@ -294,7 +495,7 @@ If you don’t want to depend on Vault, set a fallback secret and the runtime wi
 - `TENANT_DATA_ENCRYPTION=yes`
 - `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<32+ char secret>` (preferred) or `TENANT_DATA_ENCRYPTION_KEY=<secret>`
 
-When Vault is down or not configured, a warning banner appears and shows which env var supplied the derived key. Avoid short/shared secrets—treat this like any other encryption root and store it securely.
+Leave `VAULT_ADDR` unset: once it is set, Vault is the only key source for writes. A warning banner shows which env var supplied the derived key; with Vault configured it says the key is in use for reading only. Avoid short/shared secrets—treat this like any other encryption root and store it securely.
 
 ### Offline policy retirement
 

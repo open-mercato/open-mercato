@@ -1,0 +1,45 @@
+{
+  "name": "@open-mercato/scheduler-trigger-postgres",
+  "version": "0.11.0",
+  "description": "Deprecated compatibility entry point for @open-mercato/scheduler-provider-postgres",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "schedulerTriggerProvider": {
+      "contractVersion": 1,
+      "id": "open-mercato/postgres",
+      "edition": "oss"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-mercato/scheduler-provider-postgres": "workspace:*"
+  },
+  "peerDependencies": {
+    "@mikro-orm/core": "^7.0.14"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/scheduler-trigger-postgres"
+  }
+}

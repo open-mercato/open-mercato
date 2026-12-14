@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { PUT } from '../route'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
@@ -43,11 +44,11 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 
 jest.mock('../../../lib/queries', () => ({ getOverrides: jest.fn() }))
 
-function putRequest() {
+function putRequest(isOverride = true) {
   return new Request('http://localhost/api/feature_toggles/overrides', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ toggleId: TOGGLE_ID, isOverride: true, overrideValue: true }),
+    body: JSON.stringify({ toggleId: TOGGLE_ID, isOverride, overrideValue: true }),
   })
 }
 
@@ -69,6 +70,58 @@ describe('feature_toggles override mutation guard lifecycle', () => {
     expect(mockValidateMutation).toHaveBeenCalledTimes(1)
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockAfterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  afterEach(() => registerMutationGuards([]))
+
+  it.each([
+    ['create', false, true],
+    ['update', true, true],
+    ['delete', true, false],
+  ] as const)('runs the %s registry guard before dispatch', async (operation, exists, isOverride) => {
+    if (exists) mockFindOne.mockResolvedValue({ id: OVERRIDE_ID })
+    mockValidateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })
+    registerMutationGuards([{
+      moduleId: 'feature_toggles',
+      guards: [{
+        id: 'feature_toggles.test-override',
+        targetEntity: 'feature_toggles.feature_toggle_override',
+        operations: [operation],
+        validate: async () => ({ ok: false, status: 423 }),
+      }],
+    }])
+
+    const res = await PUT(putRequest(isOverride))
+    expect(res.status).toBe(423)
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockAfterMutationSuccess).not.toHaveBeenCalled()
+    expect(mockValidateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: 'update' }))
+  })
+
+  it('keeps the approved override operation when a guard transforms its value', async () => {
+    mockValidateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false })
+    registerMutationGuards([{
+      moduleId: 'feature_toggles',
+      guards: [{
+        id: 'feature_toggles.transform-override',
+        targetEntity: 'feature_toggles.feature_toggle_override',
+        operations: ['create'],
+        validate: async () => ({ ok: true, modifiedPayload: { isOverride: false, overrideValue: false } }),
+      }],
+    }])
+    const res = await PUT(putRequest())
+    expect(res.status).toBe(200)
+    expect(mockExecute).toHaveBeenCalledWith('feature_toggles.overrides.changeState', expect.objectContaining({
+      input: expect.objectContaining({ isOverride: true, overrideValue: false }),
+    }))
+  })
+
+  it('honors a legacy rejection when removing an absent override', async () => {
+    mockValidateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'locked' } })
+    const res = await PUT(putRequest(false))
+    expect(res.status).toBe(409)
+    expect(mockValidateMutation).toHaveBeenCalledWith(expect.objectContaining({ resourceId: TOGGLE_ID, operation: 'update' }))
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('passes stable resource metadata to the guard validation call', async () => {

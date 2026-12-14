@@ -2,14 +2,16 @@
 
 import { describe, test, expect } from '@jest/globals'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import {
   resolveAclDependencyDiagnostics,
   type FeatureDescriptor,
 } from '@open-mercato/shared/security/aclDependencies'
 import { features as salesFeatures } from '../acl'
 import { setup } from '../setup'
-import { features as customersFeatures } from '../../customers/acl'
-import { features as catalogFeatures } from '../../catalog/acl'
+import { features as customersFeatures } from '@open-mercato/core/modules/customers/acl'
+import { features as catalogFeatures } from '@open-mercato/core/modules/catalog/acl'
 import { features as currenciesFeatures } from '../../currencies/acl'
 import { features as shippingCarriersFeatures } from '../../shipping_carriers/acl'
 import { features as paymentGatewaysFeatures } from '../../payment_gateways/acl'
@@ -29,7 +31,7 @@ const salesFeatureIds = (salesFeatures as FeatureDescriptor[]).map((f) => f.id)
 
 describe('sales ACL dependency declarations', () => {
   test('introduces the split view-grained features', () => {
-    expect(salesFeatureIds).toContain('sales.channels.view')
+    expect(combinedCatalog.filter((feature) => feature.id === 'sales.channels.view')).toHaveLength(1)
     expect(salesFeatureIds).toContain('sales.settings.view')
   })
 
@@ -62,7 +64,7 @@ describe('sales ACL dependency declarations', () => {
   })
 
   test('manage features depend on their split view feature', () => {
-    const channelsManage = (salesFeatures as FeatureDescriptor[]).find(
+    const channelsManage = combinedCatalog.find(
       (f) => f.id === 'sales.channels.manage',
     )
     const settingsManage = (salesFeatures as FeatureDescriptor[]).find(
@@ -70,6 +72,22 @@ describe('sales ACL dependency declarations', () => {
     )
     expect(channelsManage?.dependsOn).toContain('sales.channels.view')
     expect(settingsManage?.dependsOn).toContain('sales.settings.view')
+  })
+
+  test('Sales channel grants still require an enabled Sales module', () => {
+    const catalog = { id: 'catalog', features: catalogFeatures }
+    const sales = { id: 'sales', features: salesFeatures }
+    const grant = { grantedFeatures: ['sales.*'] }
+    try {
+      registerModules([catalog, sales])
+      expect(authorizeFeatures(['sales.channels.manage'], grant)).toBe(true)
+
+      registerModules([catalog])
+      expect(authorizeFeatures(['sales.channels.manage'], grant)).toBe(false)
+      expect(authorizeFeatures(['sales.channels.manage'], { ...grant, unrestricted: true })).toBe(false)
+    } finally {
+      registerModules([])
+    }
   })
 
   test('default role features cover the new view-grained features', () => {
