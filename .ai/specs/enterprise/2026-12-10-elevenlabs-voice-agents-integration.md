@@ -742,6 +742,9 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 4.1 - `phone_calls` Phase 8 (Part B, OSS) | Done (separate PR) | 2026-12-14 | Consumed through commands `phone_calls.call.ingest` and `phone_calls.transcript.record`; `elevenlabs` now `requires` `phone_calls` |
 | Phase 4.2 - post-call webhook, worker, ingest, trace ingest, `complete()`, fallback | Done | 2026-12-15 | `api/webhooks/post-call/[credentialRouteKey]`, `lib/postCall/*`, `workers/post-call.ts`, `workers/post-call-fallback.ts` -> `lib/postCall/fallback.ts`, command `elevenlabs.conversation.finalize` (same state machine as `elevenlabs.conversation.transition`) |
 | Phase 4.3 - conversation detail page, recent conversations, customer card widget | Done | 2026-12-15 | `/backend/elevenlabs/conversations/{id}`, binding detail panel, tab on `detail:customers.person:tabs` and `detail:customers.company:tabs` |
+| Phase 5.1 - outcome mapping for `INVOKE_AGENT` branches | Done (configuration + docs, no engine change) | 2026-12-15 | Routing already worked: the deferred completion delivers `research` with `data = { outcome, summary, data }`; `outputMapping` `callOutcome: data.outcome` (+ `data.summary`, `data.data`) and conditional transitions branch on it. Documented and covered by a unit test and `TC-ELEVENLABS-007` |
+| Phase 5.1 - live `ringing` / `on_call` / `ending` in the workflow run panel | Done | 2026-12-15 | Package emits `run.progress` `{ phase, status, externalRunner, conversationId }`; new workflows spot `workflows.instance.step:deferred-agent` (additive, no AO import) hosts the package widget `elevenlabs.injection.workflow-call-status`; conversations list gains the `agentRunId` filter |
+| Phase 5.2 - user guide, waitlist-recovery sample, booking tool stub | Done | 2026-12-15 | `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`; `src/modules/elevenlabs/examples/waitlist-recovery.workflow.json` and `booking-tool.stub.ts` (not registered) |
 
 **Implementation notes (Part A).**
 - The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
@@ -945,6 +948,48 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `in_progress -> missed`; telephony (Phase 5) may revisit this. Integration suites `TC-ELEVENLABS-003..006` were not
   run in this change (no running app).
 
+**Implementation notes (Phase 5), done 2026-12-15.**
+
+- **Outcome mapping needed no workflows change.** AO completes the deferred step with the agent's `research`
+  result, so the INVOKE_AGENT envelope is `{ kind: 'research', disposition: 'researcher', data: { outcome,
+  summary, data } }`. Designers map it with `outputMapping` (`callOutcome: 'data.outcome'`, `callSummary:
+  'data.summary'`, `callData: 'data.data'`; without a mapping it lands under `<stepId>_agent`) and branch with
+  transition `condition`s on the mapped key. The fixed outcome handles stay governance states (workflows spec
+  section 7.2): a normal end takes `researcher`, a failed / timed-out call (`external_timeout`,
+  `elevenlabs_conversation_failed`, `elevenlabs_call_initiation_failed`) takes `error`. Because wiring any
+  outcome route makes every unwired non-`approved` outcome inherit the error directive, the sample wires
+  `researcher` to an AUTOMATED route step (conditional transitions per outcome + unconditional fallback) and
+  `error` to a user task.
+- **Call phases.** `buildCallPhaseProgress(phase, conversationId)` (`lib/conversation-settings.ts`) is the one
+  payload: `{ phase, status, externalRunner: 'elevenlabs', conversationId }` (`status` mirrors `phase` and
+  keeps the Phase 3 key). Emitted at start (runner `progress`, `ringing`), accept (`on_call`) and
+  client-ended (`ending`) through `agentExternalRunService.progress()`; AO rebroadcasts it as
+  `agent_orchestrator.run.progress` (`clientBroadcast`). Tool-call progress of the same run keeps
+  `phase: started | finished` and is ignored by the widget.
+- **Workflows UI without coupling.** Workflows mounts the additive injection spot
+  `workflows.instance.step:deferred-agent` (declared in `extension-points.ts`, constant in
+  `lib/deferred-agent-spot.ts`) in the run inspector's external-agent wait and in the instance banner, with
+  context `{ runId, state, stepId, instanceId, placement: 'inspector' | 'banner' }`. Workflows imports neither
+  AO nor the package. The package widget (feature `elevenlabs.conversations.view`) loads the conversation by
+  `GET /api/elevenlabs/conversations?agentRunId=` (new additive filter), shows Ringing / On call / Ending call
+  or the final status with a link to the conversation, and refreshes on `run.progress` call phases and
+  `run.completed` for that run. It renders nothing for runs that are not ElevenLabs conversations.
+- **Docs and sample.** The user guide covers enabling, credentials, webhook and tool secret, bindings,
+  `enable_auth` / overrides (Phase 0), allowed tools and `OM_MCP_MUTATION_MODE=direct`, test call, API and
+  `INVOKE_AGENT` starts, outcomes and branching, transcripts, privacy, limits and troubleshooting. The sample
+  definition is validated by a package unit test (schema + Problems-panel evaluation + runner input) and run
+  end to end by `TC-ELEVENLABS-007`. The booking tool is a stub under `examples/` (never registered); the guide
+  shows declaring an app agent with `externalRunner: 'elevenlabs'` and a principal that holds the booking
+  feature, since the generic agent's principal has only `elevenlabs.view`.
+- **Tests**: unit `workflow-experience.test.ts` (phases, progress payload, widget presentation, i18n, injection,
+  `agentRunId` filter, outcome mapping through `mapAgentResultToContext`, sample definition, stub tool),
+  updated `runner-and-service.test.ts`; core `runStepInspectorDeferredAgentSpot.test.tsx`; integration
+  `TC-ELEVENLABS-007` (workflow parks on the call, link accept, live `on_call` in the run panel, signed
+  post-call webhook against the fake ElevenLabs, resume on the `booked` branch, `callOutcome` in context).
+- **Open points**: `TC-ELEVENLABS-003..007` were not run in this change (no running app); `TC-ELEVENLABS-007`
+  type-checks. The sample's `follow_up` task is queued to the `admin` role; adjust per tenant. The call phase
+  is not stored on the AO run, so a page opened mid-call reads the phase from the conversation status.
+
 ## Changelog
 
 - 2026-12-10 - Skeleton, gap map and open questions.
@@ -993,3 +1038,8 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   `elevenlabs.conversation.finalize` follows the Phase 3 state machine, one run-settlement path and result schema
   `{ outcome, summary, data }`, conversations privacy handler replaces the exemption, Phase 4 integration tests
   renumbered to `TC-ELEVENLABS-005/006` and started through the start route, `elevenlabs` gated on the AO flag.
+- 2026-12-15 - Phase 5 implemented: INVOKE_AGENT outcome branching through `outputMapping` (`data.outcome`) and
+  conditional transitions (no workflows engine change), `run.progress` call phases `ringing` / `on_call` /
+  `ending`, workflows injection spot `workflows.instance.step:deferred-agent` with the ElevenLabs live call-status
+  widget, `agentRunId` conversation filter, user guide, waitlist-recovery sample and booking tool stub,
+  `TC-ELEVENLABS-007`.
