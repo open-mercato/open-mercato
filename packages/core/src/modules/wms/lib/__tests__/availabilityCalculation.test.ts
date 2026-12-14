@@ -278,7 +278,7 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     const [sql, params] = execute.mock.calls[0]
     expect(sql).toMatch(/b\.location_id in/i)
     expect(sql).not.toMatch(/b\.warehouse_id in/i)
-    expect(params).toEqual([ORG, TENANT, 'v1', 'loc-1'])
+    expect(params).toEqual([ORG, TENANT, 'v1', 'loc-1', 'staging', 'dock'])
   })
 
   it('warehouseIds filters b.warehouse_id on the exported balance aggregation', async () => {
@@ -287,7 +287,7 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     const [sql, params] = execute.mock.calls[0]
     expect(sql).toMatch(/b\.warehouse_id in/i)
     expect(sql).not.toMatch(/b\.location_id in/i)
-    expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1'])
+    expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1', 'staging', 'dock'])
   })
 
   it('computeAvailability passes query.warehouseIds to the balance aggregation, ANDed with locationIds', async () => {
@@ -300,7 +300,19 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     const balanceCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('wms_inventory_balances'))
     const sql = String(balanceCall?.[0]).replace(/\s+/g, ' ')
     expect(sql).toContain('and b.warehouse_id IN (?, ?) and b.location_id IN (?)')
-    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1', 'wh-1', 'wh-2', 'loc-1'])
+    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1', 'wh-1', 'wh-2', 'loc-1', 'staging', 'dock'])
+  })
+
+  it('excludes staging and dock locations from the balance aggregation, as wms.inventory.reserve does', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    await loadBalanceAggregates(em, TENANT, ORG, ['v1'], ['loc-1'], ['wh-1'])
+    const [rawSql, params] = execute.mock.calls[0]
+    const sql = String(rawSql).replace(/\s+/g, ' ')
+    expect(sql).toContain(
+      'left join wms_warehouse_locations loc on loc.id = b.location_id and loc.organization_id = b.organization_id and loc.tenant_id = b.tenant_id',
+    )
+    expect(sql).toContain('and (loc.type is null or not (loc.type IN (?, ?)))')
+    expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1', 'loc-1', 'staging', 'dock'])
   })
 
   it('treats an empty warehouseIds like an omitted one: no warehouse filter', async () => {
@@ -312,7 +324,7 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     ))
     const balanceCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('wms_inventory_balances'))
     expect(String(balanceCall?.[0])).not.toMatch(/b\.warehouse_id/i)
-    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1'])
+    expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1', 'staging', 'dock'])
   })
 })
 

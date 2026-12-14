@@ -27,6 +27,7 @@ import { availabilityItemKey } from '@open-mercato/shared/lib/availability'
 import type { AvailabilityItemResult, AvailabilityQuery, AvailabilityResult, AvailabilityState } from '@open-mercato/shared/lib/availability'
 import { tryResolve } from './tryResolve'
 import { buildSqlInClause } from './sqlInClause'
+import { NON_RESERVABLE_LOCATION_TYPES } from './inventoryPolicy'
 
 type Resolver = { resolve: <T = unknown>(name: string) => T }
 
@@ -81,10 +82,11 @@ type VariantRow = { id: string; product_id: string }
 
 /**
  * The read path's input to the §4.2 sellable computation: available quantity
- * per variant, summed over every eligible balance in scope. A balance whose lot
- * is not `available` or has expired is dropped before aggregation, the
- * eligibility `wms.inventory.reserve` applies (`isLotEligible`); a balance
- * without a lot is eligible. `locationIds` are wms location ids and
+ * per variant, summed over every reservable balance in scope, with the rules
+ * `wms.inventory.reserve` applies. A balance whose lot is not `available` or has
+ * expired is dropped (`isLotEligible`); a balance without a lot is eligible. A
+ * balance on a staging or dock location is dropped (`NON_RESERVABLE_LOCATION_TYPES`,
+ * the set behind `isBalanceLocationReservable`). `locationIds` are wms location ids and
  * `warehouseIds` wms warehouse ids (D-R5-31); both are ANDed, and `null`,
  * omitted or an empty list means no filter.
  *
@@ -116,6 +118,8 @@ export async function loadBalanceAggregates(
     locationClause = ` and ${locationIn.sql}`
     params.push(...locationIn.params)
   }
+  const nonReservableTypeClause = buildSqlInClause('loc.type', Array.from(NON_RESERVABLE_LOCATION_TYPES))
+  params.push(...nonReservableTypeClause.params)
 
   const sql = `
     select b.catalog_variant_id,
@@ -123,10 +127,13 @@ export async function loadBalanceAggregates(
     from wms_inventory_balances b
     left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null
       and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id
+    left join wms_warehouse_locations loc on loc.id = b.location_id
+      and loc.organization_id = b.organization_id and loc.tenant_id = b.tenant_id
     where b.organization_id = ? and b.tenant_id = ? and ${variantClause.sql} and b.deleted_at is null
       and (b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))
       ${warehouseClause}
       ${locationClause}
+      and (loc.type is null or not (${nonReservableTypeClause.sql}))
     group by b.catalog_variant_id
   `
   const rows = await em.getConnection().execute<BalanceAggregateRow[]>(sql, params)
