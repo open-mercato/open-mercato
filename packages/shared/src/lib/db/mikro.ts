@@ -198,11 +198,14 @@ export function buildDriverOptions(
   kind: DriverOptionsKind,
   poolConfig: ResolvedPoolConfig,
   connectionUrl?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): SharedDriverOptions {
+  const baseSessionOptions = buildPgSessionOptions({
+    idleSessionTimeoutMs: poolConfig.idleSessionTimeoutMs,
+    timeZone: resolveDbSessionTimeZone(env),
+  })
   const sessionOptions = [
-    poolConfig.idleSessionTimeoutMs && poolConfig.idleSessionTimeoutMs > 0
-      ? `-c idle_session_timeout=${poolConfig.idleSessionTimeoutMs}`
-      : undefined,
+    baseSessionOptions,
     kind === 'replica' ? READ_ONLY_SESSION_OPTION : undefined,
   ].filter((value): value is string => Boolean(value))
   return {

@@ -570,7 +570,7 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
 
 async function countActiveTenants(): Promise<number> {
   const { Client } = await import('pg')
-  const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+  const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
   await client.connect()
   try {
     const table = await client.query(`select to_regclass('tenants') is not null as "exists"`)
