@@ -54,8 +54,8 @@ Complete the cross-process event transport provider specification by extracting 
 
 ### Phase 1: Stock PostgreSQL Event Transport Package & Bridge Extraction
 
-- [ ] 1.1 Create `@open-mercato/event-transport-provider-postgres` npm package
-- [ ] 1.2 Refactor `packages/events` bridge and runtime to use the PostgreSQL package and scope Documents sidecar
+- [x] 1.1 Create `@open-mercato/event-transport-provider-postgres` npm package — `43ad9341c3`
+- [x] 1.2 Refactor `packages/events` bridge and runtime to use the PostgreSQL package and scope Documents sidecar — `33893e925d`
 
 ### Phase 2: Default Registration, Template Sync & Diagnostics
 
