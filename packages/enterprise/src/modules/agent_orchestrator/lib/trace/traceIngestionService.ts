@@ -16,7 +16,8 @@ import {
   type ArtifactPutResult,
   type ArtifactResultOffloader,
 } from './artifactStore'
-import { computeCostMinor } from '../runtime/modelPricing'
+import { computeRunCost } from '../pricing/runCost'
+import { normalizeTotalsUsage } from '../pricing/usageNormalizer'
 import { redactSecrets } from './redactToolSummary'
 import { hasGenAiVocabularyKey, normalizeGenAiAttributes } from './genAiAttributes'
 import type { RunManifestCapture } from './runManifest'
@@ -33,10 +34,16 @@ import {
   mergeIngestLlmAttributes,
   withoutServerContentKeys,
 } from './ingestLlmAttributes'
+import { costMicrosToColumns, type CostCurrencyResolver } from '../pricing/costMoney'
 
 export type IngestScope = { tenantId: string; organizationId: string }
 
 export type IngestTraceOptions = {
+  /**
+   * Resolves the tenant currency for the estimated run cost (`MoneyColumns`).
+   * Absent → the cost is kept only in the breakdown and `cost_minor`.
+   */
+  resolveCostCurrency?: CostCurrencyResolver
   /** Authorization check for the row selected by the upsert, before any writes. */
   assertRunScope?: (run: AgentRun | null) => Promise<void>
   /**
@@ -262,11 +269,18 @@ export async function ingestTrace(
   // prior ingest) supplied tokens + a model but no cost — the OpenCode/external
   // path — compute the estimate from the static pricing table. Never overwrite
   // a non-null cost (the native runner stamps it at completion).
-  if (run.costMinor == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
-    const cost = computeCostMinor(run.model, run.inputTokens, run.outputTokens)
-    if (cost) {
+  if (run.costMinor == null && run.cost == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
+    const usage = normalizeTotalsUsage(run.inputTokens, run.outputTokens)
+    const cost = usage
+      ? await computeRunCost(em, { model: run.model, tenantId: run.tenantId, requests: [usage] })
+      : null
+    if (cost && cost.costMicros != null) {
       run.costMinor = cost.costMinor
+      run.cost = await costMicrosToColumns(options.resolveCostCurrency, { tenantId, organizationId }, cost.costMicros, cost.currency)
       run.currency = cost.currency
+      run.pricingVersionId = cost.pricingVersionId
+      run.usageDetail = cost.usageDetail as unknown as Record<string, unknown>
+      run.costBreakdown = cost.costBreakdown as unknown as Record<string, unknown>
     }
   }
   if (payload.output !== undefined) {
