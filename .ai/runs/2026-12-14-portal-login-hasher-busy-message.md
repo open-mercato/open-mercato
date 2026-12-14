@@ -33,5 +33,5 @@ When the bounded Argon2 queue is full, the customer-portal login must tell the u
 
 ### Phase 1: Fix and tests
 
-- [ ] 1.1 Use the service-unavailable message for the portal login busy 503
-- [ ] 1.2 Update the route tests and add a portal page test for a 503
+- [x] 1.1 Use the service-unavailable message for the portal login busy 503 — e3ced473cec
+- [x] 1.2 Update the route tests and add a portal page test for a 503 — d95c3c71641
