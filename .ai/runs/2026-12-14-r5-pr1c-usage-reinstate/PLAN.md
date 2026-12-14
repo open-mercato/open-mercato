@@ -23,7 +23,7 @@
 | 3 | 3.3 | TC-PROM-093 blocked revival is cancelled again with one notification | inline | done | 250167ceb0 |
 | 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | fd5a59cd55 |
 | 5 | 5.1-review-fix | Batch reinstate row locks, refuse only a voucher another live use holds, repair the code cache on redelivery | inline | done | ee17ce4499 |
-| 5 | 5.2-review-fix | A re-cancel answered 404 counts as superseded; narrow the revival docblock; review nits | inline | done | pending |
+| 5 | 5.2-review-fix | A re-cancel answered 404 counts as superseded; narrow the revival docblock; review nits | inline | done | 7ae8a87b61 |
 
 `Exec` is `inline` throughout: every Step builds on the main session's reading of the spec, the reference, PR1b's code on `main` and RL-16; the run is eight Steps.
 
