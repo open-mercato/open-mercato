@@ -28,11 +28,11 @@ import {
 } from './CompanyLinkDialog'
 import {
   normalizeCompanyLinkRow,
-  normalizeCompanyLinkType,
   type CompanyLinkRow,
   type CompanyLinkTypeOption,
 } from './companyLinkTypes'
 import { CompanyLinksHierarchySummary } from './CompanyLinksHierarchySummary'
+import { loadAllCompanyLinkTypes } from './loadCompanyLinkTypes'
 
 const PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 300
@@ -120,16 +120,15 @@ export function CompanyLinksSection({
 
   React.useEffect(() => {
     let cancelled = false
-    readApiResultOrThrow<{ items?: unknown[] }>('/api/customers/company-link-types?pageSize=100', undefined, {
+    loadAllCompanyLinkTypes({
+      organizationId: companyOrganizationId,
       errorMessage: t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.'),
-      fallback: { items: [] },
     })
-      .then((data) => {
+      .then((loaded) => {
         if (cancelled) return
-        const items = Array.isArray(data?.items) ? data.items : []
-        const next = items
-          .map((item) => normalizeCompanyLinkType(item as Record<string, unknown>))
-          .filter((type) => !companyOrganizationId || !type.organizationId || type.organizationId === companyOrganizationId)
+        const next = loaded.filter(
+          (type) => !companyOrganizationId || !type.organizationId || type.organizationId === companyOrganizationId,
+        )
         setTypes((current) => (sameLinkTypes(current, next) ? current : next))
       })
       .catch(() => {

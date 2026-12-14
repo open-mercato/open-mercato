@@ -12,6 +12,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -24,6 +25,7 @@ import {
   countActiveLinksByType,
   loadCompanyLinksView,
   lockCompanyLinkTypes,
+  lockCompanyRows,
   mapCompanyLinkWriteError,
   normalizeCompanyLinkTypeName,
   resolveCompanyLinkOrientation,
@@ -111,8 +113,32 @@ describe('lockCompanyLinkTypes', () => {
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(2)
     for (const call of mockFindOneWithDecryption.mock.calls) {
       expect(call[1]).toBe(CustomerCompanyLinkType)
-      expect(call[3]).toMatchObject({ refresh: true })
+      expect(call[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     }
+  })
+})
+
+describe('lockCompanyRows', () => {
+  it('locks the live company rows in id order with a row lock', async () => {
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) => ({ id: where.id }))
+    const locked = await lockCompanyRows({} as EntityManager, SCOPE, [HIGHER_ID, LOWER_ID.toUpperCase(), LOWER_ID])
+    expect(Array.from(locked.keys())).toEqual([LOWER_ID, HIGHER_ID])
+    expect(mockFindOneWithDecryption.mock.calls.map((call) => (call[2] as { id: string }).id)).toEqual([LOWER_ID, HIGHER_ID])
+    for (const call of mockFindOneWithDecryption.mock.calls) {
+      expect(call[1]).toBe(CustomerEntity)
+      expect(call[2]).toMatchObject({ kind: 'company', deletedAt: null, tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId })
+      expect(call[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    }
+  })
+
+  it('leaves out companies that are missing or deleted', async () => {
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) =>
+      where.id === LOWER_ID ? { id: where.id } : null,
+    )
+    const locked = await lockCompanyRows({} as EntityManager, SCOPE, [LOWER_ID, HIGHER_ID])
+    expect(Array.from(locked.keys())).toEqual([LOWER_ID])
   })
 })
 

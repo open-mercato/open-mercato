@@ -26,6 +26,7 @@ const listSchema = z
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(100),
     search: z.string().max(200).optional(),
+    organizationId: z.string().uuid().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
@@ -75,6 +76,7 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.customers.customer_company_link_type,
+    disableListCache: true,
     fields: ['id', 'name', 'dependency_type', 'parent_label', 'child_label', 'organization_id', 'tenant_id', 'updated_at'],
     sortFieldMap: { name: 'name', updatedAt: 'updated_at' },
     defaultSort: { field: 'name', dir: 'asc' },
@@ -83,6 +85,7 @@ const crud = makeCrudRoute({
       if (typeof query.search === 'string' && query.search.trim()) {
         filters.name = { $ilike: `%${escapeLikePattern(query.search.trim())}%` }
       }
+      if (query.organizationId) filters.organization_id = { $eq: query.organizationId }
       return filters
     },
     transformItem: (item: Record<string, unknown>) => toListItem(item),

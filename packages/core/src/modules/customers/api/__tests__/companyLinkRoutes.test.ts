@@ -6,6 +6,7 @@ type CapturedCrudOptions = {
   indexer: { entityType: string }
   list: {
     schema: { safeParse: (input: unknown) => { success: boolean } }
+    disableListCache?: boolean
     buildFilters: (query: Record<string, unknown>, ctx?: unknown) => Promise<Record<string, unknown>>
     transformItem: (item: Record<string, unknown>) => Record<string, unknown>
   }
@@ -98,6 +99,19 @@ describe('/api/customers/company-link-types', () => {
     const options = await loadOptions('../company-link-types/route')
     await expect(options.list.buildFilters({ search: '  50%_off ' })).resolves.toEqual({ name: { $ilike: '%50\\%\\_off%' } })
     await expect(options.list.buildFilters({ search: '   ' })).resolves.toEqual({})
+  })
+
+  it('narrows the list to one organization when asked', async () => {
+    const options = await loadOptions('../company-link-types/route')
+    expect(options.list.schema.safeParse({ organizationId: 'not-a-uuid' }).success).toBe(false)
+    await expect(options.list.buildFilters({ organizationId: ORG_ID })).resolves.toEqual({
+      organization_id: { $eq: ORG_ID },
+    })
+  })
+
+  it('never caches the list, because usageCount changes with relationship writes', async () => {
+    const options = await loadOptions('../company-link-types/route')
+    expect(options.list.disableListCache).toBe(true)
   })
 
   it('maps snake_case list rows to the camelCase item shape with a zero usage count', async () => {

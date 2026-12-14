@@ -95,7 +95,7 @@ describe('CompanyLinkTypeSettings', () => {
     const partnerRow = screen.getByTestId('company-link-type-row-type-partner')
     expect(partnerRow.textContent).toContain('Equal')
     expect(partnerRow.textContent).not.toContain(' / ')
-    expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?pageSize=100')
+    expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?page=1&pageSize=100')
   })
 
   it('shows a load error with a retry instead of the empty state', async () => {

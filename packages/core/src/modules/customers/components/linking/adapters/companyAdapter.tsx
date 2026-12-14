@@ -42,7 +42,6 @@ type CompanyAdapterOptions = {
 
 const DEFAULT_PAGE_SIZE = 20
 
-
 function normalizeCompanyRecord(record: Record<string, unknown>): LinkEntityOption | null {
   const id = typeof record.id === 'string' ? record.id : null
   if (!id) return null

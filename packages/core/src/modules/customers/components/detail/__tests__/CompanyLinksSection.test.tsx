@@ -307,6 +307,9 @@ describe('CompanyLinksSection add flow', () => {
     mockApi({ types: [foreignPartner, ownPartner], links: [CHILD_ROW] })
     renderSection({ companyOrganizationId: 'org-company' })
     await screen.findByRole('link', { name: 'Related Retail' })
+    expect(mockReadApiResultOrThrow.mock.calls.map((call) => String(call[0]))).toContain(
+      '/api/customers/company-link-types?page=1&pageSize=100&organizationId=org-company',
+    )
     await waitFor(() =>
       expect(latestLinkDialogProps().adapter).toEqual(expect.objectContaining({ initialLinkSettings: expect.objectContaining({ linkTypeId: 'type-partner' }) })),
     )

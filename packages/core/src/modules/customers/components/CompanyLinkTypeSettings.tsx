@@ -10,7 +10,7 @@ import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primiti
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -18,11 +18,8 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import {
-  normalizeCompanyLinkType,
-  type CompanyLinkDependencyType,
-  type CompanyLinkTypeOption,
-} from './detail/companyLinkTypes'
+import { type CompanyLinkDependencyType, type CompanyLinkTypeOption } from './detail/companyLinkTypes'
+import { COMPANY_LINK_TYPES_ENDPOINT, loadAllCompanyLinkTypes } from './detail/loadCompanyLinkTypes'
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; entry: CompanyLinkTypeOption }
 
@@ -35,7 +32,6 @@ type FormState = {
 
 const EMPTY_FORM: FormState = { name: '', dependencyType: 'equal', parentLabel: '', childLabel: '' }
 
-const ENDPOINT = '/api/customers/company-link-types'
 
 export default function CompanyLinkTypeSettings(): React.ReactElement {
   const t = useT()
@@ -69,13 +65,9 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     setLoadError(null)
     const loadFailed = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
     try {
-      const data = await readApiResultOrThrow<{ items?: unknown[] }>(`${ENDPOINT}?pageSize=100`, undefined, {
-        errorMessage: loadFailed,
-        fallback: { items: [] },
-      })
+      const loaded = await loadAllCompanyLinkTypes({ errorMessage: loadFailed })
       if (requestId !== loadRequestRef.current) return
-      const items = Array.isArray(data?.items) ? data.items : []
-      setTypes(items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>)))
+      setTypes(loaded)
     } catch (error) {
       if (requestId !== loadRequestRef.current) return
       setTypes([])
@@ -133,7 +125,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       await runMutation({
         operation: async () => {
           const request = () =>
-            apiCall(ENDPOINT, {
+            apiCall(COMPANY_LINK_TYPES_ENDPOINT, {
               method: dialog.mode === 'create' ? 'POST' : 'PUT',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(dialog.mode === 'create' ? payload : { id: dialog.entry.id, ...payload }),
@@ -176,7 +168,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         await runMutation({
           operation: async () => {
             const res = await withScopedApiRequestHeaders(buildOptimisticLockHeader(entry.updatedAt), () =>
-              apiCall(ENDPOINT, {
+              apiCall(COMPANY_LINK_TYPES_ENDPOINT, {
                 method: 'DELETE',
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ id: entry.id }),
