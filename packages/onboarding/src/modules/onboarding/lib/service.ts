@@ -1,14 +1,24 @@
 import { randomBytes, createHash } from 'node:crypto'
+<<<<<<< HEAD
 import { hash } from 'bcryptjs'
 import { EntityManager } from '@mikro-orm/postgresql'
+=======
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { EntityManager, LockMode } from '@mikro-orm/postgresql'
+>>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
+import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
 
 type CreateRequestOptions = {
   expiresInHours?: number
 }
+
+const RESEND_WINDOW_MS = 10 * 60 * 1000
+const EMAIL_HASH_UNIQUE_CONSTRAINT = 'onboarding_requests_email_hash_unique'
 
 export class OnboardingService {
   constructor(private readonly em: EntityManager) {}
@@ -17,6 +27,7 @@ export class OnboardingService {
     const expiresInHours = options.expiresInHours ?? 24
     const token = randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
+<<<<<<< HEAD
     const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000)
     const now = new Date()
     const passwordHash = await hash(input.password, 10)
@@ -76,9 +87,85 @@ export class OnboardingService {
       lastEmailSentAt: now,
       createdAt: now,
       updatedAt: now,
+=======
+    const passwordHash = await getPasswordHasher().hash(input.password)
+    const emailHash = hashForLookup(input.email)
+
+    return this.em.transactional(async (em) => {
+      const existing = await findOneWithDecryption(em, OnboardingRequest, {
+        $or: [
+          { emailHash: { $in: lookupHashCandidates(input.email) } },
+          { email: input.email, emailHash: null },
+        ],
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000)
+
+      if (existing?.status === 'processing' && (
+        existing.expiresAt > now ||
+        existing.tenantId ||
+        existing.organizationId ||
+        existing.userId ||
+        (existing.processingStartedAt && now.getTime() - existing.processingStartedAt.getTime() < ONBOARDING_PROCESSING_LOCK_MS)
+      )) throw new Error('PENDING_REQUEST:1')
+
+      if (existing?.status === 'pending') {
+        const lastSentAt = existing.lastEmailSentAt ?? existing.updatedAt ?? existing.createdAt
+        const remainingMs = RESEND_WINDOW_MS - (now.getTime() - lastSentAt.getTime())
+        if (remainingMs > 0) throw new Error(`PENDING_REQUEST:${Math.ceil(remainingMs / (60 * 1000))}`)
+        if (existing.expiresAt > now) {
+          existing.tokenHash = tokenHash
+          existing.expiresAt = expiresAt
+          existing.lastEmailSentAt = now
+          return { request: existing, token }
+        }
+      }
+
+      const requestValues = {
+        emailHash,
+        tokenHash,
+        status: 'pending' as const,
+        firstName: input.firstName,
+        lastName: input.lastName,
+        organizationName: input.organizationName,
+        locale: input.locale ?? existing?.locale ?? 'en',
+        termsAccepted: true,
+        marketingConsent: input.marketingConsent ?? false,
+        termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
+        termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
+        termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
+        passwordHash,
+        expiresAt,
+        processingStartedAt: null,
+        lastEmailSentAt: now,
+      }
+
+      if (existing) {
+        Object.assign(existing, requestValues, {
+          completedAt: null,
+          tenantId: null,
+          organizationId: null,
+          userId: null,
+          preparationStartedAt: null,
+          preparationCompletedAt: null,
+          readyEmailSentAt: null,
+        })
+        return { request: existing, token }
+      }
+
+      const request = em.create(OnboardingRequest, {
+        ...requestValues,
+        email: input.email,
+        createdAt: now,
+        updatedAt: now,
+      })
+      em.persist(request)
+      return { request, token }
+    }).catch((error: unknown) => {
+      if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) throw new Error('PENDING_REQUEST:1')
+      throw error
+>>>>>>> 58e145205a (fix(onboarding): preserve pending signup credentials (#12048))
     })
-    await this.em.persist(request).flush()
-    return { request, token }
   }
 
   async findPendingByToken(token: string) {
@@ -113,7 +200,7 @@ export class OnboardingService {
   async startProcessing(request: OnboardingRequest, startedAt: Date): Promise<boolean> {
     const claimedRows = await this.em.nativeUpdate(
       OnboardingRequest,
-      { id: request.id, status: 'pending' },
+      { id: request.id, status: 'pending', tokenHash: request.tokenHash, expiresAt: { $gt: startedAt } },
       { status: 'processing', processingStartedAt: startedAt, updatedAt: new Date() },
     )
     if (claimedRows === 0) return false
@@ -150,6 +237,15 @@ export class OnboardingService {
     request.processingStartedAt = null
     request.passwordHash = null
     await this.em.flush()
+  }
+
+  async clearLastEmailSent(request: OnboardingRequest) {
+    await this.em.nativeUpdate(
+      OnboardingRequest,
+      { id: request.id, tokenHash: request.tokenHash },
+      { lastEmailSentAt: null },
+    )
+    request.lastEmailSentAt = null
   }
 
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {
