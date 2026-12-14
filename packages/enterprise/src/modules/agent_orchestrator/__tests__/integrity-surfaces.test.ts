@@ -105,16 +105,27 @@ describe('client mappers', () => {
       integrityRules: [{ id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', reviewRoute: null }, { kind: 'bad' }],
       integritySetVersion: 'i1-abc',
     })
-    expect(agent?.integrityRules).toEqual([{ id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', reviewRoute: null }])
+    expect(agent?.integrityRules).toEqual([
+      { id: 'quotes', label: null, description: null, kind: 'evidence_quote', checker: null, resolver: null, tools: [], onViolation: 'drop', reviewRoute: null },
+    ])
     expect(agent?.integritySetVersion).toBe('i1-abc')
     expect(mapAgentDetail({ id: 'x' })?.integrityRules).toEqual([])
   })
 })
 
 describe('listIntegrityRules', () => {
-  it('lists id, kind and action in pipeline order without paths or config', () => {
+  it('lists id, label, kind, action and binding in pipeline order without paths or config', () => {
     const rules = integrityRulesSchema.parse([
-      { id: 'quotes', kind: 'evidence_quote', items: 'findings[*]', quote: 'quote', source: { input: 'text' } },
+      {
+        id: 'quotes',
+        label: 'Quotes match the source',
+        description: 'Every quote must appear verbatim in the input text.',
+        kind: 'evidence_quote',
+        items: 'findings[*]',
+        quote: 'quote',
+        source: { input: 'text' },
+      },
+      { id: 'custom_gate', kind: 'custom', checker: 'claims.gate', config: { secret: 'x' }, onViolation: 'block' },
       { id: 'tools', kind: 'tool_consulted', cites: 'ids[*]', tools: ['search'], matchArgs: true },
       {
         id: 'abstain',
@@ -123,9 +134,20 @@ describe('listIntegrityRules', () => {
       },
     ])
     expect(listIntegrityRules(rules)).toEqual([
-      { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', reviewRoute: null },
-      { id: 'tools', kind: 'tool_consulted', onViolation: 'flag', reviewRoute: null },
-      { id: 'abstain', kind: 'abstain_or_review', onViolation: null, reviewRoute: 'review' },
+      {
+        id: 'quotes',
+        label: 'Quotes match the source',
+        description: 'Every quote must appear verbatim in the input text.',
+        kind: 'evidence_quote',
+        onViolation: 'drop',
+        reviewRoute: null,
+        checker: null,
+        resolver: null,
+        tools: [],
+      },
+      { id: 'custom_gate', label: null, description: null, kind: 'custom', onViolation: 'block', reviewRoute: null, checker: 'claims.gate', resolver: null, tools: [] },
+      { id: 'tools', label: null, description: null, kind: 'tool_consulted', onViolation: 'flag', reviewRoute: null, checker: null, resolver: null, tools: ['search'] },
+      { id: 'abstain', label: null, description: null, kind: 'abstain_or_review', onViolation: null, reviewRoute: 'review', checker: null, resolver: null, tools: [] },
     ])
     expect(listIntegrityRules(undefined)).toEqual([])
   })

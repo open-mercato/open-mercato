@@ -18,7 +18,6 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -46,6 +45,7 @@ import EvalRegressionSection from './EvalRegressionSection'
 import { EvalSetExportMenu } from './EvalSetExportMenu'
 import { EvalSetImportDialog } from './EvalSetImportDialog'
 import { shortCaseId } from '../../../../components/subjectRef'
+import { IllustratedEmptyState } from '../../../../components/IllustratedEmptyState'
 
 type EvaluationSection = 'assertions' | 'cases' | 'runs' | 'regressions'
 
@@ -546,7 +546,8 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.assertions', 'Assertions')} />
           ) : assertions.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-employee-rating"
               title={t('agent_orchestrator.agentDetail.evaluation.assertions.empty', 'No assertions yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.assertions.emptyDescription', 'Add an assertion to score this agent’s runs.')}
             />
@@ -642,7 +643,8 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.cases', 'Cases')} />
           ) : cases.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-notes"
               title={t('agent_orchestrator.agentDetail.evaluation.cases.empty', 'No cases yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.cases.emptyDescription', 'Capture a case to evaluate this agent against.')}
             />
@@ -685,7 +687,8 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {isLoading ? (
             <LoadingMessage label={t('agent_orchestrator.agentDetail.evaluation.section.runs', 'Runs')} />
           ) : runs.length === 0 ? (
-            <EmptyState
+            <IllustratedEmptyState
+              kind="hr-training-analysis"
               title={t('agent_orchestrator.agentDetail.evaluation.runs.empty', 'No evaluation runs yet')}
               description={t('agent_orchestrator.agentDetail.evaluation.runs.emptyDescription', 'Run an evaluation to measure this agent’s quality.')}
             />
