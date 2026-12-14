@@ -48,6 +48,7 @@ Expose `AgentRun.source` (`'runtime' | 'eval'`) on `GET /api/agent_orchestrator/
 - **i18n sync:** All 5 locale files (`en`, `de`, `es`, `ko`, `pl`) must include the new keys and pass `i18n:check-sync`, `i18n:check-values --baseline`, and `i18n:check-usage`.
 
 ## Progress
+PR: #12603
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
