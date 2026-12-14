@@ -81,33 +81,26 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
   }, [entityId, t])
 
   const open = Boolean(entityId)
-  const wasOpenRef = React.useRef(false)
   const lastEntityIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
     if (entityId) lastEntityIdRef.current = entityId
-    if (wasOpenRef.current && !open) {
-      const targetId = lastEntityIdRef.current
-      const raf1 = requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const trigger =
-            (triggerRef.current?.isConnected ? triggerRef.current : null)
-            ?? (targetId
-              ? document.querySelector<HTMLElement>(`[data-entity-row-trigger="${CSS.escape(targetId)}"]`)
-              : null)
-          trigger?.focus()
-        })
-      })
-      wasOpenRef.current = false
-      return () => cancelAnimationFrame(raf1)
-    }
-    wasOpenRef.current = open
-    return undefined
-  }, [entityId, open, triggerRef])
+  }, [entityId])
+
+  function restoreTriggerFocus(event: Event) {
+    event.preventDefault()
+    const targetId = lastEntityIdRef.current
+    const trigger = triggerRef.current?.isConnected
+      ? triggerRef.current
+      : targetId
+        ? document.querySelector<HTMLElement>(`[data-entity-row-trigger="${CSS.escape(targetId)}"]`)
+        : null
+    trigger?.focus()
+  }
 
   return (
     <Drawer open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
-      <DrawerContent side="right" onCloseAutoFocus={(event) => event.preventDefault()}>
+      <DrawerContent side="right" onCloseAutoFocus={restoreTriggerFocus}>
         <DrawerHeader>
           <DrawerTitle>
             {detail?.entity.displayLabel ?? t('database_usage.detail.title', 'Entity footprint')}
