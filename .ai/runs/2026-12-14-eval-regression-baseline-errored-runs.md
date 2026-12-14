@@ -39,3 +39,4 @@ PR: #12614
 
 - [x] 1.1 Exclude errored and unmeasurable suite runs in resolveBaselineSuiteRun — 7f1b131de52
 - [x] 1.2 Add unit tests for errored and unmeasurable baseline exclusion — f8a945331db
+- [x] Post-review fix: use `findWithDecryption` in `resolveBaselineSuiteRun` so encrypted `summary` fields decrypt cleanly for callers like `buildEvalReport` — 44fe6fffdaf
