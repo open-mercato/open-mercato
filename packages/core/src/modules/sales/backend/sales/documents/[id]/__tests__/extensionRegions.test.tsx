@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import {
   registerCoreInjectionTables,
   registerCoreInjectionWidgets,
@@ -12,6 +12,7 @@ import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/
 import type { SalesDocumentExtensionContext } from '../../../../../components/documents/SalesDocumentExtensionSpot'
 
 let mockScopeVersion = 0
+let mockChannelsEnabled = false
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 const mockRetry = jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
 const mockSearchParams = new URLSearchParams()
@@ -106,7 +107,7 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/dictionaryAppearan
 }))
 jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect', () => ({ DictionaryEntrySelect: () => null }))
 jest.mock('@open-mercato/core/modules/sales/components/useSalesChannelsEnabled', () => ({
-  useSalesChannelsEnabled: () => ({ enabled: false }),
+  useSalesChannelsEnabled: () => ({ enabled: mockChannelsEnabled }),
 }))
 jest.mock('@open-mercato/core/modules/sales/components/DocumentCustomerCard', () => ({ DocumentCustomerCard: () => null }))
 jest.mock('@open-mercato/core/modules/sales/components/ContactEmailDisplay', () => ({ ContactEmailDisplay: () => null }))
@@ -124,6 +125,7 @@ import SalesDocumentDetailPage from '../page'
 
 beforeEach(() => {
   mockScopeVersion = 0
+  mockChannelsEnabled = false
   jest.clearAllMocks()
   mockChromePayload.grantedFeatures = ['sales.quotes.manage']
   mockReadApiResult.mockImplementation(async (url: string) => (
@@ -210,6 +212,51 @@ describe.each(['order', 'quote'] as const)('sales %s detail page extension mount
     await act(async () => {})
     expect(queryByTestId('document-header')).toBeNull()
     expect(queryByTestId('document-details')).toBeNull()
+  })
+})
+
+describe('header cards', () => {
+  const headerCardLabels = ['Primary email', 'Channel', 'Status', 'Currency']
+
+  function headerCard(view: ReturnType<typeof render>, label: string): HTMLElement {
+    const card = view.getByText(label, { selector: 'p' }).closest('.rounded-lg')
+    if (!(card instanceof HTMLElement)) throw new Error(`No header card for ${label}`)
+    return card
+  }
+
+  it.each(['order', 'quote'] as const)('shows %s header cards read-only to a viewer without the manage feature', async (kind) => {
+    mockChannelsEnabled = true
+    mockChromePayload.grantedFeatures = [`sales.${kind}s.view`]
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind={kind} />)
+    await view.findByTestId('document-header')
+    for (const label of headerCardLabels) {
+      const card = headerCard(view, label)
+      expect(card.getAttribute('role')).toBeNull()
+      expect(within(card).queryByRole('button', { name: 'Edit' })).toBeNull()
+      fireEvent.click(card)
+      expect(within(card).queryAllByRole('button', { name: 'Cancel' })).toHaveLength(0)
+    }
+  })
+
+  it.each(['order', 'quote'] as const)('keeps %s header cards editable with the manage feature', async (kind) => {
+    mockChannelsEnabled = true
+    mockChromePayload.grantedFeatures = [`sales.${kind}s.view`, `sales.${kind}s.manage`]
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind={kind} />)
+    await view.findByTestId('document-header')
+    for (const label of headerCardLabels) {
+      const card = headerCard(view, label)
+      expect(card.getAttribute('role')).toBe('button')
+      expect(within(card).getByRole('button', { name: 'Edit' })).toBeTruthy()
+    }
+    fireEvent.click(headerCard(view, 'Status'))
+    expect(within(headerCard(view, 'Status')).getAllByRole('button', { name: 'Cancel' }).length).toBeGreaterThan(0)
+  })
+
+  it('does not treat the other document kind\'s manage feature as permission', async () => {
+    mockChromePayload.grantedFeatures = ['sales.orders.view', 'sales.quotes.manage']
+    const view = render(<SalesDocumentDetailPage params={{ id: mockDocument.id }} initialKind="order" />)
+    await view.findByTestId('document-header')
+    expect(within(headerCard(view, 'Status')).queryByRole('button', { name: 'Edit' })).toBeNull()
   })
 })
 
