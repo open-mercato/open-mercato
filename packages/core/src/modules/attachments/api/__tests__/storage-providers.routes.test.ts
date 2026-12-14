@@ -703,6 +703,16 @@ describe('storage-providers HTTP API routes', () => {
       const getForbidden = await getCatalog(new Request('http://localhost/api/storage-providers'))
       expect(getForbidden.status).toBe(403)
 
+      mockResolveAuthorizedOrg.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Forbidden organization scope' }))
+      const forbiddenForm = new FormData()
+      forbiddenForm.append('namespace', 'exports')
+      forbiddenForm.append('file', new File([Buffer.from('data')], 'doc.txt', { type: 'text/plain' }))
+      const postForbidden = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: forbiddenForm }),
+        { params: { provider: 'local' } },
+      )
+      expect(postForbidden.status).toBe(403)
+
       mockResolveAuthorizedOrg.mockResolvedValueOnce(null)
       const form = new FormData()
       form.append('namespace', 'exports')

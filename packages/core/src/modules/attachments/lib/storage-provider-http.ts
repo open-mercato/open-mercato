@@ -52,21 +52,27 @@ export async function resolveStorageProviderRequest(
     })
   } catch (error) {
     if (error instanceof CrudHttpError) {
-      return NextResponse.json(
-        typeof error.body === 'object' && error.body !== null
-          ? error.body
-          : { error: error.message || t('api.errors.forbidden', 'Forbidden') },
-        { status: error.status },
-      )
+      return {
+        ok: false,
+        response: NextResponse.json(
+          typeof error.body === 'object' && error.body !== null
+            ? error.body
+            : { error: error.message || t('api.errors.forbidden', 'Forbidden') },
+          { status: error.status },
+        ),
+      }
     }
     const status =
       error && typeof error === 'object' && 'status' in error && typeof (error as { status: unknown }).status === 'number'
         ? (error as { status: number }).status
         : 403
-    return NextResponse.json(
-      { error: t('api.errors.forbidden', 'Forbidden') },
-      { status: status >= 400 && status < 500 ? status : 403 },
-    )
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: t('api.errors.forbidden', 'Forbidden') },
+        { status: status >= 400 && status < 500 ? status : 403 },
+      ),
+    }
   }
   if (!organizationId) {
     return {
