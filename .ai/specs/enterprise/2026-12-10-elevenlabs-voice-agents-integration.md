@@ -717,9 +717,34 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 
 ## Implementation Status
 
-| Phase / step | Status | Notes |
-|---|---|---|
-| Phase 1 step 5 - `agentExternalToolGateway` | Done (2026-12-14) | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no AO DDL. Callable only in `waiting_external` (`lib/runtime/externalToolRunAccess.ts`). Per-run tool rate limit (default 30/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService`; replays not counted). Gap: write tools run as the agent principal with audit correlation; not under the no-bypass guard. |
+| Phase / step | Status | Date | Notes |
+|---|---|---|---|
+| Phase 1.1 - runner registry, `defineAgent` `runtime: 'external'` + `externalRunner`, dispatch | Done | 2026-12-14 | `lib/runtime/runnerRegistry.ts`, `lib/runtime/externalAgentRunner.ts`; refusals before any run row: `external_runner_unavailable`, `external_runtime_not_deferrable` (workflow caller without `deferrable`, nested delegation), `model_replay_unsupported_runtime` (eval source or offline replay), `agent_call_settings_unsupported` |
+| Phase 1.2 - `waiting_external`, `pending` result, `agentExternalRunService` | Done | 2026-12-14 | `lib/runtime/agentExternalRunService.ts`; settlement claim is an atomic `waiting_external -> running` update (`runs.claim_external`), so `complete` / `fail` / sweeper / cancel race safely; a call on a settled run returns the stored result and only re-delivers the stored outcome to workflows (ignored there if already applied) |
+| Phase 1.3 - workflow bridge `pending`, deferred completion, cancel on `workflows.instance.cancelled` | Done | 2026-12-14 | Bridge refuses non-deferrable calls before the runner starts and returns the existing run for a retried `invocationId`; proposal agents are disposed at completion with the stored `onResult` / `review`; workflows code unchanged |
+| Phase 1.4 - expiry sweeper `agent-external-run-expiry` | Done | 2026-12-14 | System schedule every 60 s (registered with the other AO schedules); `fail('external_timeout')` then runner `cancel()` |
+| Phase 1.5 - `agentExternalToolGateway` | Done | 2026-12-14 | `lib/runtime/externalToolGateway.ts`, DI `agentExternalToolGateway`. Idempotency on the run's tool span (deterministic `external-tool:<sha256>` span id, unique per run), so no AO DDL. Callable only in `waiting_external` (`lib/runtime/externalToolRunAccess.ts`). Per-run tool rate limit (default 30/min, `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, shared `rateLimiterService`; replays not counted). Gap: write tools run as the agent principal with audit correlation; not under the no-bypass guard. |
+| Phase 1.6 - AO injection spots, `waiting_external` rendering | Done | 2026-12-14 | `extension-points.ts`; agent detail tabs, run detail sections, playground panels; run status badge + i18n (en, pl, de, es, ko) also covers `cancelled` |
+
+**Implementation notes (Part A).**
+- The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
+  stamps when the run moves to `waiting_external`. `findByExternalRunId(runtime, externalRunId)` accepts `'external'` or
+  the runner key. The runner receives the persisted run id as `ctx.runId` (`AgentRunnerStartCtx = AgentRunCtx & { runId }`).
+- While a run waits, its existing encrypted `output` jsonb holds the pending result plus what settlement needs (runner
+  key, deadline, execution identity, INVOKE_AGENT disposition config). `complete()` replaces it with the settled result.
+  Workflow linkage uses the existing `workflow_instance_id`, `step_id` and `invocation_id` columns. No DDL.
+- `complete()` runs output schema + output guardrails (`checkOutput`), creates the proposal for a proposal agent and runs
+  the inline deterministic evals (`evaluateRun`). The integrity-rule pipeline (`runOutputPipeline`) is not applied to
+  external runs in Phase 1: it needs model tool calls that the hosted runtime reports only through trace ingest.
+- If the workflows completion keeps failing (3 attempts for retryable errors), `complete()` / `fail()` throw
+  `external_run_delivery_failed` (retryable) after settling; calling again re-delivers the stored outcome.
+- `AgentExternalRunSettlement.workflowDelivery` reports `delivered | ignored | not_applicable | unavailable`.
+- Integration test (`TC-AO-…`) with a fake runner is not included: registering a runner needs a test-only module path in
+  the running app, which does not exist yet. Unit tests cover dispatch, refusals, settlement, idempotency, workflow
+  delivery, cancel and the sweeper.
+- Conflict to resolve: `agent_orchestrator/AGENTS.md` now says the squash-only/zero-DDL policy is retired and new fields
+  must not live in JSONB, while this spec keeps "AO no DDL". Part A followed the spec; a dedicated `external_expires_at`
+  column (indexable deadline for the sweeper) is the natural follow-up if the AGENTS.md policy wins.
 
 ## Changelog
 
@@ -749,3 +774,6 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   pass-through, idempotent replay from the run's tool span, per-tool time budget, audit + tool span + progress).
 - 2026-12-14 - The per-conversation tool rate limit lives in the AO gateway for every external runtime
   (`OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`, default 30); the provider route only maps the refusal.
+- 2026-12-14 - Part A Phase 1 steps 1, 2, 3, 4 and 6 implemented (runner registry, `waiting_external` + `pending`,
+  `agentExternalRunService`, workflow bridge deferral and cancellation, expiry sweeper, AO injection spots); added
+  Implementation Status.
