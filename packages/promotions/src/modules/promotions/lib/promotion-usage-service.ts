@@ -296,13 +296,14 @@ export class PromotionUsageService {
 
   /**
    * The inverse of `revertUsage` for a revived order (SPEC-055 §Promotion Usage Lifecycle):
-   * clears `revertedAt` on this order's reverted rows. Each row locks its `Promotion` first,
-   * then re-reads itself under `PESSIMISTIC_WRITE` with `revertedAt` still set; a row another
-   * caller reinstated meanwhile is skipped, not refused. Under that lock the consumed budget is
-   * re-read in `budget_currency`: a row that would push it past `max_budget` stays reverted,
-   * counts in `blockedCount` and emits `budget_exhausted` with `origin: 'reinstate'`. A row with
-   * no parent promotion, no budget or another currency is reinstated without a budget check, as
-   * in `registerUsage`. Neither the per-customer limit nor an admin deactivation is re-checked.
+   * clears `revertedAt` on this order's reverted rows. It locks the rows' `Promotion`s first, then
+   * re-reads the rows under `PESSIMISTIC_WRITE` with `revertedAt` still set, each in one query
+   * ordered by id; a row another caller reinstated meanwhile is skipped, not refused. Under those
+   * locks the consumed budget is re-read in `budget_currency`: a row that would push it past
+   * `max_budget` stays reverted, counts in `blockedCount` and emits `budget_exhausted` with
+   * `origin: 'reinstate'`. A row with no parent promotion, no budget or another currency is
+   * reinstated without a budget check, as in `registerUsage`. Neither the per-customer limit nor
+   * an admin deactivation is re-checked.
    */
   async reinstateUsage(
     em: EntityManager,
@@ -318,10 +319,7 @@ export class PromotionUsageService {
     })
     if (candidates.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
 
-    const byKey = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
-    const ordered = [...candidates].sort(
-      (left, right) => byKey(left.promotionId, right.promotionId) || byKey(left.id, right.id),
-    )
+    const promotionIds = Array.from(new Set(candidates.map((row) => row.promotionId)))
     const accepted: PromotionUsage[] = []
     const refusedPromotionIds: string[] = []
 
@@ -329,18 +327,24 @@ export class PromotionUsageService {
       em,
       [
         async () => {
-          for (const candidate of ordered) {
-            const promotion = await em.findOne(
-              Promotion,
-              { id: candidate.promotionId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-              { lockMode: LockMode.PESSIMISTIC_WRITE },
-            )
-            const row = await em.findOne(
-              PromotionUsage,
-              { id: candidate.id, organizationId: scope.organizationId, tenantId: scope.tenantId, revertedAt: { $ne: null } },
-              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-            )
-            if (!row) continue
+          const promotions = await em.find(
+            Promotion,
+            { id: { $in: promotionIds }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+          )
+          const promotionsById = new Map(promotions.map((promotion) => [promotion.id, promotion]))
+          const rows = await em.find(
+            PromotionUsage,
+            {
+              id: { $in: candidates.map((row) => row.id) },
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              revertedAt: { $ne: null },
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+          )
+          for (const row of rows) {
+            const promotion = promotionsById.get(row.promotionId)
             if (promotion && promotion.maxBudget != null && promotion.budgetCurrency && row.currency === promotion.budgetCurrency) {
               const consumed = await this.getBudgetConsumed(em, row.promotionId, scope.organizationId, scope.tenantId, promotion.budgetCurrency)
               if (exceedsLimit(addDecimalStrings(consumed, row.totalDiscountAmount), promotion.maxBudget)) {

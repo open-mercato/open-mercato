@@ -35,6 +35,9 @@ function matchesWhere(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, condition]) => {
     const value = row[key]
     if (condition === null) return value === null || value === undefined
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$in' in condition) {
+      return ((condition as { $in: unknown[] }).$in).includes(value)
+    }
     if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$ne' in condition) {
       const excluded = (condition as { $ne: unknown }).$ne
       if (excluded === null) return value !== null && value !== undefined
@@ -786,11 +789,11 @@ describe('PromotionUsageService.reinstateUsage', () => {
     const { em, tables } = createFakeEm()
     const promotion = seedPromotion(tables)
     const row = seedUsage(tables, { promotionId: promotion.id })
-    const originalFindOne = em.findOne.bind(em)
-    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
+    const originalFind = em.find.bind(em)
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
       if (entity === Promotion) row.revertedAt = null
-      return originalFindOne(entity, where, options)
-    }) as FakeEm['findOne']
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
 
     const result = await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
 
@@ -798,27 +801,33 @@ describe('PromotionUsageService.reinstateUsage', () => {
     expect(emitPromotionsEvent).not.toHaveBeenCalled()
   })
 
-  it('locks each Promotion before re-reading its usage row under PESSIMISTIC_WRITE, in ascending promotion order', async () => {
+  it('locks the Promotions, then re-reads the usage rows, each in one ordered PESSIMISTIC_WRITE query', async () => {
     const { em, tables } = createFakeEm()
     seedUsage(tables, { promotionId: 'promotion-b', id: 'usage-b' })
     seedUsage(tables, { promotionId: 'promotion-a', id: 'usage-a' })
-    const reads: Array<{ entity: string; id: unknown; lockMode: unknown }> = []
-    const originalFindOne = em.findOne.bind(em)
-    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
-      if (entity === Promotion || entity === PromotionUsage) {
-        reads.push({ entity: entity.name, id: where.id, lockMode: (options as { lockMode?: unknown } | undefined)?.lockMode })
-      }
-      return originalFindOne(entity, where, options)
-    }) as FakeEm['findOne']
+    const lockedReads: Array<{ entity: string; where: Row; options: unknown }> = []
+    const originalFind = em.find.bind(em)
+    const individualReads = jest.spyOn(em, 'findOne')
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if ((options as { lockMode?: unknown } | undefined)?.lockMode) lockedReads.push({ entity: entity.name, where, options })
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
 
     await new PromotionUsageService().reinstateUsage(asEm(em), { orderId: 'order-1' }, SCOPE)
 
-    expect(reads).toEqual([
-      { entity: 'Promotion', id: 'promotion-a', lockMode: LockMode.PESSIMISTIC_WRITE },
-      { entity: 'PromotionUsage', id: 'usage-a', lockMode: LockMode.PESSIMISTIC_WRITE },
-      { entity: 'Promotion', id: 'promotion-b', lockMode: LockMode.PESSIMISTIC_WRITE },
-      { entity: 'PromotionUsage', id: 'usage-b', lockMode: LockMode.PESSIMISTIC_WRITE },
+    expect(lockedReads).toEqual([
+      {
+        entity: 'Promotion',
+        where: { id: { $in: ['promotion-b', 'promotion-a'] }, tenantId: TENANT, organizationId: ORG, deletedAt: null },
+        options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+      },
+      {
+        entity: 'PromotionUsage',
+        where: { id: { $in: ['usage-b', 'usage-a'] }, organizationId: ORG, tenantId: TENANT, revertedAt: { $ne: null } },
+        options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+      },
     ])
+    expect(individualReads).not.toHaveBeenCalled()
   })
 
   it("never reinstates another tenant's or organization's reverted row on the same order id", async () => {

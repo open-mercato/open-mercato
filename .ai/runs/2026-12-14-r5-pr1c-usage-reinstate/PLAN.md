@@ -21,7 +21,9 @@
 | 3 | 3.1 | Real-Postgres reinstate and refusal lifecycle cases | inline | done | 9522738d1c |
 | 3 | 3.2 | TC-PROM-092 revival reinstates promotion and code usage | inline | done | 60236a4a29 |
 | 3 | 3.3 | TC-PROM-093 blocked revival is cancelled again with one notification | inline | done | 250167ceb0 |
-| 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | pending |
+| 4 | 4.1 | SPEC-055 changelog line and upgrade-notes fragment | inline | done | fd5a59cd55 |
+| 5 | 5.1-review-fix | Batch reinstate row locks, refuse only a voucher another live use holds, repair the code cache on redelivery | inline | done | pending |
+| 5 | 5.2-review-fix | A re-cancel answered 404 counts as superseded; narrow the revival docblock; review nits | inline | todo | — |
 
 `Exec` is `inline` throughout: every Step builds on the main session's reading of the spec, the reference, PR1b's code on `main` and RL-16; the run is eight Steps.
 
@@ -130,6 +132,17 @@ Risks:
 #### Step 4.1 — SPEC-055 changelog line and upgrade-notes fragment
 - Dated changelog row "Release 5 re-landing step PR1c implemented" listing D1–D16 and the RL-16 rules.
 - `upgrade-notes/unreleased/2026-12-14-promotions-order-revival-reinstates-usage.md`.
+
+### Phase 5 — review fixes (`om-auto-review-pr`, review on 2026-12-14)
+
+#### Step 5.1-review-fix — Batch reinstate row locks, refuse only a voucher another live use holds, repair the code cache on redelivery
+- `reinstateUsage`: one ordered `SELECT … FOR UPDATE` for the `Promotion`s, then one for the usage rows (the PR1b review asked for this shape).
+- `reinstateCodeUse`: one ordered locked query each for `Code`, `CodeUsage`, `GeneratedCode`; `generated_code_claimed` only when another live `CodeUsage` holds the voucher (a voucher left inactive by deleting its parent code is reinstated, D-R5-PR9); every call invalidates the cache of the order's codes, as `revertCodeUse` does.
+
+#### Step 5.2-review-fix — A re-cancel answered 404 counts as superseded; narrow the revival docblock; review nits
+- A `404` from `sales.orders.update` (order deleted before the re-cancel) is acknowledged like `RefusalSupersededError`: no notification.
+- Handler docblock: the undo of a delete emits `sales.order.confirmed` only for a restored `confirmed` order (sales gap, follow-up).
+- `code.exhausted` label, Korean copy, a unit-test name, `Promise<unknown>`.
 
 ## Risks
 

@@ -734,15 +734,18 @@ export class PromotionCodeService {
   /**
    * The inverse of `revertCodeUse` for a revived order (SPEC-055 §Order Lifecycle Usage
    * Subscribers): re-applies `useCode`'s flip on this order's reverted `CodeUsage` rows and clears
-   * `revertedAt`. Locks in `revertCodeUse`'s order: every parent `Code` (ascending id), then each
-   * usage row re-read with `revertedAt` still set (ascending id), then its `GeneratedCode`. A row
-   * another caller reinstated meanwhile is skipped, not refused.
+   * `revertedAt`. Locks in `revertCodeUse`'s order, one query per table ordered by id: the parent
+   * `Code` rows, then the usage rows re-read with `revertedAt` still set, then their
+   * `GeneratedCode`s. A row another caller reinstated meanwhile is skipped, not refused.
    *
-   * Eligibility is not re-run: a per-customer limit or an admin deactivation since the original
-   * use does not block it (D-R5-PR9). A voucher another order has claimed since
+   * Eligibility is not re-run: a per-customer limit, an admin deactivation or a deleted code since
+   * the original use does not block it (D-R5-PR9). A voucher another live use holds
    * (`generated_code_claimed`) or a code with no global use left (`code_cap_exceeded`, counting the
    * uses this call already reinstated) refuses the row: it stays reverted, counts in `blockedCount`,
    * and `promotions.code.exhausted` is emitted with that `reason`.
+   *
+   * Like `revertCodeUse`, every call invalidates the CRUD cache of the order's codes, so a
+   * redelivery after a failed post-commit invalidation repairs it without touching the ledger.
    */
   async reinstateCodeUse(
     em: EntityManager,
@@ -750,85 +753,99 @@ export class PromotionCodeService {
     scope: PromotionsCodeScope,
     options: { postCommit?: PostCommitEffects } = {},
   ): Promise<ReinstateCodeUseResult> {
-    const candidates = await em.find(CodeUsage, {
+    const matchedRows = await em.find(CodeUsage, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       orderId: input.orderId,
-      revertedAt: { $ne: null },
     })
-    if (candidates.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
+    if (matchedRows.length === 0) return { ok: true, reinstatedCount: 0, blockedCount: 0 }
 
     const byId = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
-    const pendingRows = [...candidates].sort((left, right) => byId(left.id, right.id))
-    const parentCodeIds = Array.from(new Set(pendingRows.map((row) => row.codeId))).sort(byId)
-
+    const pendingRows = matchedRows.filter((row) => row.revertedAt != null)
     const lockedCodes = new Map<string, Code>()
-    const addedUses = new Map<string, number>()
-    const claimedGeneratedCodes = new Map<string, GeneratedCode>()
     const accepted: CodeUsage[] = []
     const refusals: Array<{ usage: CodeUsage; reason: CodeReinstateRefusalReason }> = []
+    const addedUses = new Map<string, number>()
+    const claimedGeneratedCodes = new Map<string, GeneratedCode>()
 
-    await withAtomicFlush(
-      em,
-      [
-        async () => {
-          for (const codeId of parentCodeIds) {
-            const lockedCode = await em.findOne(
+    if (pendingRows.length > 0) {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            const codes = await em.find(
               Code,
-              { id: codeId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-              { lockMode: LockMode.PESSIMISTIC_WRITE },
+              { id: { $in: Array.from(new Set(pendingRows.map((row) => row.codeId))) }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
             )
-            if (lockedCode) lockedCodes.set(codeId, lockedCode)
-          }
-          for (const candidate of pendingRows) {
-            const lockedUsage = await em.findOne(
+            for (const code of codes) lockedCodes.set(code.id, code)
+            const lockedUsages = await em.find(
               CodeUsage,
-              { id: candidate.id, tenantId: scope.tenantId, organizationId: scope.organizationId, revertedAt: { $ne: null } },
-              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+              {
+                id: { $in: pendingRows.map((row) => row.id) },
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                revertedAt: { $ne: null },
+              },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true },
             )
-            if (!lockedUsage) continue
-            const generatedCodeId = lockedUsage.generatedCodeId
-            if (generatedCodeId) {
-              const alreadyClaimed = claimedGeneratedCodes.has(generatedCodeId)
-              const lockedGeneratedCode = alreadyClaimed
-                ? null
-                : await em.findOne(
-                    GeneratedCode,
-                    { id: generatedCodeId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-                    { lockMode: LockMode.PESSIMISTIC_WRITE },
-                  )
-              if (alreadyClaimed || lockedGeneratedCode?.active === false) {
-                refusals.push({ usage: lockedUsage, reason: 'generated_code_claimed' })
-                continue
-              }
-              if (lockedGeneratedCode) claimedGeneratedCodes.set(generatedCodeId, lockedGeneratedCode)
-            } else {
-              const lockedCode = lockedCodes.get(lockedUsage.codeId)
-              if (lockedCode) {
-                const added = addedUses.get(lockedCode.id) ?? 0
-                if (!hasGlobalUseHeadroom(lockedCode, lockedCode.used + added)) {
-                  refusals.push({ usage: lockedUsage, reason: 'code_cap_exceeded' })
+            const generatedCodeIds = Array.from(
+              new Set(lockedUsages.flatMap((usage) => (usage.generatedCodeId ? [usage.generatedCodeId] : []))),
+            )
+            const lockedGeneratedCodes = new Map<string, GeneratedCode>()
+            const heldGeneratedCodeIds = new Set<string>()
+            if (generatedCodeIds.length > 0) {
+              const generatedCodes = await em.find(
+                GeneratedCode,
+                { id: { $in: generatedCodeIds }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+                { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } },
+              )
+              for (const generatedCode of generatedCodes) lockedGeneratedCodes.set(generatedCode.id, generatedCode)
+              const liveUses = await em.find(CodeUsage, {
+                generatedCodeId: { $in: generatedCodeIds },
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                revertedAt: null,
+              })
+              for (const use of liveUses) if (use.generatedCodeId) heldGeneratedCodeIds.add(use.generatedCodeId)
+            }
+            for (const lockedUsage of [...lockedUsages].sort((left, right) => byId(left.id, right.id))) {
+              const generatedCodeId = lockedUsage.generatedCodeId
+              if (generatedCodeId) {
+                if (heldGeneratedCodeIds.has(generatedCodeId) || claimedGeneratedCodes.has(generatedCodeId)) {
+                  refusals.push({ usage: lockedUsage, reason: 'generated_code_claimed' })
                   continue
                 }
-                addedUses.set(lockedCode.id, added + 1)
+                const lockedGeneratedCode = lockedGeneratedCodes.get(generatedCodeId)
+                if (lockedGeneratedCode) claimedGeneratedCodes.set(generatedCodeId, lockedGeneratedCode)
+              } else {
+                const lockedCode = lockedCodes.get(lockedUsage.codeId)
+                if (lockedCode) {
+                  const added = addedUses.get(lockedCode.id) ?? 0
+                  if (!hasGlobalUseHeadroom(lockedCode, lockedCode.used + added)) {
+                    refusals.push({ usage: lockedUsage, reason: 'code_cap_exceeded' })
+                    continue
+                  }
+                  addedUses.set(lockedCode.id, added + 1)
+                }
               }
+              accepted.push(lockedUsage)
             }
-            accepted.push(lockedUsage)
-          }
-        },
-        () => {
-          for (const generatedCode of claimedGeneratedCodes.values()) generatedCode.active = false
-          for (const [codeId, added] of addedUses) {
-            const lockedCode = lockedCodes.get(codeId)
-            if (!lockedCode) continue
-            lockedCode.used += added
-            if (!hasRemainingGlobalUses(lockedCode)) lockedCode.active = false
-          }
-          for (const usage of accepted) usage.revertedAt = null
-        },
-      ],
-      { transaction: true, label: 'promotions.code.use.reinstate' },
-    )
+          },
+          () => {
+            for (const generatedCode of claimedGeneratedCodes.values()) generatedCode.active = false
+            for (const [codeId, added] of addedUses) {
+              const lockedCode = lockedCodes.get(codeId)
+              if (!lockedCode) continue
+              lockedCode.used += added
+              if (!hasRemainingGlobalUses(lockedCode)) lockedCode.active = false
+            }
+            for (const usage of accepted) usage.revertedAt = null
+          },
+        ],
+        { transaction: true, label: 'promotions.code.use.reinstate' },
+      )
+    }
 
     for (const { usage, reason } of refusals) {
       const attributes = { orderId: input.orderId, codeId: usage.codeId, generatedCodeId: usage.generatedCodeId ?? undefined, reason }
@@ -849,8 +866,8 @@ export class PromotionCodeService {
       }
       await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload))
     }
-    const reinstatedCodeIds = Array.from(new Set(accepted.map((usage) => usage.codeId))).sort(byId)
-    for (const codeId of reinstatedCodeIds) {
+    const affectedCodeIds = Array.from(new Set(matchedRows.map((usage) => usage.codeId))).sort(byId)
+    for (const codeId of affectedCodeIds) {
       await runOrDefer(options.postCommit, () => this.invalidateCodeCache(codeId, scope, 'promotions.code.use.reinstate'))
     }
 

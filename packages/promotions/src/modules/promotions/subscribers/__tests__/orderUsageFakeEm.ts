@@ -54,6 +54,9 @@ function matchesWhere(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, condition]) => {
     const value = row[key]
     if (condition === null) return value === null || value === undefined
+    if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$in' in condition) {
+      return ((condition as { $in: unknown[] }).$in).includes(value)
+    }
     if (condition && typeof condition === 'object' && !(condition instanceof Date) && '$ne' in condition) {
       const excluded = (condition as { $ne: unknown }).$ne
       if (excluded === null) return value !== null && value !== undefined
