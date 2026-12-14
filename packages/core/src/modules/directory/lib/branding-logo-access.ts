@@ -6,12 +6,11 @@ export function matchesOrganizationLogoAttachment(
   logoUrl: string | null | undefined,
   attachmentId: string,
 ): boolean {
-  if (typeof logoUrl !== 'string') return false
-  const trimmed = logoUrl.trim()
-  if (!trimmed || !attachmentId) return false
-  if (trimmed === `/api/attachments/file/${attachmentId}`) return true
-  const imagePrefix = `/api/attachments/image/${attachmentId}`
-  return trimmed === imagePrefix || trimmed.startsWith(`${imagePrefix}/`) || trimmed.startsWith(`${imagePrefix}?`)
+  if (typeof logoUrl !== 'string' || !attachmentId) return false
+  const match = /^\/api\/attachments\/(file|image)\/([^/?#]+)([/?].*)?$/.exec(logoUrl.trim())
+  if (!match) return false
+  const [, kind, storedId, suffix] = match
+  return storedId === attachmentId && (kind === 'image' || !suffix)
 }
 
 export async function isCurrentOrganizationBrandingLogo(input: {
