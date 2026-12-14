@@ -70,8 +70,8 @@ Confined to `packages/enterprise/src/modules/agent_orchestrator/`:
 
 ### Phase 2: Trace UI display & translations
 
-- [ ] 2.1 Add reasoning token i18n keys in en, de, es, pl, ko
-- [ ] 2.2 Render run-level reasoning tokens in trace header, TraceExplorer, and traces list tooltip
+- [x] 2.1 Add reasoning token i18n keys in en, de, es, pl, ko — a7f4daae610
+- [x] 2.2 Render run-level reasoning tokens in trace header, TraceExplorer, and traces list tooltip — b659096d0fb
 
 ### Phase 3: Unit & integration tests
 
