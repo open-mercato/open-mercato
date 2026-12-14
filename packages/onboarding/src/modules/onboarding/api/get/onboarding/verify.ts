@@ -141,7 +141,7 @@ export async function GET(req: Request) {
   }
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -164,6 +164,7 @@ export async function GET(req: Request) {
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
   const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
   if (processingFresh) {
+<<<<<<< HEAD
     const recovered = await completeProvisionedRequest({ service, request })
     if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
     return redirectToPreparing(baseUrl, request.tenantId ?? null)
@@ -171,6 +172,15 @@ export async function GET(req: Request) {
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest({ service, request })
     if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+=======
+    const recovered = await completeProvisionedRequest(request)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
+  }
+  if (request.status === 'processing' && !processingFresh) {
+    const recovered = await completeProvisionedRequest(request)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+>>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -187,13 +197,18 @@ export async function GET(req: Request) {
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
+<<<<<<< HEAD
       const recovered = await completeProvisionedRequest({ service: currentService, request: current })
       if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+=======
+      const recovered = await completeProvisionedRequest(current)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+>>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   if (!request.passwordHash) {
     logger.error('Missing password hash for request', { requestId: request.id })
@@ -313,6 +328,10 @@ export async function GET(req: Request) {
         tenantId: resolvedTenantId,
         organizationId: resolvedOrganizationId,
       })
+<<<<<<< HEAD
+=======
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
+>>>>>>> 1f4b0aee75 (fix(onboarding): authorize verified status polling (#10621) (#12073))
     })
     return redirectToPreparing(baseUrl, resolvedTenantId)
   } catch (error) {
