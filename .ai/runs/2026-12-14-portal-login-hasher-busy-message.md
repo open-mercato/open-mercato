@@ -29,6 +29,8 @@ When the bounded Argon2 queue is full, the customer-portal login must tell the u
 
 ## Progress
 
+PR: #12570
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix and tests
