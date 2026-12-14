@@ -1,8 +1,8 @@
 /** @jest-environment node */
 import { GET, metadata } from '../api/metrics/agents/route'
 import { GET as getAgentMetrics } from '../api/agents/[id]/metrics/route'
-import { AgentRun, AgentMetricRollup } from '../data/entities'
-import { ROLLUP_BUCKET_MS, ROLLUP_WINDOW_MS } from '../lib/metrics/metricRollupService'
+import { AgentRun, AgentMetricRollup, type RollupWindowKey } from '../data/entities'
+import { ROLLUP_BUCKET_MS, ROLLUP_WINDOW_MS, percentileOf } from '../lib/metrics/metricRollupService'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -73,6 +73,64 @@ function createFakeEm(rows: Map<unknown, Array<Record<string, unknown>>>) {
     async findOne(entity: unknown, where: Record<string, unknown>, opts?: { orderBy?: Record<string, 'asc' | 'desc'> }) {
       return sortRows(storeFor(entity).filter((row) => matches(row, where)), opts?.orderBy)[0] ?? null
     },
+    getConnection() {
+      return {
+        async execute(sql: string, params: unknown[] = []) {
+          const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase()
+          if (normalized.includes('as total_runs') && normalized.includes('from agent_runs')) {
+            const [tenantId, organizationId, agentId, source, since, until] = params
+            const runs = storeFor(AgentRun).filter((r) => {
+              if (r.tenantId !== tenantId || r.organizationId !== organizationId) return false
+              if (r.agentId !== agentId || r.source !== source || (r.deletedAt ?? null) !== null) return false
+              const t = (r.createdAt as Date).getTime()
+              if (t < (since as Date).getTime()) return false
+              if (until instanceof Date && t >= until.getTime()) return false
+              return true
+            })
+            const evaluated = runs.filter((r) => r.evalPassed !== null && r.evalPassed !== undefined)
+            const evalPassed = evaluated.filter((r) => r.evalPassed === true)
+            const errors = runs.filter((r) => r.status === 'error')
+            const latencies = runs.map((r) => r.latencyMs).filter((n): n is number => typeof n === 'number')
+            return [
+              {
+                total_runs: runs.length,
+                evaluated_runs: evaluated.length,
+                eval_passed_runs: evalPassed.length,
+                error_runs: errors.length,
+                avg_latency_ms: latencies.length ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null,
+                p95_latency_ms: percentileOf(latencies, 0.95),
+              },
+            ]
+          }
+          if (normalized.includes('as cost_minor_total') && normalized.includes('group by')) {
+            const [tenantId, organizationId, agentId, source, since, until] = params
+            const runs = storeFor(AgentRun).filter((r) => {
+              if (r.tenantId !== tenantId || r.organizationId !== organizationId) return false
+              if (r.agentId !== agentId || r.source !== source || (r.deletedAt ?? null) !== null) return false
+              if (typeof r.costMinor !== 'number') return false
+              const t = (r.createdAt as Date).getTime()
+              if (t < (since as Date).getTime()) return false
+              if (until instanceof Date && t >= until.getTime()) return false
+              return true
+            })
+            const buckets = new Map<string | null, number>()
+            for (const run of runs) {
+              const code = typeof run.currency === 'string' && run.currency.trim().length > 0
+                ? run.currency.trim().toUpperCase()
+                : null
+              buckets.set(code, (buckets.get(code) ?? 0) + Number(run.costMinor))
+            }
+            return Array.from(buckets.entries()).map(([currency, cost_minor_total]) => ({
+              currency,
+              cost_minor_total: String(cost_minor_total),
+            }))
+          }
+          if (normalized.includes('from agent_corrections c')) return [{ overrides: 0 }]
+          if (normalized.includes('from agent_proposals p')) return [{ unchanged: 0, changed: 0 }]
+          return []
+        },
+      }
+    },
   }
 }
 
@@ -89,16 +147,18 @@ function makeRequest(query: string) {
   return new Request(`http://localhost/api/agent_orchestrator/metrics/agents${query}`, { method: 'GET' })
 }
 
-function freshRollup(agentId: string, metrics: Record<string, unknown>, window = '7d'): Record<string, unknown> {
+function freshRollup(agentId: string, metrics: Record<string, unknown>, window: RollupWindowKey = '7d'): Record<string, unknown> {
   const spanMs = ROLLUP_WINDOW_MS[window]
   const windowEnd = new Date()
   return {
     tenantId: TENANT_A,
     organizationId: ORG_A,
     agentId,
+    windowKey: window,
     windowStart: new Date(windowEnd.getTime() - spanMs),
     windowEnd,
     computedAt: new Date(),
+    updatedAt: new Date(),
     metrics: {
       totalRuns: 0,
       evaluatedRuns: 0,

@@ -80,7 +80,8 @@ export type AgentWindowMetricsView = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency?: Record<string, number>
   disposedProposals: number
   currency: string | null
   source: 'rollup' | 'live'
@@ -448,7 +449,15 @@ export function mapAgentWindowMetrics(item: Record<string, unknown>): AgentWindo
     evalPassRate: asNumber(item.evalPassRate),
     avgLatencyMs: asNumber(item.avgLatencyMs),
     avgCostMinor: asNumber(item.avgCostMinor),
-    costMinorTotal: asNumber(item.costMinorTotal) ?? 0,
+    costMinorTotal: asNumber(item.costMinorTotal),
+    costMinorByCurrency:
+      item.costMinorByCurrency && typeof item.costMinorByCurrency === 'object' && !Array.isArray(item.costMinorByCurrency)
+        ? Object.fromEntries(
+            Object.entries(item.costMinorByCurrency as Record<string, unknown>).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v),
+            ),
+          ) as Record<string, number>
+        : undefined,
     disposedProposals: asNumber(item.disposedProposals) ?? 0,
     currency: asString(item.currency),
     source,
