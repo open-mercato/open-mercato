@@ -66,11 +66,12 @@ If Vercel Deployment Protection requires authentication, repeat the command with
 
 ## Rehearse a Preview rollback
 
-Keep the previous verified deployment URL when releasing an update. Both versions must be able to read the current database schema. Switching the deployment that receives requests leaves Neon data and migrations in place.
+Use a dedicated Preview project, two test tenants, and a disposable alias. Record the project's Production deployment ID, the current immutable Preview URL, and the Neon endpoint before starting.
 
-1. In a dedicated Preview project, assign a new disposable alias to the current deployment with `vercel alias set <current-preview-url> <test-alias> --scope <team>`. Check the alias target in Vercel and verify Deployment Protection on the alias before signing in.
-2. Through the alias, check health and sign in as two tenants. Confirm one tenant can read its existing record and the other tenant cannot list or open it.
-3. Point the same test alias to `<previous-preview-url>`. Verify its deployment ID changed to the previous version and repeat the same requests against the same record.
-4. Remove the disposable alias with `vercel alias remove <test-alias> --scope <team>` and confirm its name when prompted.
+1. On the existing version, create a company as tenant A and save its ID. Verify tenant B cannot read it. Confirm the proposed schema change has not yet been applied.
+2. Release a version with a backward-compatible migration through `mercato deploy vercel`. For example, add a nullable column to a table used by company writes. Verify the migration journal and the column in the Preview database. Keep both immutable deployment URLs.
+3. Point the disposable alias at the new deployment with `vercel alias set <new-preview-url> <test-alias> --scope <team>`. Check the alias target ID and confirm that anonymous access is protected before signing in. Through the alias, read the original company and create a second company. Record its ID. If this migration adds a nullable column, set a recognizable test value in that column on this fixture, scoped by record ID, tenant, and organization.
+4. Point the same alias back to the original deployment. Verify its target ID, sign in again, and read both companies. Create and update a company with the older application. As tenant B, attempt to read and update tenant A's company, then re-read it as tenant A to verify its value was preserved.
+5. Check that the migration journal entry and the column still exist on the same Neon endpoint. Verify the older application preserved the new column’s test value on update and that its own insert received the expected default or `NULL`. An application rollback switches traffic while the database stays on the new schema. Remove the disposable alias and verify the Production deployment ID matches the one recorded at the start.
 
-Production traffic uses Vercel's separate rollback workflow. Before enabling production deployments, rehearse a release with a schema change that the prior app version can read. [Vercel alias](https://vercel.com/docs/cli/alias) · [Vercel rollback](https://vercel.com/docs/cli/rollback)
+Production traffic uses Vercel's separate rollback workflow. Rehearse the same checks against the specific migration and app versions you intend to release. [Vercel alias](https://vercel.com/docs/cli/alias) · [Vercel rollback](https://vercel.com/docs/cli/rollback)
