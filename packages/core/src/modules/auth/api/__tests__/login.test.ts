@@ -23,7 +23,11 @@ jest.mock('bcryptjs', () => {
   const actual = jest.requireActual('bcryptjs')
   return { ...actual, compare: jest.fn((...args: [string, string]) => actual.compare(...args)) }
 })
-import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import {
+  checkAuthRateLimit,
+  consumeAuthCompoundRateLimit,
+  resetAuthRateLimit,
+} from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -68,6 +72,7 @@ jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => '
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
+  consumeAuthCompoundRateLimit: jest.fn(async () => null),
   resetAuthRateLimit: jest.fn(async () => undefined),
 }))
 
@@ -908,6 +913,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
       '@open-mercato/core/modules/auth/lib/rateLimitCheck',
     )
     jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(consumeAuthCompoundRateLimit).mockImplementation(actual.consumeAuthCompoundRateLimit)
     jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
     await connectSharedLimiter()
   })
@@ -941,15 +947,20 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
     expect(await mockSharedService?.get(key, config)).toBeNull()
   })
 
-  it('enforces the fallback rate limit through Redis before creating a session', async () => {
+  it('enforces the fallback rate limit through Redis on wrong passwords while allowing valid credentials to recover', async () => {
     const config = { ...compoundConfig, requireShared: true }
     const key = `${RATE_LIMIT_FALLBACK_KEY}:${computeEmailHash(email)}`
     for (let point = 0; point < config.points; point += 1) {
       await mockSharedService?.consume(key, config)
     }
-    const response = await signIn()
-    expect(response.status).toBe(429)
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    const wrongResponse = await signIn('incorrect')
+    expect(wrongResponse.status).toBe(429)
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+
+    const validResponse = await signIn('secret')
+    expect(validResponse.status).toBe(200)
+    expect(await mockSharedService?.get(key, config)).toBeNull()
   })
 
   it('returns a generic 503 without a session during a disconnected shared store and recovers after reconnecting', async () => {
@@ -971,5 +982,123 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
 
     await connectSharedLimiter()
     expect((await signIn()).status).toBe(200)
+  })
+})
+
+describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)', () => {
+  let originalEnv: NodeJS.ProcessEnv
+  let email: string
+
+  function installRealRateLimiter(trustProxyDepth: number) {
+    mockSharedService = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: `rl-${randomUUID()}`,
+      trustProxyDepth,
+    })
+  }
+
+  function submitLogin(password: string, headers: Record<string, string> = {}) {
+    return POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers,
+      body: makeFormData({ email, password }),
+    }))
+  }
+
+  beforeEach(() => {
+    originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_LOGIN_REQUIRE_SHARED: 'false',
+    }
+    email = `user-${randomUUID()}@example.test`
+    jest.clearAllMocks()
+    registerApiInterceptors([])
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    authServiceMock.verifyPassword.mockImplementation(async (_user: unknown, password: string) => password === 'correct-password')
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    jest.mocked(checkAuthRateLimit).mockImplementation(actual.checkAuthRateLimit)
+    jest.mocked(consumeAuthCompoundRateLimit).mockImplementation(actual.consumeAuthCompoundRateLimit)
+    jest.mocked(resetAuthRateLimit).mockImplementation(actual.resetAuthRateLimit)
+  })
+
+  afterEach(async () => {
+    await mockSharedService?.destroy()
+    mockSharedService = null
+    process.env = originalEnv
+    authServiceMock.verifyPassword.mockImplementation(async () => true)
+  })
+
+  test('with trustProxyDepth=0, 5 wrong guesses block the 6th wrong guess with 429', async () => {
+    installRealRateLimiter(0)
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`)
+      expect(res.status).toBe(401)
+    }
+
+    const sixth = await submitLogin('wrong-5')
+    expect(sixth.status).toBe(429)
+    expect(sixth.headers.get('Retry-After')).toBeTruthy()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('with trustProxyDepth=0, the correct password still succeeds after 5 wrong guesses and resets the counter', async () => {
+    installRealRateLimiter(0)
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`wrong-${attempt}`)).status).toBe(401)
+    }
+    // 6th wrong guess is blocked with 429
+    expect((await submitLogin('wrong-5')).status).toBe(429)
+
+    // Legitimate user with the correct password still signs in and resets the compound counter
+    const valid = await submitLogin('correct-password')
+    expect(valid.status).toBe(200)
+    expect(authServiceMock.createSession).toHaveBeenCalledTimes(1)
+
+    // Counter was reset — a subsequent wrong guess returns 401 rather than staying 429
+    const afterReset = await submitLogin('wrong-after-reset')
+    expect(afterReset.status).toBe(401)
+  })
+
+  test('with trustProxyDepth=0, the higher per-identifier pre-auth ceiling still bounds hashing CPU', async () => {
+    installRealRateLimiter(0)
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`)
+      expect([401, 429]).toContain(res.status)
+    }
+
+    authServiceMock.verifyPassword.mockClear()
+    const twentyFirst = await submitLogin('correct-password')
+    expect(twentyFirst.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+  })
+
+  test('with a trusted clientIp (trustProxyDepth=1), normal pre-auth IP+compound blocking is unchanged', async () => {
+    installRealRateLimiter(1)
+    const attackerHeaders = { 'x-forwarded-for': '198.51.100.25' }
+    const victimHeaders = { 'x-forwarded-for': '203.0.113.42' }
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await submitLogin(`wrong-${attempt}`, attackerHeaders)).status).toBe(401)
+    }
+
+    // 6th request from the same trusted IP is blocked pre-auth even with the correct password
+    authServiceMock.verifyPassword.mockClear()
+    const blocked = await submitLogin('correct-password', attackerHeaders)
+    expect(blocked.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+
+    // Legitimate user from another IP is unaffected and succeeds
+    const legitimate = await submitLogin('correct-password', victimHeaders)
+    expect(legitimate.status).toBe(200)
   })
 })

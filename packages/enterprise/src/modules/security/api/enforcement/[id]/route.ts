@@ -17,6 +17,12 @@ import {
   canAccessEnforcementAudience,
   resolveEnforcementAudienceAccess,
 } from '../_access'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  formatUnsupportedAllowedMethodsMessage,
+  normalizeEnforcementAllowedMethods,
+  tryResolveMfaProviderRegistry,
+} from '../../../lib/enforcement-allowed-methods'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -97,11 +103,29 @@ export async function PUT(req: Request, context: { params: Promise<{ id: string 
     await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
     await assertActorOwnsRequestedPolicyScope(requestContext, policy, parsedBody.data)
 
+    if (parsedBody.data.allowedMethods !== undefined) {
+      const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
+        policyAudience,
+        parsedBody.data.allowedMethods,
+        tryResolveMfaProviderRegistry(requestContext.container),
+      )
+      if (unsupportedMethods.length > 0) {
+        return securityApiError(400, formatUnsupportedAllowedMethodsMessage(policyAudience, unsupportedMethods))
+      }
+    }
+
+    const normalizedData = parsedBody.data.allowedMethods === undefined
+      ? parsedBody.data
+      : {
+          ...parsedBody.data,
+          allowedMethods: normalizeEnforcementAllowedMethods(parsedBody.data.allowedMethods),
+        }
+
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.update', {
       input: {
         id: params.data.id,
-        data: parsedBody.data,
+        data: normalizedData,
       },
       ctx: requestContext.commandContext,
     })
