@@ -157,6 +157,7 @@ function mockDevServerEnvironment() {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1151,6 +1152,7 @@ describe('init command failure output', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1206,6 +1208,7 @@ describe('init command failure output', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1272,6 +1275,7 @@ describe('init command failure output', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1393,6 +1397,7 @@ describe('init command failure output', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1481,6 +1486,7 @@ describe('init command failure output', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1998,6 +2004,7 @@ describe('init on an already initialized database', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2148,6 +2155,7 @@ describe('init on a database that does not exist yet (#8974)', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2385,6 +2393,7 @@ describe('generate post-step structural invalidation', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2436,6 +2445,7 @@ describe('generate post-step structural invalidation', () => {
       generateSearchTokenProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateSchedulerProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateRateLimitProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateEventTransportProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2497,6 +2507,7 @@ describe('generate post-step structural invalidation', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2543,6 +2554,7 @@ describe('generate post-step structural invalidation', () => {
       generateSearchTokenProviders: generate,
       generateSchedulerProviders: generate,
       generateRateLimitProviders: generate,
+      generateEventTransportProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2657,6 +2669,7 @@ describe('server dev managed process exits', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2713,6 +2726,7 @@ describe('server dev managed process exits', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3092,6 +3106,7 @@ describe('server dev managed process exits', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3255,6 +3270,7 @@ describe('server dev managed process exits', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3583,6 +3599,7 @@ describe('server start managed process exits', () => {
     generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     generateSchedulerProviders: jest.fn().mockResolvedValue(undefined),
     generateRateLimitProviders: jest.fn().mockResolvedValue(undefined),
+    generateEventTransportProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({

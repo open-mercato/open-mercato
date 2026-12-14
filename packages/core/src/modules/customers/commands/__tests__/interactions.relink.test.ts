@@ -147,7 +147,7 @@ function createHarness(interaction: CustomerInteraction | null, entities: Custom
       }
       if (ctor === Organization) {
         return organizationExists && where.id === ORG_ID && where.tenant === TENANT_ID &&
-          where.deletedAt === null && where.isActive === true ? { id: ORG_ID } : null
+          where.deletedAt === null && (where.isActive === undefined || where.isActive === true) ? { id: ORG_ID } : null
       }
       if (ctor === CustomerEntity) {
         return (

@@ -17,6 +17,7 @@ import {
   type EntityRoleDeleteInput,
 } from '../data/validators'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -138,6 +139,7 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const { role, wasUndelete, previousUserId, previousDeletedAt } = await em.transactional(async (em) => {
       await lockCustomerReferences(em, parsed, [parsed.entityId])
       const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.entityType, 'Customer not found')

@@ -8,7 +8,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({ emitCrudSideEffe
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({ translate: (key: string) => key }) }))
 jest.mock('../shared', () => ({
   ...jest.requireActual('../shared'),
-  ensureTenantScope: jest.fn(), ensureOrganizationScope: jest.fn(), ensureSameScope: jest.fn(),
+  ensureTenantScope: jest.fn(), ensureOrganizationScope: jest.fn(), ensureSameScope: jest.fn(), ensureOrganizationBelongsToTenant: jest.fn(),
   requireCustomerEntity: (...args: unknown[]) => mockRequireEntity(...args),
 }))
 import '../entity-roles'

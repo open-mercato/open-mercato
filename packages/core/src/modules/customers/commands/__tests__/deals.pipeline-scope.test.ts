@@ -40,6 +40,7 @@ import {
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import '../deals'
 import '../pipeline-stages'
 
@@ -108,6 +109,7 @@ function createHarness(input: { pipelines?: Row[]; stages?: Row[]; dictionary?: 
     [CustomerPipeline, input.pipelines ?? [pipeline()]],
     [CustomerPipelineStage, input.stages ?? [stage()]],
     [CustomerDictionaryEntry, input.dictionary ?? []],
+    [Organization, [{ id: ids.organization, tenant: ids.tenant, deletedAt: null }]],
   ])
   const em = {
     fork: () => em,

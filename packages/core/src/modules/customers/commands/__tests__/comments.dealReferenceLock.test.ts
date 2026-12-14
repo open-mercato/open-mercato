@@ -16,6 +16,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CustomerComment, CustomerDeal, CustomerEntity } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import '../comments'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -54,6 +55,7 @@ function harness(options: { commentExists?: boolean; dealLive?: boolean; custome
         return state.comment
       }
       if (type === CustomerEntity) return entity
+      if (type === Organization) return { id: organizationId }
       if (type === CustomerDeal) {
         steps.push('read:deal')
         return dealLive.value ? deal : null

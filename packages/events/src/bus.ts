@@ -1,12 +1,15 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
-import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { closeQueueProviders, isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import { isDeferredShutdownEnabled, registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import {
@@ -262,6 +265,10 @@ type EventJobData = {
 const EVENTS_PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 const EVENTS_PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
 const EVENTS_PRODUCER_SHUTDOWN_HOOK_ID = 'events:producer'
+const EVENTS_ROUTED_PRODUCER_ACTIVE_KEY = '__openMercatoEventsRoutedProducerActive__'
+const EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY = '__openMercatoEventsRoutedProducerFlushPromise__'
+const EVENTS_ROUTED_PRODUCER_SHUTDOWN_HOOK_ID = 'events:routed-producer'
+const EVENTS_ROUTED_FLUSH_DEADLINE_MS = 10_000
 const BROADCAST_COALESCER_SHUTDOWN_KEY = '__openMercatoBroadcastCoalescerShutdown__'
 
 function isSharedProducerEnabled(): boolean {
@@ -326,10 +333,48 @@ function registerProducerShutdownHook(): void {
  * alongside it. Every flush here is capped at BROADCAST_FLUSH_DEADLINE_MS, so a
  * hung dispatch cannot hold a stop until SIGKILL.
  */
+function flushRoutedEventsProducer(deadlineMs = EVENTS_ROUTED_FLUSH_DEADLINE_MS): Promise<void> {
+  const scope = globalThis as Record<string, unknown>
+  const existing = scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] as Promise<void> | undefined
+  if (existing) return existing
+  if (!scope[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]) return Promise.resolve()
+  delete scope[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const flush = Promise.race([
+    Promise.resolve().then(() => closeQueueProviders()).catch(() => {
+      const code = 'events.routed_queue_close_failed'
+      logger.warn('Failed to close routed event queue providers', { code })
+      reportTelemetryError(new Error('Failed to close routed event queue providers'), { module: 'events', code })
+    }),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, deadlineMs)
+      timer.unref?.()
+    }),
+  ])
+    .finally(() => {
+      if (timer) clearTimeout(timer)
+      if (scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] === flush) {
+        delete scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY]
+      }
+    })
+  scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] = flush
+  return flush
+}
+
+function registerRoutedProducerShutdownHook(): void {
+  if ((globalThis as Record<string, unknown>)[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]) return
+  ;(globalThis as Record<string, unknown>)[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY] = true
+  registerDeferredShutdownHook(EVENTS_ROUTED_PRODUCER_SHUTDOWN_HOOK_ID, () => flushRoutedEventsProducer())
+}
+
 function registerBroadcastCoalescerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY]) return
+  const flushAllImmediate = () => Promise.allSettled([
+    flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+    ...(isDeferredShutdownEnabled() ? [] : [flushRoutedEventsProducer()]),
+  ])
   const handleSignal = (signal: NodeJS.Signals) => {
-    void flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS })
+    void flushAllImmediate()
       .catch(() => {})
       .finally(() => {
         if (process.listenerCount(signal) === 0) {
@@ -340,7 +385,7 @@ function registerBroadcastCoalescerShutdownHook(): void {
   process.once('SIGTERM', () => handleSignal('SIGTERM'))
   process.once('SIGINT', () => handleSignal('SIGINT'))
   process.once('beforeExit', () => {
-    void flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }).catch(() => {})
+    void flushAllImmediate().catch(() => {})
   })
   ;(globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY] = true
 }
@@ -426,6 +471,10 @@ function createEventBusWithState(
   // Determine queue strategy from options or environment
   const queueStrategy = opts.queueStrategy ??
     (resolveQueueStrategySetting() === 'async' ? 'async' : 'local')
+
+  function isExternallyRoutedEvents(): boolean {
+    return opts.queueStrategy === undefined && isExternalQueueSelected(EVENTS_QUEUE_NAME)
+  }
 
   /**
    * Gets or creates the queue instance for persistent events.
@@ -775,8 +824,7 @@ function createEventBusWithState(
     // If persistent, also enqueue for async processing
     if (options?.persistent) {
       await validateInvocation()
-      const q = getQueue()
-      await q.enqueue({
+      const jobData: EventJobData = {
         event,
         payload,
         options,
@@ -788,7 +836,15 @@ function createEventBusWithState(
         // `mercato server` guard can do automatically) silently downgrades
         // persistent delivery to at-most-once.
         persistentDeliveredInline: !enqueueOnly && !skipPersistentInline && !inlinePersistentFailed,
-      }, ...(options.enqueue ? [options.enqueue] : []))
+      }
+      if (isExternallyRoutedEvents()) {
+        registerRoutedProducerShutdownHook()
+        const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
+        await producer.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+      } else {
+        const q = getQueue()
+        await q.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+      }
     }
   }
 
@@ -796,6 +852,9 @@ function createEventBusWithState(
    * Clears all events from the persistent queue.
    */
   async function clearQueue(): Promise<{ removed: number }> {
+    if (isExternallyRoutedEvents()) {
+      throw new QueueDriverError('unsupported_operation', { queueName: EVENTS_QUEUE_NAME })
+    }
     const q = getQueue()
     return q.clear()
   }

@@ -10,6 +10,7 @@ import { commentCreateSchema, commentUpdateSchema, type CommentCreateInput, type
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireTimelineParentEntity,
@@ -190,6 +191,7 @@ const createCommentCommand: CommandHandler<CommentCreateInput, CommentCreateResu
     const normalizedAuthor = normalizeAuthorUserId(parsed.authorUserId, ctx.auth)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     let comment!: CustomerComment
     await withAtomicFlush(em, [
       async () => {

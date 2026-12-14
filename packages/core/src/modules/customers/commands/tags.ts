@@ -19,6 +19,7 @@ import {
   commandScopeWhere,
   type CommandScopeWhere,
   buildCustomerCommandLookup,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -164,6 +165,7 @@ const createTagCommand: CommandHandler<TagCreateInput, { tagId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const duplicate = await em.findOne(CustomerTag, {
       slug: parsed.slug,
       organizationId: parsed.organizationId,
