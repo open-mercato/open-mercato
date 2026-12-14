@@ -8,7 +8,7 @@ const events = [
   { id: 'promotions.code.updated', label: 'Promotional Code Updated', entity: 'code', category: 'crud' },
   { id: 'promotions.code.deleted', label: 'Promotional Code Deleted', entity: 'code', category: 'crud' },
   { id: 'promotions.code.used', label: 'Promotional Code Used', entity: 'code', category: 'lifecycle' },
-  { id: 'promotions.code.exhausted', label: 'Promotional Code Pool Exhausted', entity: 'code', category: 'lifecycle' },
+  { id: 'promotions.code.exhausted', label: 'Promotional Code Exhausted', entity: 'code', category: 'lifecycle' },
   { id: 'promotions.generated_code.created', label: 'Generated Codes Batch Created', entity: 'generated_code', category: 'lifecycle' },
   { id: 'promotions.usage.registered', label: 'Promotion Usage Registered', entity: 'usage', category: 'lifecycle' },
   { id: 'promotions.usage.reverted', label: 'Promotion Usage Reverted', entity: 'usage', category: 'lifecycle' },
