@@ -8,7 +8,10 @@ import {
   type AiActionExpiredPayload,
   type AiAssistantEventId,
 } from '../events'
-import { AiPendingActionStateError } from '../lib/pending-action-types'
+import {
+  AiPendingActionStateError,
+  resolveAiPendingActionExecutingStaleSeconds,
+} from '../lib/pending-action-types'
 import { runAiMaintenanceTenant } from '../database'
 import {
   clearPendingActionNotifications,
@@ -92,8 +95,14 @@ export interface PendingActionCleanupRunOptions {
   emitEvent?: PendingActionCleanupEmitter
   now?: Date
   pageSize?: number
+  /**
+   * Staleness window (in seconds) after which a row still in `executing`
+   * is considered abandoned by a dead worker/process and reclaimed.
+   * Defaults to `AI_PENDING_ACTION_EXECUTING_STALE_SECONDS` (300s).
+   */
+  executingStaleSeconds?: number
   /** Injectable tenant-discovery seam for unit tests. */
-  discoverTenants?: (em: EntityManager, now: Date) => Promise<TenantScope[]>
+  discoverTenants?: (em: EntityManager, now: Date, staleBefore?: Date) => Promise<TenantScope[]>
   container?: PendingActionNotifyContainer
   clearNotifications?: PendingActionCleanupNotificationClearer
 }
@@ -107,6 +116,7 @@ export interface PendingActionCleanupSummary {
   tenantsScanned: number
   rowsProcessed: number
   rowsExpired: number
+  rowsReclaimed: number
   rowsSkipped: number
   rowsErrored: number
 }
@@ -119,14 +129,17 @@ export interface TenantScope {
 async function discoverTenantsDefault(
   em: EntityManager,
   now: Date,
+  staleBefore?: Date,
 ): Promise<TenantScope[]> {
   const connection = em.getConnection()
+  const cutoff =
+    staleBefore ?? new Date(now.getTime() - resolveAiPendingActionExecutingStaleSeconds() * 1000)
   const rows = await connection.execute(
     `select distinct "tenant_id", "organization_id"
        from "ai_pending_actions"
-      where "status" = 'pending'
-        and "expires_at" < ?`,
-    [now],
+      where ("status" = 'pending' and "expires_at" < ?)
+         or ("status" = 'executing' and coalesce("resolved_at", "created_at") < ?)`,
+    [now, cutoff],
     'all',
   )
   if (!Array.isArray(rows)) return []
@@ -178,18 +191,26 @@ export async function runPendingActionCleanup(
   const clock = options.now ?? new Date()
   const emitter = options.emitEvent ?? defaultEmitter
   const pageSize = Math.max(1, Math.min(500, options.pageSize ?? DEFAULT_PAGE_SIZE))
+  const executingStaleSeconds =
+    typeof options.executingStaleSeconds === 'number'
+    && Number.isFinite(options.executingStaleSeconds)
+    && options.executingStaleSeconds > 0
+      ? Math.floor(options.executingStaleSeconds)
+      : resolveAiPendingActionExecutingStaleSeconds()
+  const staleBefore = new Date(clock.getTime() - executingStaleSeconds * 1000)
   const discoverTenants = options.discoverTenants ?? discoverTenantsDefault
   const summary: PendingActionCleanupSummary = {
     tenantsScanned: 0,
     rowsProcessed: 0,
     rowsExpired: 0,
+    rowsReclaimed: 0,
     rowsSkipped: 0,
     rowsErrored: 0,
   }
 
   let tenants: TenantScope[] = []
   try {
-    tenants = await discoverTenants(options.em, clock)
+    tenants = await discoverTenants(options.em, clock, staleBefore)
   } catch (error) {
     logger.error('Failed to discover tenants', { err: error })
     return summary
@@ -263,6 +284,96 @@ export async function runPendingActionCleanup(
         }
 
         if (expiredRows.length < pageSize) break
+      }
+
+      if (typeof repo.listStaleExecuting === 'function') {
+        for (let page = 0; page < MAX_PAGES_PER_TENANT; page += 1) {
+          let staleRows: AiPendingAction[]
+          try {
+            staleRows = await repo.listStaleExecuting(
+              {
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                userId: null,
+              },
+              staleBefore,
+              pageSize,
+            )
+          } catch (error) {
+            logger.error('listStaleExecuting failed for tenant', { tenantId: scope.tenantId, err: error })
+            break
+          }
+
+          if (!staleRows.length) break
+
+          for (const row of staleRows) {
+            summary.rowsProcessed += 1
+            const expiresAt =
+              row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt)
+            const isExpired = expiresAt.getTime() <= clock.getTime()
+            try {
+              if (isExpired) {
+                const updated = await repo.setStatus(
+                  row.id,
+                  'expired',
+                  {
+                    tenantId: scope.tenantId,
+                    organizationId: scope.organizationId,
+                    userId: null,
+                  },
+                  { expectedStatus: 'executing', resolvedByUserId: null, now: clock },
+                )
+                summary.rowsExpired += 1
+                const payload = buildExpiredPayload(updated, scope, clock)
+                try {
+                  await emitter('ai.action.expired', payload)
+                } catch (emitError) {
+                  logger.warn('Failed to emit ai.action.expired', { pendingActionId: row.id, err: emitError })
+                }
+                if (clearNotifications && isPendingActionNotifiable(updated)) {
+                  try {
+                    await clearNotifications(updated.id, scope)
+                  } catch (clearError) {
+                    logger.warn('Failed to clear pending action notifications', { pendingActionId: row.id, err: clearError })
+                  }
+                }
+              } else {
+                await repo.setStatus(
+                  row.id,
+                  'pending',
+                  {
+                    tenantId: scope.tenantId,
+                    organizationId: scope.organizationId,
+                    userId: null,
+                  },
+                  { expectedStatus: 'executing', now: clock },
+                )
+                summary.rowsReclaimed += 1
+                logger.info('Reclaimed stale executing pending action back to pending', {
+                  pendingActionId: row.id,
+                  tenantId: scope.tenantId,
+                })
+              }
+            } catch (error) {
+              if (error instanceof AiPendingActionStateError) {
+                summary.rowsSkipped += 1
+                logger.info('Skipping stale executing action: concurrent transition already occurred', {
+                  pendingActionId: row.id,
+                  from: error.from,
+                  to: error.to,
+                })
+                continue
+              }
+              summary.rowsErrored += 1
+              logger.error('Failed to reclaim stale executing pending action', {
+                pendingActionId: row.id,
+                err: error,
+              })
+            }
+          }
+
+          if (staleRows.length < pageSize) break
+        }
       }
     })
   }

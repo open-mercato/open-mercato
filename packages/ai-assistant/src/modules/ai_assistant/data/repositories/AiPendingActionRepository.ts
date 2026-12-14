@@ -454,14 +454,24 @@ export class AiPendingActionRepository {
         throw new AiPendingActionStateError(existing.status, nextStatus)
       }
       const now = extra?.now ?? new Date()
+      const previousStatus = existing.status
       existing.status = nextStatus
-      if (
+      if (nextStatus === 'pending') {
+        // Reclaiming a wedged `executing` row back to `pending` clears the
+        // prior claim metadata so both cancel and a fresh confirm retry work
+        // cleanly and get a fresh claim timestamp.
+        existing.resolvedAt = null
+        existing.resolvedByUserId = null
+      } else if (
         nextStatus === 'confirmed' ||
         nextStatus === 'cancelled' ||
         nextStatus === 'expired' ||
         nextStatus === 'failed'
       ) {
-        existing.resolvedAt = existing.resolvedAt ?? now
+        existing.resolvedAt =
+          previousStatus === 'executing' && nextStatus === 'expired'
+            ? now
+            : (existing.resolvedAt ?? now)
         if (extra && Object.prototype.hasOwnProperty.call(extra, 'resolvedByUserId')) {
           existing.resolvedByUserId = extra.resolvedByUserId ?? null
         } else if (nextStatus === 'expired') {
@@ -497,6 +507,37 @@ export class AiPendingActionRepository {
       } as any,
       {
         orderBy: { expiresAt: 'asc' } as any,
+        limit: capped,
+      },
+      {
+        tenantId: ctx.tenantId ?? null,
+        organizationId: ctx.organizationId ?? null,
+      },
+    )
+    return rows
+  }
+
+  async listStaleExecuting(
+    ctx: AiPendingActionContext,
+    staleBefore: Date,
+    limit: number = 100,
+  ): Promise<AiPendingAction[]> {
+    if (!ctx?.tenantId) return []
+    const capped = Math.max(1, Math.min(Math.floor(limit), 500))
+    const rows = await findWithDecryption<AiPendingAction>(
+      this.em,
+      AiPendingAction,
+      {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId ?? null,
+        status: 'executing',
+        $or: [
+          { resolvedAt: { $lt: staleBefore } },
+          { resolvedAt: null, createdAt: { $lt: staleBefore } },
+        ],
+      } as any,
+      {
+        orderBy: { resolvedAt: 'asc', createdAt: 'asc' } as any,
         limit: capped,
       },
       {

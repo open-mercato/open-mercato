@@ -149,6 +149,7 @@ describe('runPendingActionCleanup', () => {
       tenantsScanned: 1,
       rowsProcessed: 3,
       rowsExpired: 3,
+      rowsReclaimed: 0,
       rowsSkipped: 0,
       rowsErrored: 0,
     })
@@ -264,6 +265,7 @@ describe('runPendingActionCleanup', () => {
       tenantsScanned: 0,
       rowsProcessed: 0,
       rowsExpired: 0,
+      rowsReclaimed: 0,
       rowsSkipped: 0,
       rowsErrored: 0,
     })
