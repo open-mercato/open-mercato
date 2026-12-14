@@ -1,12 +1,26 @@
 import { z } from 'zod'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { E } from '#generated/entities.ids.generated'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { SalesOrder, SalesQuote } from '../../data/entities'
-import { SalesChannel, SalesDocumentTagAssignment } from '../../data/entities'
+import {
+  SalesChannel,
+  SalesDocumentTagAssignment,
+  SalesOrderRecurrence,
+  SalesQuoteRecurrence,
+} from '../../data/entities'
+import {
+  snapshotOrderRecurrence,
+  snapshotQuoteRecurrence,
+  toRecurrenceResponse,
+  type OrderRecurrenceSnapshot,
+  type QuoteRecurrenceSnapshot,
+} from '../../lib/recurrenceStore'
+import { SALES_ORDER_RECURRENCE_STATUSES, SALES_RECURRENCE_FREQUENCIES } from '../../lib/recurrence'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   ORDER_PAYMENT_LEDGER_FIELDS,
@@ -21,12 +35,15 @@ import {
   defaultDeleteRequestSchema,
 } from '../openapi'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { withExactDocumentInput } from '../../lib/exactAmountFields'
 import { documentUpdateSchema } from '../../commands/documents'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -42,11 +59,21 @@ type DocumentBinding = {
   viewFeature: string
 }
 
-type DocumentCreateResult = {
+type DocumentRecurrenceResult = {
+  recurrence?: OrderRecurrenceSnapshot | QuoteRecurrenceSnapshot | null
+  recurrenceLocked?: boolean
+}
+
+type DocumentCreateResult = DocumentRecurrenceResult & {
   orderId?: string
   quoteId?: string
   id?: string
   warnings?: OrderPaymentLedgerWarning[]
+}
+
+function mapWriteRecurrence(result?: DocumentRecurrenceResult | null) {
+  const recurrence = toRecurrenceResponse(result?.recurrence ?? null)
+  return recurrence ? { ...recurrence, locked: result?.recurrenceLocked ?? false } : null
 }
 
 const rawBodySchema = z.object({}).passthrough()
@@ -116,7 +143,9 @@ const listSchema = z
       .optional()
       .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
-    sortField: z.string().optional(),
+    sortField: z.string().optional().describe(
+      'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
+    ),
     sortDir: z.enum(['asc', 'desc']).optional(),
     withDeleted: z.coerce.boolean().optional(),
   })
@@ -193,11 +222,15 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   return filters
 }
 
-function buildSortMap(numberColumn: string) {
+function buildSortMap(numberColumn: string, kind: DocumentKind) {
   return {
     id: 'id',
     number: numberColumn,
     placedAt: 'placed_at',
+    documentDate: {
+      field: 'placed_at',
+      fallbackFields: kind === 'quote' ? ['valid_until', 'created_at'] : ['created_at'],
+    },
     lineItemCount: 'line_item_count',
     grandTotalNetAmount: 'grand_total_net_amount',
     grandTotalGrossAmount: 'grand_total_gross_amount',
@@ -226,8 +259,8 @@ const mapUpdateResponse = (entity: any) => {
     channelId: (entity as any)?.channelId ?? null,
     customerName: resolveCustomerName(customerSnapshot, entity?.customerEntityId ?? null),
     contactEmail:
-      resolveCustomerEmail(customerSnapshot) ??
-      (typeof metadata?.customerEmail === 'string' ? metadata.customerEmail : null),
+      (typeof metadata?.customerEmail === 'string' && metadata.customerEmail.trim() ? metadata.customerEmail.trim() : null) ??
+      resolveCustomerEmail(customerSnapshot),
     currencyCode: entity?.currencyCode ?? null,
     placedAt: entity?.placedAt ? entity.placedAt.toISOString() : null,
     expectedDeliveryAt: entity?.expectedDeliveryAt ? entity.expectedDeliveryAt.toISOString() : null,
@@ -250,6 +283,13 @@ const mapUpdateResponse = (entity: any) => {
   }
 }
 
+function listOrganizationIds(ctx: Pick<CrudCtx, 'organizationIds' | 'selectedOrganizationId'> | null | undefined): string[] {
+  if (Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length) {
+    return ctx.organizationIds.filter((value): value is string => !!value)
+  }
+  return ctx?.selectedOrganizationId ? [ctx.selectedOrganizationId] : []
+}
+
 const attachTags = async (payload: any, ctx: any) => {
   const items = Array.isArray(payload?.items) ? (payload.items as Array<Record<string, any>>) : []
   if (!items.length) return
@@ -264,12 +304,7 @@ const attachTags = async (payload: any, ctx: any) => {
     documentKind: ctx?.bindingKind ?? null,
   }
   if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
-  const orgIds =
-    Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
-      ? ctx.organizationIds.filter((val: string | null) => !!val)
-      : ctx?.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : []
+  const orgIds = listOrganizationIds(ctx)
   if (orgIds.length) where.organizationId = { $in: orgIds }
   const assignments = await em.find(
     SalesDocumentTagAssignment,
@@ -298,12 +333,145 @@ const attachTags = async (payload: any, ctx: any) => {
   })
 }
 
+// Runs on the cache-hit path too (like `attachChannelNames`), so a schedule change or a newly
+// issued period is never served stale from the list cache.
+export const attachRecurrences = async (
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx,
+  kind: DocumentKind,
+) => {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  const ids = items
+    .map((item) => (item && typeof item.id === 'string' ? item.id : null))
+    .filter((id): id is string => !!id)
+  if (!ids.length) return
+  const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
+  if (!em) return
+  const tenantId = ctx?.auth?.tenantId ?? null
+  if (!tenantId) return
+  const scope = { tenantId, organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null }
+  const orgIds = listOrganizationIds(ctx)
+  const scoped = orgIds.length ? { tenantId, organizationId: { $in: orgIds } } : { tenantId }
+  const byDocument = new Map<string, Record<string, unknown>>()
+  if (kind === 'order') {
+    const periodOrders = em.getKysely<{
+      sales_recurring_periods: { order_id: string; tenant_id: string; organization_id: string }
+    }>()
+      .selectFrom('sales_recurring_periods')
+      .select('order_id')
+      .distinct()
+      .where('order_id', 'in', ids)
+      .where('tenant_id', '=', tenantId)
+    const [recurrences, periods] = await Promise.all([
+      findWithDecryption(em, SalesOrderRecurrence, { orderId: { $in: ids }, ...scoped, deletedAt: null }, undefined, scope),
+      (orgIds.length ? periodOrders.where('organization_id', 'in', orgIds) : periodOrders).execute(),
+    ])
+    const invoiced = new Set(periods.map((period) => period.order_id))
+    recurrences.forEach((recurrence) => {
+      const orderId = recurrence.orderId
+      byDocument.set(orderId, {
+        ...toRecurrenceResponse(snapshotOrderRecurrence(recurrence)),
+        locked: invoiced.has(orderId),
+      })
+    })
+  } else {
+    const recurrences = await findWithDecryption(
+      em,
+      SalesQuoteRecurrence,
+      { quote: { $in: ids }, ...scoped },
+      undefined,
+      scope,
+    )
+    recurrences.forEach((recurrence) => {
+      byDocument.set(recurrence.quote.id, {
+        ...toRecurrenceResponse(snapshotQuoteRecurrence(recurrence)),
+        locked: false,
+      })
+    })
+  }
+  items.forEach((item) => {
+    if (!item || typeof item.id !== 'string') return
+    item.recurrence = byDocument.get(item.id) ?? null
+  })
+}
+
 // Liveness note: this hook runs BEFORE the CRUD list cache stores the payload, so `channelName`
 // and `channelCode` are embedded in the cached entry. What keeps them fresh is that the hook also
 // runs on the cache-HIT path (shared/lib/crud/factory.ts:1683) and reassigns both fields
 // unconditionally for every item carrying a channel id. Anything that later skips this hook on a
 // hit — the way `skipEnrichersOnCacheHit` does for record-pure enrichers — would start serving the
 // stale names baked into the entry.
+// The grid projection leaves `metadata` out (#2233), so the document's own "Send to" address is
+// read separately. Only `metadata` is loaded, for the rows of this page.
+export const attachContactEmails = async (
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx,
+) => {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  if (!items.length) return
+  const snapshotEmail = (item: Record<string, unknown>) =>
+    resolveCustomerEmail(normalizeJsonRecord(item.customerSnapshot))
+  const missingMetadataIds = items
+    .filter((item) => !item.metadata && typeof item.id === 'string')
+    .map((item) => item.id as string)
+  const metadataById = new Map<string, Record<string, unknown> | null>()
+  const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
+  if (missingMetadataIds.length && em) {
+    const where: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
+    if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+    const orgIds =
+      Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
+        ? ctx.organizationIds.filter((val: string | null) => !!val)
+        : ctx?.selectedOrganizationId
+          ? [ctx.selectedOrganizationId]
+          : []
+    if (orgIds.length) where.organizationId = { $in: orgIds }
+    const records = await findWithDecryption(
+      em,
+      entity as typeof SalesQuote,
+      where as never,
+      { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
+      {
+        tenantId: ctx?.auth?.tenantId ?? null,
+        organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
+      },
+    )
+    records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+  }
+  items.forEach((item) => {
+    const metadata = item.metadata
+      ? normalizeJsonRecord(item.metadata)
+      : metadataById.get(item.id as string) ?? null
+    item.contactEmail = readDocumentEmail(metadata) ?? snapshotEmail(item)
+  })
+}
+
+async function attachPrimaryAddressCustomValues(
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query?: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => entry.id === id)
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = item?.organizationId
+  if (!item || !tenantId || typeof organizationId !== 'string') return
+  const scope = { tenantId, organizationId }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const records = await findWithDecryption(
+    em, entity as typeof SalesQuote,
+    { id, ...scope },
+    { fields: ['id', 'tenantId', 'organizationId', 'addressCustomValues'] },
+    scope,
+  )
+  const values = records[0]?.addressCustomValues
+  if (values == null) return
+  const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+  Object.assign(item, serializePrimaryAddressValues(values, definitions))
+}
+
 export const attachChannelNames = async (
   payload: { items?: Array<Record<string, unknown>> },
   ctx: CrudCtx,
@@ -323,12 +491,7 @@ export const attachChannelNames = async (
 
   const where: Record<string, unknown> = { id: { $in: channelIds } }
   if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
-  const orgIds =
-    Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
-      ? ctx.organizationIds.filter((val: string | null) => !!val)
-      : ctx?.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : []
+  const orgIds = listOrganizationIds(ctx)
   if (orgIds.length) where.organizationId = { $in: orgIds }
 
   // Only `name` and `code` are read. Without this projection the query loads the whole channel row,
@@ -352,24 +515,6 @@ export const attachChannelNames = async (
     item.channelName = channel?.name ?? null
     item.channelCode = channel?.code ?? null
   })
-}
-
-async function ensureNumberEditPermission(
-  ctx: CrudCtx,
-  translate: (key: string, fallback?: string) => string
-) {
-  const rbac = ctx.container?.resolve?.('rbacService') as RbacService | null
-  const auth = ctx.auth
-  if (!rbac || !auth?.sub) return
-  const ok = await rbac.userHasAllFeatures(auth.sub, ['sales.documents.number.edit'], {
-    tenantId: auth.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
-  })
-  if (!ok) {
-    throw new CrudHttpError(403, {
-      error: translate('sales.documents.errors.number_edit_forbidden', 'You cannot edit document numbers.'),
-    })
-  }
 }
 
 export function buildDocumentCrudOptions(binding: DocumentBinding) {
@@ -476,10 +621,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     enrichers: { entityId: binding.entityId },
     list: {
       schema: listSchema,
+      disableListCacheForQuery: (query: ListQuery) => Boolean(query.id),
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
-      sortFieldMap: buildSortMap(numberColumn),
+      sortFieldMap: buildSortMap(numberColumn, binding.kind),
       buildFilters: async (query: any) => buildFilters(query, numberColumn, binding.kind),
+      cacheScope: ({ search }: Pick<ListQuery, 'search'>) =>
+        binding.kind === 'order' && search?.trim() ? null : undefined,
       decorateCustomFields: { entityIds: [binding.entityId] },
       joins: [
         {
@@ -498,6 +646,10 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
             return Number.isNaN(parsed) ? null : parsed
           }
           return null
+        }
+        const toExact = (value: unknown): string | null => {
+          const parsed = parseDecimal(value)
+          return parsed ? decimalToString(parsed) : null
         }
         const base = {
           id: item.id,
@@ -525,17 +677,29 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           validUntil: item.valid_until ?? null,
           lineItemCount: toNumber(item.line_item_count),
           subtotalNetAmount: toNumber(item.subtotal_net_amount),
+          subtotalNetAmountExact: toExact(item.subtotal_net_amount),
           subtotalGrossAmount: toNumber(item.subtotal_gross_amount),
+          subtotalGrossAmountExact: toExact(item.subtotal_gross_amount),
           discountTotalAmount: toNumber(item.discount_total_amount),
+          discountTotalAmountExact: toExact(item.discount_total_amount),
           taxTotalAmount: toNumber(item.tax_total_amount),
+          taxTotalAmountExact: toExact(item.tax_total_amount),
           shippingNetAmount: toNumber(item.shipping_net_amount),
+          shippingNetAmountExact: toExact(item.shipping_net_amount),
           shippingGrossAmount: toNumber(item.shipping_gross_amount),
+          shippingGrossAmountExact: toExact(item.shipping_gross_amount),
           surchargeTotalAmount: toNumber(item.surcharge_total_amount),
+          surchargeTotalAmountExact: toExact(item.surcharge_total_amount),
           grandTotalNetAmount: toNumber(item.grand_total_net_amount),
+          grandTotalNetAmountExact: toExact(item.grand_total_net_amount),
           grandTotalGrossAmount: toNumber(item.grand_total_gross_amount),
+          grandTotalGrossAmountExact: toExact(item.grand_total_gross_amount),
           paidTotalAmount: toNumber(item.paid_total_amount),
+          paidTotalAmountExact: toExact(item.paid_total_amount),
           refundedTotalAmount: toNumber(item.refunded_total_amount),
+          refundedTotalAmountExact: toExact(item.refunded_total_amount),
           outstandingAmount: toNumber(item.outstanding_amount),
+          outstandingAmountExact: toExact(item.outstanding_amount),
           ...(binding.kind === 'order' ? { totalsMode: item.totals_mode ?? 'computed' } : {}),
           customerSnapshot: normalizeJsonRecord(item.customer_snapshot),
           billingAddressSnapshot: normalizeJsonRecord(item.billing_address_snapshot),
@@ -561,20 +725,19 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         mapInput: async ({ raw, ctx }: { raw: unknown; ctx: CrudCtx }) => {
           const { translate } = await resolveTranslations()
           const { base, custom } = splitCustomFieldPayload(raw ?? {})
-          const parsed = parseScopedCommandInput(
-            createSchema,
-            Object.keys(custom).length ? { ...base, customFields: custom } : base,
-            ctx,
-            translate,
-          )
-          return parsed
+          const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
+          return withExactDocumentInput(parseScopedCommandInput(createSchema, payload, ctx, translate), payload)
         },
-        response: ({ result }: { result?: DocumentCreateResult | null }) => ({
-          id: result?.orderId ?? result?.quoteId ?? result?.id ?? null,
-          ...(binding.kind === 'order' && Array.isArray(result?.warnings)
-            ? { warnings: result.warnings }
-            : {}),
-        }),
+        response: ({ result }: { result?: DocumentCreateResult | null }) => {
+          const recurrence = mapWriteRecurrence(result)
+          return {
+            id: result?.orderId ?? result?.quoteId ?? result?.id ?? null,
+            ...(recurrence ? { recurrence } : {}),
+            ...(binding.kind === 'order' && Array.isArray(result?.warnings)
+              ? { warnings: result.warnings }
+              : {}),
+          }
+        },
         status: 201,
       },
       update: {
@@ -583,23 +746,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         mapInput: async ({ raw, ctx }: { raw: unknown; ctx: CrudCtx }) => {
           const { translate } = await resolveTranslations()
           const { base, custom } = splitCustomFieldPayload(raw ?? {})
-          const numberValue =
-            binding.kind === 'order'
-              ? (base as Record<string, unknown>).orderNumber
-              : (base as Record<string, unknown>).quoteNumber
-          if (typeof numberValue === 'string') {
-            await ensureNumberEditPermission(ctx, translate)
-          }
-          const parsed = parseScopedCommandInput(
-            documentUpdateSchema,
-            Object.keys(custom).length ? { ...base, customFields: custom } : base,
-            ctx,
-            translate,
-          )
-          return parsed
+          const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
+          return withExactDocumentInput(parseScopedCommandInput(documentUpdateSchema, payload, ctx, translate), payload)
         },
-        response: ({ result }: { result: any }) =>
-          mapUpdateResponse((result as any)?.order ?? (result as any)?.quote ?? result),
+        response: ({ result }: { result: (DocumentRecurrenceResult & { order?: SalesOrder; quote?: SalesQuote }) | null }) => ({
+          ...mapUpdateResponse(result?.order ?? result?.quote ?? result),
+          recurrence: mapWriteRecurrence(result),
+        }),
       },
       delete: {
         commandId: binding.deleteCommandId,
@@ -613,13 +766,42 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       },
     },
     hooks: {
-      afterList: async (payload: any, ctx: CrudCtx) => {
+      afterList: async (
+        payload: { items?: Array<Record<string, unknown>> },
+        ctx: CrudCtx & { query?: ListQuery },
+      ) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
+        await attachRecurrences(payload, ctx, binding.kind)
+        await attachContactEmails(binding.entity, payload, ctx)
+        await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
+        const documentId = ctx.query?.id
+        const item = documentId ? payload.items?.find((candidate) => candidate.id === documentId) : undefined
+        if (!item) return
+        item.canManageRecurrence = Boolean(
+          ctx.auth?.sub && typeof item.tenantId === 'string' && typeof item.organizationId === 'string'
+            && await ctx.container.resolve<RbacService>('rbacService').userHasAllFeatures(
+              ctx.auth.sub,
+              [binding.manageFeature],
+              { tenantId: item.tenantId, organizationId: item.organizationId },
+            ),
+        )
       },
     },
   }
 }
+
+const recurrenceResponseSchema = z.object({
+  frequency: z.enum(SALES_RECURRENCE_FREQUENCIES),
+  startsOn: z.string(),
+  anchorDay: z.number().int().nullable(),
+  periodCount: z.number().int().nullable(),
+  endsOn: z.string().nullable(),
+  nextInvoiceOn: z.string().nullable(),
+  status: z.enum(SALES_ORDER_RECURRENCE_STATUSES).nullable(),
+  scheduleVersion: z.number().int().nullable(),
+  locked: z.boolean(),
+})
 
 export function buildDocumentOpenApi(binding: DocumentBinding) {
   const createSchema = binding.kind === 'order' ? orderCreateSchema : quoteCreateSchema
@@ -640,6 +822,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     customerSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     billingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     shippingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    billingAddressCustomValues: addressCustomValuesSchema.optional(),
+    shippingAddressCustomValues: addressCustomValuesSchema.optional(),
     shippingMethodId: z.string().uuid().nullable().optional(),
     shippingMethodCode: z.string().nullable().optional(),
     shippingMethodSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -650,28 +834,43 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     channelId: z.string().uuid().nullable(),
     channelName: z.string().nullable().optional(),
     channelCode: z.string().nullable().optional(),
+    contactEmail: z.string().nullable().optional(),
     organizationId: z.string().uuid().nullable(),
     tenantId: z.string().uuid().nullable(),
     validFrom: z.string().nullable().optional(),
     validUntil: z.string().nullable().optional(),
     lineItemCount: z.number().nullable().optional(),
     subtotalNetAmount: z.number().nullable().optional(),
+    subtotalNetAmountExact: z.string().nullable().optional(),
     subtotalGrossAmount: z.number().nullable().optional(),
+    subtotalGrossAmountExact: z.string().nullable().optional(),
     discountTotalAmount: z.number().nullable().optional(),
+    discountTotalAmountExact: z.string().nullable().optional(),
     taxTotalAmount: z.number().nullable().optional(),
+    taxTotalAmountExact: z.string().nullable().optional(),
     shippingNetAmount: z.number().nullable().optional(),
+    shippingNetAmountExact: z.string().nullable().optional(),
     shippingGrossAmount: z.number().nullable().optional(),
+    shippingGrossAmountExact: z.string().nullable().optional(),
     surchargeTotalAmount: z.number().nullable().optional(),
+    surchargeTotalAmountExact: z.string().nullable().optional(),
     grandTotalNetAmount: z.number().nullable().optional(),
+    grandTotalNetAmountExact: z.string().nullable().optional(),
     grandTotalGrossAmount: z.number().nullable().optional(),
+    grandTotalGrossAmountExact: z.string().nullable().optional(),
     paidTotalAmount: z.number().nullable().optional(),
+    paidTotalAmountExact: z.string().nullable().optional(),
     refundedTotalAmount: z.number().nullable().optional(),
+    refundedTotalAmountExact: z.string().nullable().optional(),
     outstandingAmount: z.number().nullable().optional(),
+    outstandingAmountExact: z.string().nullable().optional(),
     totalsMode: z.enum(['computed', 'external']).optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
     customFields: z.record(z.string(), z.unknown()).optional(),
     customValues: z.record(z.string(), z.unknown()).optional(),
+    recurrence: recurrenceResponseSchema.nullable().optional(),
+    canManageRecurrence: z.boolean().optional().describe('Whether the current user may manage this document in its organization. Returned on reads filtered by document ID.'),
   })
 
   const listResponseSchema = createPagedListResponseSchema(itemSchema)
@@ -685,15 +884,24 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
       responseSchema: binding.kind === 'order'
         ? z.object({
             id: z.string().uuid().nullable(),
+            recurrence: recurrenceResponseSchema.optional(),
             warnings: z.array(z.object({
               code: z.literal(ORDER_PAYMENT_LEDGER_WARNING_CODE),
               fields: z.array(z.enum(ORDER_PAYMENT_LEDGER_FIELDS)),
             })).optional(),
           })
-        : z.object({ id: z.string().uuid().nullable() }),
+        : z.object({ id: z.string().uuid().nullable(), recurrence: recurrenceResponseSchema.optional() }),
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
+    },
+    update: {
+      schema: documentUpdateSchema,
+      responseSchema: itemSchema.partial().extend({
+        id: z.string().uuid().nullable(),
+        recurrence: recurrenceResponseSchema.nullable(),
+      }).passthrough(),
+      description: 'Updates the document and returns its persisted recurrence, or null if none is configured.',
     },
     del: {
       schema: defaultDeleteRequestSchema,

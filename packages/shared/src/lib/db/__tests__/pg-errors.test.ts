@@ -1,5 +1,7 @@
 import {
+  classifyReplicaReadFailure,
   getForeignKeyViolationConstraint,
+  getUniqueViolationConstraint,
   isForeignKeyViolation,
   isTransientDbError,
   isTransientLockDbError,
@@ -22,6 +24,7 @@ describe('isTransientDbError', () => {
     expect(isTransientDbError(new Error('sorry, too many clients already'))).toBe(true)
     expect(isTransientDbError(new Error('Knex: Timeout acquiring a connection. The pool is probably full.'))).toBe(true)
     expect(isTransientDbError(new Error('Unable to acquire a connection'))).toBe(true)
+    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(true)
     expect(isTransientDbError(new Error('Connection terminated unexpectedly'))).toBe(true)
     expect(isTransientDbError(new Error('the database system is starting up'))).toBe(true)
   })
@@ -108,9 +111,35 @@ describe('isTransientLockDbError', () => {
     for (const code of ['55P03', '57014', '25P03']) {
       expect(isTransientDbError({ code })).toBe(false)
     }
-    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(false)
     expect(isTransientDbError(new Error('Client has encountered a connection error and is not queryable'))).toBe(false)
     expect(isTransientDbError({ message: 'wrapped', cause: { code: '53300' } })).toBe(false)
+  })
+})
+
+describe('isUniqueViolation', () => {
+  it('matches the 23505 SQLSTATE and the MikroORM exception name', () => {
+    expect(isUniqueViolation({ code: '23505' })).toBe(true)
+    expect(isUniqueViolation({ name: 'UniqueConstraintViolationException', message: 'insert failed' })).toBe(true)
+  })
+
+  it('matches a violation wrapped behind cause or previous', () => {
+    expect(isUniqueViolation(new Error('flush failed', { cause: { code: '23505' } }))).toBe(true)
+    expect(isUniqueViolation({ message: 'transaction failed', previous: { name: 'UniqueConstraintViolationException' } })).toBe(true)
+  })
+
+  it('falls back to the exact Postgres message when the driver drops the code', () => {
+    expect(isUniqueViolation(new Error('duplicate key value violates unique constraint "rules_rule_id_unique"'))).toBe(true)
+  })
+
+  it('is false for a non-DB error that only mentions a unique constraint', () => {
+    expect(isUniqueViolation(new Error('Field "slug" has no unique constraint configured'))).toBe(false)
+    expect(isUniqueViolation(new Error('duplicate key value in payload'))).toBe(false)
+  })
+
+  it('is false for other SQLSTATEs and non-objects', () => {
+    expect(isUniqueViolation({ code: '23503', message: 'violates foreign key constraint' })).toBe(false)
+    expect(isUniqueViolation('duplicate key value violates unique constraint')).toBe(false)
+    expect(isUniqueViolation(null)).toBe(false)
   })
 })
 
@@ -172,6 +201,33 @@ describe('getForeignKeyViolationConstraint', () => {
   })
 })
 
+describe('getUniqueViolationConstraint', () => {
+  const driverMessage = 'duplicate key value violates unique constraint "channel_thread_mappings_ext_conv_uq"'
+
+  it('reads the pg constraint field from the top-level error', () => {
+    expect(getUniqueViolationConstraint({ code: '23505', constraint: 'external_messages_channel_external_uq' })).toBe('external_messages_channel_external_uq')
+  })
+
+  it('reads the constraint from a wrapped driver error', () => {
+    expect(getUniqueViolationConstraint({ message: 'wrapped', previous: { code: '23505', constraint: 'channel_thread_mappings_ext_conv_uq' } })).toBe('channel_thread_mappings_ext_conv_uq')
+    expect(getUniqueViolationConstraint({ message: 'wrapped', cause: { code: '23505', constraint: 'message_channel_links_message_uq' } })).toBe('message_channel_links_message_uq')
+  })
+
+  it('falls back to the quoted constraint in the driver message', () => {
+    expect(getUniqueViolationConstraint(new Error(driverMessage))).toBe('channel_thread_mappings_ext_conv_uq')
+  })
+
+  it('is null for an error that is not a unique violation, even when it names a constraint', () => {
+    expect(getUniqueViolationConstraint({ code: '23503', constraint: 'user_roles_user_id_foreign' })).toBeNull()
+    expect(getUniqueViolationConstraint(new Error('something unrelated broke'))).toBeNull()
+    expect(getUniqueViolationConstraint(null)).toBeNull()
+  })
+
+  it('is null when nothing identifies the constraint', () => {
+    expect(getUniqueViolationConstraint({ code: '23505' })).toBeNull()
+  })
+})
+
 describe('readPgSqlState', () => {
   it('reads a 5-character SQLSTATE off the top-level error', () => {
     expect(readPgSqlState({ code: '42P01' })).toBe('42P01')
@@ -199,5 +255,33 @@ describe('readPgSqlState', () => {
     expect(readPgSqlState(new Error('something unrelated broke'))).toBeNull()
     expect(readPgSqlState(null)).toBeNull()
     expect(readPgSqlState(undefined)).toBeNull()
+  })
+})
+
+describe('classifyReplicaReadFailure', () => {
+  test.each([
+    [{ code: 'ECONNREFUSED' }, 'connection'],
+    [{ code: 'ECONNRESET' }, 'connection'],
+    [{ code: 'ETIMEDOUT' }, 'connection'],
+    [{ code: '57P01' }, 'connection'],
+    [{ code: '57P03' }, 'connection'],
+    [{ code: '08006' }, 'connection'],
+    [{ message: 'timeout exceeded when trying to connect' }, 'connection'],
+    [{ code: '40001', message: 'canceling statement due to conflict with recovery' }, 'recovery-conflict'],
+    [{ code: '40P01', message: 'canceling statement due to conflict with recovery' }, 'recovery-conflict'],
+    [{ code: '53300', message: 'sorry, too many clients already' }, 'connection'],
+    [{ message: 'sorry, too many clients already' }, 'connection'],
+    [{ code: '25006', message: 'cannot execute UPDATE in a read-only transaction' }, 'read-only'],
+    [{ code: '40001', message: 'could not serialize access due to concurrent update' }, null],
+    [{ code: '42601', message: 'syntax error' }, null],
+    [{ code: '42501', message: 'permission denied' }, null],
+    [{ code: '23505', message: 'duplicate key' }, null],
+  ])('%j -> %s', (shape, expected) => {
+    expect(classifyReplicaReadFailure(Object.assign(new Error(shape.message ?? 'x'), shape))).toBe(expected)
+  })
+
+  test('reads wrapped driver errors', () => {
+    const cause = Object.assign(new Error('terminating connection'), { code: '57P01' })
+    expect(classifyReplicaReadFailure(Object.assign(new Error('DriverException'), { previous: cause }))).toBe('connection')
   })
 })

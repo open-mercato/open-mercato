@@ -73,12 +73,13 @@ jest.mock('../../DealForm', () => {
     z.number().optional(),
   )
   return {
-    dealFormSchema: z.object({
+    dealExactFormSchema: z.object({
       title: z.string().trim().min(1, 'customers.people.detail.deals.titleRequired'),
       status: textField,
+      dealType: textField.transform((value) => value || null),
       pipelineId: textField,
       pipelineStageId: textField,
-      valueAmount: numericField,
+      valueAmount: z.preprocess((value) => (value === '' || value == null ? undefined : String(value)), z.string().optional()),
       valueCurrency: textField,
       probability: numericField,
       expectedCloseAt: textField,
@@ -91,6 +92,12 @@ jest.mock('../../DealForm', () => {
 
 const mockLoadStages = jest.fn(async () => undefined)
 let mockPipelines: Array<{ id: string; name: string; isDefault: boolean }> = []
+
+jest.mock('../../DealTypeField', () => ({
+  DealTypeField: ({ id, value, onChange }: { id?: string; value?: string; onChange: (next: string | null) => void }) => (
+    <input id={id} value={value ?? ''} onChange={(event) => onChange(event.target.value || null)} />
+  ),
+}))
 
 jest.mock('../useDealPipelines', () => ({
   useDealPipelines: () => ({
@@ -191,6 +198,7 @@ describe('CreateDealForm', () => {
     expect(screen.getByText('Description')).toBeVisible()
     expect(screen.getByText('Probability')).toBeVisible()
     expect(screen.getByText('Status')).toBeVisible()
+    expect(screen.getByLabelText('customers.deals.fields.dealType')).toBeVisible()
   })
 
   it('opens More details when a required custom field loads', async () => {
@@ -261,6 +269,7 @@ describe('CreateDealForm', () => {
         initialValues={{
           title: 'Copperleaf renewal',
           status: 'active',
+          dealType: 'Renewal',
           valueCurrency: 'USD',
           description: 'Renewal seeded by the host application',
         }}
@@ -268,18 +277,41 @@ describe('CreateDealForm', () => {
     )
 
     expect(screen.getByLabelText(/Deal title/)).toHaveValue('Copperleaf renewal')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Create deal' })).toBeEnabled())
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Create deal' })[0]).toBeEnabled())
+    const typeField = screen.getByLabelText('customers.deals.fields.dealType')
+    expect(typeField).toHaveValue('Renewal')
+    fireEvent.change(typeField, { target: { value: 'Cross,Sell' } })
     fireEvent.click(screen.getAllByRole('button', { name: 'Create deal' })[0])
 
     await waitFor(() => expect(mockCreateCrud).toHaveBeenCalled())
     const expectedPayload = expect.objectContaining({
       title: 'Copperleaf renewal',
       status: 'active',
+      dealType: 'Cross,Sell',
       valueCurrency: 'USD',
       description: 'Renewal seeded by the host application',
     })
     expect(mockCreateCrud).toHaveBeenCalledWith('customers/deals', expectedPayload, expect.any(Object))
     expect(document.querySelectorAll('form')).toHaveLength(1)
+  })
+
+  it('sends the exact deal value next to the float', async () => {
+    render(
+      <CreateDealForm
+        returnTo="/backend/customers/deals"
+        initialValues={{ title: 'Exact deal', valueAmount: '0.123456789012345678', valueCurrency: 'ETH' }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Create deal' })[0]).toBeEnabled())
+    fireEvent.click(screen.getAllByRole('button', { name: 'Create deal' })[0])
+
+    await waitFor(() => expect(mockCreateCrud).toHaveBeenCalled())
+    expect(mockCreateCrud).toHaveBeenCalledWith(
+      'customers/deals',
+      expect.objectContaining({ valueAmount: 0.123456789012345678, valueAmountExact: '0.123456789012345678' }),
+      expect.any(Object),
+    )
   })
 
   it('ignores explicitly undefined initialValues entries', async () => {
@@ -296,7 +328,7 @@ describe('CreateDealForm', () => {
     await waitFor(() => expect(mockCreateCrud).toHaveBeenCalled())
     expect(mockCreateCrud).toHaveBeenCalledWith(
       'customers/deals',
-      expect.objectContaining({ title: 'Copperleaf renewal', personIds: undefined }),
+      expect.objectContaining({ title: 'Copperleaf renewal', personIds: undefined, dealType: null }),
       expect.any(Object),
     )
   })
@@ -379,9 +411,10 @@ it('validates headless fields, runs the global guard once and waits for create a
   const priority = await screen.findByLabelText('Extension priority')
   fireEvent.change(priority, { target: { value: 'blocked' } })
   fireEvent.submit(container.querySelector('form')!)
-  await screen.findByText('Priority blocked')
+  await waitFor(() => expect(container.querySelector('[data-crud-field-id="_extension.priority"]')).toHaveTextContent('Priority blocked'))
+  expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Priority blocked')
   expect(mockCreateCrud).not.toHaveBeenCalled()
-  fireEvent.change(priority, { target: { value: 'high' } })
+  fireEvent.change(screen.getByLabelText('Extension priority'), { target: { value: 'high' } })
   fireEvent.submit(container.querySelector('form')!)
   await waitFor(() => expect(afterSave).toHaveBeenCalledTimes(1))
   expect(mockCreateCrud).toHaveBeenCalledTimes(1)

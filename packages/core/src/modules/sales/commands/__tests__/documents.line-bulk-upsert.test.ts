@@ -24,11 +24,19 @@ import {
   OPTIMISTIC_LOCK_HEADER_NAME,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   SalesOrder,
+  SalesQuote,
   SalesShipment,
   SalesShipmentItem,
 } from '../../data/entities'
+import {
+  catalogServiceQueries,
+  catalogServiceRow,
+  matchCatalogServices,
+  type CatalogServiceRow,
+} from './catalogServiceFixture'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -52,19 +60,25 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(
     async (em: TestEntityManager, entityClass: unknown, where: TestWhere) => {
       const { order } = em.world
-      if (entityClass !== SalesOrder) return null
+      if (entityClass !== SalesOrder && entityClass !== SalesQuote) return null
       return order.id === where.id && order.deletedAt === null ? order : null
     },
   ),
   findWithDecryption: jest.fn(
     async (em: TestEntityManager, entityClass: unknown, where: TestWhere) => {
       const world = em.world
+      if (readEntityName(entityClass) === 'SalesOrderLine' || readEntityName(entityClass) === 'SalesQuoteLine') {
+        return [...world.lines].sort((left, right) => left.lineNumber - right.lineNumber)
+      }
       if (entityClass === SalesShipment) {
         return world.shipments.filter((shipment) => shipment.deletedAt === null)
       }
       if (entityClass === SalesShipmentItem) {
         const shipmentIds = readIdList(where.shipment)
         return world.shipmentItems.filter((item) => shipmentIds.includes(item.shipment.id))
+      }
+      if (readEntityName(entityClass) === 'CatalogService') {
+        return matchCatalogServices(world.services, where)
       }
       return []
     },
@@ -77,6 +91,10 @@ const OTHER_TENANT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const ORDER_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 const MISSING_ORDER_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
 const STATUS_ENTRY_ID = '11111111-1111-4111-8111-111111111111'
+const SERVICE_ID = '77777777-7777-4777-8777-777777777777'
+const SECOND_SERVICE_ID = '99999999-9999-4999-8999-999999999999'
+const UNKNOWN_SERVICE_ID = '88888888-8888-4888-8888-888888888888'
+const SERVICE_NOT_FOUND = 'references a service that does not exist in this organization'
 
 const TOTALS_EVENT = 'sales.document.totals.calculated'
 
@@ -146,6 +164,7 @@ type World = {
   adjustments: unknown[]
   shipments: TestShipment[]
   shipmentItems: TestShipmentItem[]
+  services: CatalogServiceRow[]
 }
 
 function makeOrder(overrides: Partial<TestOrder> = {}): TestOrder {
@@ -218,6 +237,7 @@ function makeWorld(lineCount: number, orderOverrides: Partial<TestOrder> = {}): 
     adjustments: [],
     shipments: [],
     shipmentItems: [],
+    services: [],
   }
 }
 
@@ -230,6 +250,7 @@ type TestEntityManager = {
   begin: jest.Mock
   commit: jest.Mock
   rollback: jest.Mock
+  clear: jest.Mock
   find: jest.Mock
   findOne: jest.Mock
   count: jest.Mock
@@ -263,13 +284,14 @@ function makeEm(world: World, trace: string[] = []): TestEntityManager {
     rollback: jest.fn(async () => {
       trace.push('rollback')
     }),
+    clear: jest.fn(),
     find: jest.fn(async (entityClass: unknown, where: TestWhere) => {
       const entityName = readEntityName(entityClass)
       findCounts[entityName] = (findCounts[entityName] ?? 0) + 1
-      if (entityName === 'SalesOrderLine') {
+      if (entityName === 'SalesOrderLine' || entityName === 'SalesQuoteLine') {
         return [...world.lines].sort((left, right) => left.lineNumber - right.lineNumber)
       }
-      if (entityName === 'SalesOrderAdjustment') return world.adjustments
+      if (entityName === 'SalesOrderAdjustment' || entityName === 'SalesQuoteAdjustment') return world.adjustments
       if (entityName === 'SalesShipmentItem') {
         const orderLineIds = readIdList(where?.orderLine)
         return world.shipmentItems.filter((item) => orderLineIds.includes(item.orderLine))
@@ -476,6 +498,10 @@ const orderedLines = (world: World) =>
 
 const lineNames = (world: World) => orderedLines(world).map((line) => line.name)
 
+function reference(amount: string) {
+  return { amount, currencyCode: 'USD', currencyDecimalPlaces: 2 }
+}
+
 const conflictMessage = (caught: unknown): string =>
   isCrudHttpError(caught) ? String((caught as CrudHttpError).body?.error ?? '') : ''
 
@@ -487,6 +513,151 @@ describe('sales.orders.lines.upsert_many', () => {
 
   beforeEach(() => {
     jest.mocked(setRecordCustomFields).mockClear()
+  })
+
+  it.each(['single', 'quote', 'batch'] as const)('replays %s creation with original ids and all six frozen snapshot values', async (mode) => {
+    const world = makeWorld(1)
+    const documentKey = mode === 'quote' ? 'quote' : 'order'
+    const before = { [documentKey]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [mode === 'quote' ? 'quoteId' : 'orderId']: ORDER_ID }
+    const handler = mode === 'batch' ? bulkHandler() : commandRegistry.get(mode === 'quote' ? 'sales.quotes.lines.upsert' : 'sales.orders.lines.upsert')!
+    const batchLines = [newLineBody(1, { lineNumber: 3 }), newLineBody(2, { lineNumber: 2 })]
+    const created = mode === 'batch'
+      ? (await runBulk(world, { lines: batchLines })).result?.lineIds
+      : [(await handler.execute({ body: { ...body, ...newLineBody(1) } }, makeHarness(world).ctx as never) as { lineId: string }).lineId]
+    expect(created).toBeDefined()
+    const frozen = {
+      omnibusReferenceNet: reference('100000000000000.123456789'),
+      omnibusReferenceGross: reference('123000000000000.123456789'),
+      omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
+      omnibusApplicabilityReason: 'announced_promotion',
+      isPersonalized: true,
+      personalizationReason: 'user_specific_price',
+    }
+    for (const line of world.lines.filter((line) => created?.includes(line.id))) Object.assign(line, frozen)
+    const after = { [documentKey]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    world.lines = world.lines.filter((line) => !created?.includes(line.id))
+    const harness = makeHarness(world)
+    const input = { body: { ...body, ...(mode === 'batch' ? { lines: batchLines } : newLineBody(1)) } }
+    const log = await handler.buildLog!({ input, ctx: harness.ctx, result: { ...body, lineId: created?.[0], lineIds: created }, snapshots: { before, after } } as never)
+    const replayed = await handler.redo!({ input, ctx: harness.ctx, logEntry: { commandPayload: log?.payload } } as never) as { lineIds?: string[] }
+    if (mode === 'batch') expect(replayed.lineIds).toEqual(created)
+    for (const id of created ?? []) {
+      expect(world.lines.find((line) => line.id === id)).toMatchObject({ ...frozen, omnibusPromotionAnchorAt: new Date(frozen.omnibusPromotionAnchorAt) })
+    }
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['order', 'quote'] as const)('restores first-line currency on %s creation redo', async (kind) => {
+    const world = makeWorld(0)
+    const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [kind === 'order' ? 'orderId' : 'quoteId']: ORDER_ID,
+      ...newLineBody(1, { currencyCode: 'EUR' }) }
+    const input = { body }
+    const handler = commandRegistry.get(`sales.${kind}s.lines.upsert`)!
+    const before = { [kind]: { ...world.order }, lines: [] }
+    const { ctx } = makeHarness(world)
+    const result = await handler.execute(input, ctx as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    const after = { [kind]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    const log = await handler.buildLog!({ input, ctx, result, snapshots: { before, after } } as never)
+    Object.assign(world.order, before[kind])
+    world.lines = []
+    await handler.redo!({ input, ctx, logEntry: { commandPayload: log?.payload } } as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    expect(world.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
+  })
+
+  describe.each([true, false])('bulk replay with logged result IDs: %s', (hasResultIds) => {
+    it.each([
+      { lineCount: 1, firstPosition: 1, mixed: false, expected: ['New B', 'New A', 'Line 1'] },
+      { lineCount: 2, firstPosition: 2, mixed: false, expected: ['New B', 'Line 1', 'New A', 'Line 2'] },
+      { lineCount: 4, firstPosition: 2, mixed: true, expected: ['New B', 'Moved', 'Edited', 'New A', 'Line 3'] },
+    ])('preserves input placement at $firstPosition with $lineCount initial lines (mixed: $mixed)', async ({ lineCount, firstPosition, mixed, expected }) => {
+      const world = makeWorld(lineCount)
+      const before = { order: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+      const lines = [
+        newLineBody(1, { name: 'New A', lineNumber: firstPosition }),
+        ...(mixed ? [{ id: world.lines[3].id, currencyCode: 'USD', quantity: 1, name: 'Moved', lineNumber: 1 }] : []),
+        newLineBody(2, { name: 'New B', lineNumber: 1 }),
+        ...(mixed ? [{ id: world.lines[0].id, currencyCode: 'USD', quantity: 2, name: 'Edited' }] : []),
+      ]
+      const body = { lines, ...(mixed ? { deleteIds: [world.lines[1].id] } : {}) }
+      const original = await runBulk(world, body)
+      expect(original.caught).toBeUndefined()
+      expect(lineNames(world)).toEqual(expected)
+      expect(original.result?.lineIds.map((id) => world.lines.find((line) => line.id === id)?.name))
+        .toEqual(mixed ? ['New A', 'Moved', 'New B', 'Edited'] : ['New A', 'New B'])
+      const frozen = (line: TestLine) => ({
+        omnibusReferenceNet: line.omnibusReferenceNet,
+        omnibusReferenceGross: line.omnibusReferenceGross,
+        omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt,
+        omnibusApplicabilityReason: line.omnibusApplicabilityReason,
+        isPersonalized: line.isPersonalized,
+        personalizationReason: line.personalizationReason,
+      })
+      for (const line of world.lines.filter((line) => !before.lines.some((previous) => previous.id === line.id))) {
+        Object.assign(line, line.name === 'New A' ? {
+          omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+          omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
+          omnibusPromotionAnchorAt: new Date('2026-05-01T00:00:00.000Z'),
+          omnibusApplicabilityReason: 'announced_promotion',
+          isPersonalized: true,
+          personalizationReason: 'user_specific_price',
+        } : {
+          omnibusReferenceNet: null,
+          omnibusReferenceGross: null,
+          omnibusPromotionAnchorAt: null,
+          omnibusApplicabilityReason: null,
+          isPersonalized: false,
+          personalizationReason: null,
+        })
+      }
+      const after = { order: { ...world.order }, lines: orderedLines(world).map((line) => ({ ...line })) }
+      const input = { body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } }
+      const originalInput = structuredClone(input)
+      const harness = makeHarness(world)
+      const log = await bulkHandler().buildLog!({ input, ctx: harness.ctx, result: original.result, snapshots: { before, after } } as never)
+      const payload = log?.payload as { undo: { lineIds?: string[] } }
+      if (!hasResultIds) delete payload.undo.lineIds
+      world.lines = before.lines.map((line) => ({ ...line }))
+      Object.assign(world.order, before.order)
+      await bulkHandler().prepare!(input, harness.ctx as never)
+
+      const replayed = await bulkHandler().redo!({ input, ctx: harness.ctx, logEntry: { commandPayload: payload } } as never) as BulkResult
+
+      expect(lineNames(world)).toEqual(expected)
+      expect(replayed.lineIds).toEqual(original.result?.lineIds)
+      expect(orderedLines(world).map((line) => ({ id: line.id, ...projectLine(line) })))
+        .toEqual(after.lines.map((line) => ({ id: line.id, ...projectLine(line) })))
+      for (const line of after.lines.filter((line) => !before.lines.some((previous) => previous.id === line.id))) {
+        expect(frozen(world.lines.find((current) => current.id === line.id)!)).toEqual(frozen(line))
+      }
+      expect(input).toEqual(originalInput)
+      expect(harness.em.clear).toHaveBeenCalledTimes(1)
+      const replayAfter = await bulkHandler().captureAfter!(input, replayed, harness.ctx as never)
+      const replayLog = await bulkHandler().buildLog!({ input, ctx: harness.ctx, result: replayed, snapshots: { after: replayAfter } } as never)
+      const replayPayload = replayLog?.payload as { undo: { before: { lines: TestLine[] }; after: { lines: TestLine[] } } }
+      expect(replayPayload.undo.before.lines.map((line) => line.id)).toEqual(before.lines.map((line) => line.id))
+      expect(replayPayload.undo.after.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
+      expect(harness.em.commit).toHaveBeenCalledTimes(1)
+      expect(harness.trace.indexOf(`emit:${TOTALS_EVENT}`)).toBeGreaterThan(harness.trace.lastIndexOf('commit'))
+    })
+  })
+
+  it('does not accept frozen replay snapshots from a request body', async () => {
+    const world = makeWorld(1)
+    const supplied = {
+      omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+      omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
+      omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
+      omnibusApplicabilityReason: 'announced_promotion',
+      isPersonalized: true,
+      personalizationReason: 'user_specific_price',
+    }
+    const { caught, result } = await runBulk(world, { lines: [newLineBody(1, supplied)] })
+    expect(caught).toBeUndefined()
+    const created = world.lines.find((line) => line.id === result?.lineIds[0])!
+    for (const key of Object.keys(supplied)) expect(created[key] ?? null).toBeNull()
   })
 
   it('reaches the same line set and totals as the equivalent sequence of single upserts', async () => {
@@ -654,6 +825,100 @@ describe('sales.orders.lines.upsert_many', () => {
     expect(conflictMessage(caught)).toBe('Cannot delete a line that has shipped items.')
     expect(em.flush).not.toHaveBeenCalled()
     expect(world.lines).toHaveLength(2)
+  })
+
+  it('refuses to change the catalog reference of a line that has shipped items', async () => {
+    const world = makeWorld(2)
+    const shippedLine = world.lines[0]
+    world.shipments.push({ id: 'shipment-1', deletedAt: null })
+    world.shipmentItems.push({
+      id: 'shipment-item-1',
+      shipment: { id: 'shipment-1' },
+      orderLine: shippedLine.id,
+      quantity: '1',
+    })
+
+    const { caught, em } = await runBulk(world, {
+      lines: [
+        {
+          id: shippedLine.id,
+          kind: 'service',
+          serviceId: '77777777-7777-4777-8777-777777777777',
+          currencyCode: 'USD',
+          quantity: 1,
+          unitPriceNet: 100,
+          unitPriceGross: 123,
+          taxRate: 23,
+        },
+      ],
+    })
+
+    expect(conflictMessage(caught)).toBe(
+      'You cannot change the item type or catalog reference of a line that has shipped items.',
+    )
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(shippedLine.kind).toBe('product')
+  })
+
+  it('validates every new service reference of the batch in one scoped lookup', async () => {
+    const world = makeWorld(1)
+    world.services.push(
+      catalogServiceRow(SERVICE_ID, { tenantId: TENANT_ID, organizationId: ORG_ID }),
+      catalogServiceRow(SECOND_SERVICE_ID, { tenantId: TENANT_ID, organizationId: ORG_ID }),
+    )
+    jest.mocked(findWithDecryption).mockClear()
+
+    const { caught } = await runBulk(world, {
+      lines: [
+        newLineBody(1, { kind: 'service', serviceId: SERVICE_ID, name: 'Workshop' }),
+        newLineBody(2, { kind: 'service', serviceId: SECOND_SERVICE_ID, name: 'Training' }),
+        newLineBody(3, { kind: 'service', serviceId: SERVICE_ID, name: 'Follow-up' }),
+      ],
+    })
+
+    expect(caught).toBeUndefined()
+    expect(catalogServiceQueries(jest.mocked(findWithDecryption))).toEqual([
+      {
+        id: { $in: [SERVICE_ID, SECOND_SERVICE_ID] },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        deletedAt: null,
+      },
+    ])
+    expect(lineNames(world)).toEqual(['Line 1', 'Workshop', 'Training', 'Follow-up'])
+  })
+
+  it('refuses a batch referencing a service missing from the organization and writes nothing', async () => {
+    const world = makeWorld(2)
+    world.services.push(catalogServiceRow(SERVICE_ID, { tenantId: TENANT_ID, organizationId: ORG_ID }))
+
+    const { caught, em } = await runBulk(world, {
+      lines: [
+        { id: world.lines[0].id, currencyCode: 'USD', quantity: 4, name: 'Edited' },
+        newLineBody(1, { kind: 'service', serviceId: SERVICE_ID, name: 'Workshop' }),
+        newLineBody(2, { kind: 'service', serviceId: UNKNOWN_SERVICE_ID, name: 'Unknown' }),
+      ],
+    })
+
+    expect(isCrudHttpError(caught) && (caught as CrudHttpError).status).toBe(400)
+    expect(conflictMessage(caught)).toContain(SERVICE_NOT_FOUND)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(lineNames(world)).toEqual(['Line 1', 'Line 2'])
+  })
+
+  it('keeps editing a line whose service no longer exists without looking it up', async () => {
+    const world = makeWorld(1)
+    world.lines[0].kind = 'service'
+    world.lines[0].serviceId = SERVICE_ID
+    jest.mocked(findWithDecryption).mockClear()
+
+    const { caught } = await runBulk(world, {
+      lines: [{ id: world.lines[0].id, kind: 'service', serviceId: SERVICE_ID, currencyCode: 'USD', quantity: 5 }],
+    })
+
+    expect(caught).toBeUndefined()
+    expect(world.lines[0]).toMatchObject({ serviceId: SERVICE_ID, quantity: '5' })
+    expect(catalogServiceQueries(jest.mocked(findWithDecryption))).toHaveLength(0)
   })
 
   it('moves a line earlier when lineNumber names an earlier position', async () => {

@@ -24,7 +24,7 @@ export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPag
   const t = useT()
   const router = useRouter()
   const providerType = (params?.providername ?? '').trim()
-  const { loading, saving, providers, methods, removeMethod, reload } = useMfaStatus()
+  const { loading, loadError, saving, providers, methods, removeMethod, reload } = useMfaStatus()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const mutationContextId = React.useMemo(
@@ -84,6 +84,19 @@ export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPag
     return <LoadingMessage label={t('security.profile.mfa.loading', 'Loading MFA settings...')} />
   }
 
+  if (loadError) {
+    return (
+      <ErrorMessage
+        label={t('security.profile.mfa.loadError')}
+        action={(
+          <Button type="button" variant="outline" onClick={() => void reload()}>
+            {t('ui.actions.retry', 'Retry')}
+          </Button>
+        )}
+      />
+    )
+  }
+
   if (!providerType) {
     return (
       <section className="space-y-4">
@@ -117,7 +130,7 @@ export default function MfaProviderMethodsPage({ params }: MfaProviderMethodsPag
         mode="detail"
         backHref="/backend/profile/security/mfa"
         backLabel={t('security.profile.mfa.backToList', 'Back to MFA settings')}
-        title={provider.label}
+        title={providerType === 'totp' ? t('security.profile.mfa.providers.totp.title', provider.label) : provider.label}
         subtitle={t('security.profile.mfa.methods.description', 'Manage your MFA methods for this provider.')}
       />
       <PageBody>

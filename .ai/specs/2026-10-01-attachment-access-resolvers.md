@@ -152,6 +152,7 @@ No URL, method, input or successful response field is removed.
 | `GET /api/attachments/file/:id` | `read` for download, `render` for inline; before bytes. |
 | `GET /api/attachments/image/:id/...` | `render`, before cache/storage. |
 | `attachmentService.readScoped` | `read`, retaining expected owner/assignment, partition and scope checks. |
+| `attachmentService.describeScoped` / `describeManyScoped` | `read`, through the same checks as `readScoped`, per item for the batch (used by `send-as-user` to validate outbound attachments whose bytes are read at delivery). |
 | `attachmentTargetAccessService.canAccessLinkedTarget` | `read`, preserving expected link membership; policy denial returns false. |
 | `GET /api/attachments/library` | `metadata` before enrichment, with authorized pagination/count/facets. |
 | `GET /api/attachments/library/:id` | `metadata` before content/custom fields. |
@@ -186,6 +187,14 @@ Upgrade: run the additive migration, regenerate/build registrations, then synchr
 `UPGRADE_NOTES.md` must explain the historical migration identifier, lost access for unshared colleagues, preserved authorized shares/managers, disabled-provider denial, and restoration by fixing the provider/registration. There is no attachments.manage switch to erase protection. Removing a policy requires a deliberate trusted data migration that accounts for the owner's authorization.
 
 Older binaries ignore the new column and reopen disclosure. Retaining it while rolling forward is safe; dropping policy data is not a supported security rollback. If emergency binary rollback is unavoidable, first block affected host endpoints at the deployment boundary. Coding never applies migrations to a developer database; validation uses an owned disposable database.
+
+### Customers adoption
+
+The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.
+
+Existing attachment URLs and response schemas are stable. Clients that previously relied on the attachment grant alone must also hold the owning contact or deal read grant. Operators must synchronize the durable attachment requirements with Customers enabled before disabling the provider. A bridge that accepts bytes with only the attachment grant would retain the access gap. The behavior change requires named core-team acknowledgment before merge.
+
+Verification covers the three record kinds, missing or invalid owners, module registration, and the scoped database lookup. Existing attachment runner tests cover required-resolver enforcement before storage access.
 
 ## 📝 Risks & Impact Review
 

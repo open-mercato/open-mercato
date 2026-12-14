@@ -353,4 +353,32 @@ export {
 
     expect(warnSpy).not.toHaveBeenCalled()
   })
+
+  it('emits additive entityOwnershipEntries preserving app vs package provenance', async () => {
+    const modules: ModuleEntry[] = [
+      { id: 'orders', from: '@open-mercato/core' },
+      { id: 'custom_app', from: '@app' },
+    ]
+    touchFile(
+      path.join(tmpDir, 'app', 'src', 'modules', 'orders', 'data', 'entities.ts'),
+      'export class OverrideOrder { static entityName = "CustomName" }\n',
+    )
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'orders', 'data', 'entities.ts'),
+      'export class BaseOrder {}\n',
+    )
+    touchFile(
+      path.join(tmpDir, 'app', 'src', 'modules', 'custom_app', 'data', 'entities.ts'),
+      'export class CustomWidget {}\n',
+    )
+
+    const resolver = createMockResolver(tmpDir, modules)
+    const result = await generateModuleEntities({ resolver, quiet: true })
+    const output = readGenerated(tmpDir)
+
+    expect(result.errors).toEqual([])
+    expect(output).toContain('export const entityOwnershipEntries')
+    expect(output).toContain('...collectEntityOwnershipEntries(E_orders_0, "orders", "app")')
+    expect(output).toContain('...collectEntityOwnershipEntries(E_custom_app_1, "custom_app", "app")')
+  })
 })

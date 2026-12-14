@@ -12,7 +12,13 @@ import {
   CustomerUser,
   CustomerUserInvitation,
   CustomerUserRole,
+  CustomerUserSession,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership', () => ({
+  isOwnedCompanyEntity: jest.fn(),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -58,7 +64,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     } as unknown as CustomerUserInvitation
     const transactionEm = {
       nativeUpdate: jest.fn(async () => 1),
-      findOne: jest.fn(async () => null),
+      findOne: jest.fn(async (): Promise<Partial<CustomerUser> | null> => null),
       create: jest.fn((_entity: unknown, data: unknown) => data),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
@@ -147,6 +153,29 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     expect(invitation.acceptedAt).toBeInstanceOf(Date)
   })
 
+  it('creates a linked user after checking the company in the invitation scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    const customerEntityId = '44444444-4444-4444-8444-444444444444'
+    invitation.customerEntityId = customerEntityId
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(true)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toMatchObject({
+      user: { customerEntityId },
+    })
+    expect(isOwnedCompanyEntity).toHaveBeenCalledWith(transactionEm, customerEntityId, scope)
+  })
+
+  it('leaves the invitation pending if its company is no longer available in scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    invitation.customerEntityId = '44444444-4444-4444-8444-444444444444'
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(false)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toBeNull()
+    expect(invitation.acceptedAt).toBeNull()
+    expect(transactionEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(transactionEm.persist).not.toHaveBeenCalled()
+  })
+
   it('propagates transaction failure without marking the original invitation accepted', async () => {
     const { service, invitation, transactionEm } = buildFixture()
     transactionEm.flush.mockRejectedValue(new Error('transaction failed'))
@@ -154,6 +183,43 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee'))
       .rejects.toThrow('transaction failed')
     expect(invitation.acceptedAt).toBeNull()
+  })
+
+  it('retires an unverified registration and creates a separate invitation identity in the same transaction', async () => {
+    const { service, transactionEm } = buildFixture()
+    transactionEm.findOne.mockResolvedValueOnce({ id: 'pending-user', ...scope, isActive: true })
+
+    const result = await service.acceptInvitation('raw-token', 'InvitedPass123!', 'Invitee')
+
+    expect(transactionEm.nativeUpdate).toHaveBeenCalledWith(CustomerUser, {
+      id: 'pending-user',
+      ...scope,
+      emailVerifiedAt: null,
+      lastLoginAt: null,
+      isActive: true,
+      deletedAt: null,
+    }, expect.objectContaining({ passwordHash: null, isActive: false, deletedAt: expect.any(Date) }))
+    expect(transactionEm.nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { user: 'pending-user', deletedAt: null },
+      { deletedAt: expect.any(Date) },
+    )
+    expect(result?.user).toMatchObject({
+      passwordHash: 'hashed-InvitedPass123!',
+      displayName: 'Invitee',
+      emailVerifiedAt: expect.any(Date),
+    })
+  })
+
+  it('preserves the invitation when verification wins the race against retirement', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    transactionEm.findOne.mockResolvedValueOnce({ id: 'pending-user', ...scope, isActive: true })
+    transactionEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+
+    await expect(service.acceptInvitation('raw-token', 'InvitedPass123!', 'Invitee'))
+      .rejects.toThrow(CustomerInvitationEmailConflictError)
+    expect(invitation.acceptedAt).toBeNull()
+    expect(transactionEm.create).not.toHaveBeenCalled()
   })
 
   it.each(['cancelledAt', 'acceptedAt'] as const)('rejects an invitation already marked %s', async (field) => {
@@ -189,6 +255,29 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
       transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
+  })
+
+  it('rejects an outstanding privileged invitation after the inviter loses the grant', async () => {
+    const invitedByUserId = 'inviter-1'
+    const invitation = {
+      id: 'inv-privileged',
+      email: 'new@example.com',
+      tenantId,
+      organizationId,
+      roleIdsJson: [roleIds[0]],
+      invitedByUserId,
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+    }
+    mockEm.findOne.mockImplementation(async (entity) => entity === CustomerUserInvitation ? invitation : null)
+    mockEm.find.mockResolvedValue([{ id: roleIds[0], customerAssignable: false }])
+    const authorize = jest.fn(async () => false)
+
+    await expect(service.acceptInvitation('sample-invite', 'SamplePassword12!', 'New User', authorize)).resolves.toBeNull()
+    expect(authorize).toHaveBeenCalledWith(invitedByUserId, { tenantId, organizationId }, mockEm)
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
   })
 
   it('uses a single CustomerRole $in query for all invitation roleIds (not per-role findOne)', async () => {
@@ -452,7 +541,7 @@ describe('CustomerInvitationService.acceptInvitation — soft-deleted email reus
 
   it('throws CustomerInvitationEmailConflictError instead of creating a duplicate when an active CustomerUser already owns the email', async () => {
     const invitation = buildInvitation()
-    const activeUser = { id: 'existing-user', tenantId, emailHash: 'email-hash', deletedAt: null }
+    const activeUser = { id: 'existing-user', tenantId, organizationId, emailVerifiedAt: new Date(), isActive: true }
     ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity: unknown) => {
       if (entity === CustomerUserInvitation) return invitation
       if (entity === CustomerUser) return activeUser
@@ -490,7 +579,12 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
 
-  it('reuses an existing pending invitation instead of inserting a new row', async () => {
+  const personEntityId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+  it.each([
+    { existingPersonEntityId: null, requestedPersonEntityId: personEntityId },
+    { existingPersonEntityId: personEntityId, requestedPersonEntityId: personEntityId.toUpperCase() },
+  ])('reuses a pending invitation linked to $existingPersonEntityId', async ({ existingPersonEntityId, requestedPersonEntityId }) => {
     const existing = {
       id: 'inv-existing',
       email: 'old@example.com',
@@ -499,6 +593,7 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       emailHash: 'email-hash',
       token: 'old-hashed-token',
       customerEntityId: null,
+      personEntityId: existingPersonEntityId,
       roleIdsJson: ['old-role'],
       invitedByUserId: null,
       invitedByCustomerUserId: null,
@@ -513,12 +608,11 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       return null
     })
 
-    const personEntityId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
     const beforeExpiresAt = existing.expiresAt.getTime()
     const result = await service.createInvitation(
       ' New@Example.COM ',
       { tenantId, organizationId },
-      { roleIds, personEntityId, invitedByUserId: 'inviter-1', displayName: 'Refreshed Name' },
+      { roleIds, personEntityId: requestedPersonEntityId, invitedByUserId: 'inviter-1', displayName: 'Refreshed Name' },
     )
 
     expect(mockEm.create).not.toHaveBeenCalled()
@@ -554,6 +648,34 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     expect(dedupeFinds[0][1].expiresAt).toHaveProperty('$gt')
     expect(dedupeFinds[0][2]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a different person without changing the existing pending invitation', async () => {
+    const existing = {
+      id: 'inv-existing',
+      email: 'shared@example.com',
+      tenantId,
+      organizationId,
+      personEntityId,
+      token: 'original-hashed-token',
+      roleIdsJson: ['original-role'],
+      displayName: 'Original Recipient',
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+    }
+    const original = { ...existing }
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(existing)
+
+    await expect(service.createInvitation(
+      existing.email,
+      { tenantId, organizationId },
+      { roleIds, personEntityId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', displayName: 'Other Recipient' },
+    )).rejects.toMatchObject({ status: 409 })
+
+    expect(existing).toEqual(original)
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
   // #5499: re-inviting the same address from a surface that only knows the company

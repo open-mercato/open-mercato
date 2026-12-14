@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   ALLOWLISTED_PACKAGES,
   DEFAULT_BASE_REF,
@@ -8,8 +13,68 @@ import {
   explicitChangedFiles,
   isInScopePath,
   parseArgs,
+  parseChangedLineRanges,
+  readChangedEntries,
   readChangedFiles,
+  readChangedLineRanges,
+  selectScopedFiles,
 } from '../stryker/scope.mjs'
+
+const scopeScript = fileURLToPath(new URL('../stryker/scope.mjs', import.meta.url))
+
+test('discovers exact mutation ranges across a real Git diff larger than 1 MiB', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-large-diff-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope regression'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+    const sourceDirectory = path.join(repository, 'packages/shared/src/lib')
+    fs.mkdirSync(sourceDirectory, { recursive: true })
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 1\n')
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 1\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const base = runGit(['rev-parse', 'HEAD']).trim()
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 2\n')
+    const irrelevantText = 'irrelevant text that must not consume the Git output buffer\n'.repeat(40_000)
+    assert.ok(Buffer.byteLength(irrelevantText) > 1024 * 1024)
+    fs.writeFileSync(path.join(sourceDirectory, 'notes.md'), irrelevantText)
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 2\nexport const added = true\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'large diff'])
+    const temporaryDirectory = path.join(repository, 'temporary')
+    fs.mkdirSync(temporaryDirectory)
+    const environment = { ...process.env, TMPDIR: temporaryDirectory, TMP: temporaryDirectory, TEMP: temporaryDirectory }
+
+    const output = execFileSync(process.execPath, [scopeScript, '--base', base], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+
+    assert.deepEqual(JSON.parse(output), {
+      include: [{ package: 'shared', mutate: 'src/lib/alpha.ts:1-1,src/lib/zebra.ts:1-2' }],
+    })
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+
+    const failed = spawnSync(process.execPath, [scopeScript, '--base', 'missing-base'], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.equal(failed.error, undefined)
+    assert.notEqual(failed.status, 0)
+    assert.equal(failed.stdout, '')
+    assert.match(failed.stderr, /missing-base/)
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
+})
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'])
@@ -249,4 +314,279 @@ test('parseArgs leaves the dispatch selection null for a plain diff run', () => 
   assert.equal(args.base, 'origin/main')
   assert.equal(args.package, null)
   assert.equal(args.mutate, null)
+})
+
+test('parseChangedLineRanges keeps added and modified lines per file and merges adjacent hunks', () => {
+  const diff = [
+    'diff --git a/packages/shared/src/lib/a.ts b/packages/shared/src/lib/a.ts',
+    '--- a/packages/shared/src/lib/a.ts',
+    '+++ b/packages/shared/src/lib/a.ts',
+    '@@ -10,2 +10,3 @@ export function a() {',
+    '@@ -20 +21 @@',
+    '@@ -21,0 +22,2 @@',
+    '@@ -40,3 +43,0 @@',
+    'diff --git a/packages/shared/src/lib/b.ts b/packages/shared/src/lib/b.ts',
+    '--- /dev/null',
+    '+++ b/packages/shared/src/lib/b.ts',
+    '@@ -0,0 +1,5 @@',
+  ].join('\n')
+
+  const ranges = parseChangedLineRanges(diff)
+
+  assert.deepEqual(ranges.get('packages/shared/src/lib/a.ts'), [
+    { start: 10, end: 12 },
+    { start: 21, end: 23 },
+  ])
+  assert.deepEqual(ranges.get('packages/shared/src/lib/b.ts'), [{ start: 1, end: 5 }])
+})
+
+test('parseChangedLineRanges records nothing for a file whose hunks only delete lines', () => {
+  const diff = ['+++ b/packages/shared/src/lib/a.ts', '@@ -5,3 +4,0 @@'].join('\n')
+
+  assert.equal(parseChangedLineRanges(diff).has('packages/shared/src/lib/a.ts'), false)
+})
+
+test('with changed lines, mutates only the changed ranges instead of whole files', () => {
+  const changedLines = new Map([
+    ['packages/shared/src/lib/crud/factory.ts', [{ start: 120, end: 131 }, { start: 900, end: 900 }]],
+    ['packages/shared/src/lib/boolean.ts', [{ start: 1, end: 4 }]],
+  ])
+
+  const { matrix } = computeScope(
+    ['packages/shared/src/lib/crud/factory.ts', 'packages/shared/src/lib/boolean.ts'],
+    { changedLines },
+  )
+
+  assert.deepEqual(matrix.include, [
+    {
+      package: 'shared',
+      mutate: 'src/lib/boolean.ts:1-4,src/lib/crud/factory.ts:120-131,src/lib/crud/factory.ts:900-900',
+    },
+  ])
+})
+
+test('with changed lines, a file with no added lines (pure deletion or rename) is not mutated', () => {
+  const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
+
+  assert.deepEqual(matrix.include, [])
+})
+
+test('readChangedLineRanges skips invoking git when no in-scope paths are selected', () => {
+  let called = false
+  const runGit = () => {
+    called = true
+    return ''
+  }
+
+  const ranges = readChangedLineRanges('origin/main', runGit, [])
+
+  assert.equal(called, false)
+  assert.equal(ranges.size, 0)
+})
+
+test('readChangedLineRanges narrows git diff to literal pathspecs when paths are provided', () => {
+  const calls = []
+  const runGit = (args) => {
+    calls.push(args)
+    return [
+      '+++ b/packages/shared/src/modules/auth/backend/roles/[id]/edit/page.meta.ts',
+      '@@ -1,0 +1,2 @@',
+    ].join('\n')
+  }
+
+  const targetPath = 'packages/shared/src/modules/auth/backend/roles/[id]/edit/page.meta.ts'
+  const ranges = readChangedLineRanges('origin/main', runGit, [targetPath])
+
+  assert.deepEqual(calls, [
+    [
+      'diff',
+      '--unified=0',
+      '--no-color',
+      '--no-ext-diff',
+      '--diff-filter=d',
+      'origin/main...HEAD',
+      '--',
+      `:(top,literal)${targetPath}`,
+    ],
+  ])
+  assert.deepEqual(ranges.get(targetPath), [{ start: 1, end: 2 }])
+})
+
+test('selectScopedFiles returns kept and truncated files deterministically per allowlisted package', () => {
+  const selected = selectScopedFiles(
+    [
+      'packages/core/src/lib/ignored.ts',
+      'packages/shared/src/lib/zebra.ts',
+      'packages/shared/src/lib/alpha.ts',
+      'packages/shared/src/lib/alpha.ts',
+    ],
+    { maxFiles: 1 },
+  )
+
+  assert.deepEqual(selected, [
+    {
+      packageName: 'shared',
+      kept: ['src/lib/alpha.ts'],
+      truncated: ['src/lib/zebra.ts'],
+    },
+  ])
+})
+
+test('readChangedEntries parses modified, renamed, and copied entries from NUL-delimited status output', () => {
+  const calls = []
+  const runGit = (args) => {
+    calls.push(args)
+    return [
+      'M',
+      'packages/shared/src/lib/boolean.ts',
+      'R100',
+      'packages/shared/src/lib/old.ts',
+      'packages/shared/src/lib/renamed.ts',
+      'R082',
+      'packages/shared/src/lib/old-edited.ts',
+      'packages/shared/src/lib/edited.ts',
+      'C100',
+      'packages/shared/src/lib/src.ts',
+      'packages/shared/src/lib/copied.ts',
+      '',
+    ].join('\0')
+  }
+
+  const { files, renameSources } = readChangedEntries('origin/main', runGit)
+
+  assert.deepEqual(calls, [['diff', '--name-status', '-z', '--diff-filter=d', 'origin/main...HEAD']])
+  assert.deepEqual(files, [
+    'packages/shared/src/lib/boolean.ts',
+    'packages/shared/src/lib/renamed.ts',
+    'packages/shared/src/lib/edited.ts',
+    'packages/shared/src/lib/copied.ts',
+  ])
+  assert.deepEqual(
+    [...renameSources.entries()],
+    [
+      ['packages/shared/src/lib/renamed.ts', 'packages/shared/src/lib/old.ts'],
+      ['packages/shared/src/lib/edited.ts', 'packages/shared/src/lib/old-edited.ts'],
+      ['packages/shared/src/lib/copied.ts', 'packages/shared/src/lib/src.ts'],
+    ],
+  )
+})
+
+test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths in a real git repo', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-pathspec-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope test'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+
+    const dynamicDir = path.join(repository, 'packages/shared/src/modules/auth/backend/roles/[id]/edit')
+    fs.mkdirSync(dynamicDir, { recursive: true })
+    fs.writeFileSync(path.join(dynamicDir, 'page.meta.ts'), 'export const title = "v1"\n')
+    fs.writeFileSync(path.join(repository, 'README.md'), 'init\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const baseSha = runGit(['rev-parse', 'HEAD']).trim()
+
+    // Commit 1: >1 MiB out-of-scope change only — should return empty matrix without diffing it.
+    const hugeOutOfScope = 'out-of-scope documentation line for pathspec regression\n'.repeat(30_000)
+    assert.ok(Buffer.byteLength(hugeOutOfScope) > 1024 * 1024)
+    fs.writeFileSync(path.join(repository, 'README.md'), hugeOutOfScope)
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'huge docs change'])
+
+    const emptyOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(emptyOutput), { include: [] })
+
+    // Commit 2: add an in-scope edit in a Next.js [id] path alongside the >1 MiB out-of-scope diff.
+    fs.writeFileSync(
+      path.join(dynamicDir, 'page.meta.ts'),
+      'export const title = "v2"\nexport const order = 1\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'edit dynamic route meta'])
+
+    const scopedOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(scopedOutput), {
+      include: [
+        {
+          package: 'shared',
+          mutate: 'src/modules/auth/backend/roles/[id]/edit/page.meta.ts:1-2',
+        },
+      ],
+    })
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
+})
+
+test('CLI preserves Git rename detection under pathspec narrowing for pure renames and edited renames', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-rename-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope test'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+
+    const libDir = path.join(repository, 'packages/shared/src/lib')
+    fs.mkdirSync(libDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(libDir, 'pure-old.ts'),
+      'export const a = 1\nexport const b = 2\nexport const c = 3\n',
+    )
+    fs.writeFileSync(
+      path.join(libDir, 'edit-old.ts'),
+      'export const x = 1\nexport const y = 2\nexport const z = 3\nexport const w = 4\nexport const v = 5\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const baseSha = runGit(['rev-parse', 'HEAD']).trim()
+
+    // Pure rename: zero added lines, so nothing should be mutated.
+    runGit(['mv', 'packages/shared/src/lib/pure-old.ts', 'packages/shared/src/lib/pure-new.ts'])
+    runGit(['commit', '--quiet', '-m', 'pure rename'])
+
+    const pureRenameOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(pureRenameOutput), { include: [] })
+
+    // Rename with single-line edit: only the edited line should be mutated, not the whole file.
+    runGit(['mv', 'packages/shared/src/lib/edit-old.ts', 'packages/shared/src/lib/edit-new.ts'])
+    fs.writeFileSync(
+      path.join(libDir, 'edit-new.ts'),
+      'export const x = 1\nexport const y = 2\nexport const z = 99\nexport const w = 4\nexport const v = 5\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'rename with edit'])
+
+    const editedRenameOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(editedRenameOutput), {
+      include: [
+        {
+          package: 'shared',
+          mutate: 'src/lib/edit-new.ts:3-3',
+        },
+      ],
+    })
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
 })

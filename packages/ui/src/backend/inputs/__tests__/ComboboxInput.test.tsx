@@ -48,6 +48,28 @@ function blurAndFlush(input: HTMLElement) {
   })
 }
 
+it('associates the input with its label and accessibility description', () => {
+  render(
+    <>
+      <label htmlFor="color-input">Color</label>
+      <span id="color-help">Choose a color</span>
+      <Harness
+        id="color-input"
+        aria-describedby="color-help"
+        aria-invalid
+        aria-required
+      />
+    </>
+  )
+
+  const input = screen.getByRole('combobox', { name: 'Color' })
+  expect(screen.getByLabelText('Color')).toBe(input)
+  expect(input).toHaveAttribute('id', 'color-input')
+  expect(input).toHaveAccessibleDescription('Choose a color')
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(input).toHaveAttribute('aria-required', 'true')
+})
+
 describe('ComboboxInput clearable behavior', () => {
   beforeEach(() => {
     jest.useFakeTimers()
@@ -58,6 +80,16 @@ describe('ComboboxInput clearable behavior', () => {
       jest.runOnlyPendingTimers()
     })
     jest.useRealTimers()
+  })
+
+  it('keeps the selected record id when leaving its resolved label unedited', () => {
+    const onChange = jest.fn()
+    render(<Harness initialValue="red" allowCustomValues onChange={onChange} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    blurAndFlush(input)
+    expect(input).toHaveValue('Red')
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('reverts to current value on blur with empty input when not clearable and custom values disallowed', () => {
@@ -452,6 +484,69 @@ describe('ComboboxInput — eager label resolution', () => {
     await waitFor(() => expect(getInput(container).value).toBe('Central warehouse'))
   })
 
+  it.each(['suggestions', 'seedOptions'] as const)('shows a saved currency under autofocus with self-labeled %s', (source) => {
+    const onChange = jest.fn()
+    const { container } = render(
+      <ComboboxInput
+        value="USD"
+        onChange={onChange}
+        autoFocus
+        allowCustomValues={false}
+        {...{ [source]: [{ value: 'USD', label: 'USD' }] }}
+      />,
+    )
+
+    expect(document.activeElement).toBe(getInput(container))
+    expect(getInput(container).value).toBe('USD')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('loads a saved currency once on autofocus and searches when the user opens suggestions', async () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      const loadSuggestions = jest.fn(async () => [{ value: 'USD', label: 'USD' }])
+      const { container } = render(
+        <ComboboxInput value="USD" onChange={onChange} autoFocus allowCustomValues={false} loadSuggestions={loadSuggestions} />,
+      )
+      const input = getInput(container)
+
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+      expect(input.value).toBe('USD')
+      expect(document.activeElement).toBe(input)
+      expect(loadSuggestions).toHaveBeenCalledTimes(1)
+      expect(loadSuggestions).toHaveBeenCalledWith()
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+      expect(input).toHaveAttribute('aria-expanded', 'true')
+      expect(loadSuggestions).toHaveBeenCalledTimes(2)
+      expect(loadSuggestions).toHaveBeenLastCalledWith('USD')
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('reverts an invalid query to the saved self-labeled currency on blur', async () => {
+    const onChange = jest.fn()
+    const { container } = render(
+      <ComboboxInput
+        value="USD"
+        onChange={onChange}
+        suggestions={[{ value: 'USD', label: 'USD' }]}
+        allowCustomValues={false}
+      />,
+    )
+    const input = getInput(container)
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: 'missing' } })
+    fireEvent.blur(input)
+
+    await waitFor(() => expect(input.value).toBe('USD'))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   // Guards the opposite direction of the case above: it passes on both the old
   // focus-based guard and the current typing-based one, so it is a behavior pin
   // rather than a regression test for any specific bug.
@@ -515,6 +610,46 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('Warehouse B (WH-B)')
   })
 
+  it('keeps the selected ID on blur when a label search drops its picked option', async () => {
+    jest.useFakeTimers()
+    try {
+      let resolveLabel: (label: string) => void = () => {}
+      const onChange = jest.fn()
+      const loadSuggestions = jest.fn(async (query?: string) =>
+        query === 'product' ? [{ value: 'product-id', label: 'Translated product' }] : [],
+      )
+      const labelPromise = new Promise<string>((resolve) => { resolveLabel = resolve })
+      const { container } = render(
+        <Harness
+          suggestions={[]}
+          loadSuggestions={loadSuggestions}
+          resolveLabel={() => labelPromise}
+          onChange={onChange}
+        />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'product' } })
+      })
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      fireEvent.click(screen.getByRole('option', { name: 'Translated product' }))
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      expect(loadSuggestions).toHaveBeenCalledWith('Translated product')
+      expect(input.value).toBe('Translated product')
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+
+      fireEvent.blur(input)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+      expect(onChange.mock.calls.every(([value]) => value === 'product-id')).toBe(true)
+      await act(async () => { resolveLabel('Translated product') })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('adopts a real label that arrives while the field is focused', async () => {
     const { container, rerender } = render(
       <ComboboxInput value="wh-1" onChange={() => {}} seedOptions={[]} />,
@@ -555,33 +690,67 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('')
   })
 
-  it('resumes syncing after a blur, so a later external change is not mistaken for typing', async () => {
-    const options = [
-      { value: 'red', label: 'Red' },
-      { value: 'green', label: 'Green' },
-    ]
-    const { container, rerender } = render(
-      <ComboboxInput value="red" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
-    )
-    const input = getInput(container)
-    act(() => {
-      input.focus()
-      fireEvent.change(input, { target: { value: 'gre' } })
-    })
-    expect(getInput(container).value).toBe('gre')
+  it('keeps an uncommitted query while a failed lookup disables and re-enables the input', () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      const renderField = (disabled: boolean, suggestions: string[]) => (
+        <>
+          <ComboboxInput value="" allowCustomValues={false} onChange={onChange} disabled={disabled} suggestions={suggestions} />
+          {disabled && <button>Retry</button>}
+        </>
+      )
+      const { container, rerender } = render(renderField(false, ['Rack A']))
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'Rac' } })
+      })
+      rerender(renderField(true, []))
+      act(() => screen.getByRole('button', { name: 'Retry' }).focus())
+      rerender(renderField(false, ['Rack A', 'Rack B']))
+      act(() => jest.runOnlyPendingTimers())
+      expect(input.value).toBe('Rac')
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
-    act(() => {
-      fireEvent.blur(input)
-    })
-    await waitFor(() => expect(getInput(container).value).toBe('Red'))
+  it('resumes syncing after a blur, so a later external change is not mistaken for typing', () => {
+    jest.useFakeTimers()
+    try {
+      const options = [
+        { value: 'red', label: 'Red' },
+        { value: 'green', label: 'Green' },
+      ]
+      const { container, rerender } = render(
+        <ComboboxInput value="red" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'gre' } })
+      })
+      expect(input.value).toBe('gre')
 
-    act(() => {
-      getInput(container).focus()
-    })
-    rerender(
-      <ComboboxInput value="green" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
-    )
-    await waitFor(() => expect(getInput(container).value).toBe('Green'))
+      act(() => {
+        input.blur()
+        jest.runOnlyPendingTimers()
+      })
+      expect(input.value).toBe('Red')
+
+      act(() => {
+        input.focus()
+      })
+      expect(input).toHaveFocus()
+      rerender(
+        <ComboboxInput value="green" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+      )
+      expect(input.value).toBe('Green')
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 
@@ -697,5 +866,32 @@ describe('ComboboxInput suggestion popup placement', () => {
       })
       jest.useRealTimers()
     }
+  })
+})
+
+describe('ComboboxInput labelling and validation attributes', () => {
+  it('forwards id and ARIA validation attributes to the combobox input', () => {
+    render(
+      <div>
+        <label htmlFor="combo-field">Colour</label>
+        <Harness id="combo-field" aria-required aria-invalid aria-describedby="combo-field-error" />
+        <p id="combo-field-error">Pick a colour.</p>
+      </div>,
+    )
+
+    const input = screen.getByRole('combobox', { name: 'Colour' })
+    expect(input).toHaveAttribute('id', 'combo-field')
+    expect(input).toBeRequired()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAccessibleDescription('Pick a colour.')
+  })
+
+  it('omits the ARIA validation attributes when they are not passed', () => {
+    render(<Harness />)
+
+    const input = screen.getByRole('combobox')
+    expect(input).not.toHaveAttribute('aria-required')
+    expect(input).not.toHaveAttribute('aria-invalid')
+    expect(input).not.toHaveAttribute('aria-describedby')
   })
 })

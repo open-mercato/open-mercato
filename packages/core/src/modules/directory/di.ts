@@ -1,18 +1,23 @@
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { DefaultOrganizationScopeService } from './services/organizationScopeService'
 import { DefaultOrganizationHierarchyService } from './services/organizationHierarchyService'
+import { createLegalEntityService } from './lib/legalEntity'
 
 type OrganizationScopeRbac = ConstructorParameters<typeof DefaultOrganizationScopeService>[1]
 
 export function register(container: AppContainer) {
   container.register({
     organizationHierarchyService: asClass(DefaultOrganizationHierarchyService).scoped(),
-    organizationScopeService: asFunction((cradle: { em: EntityManager; rbacService: OrganizationScopeRbac }) =>
+    organizationScopeService: asScopedService((container) => (asFunction((cradle: { em: EntityManager; rbacService: OrganizationScopeRbac }) =>
       new DefaultOrganizationScopeService(cradle.em, cradle.rbacService, container),
     )
       .scoped()
-      .proxy(),
+      .proxy()).resolve(container)),
+    legalEntityService: asScopedService(createLegalEntityService),
   })
 }
+
+defineProcessDiRegistrar(register)
