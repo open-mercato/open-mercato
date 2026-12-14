@@ -310,6 +310,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/guided-tours',
+    workspaceDir: 'packages/guided-tours',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/guided_tours/__tests__/anchor-coverage.test.ts',
+        scans: 'every packages/*/src/modules and apps/mercato/src/modules — tour-anchors.ts / guided-tours.ts registries against module sources, backend routes, events and en locales (guided tours coverage gate)',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/telemetry',
     workspaceDir: 'packages/telemetry',
     jestConfig: 'jest.config.cjs',
@@ -332,6 +343,17 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/backend/icons/__tests__/lucideRegistryGenerator.test.ts',
         scans: 'git-tracked files repo-wide — importers of the deep lucideRegistry.generated path',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/cart',
+    workspaceDir: 'packages/cart',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/cart/__tests__/session-binding-callers.test.ts',
+        scans: 'every packages/* and apps/* source file — `cartService.unlock`/`markConverted` calls and `cart.unlock`/`cart.markConverted` dispatches that omit `checkoutSessionId` (TC-CART-LOCK-03, #12389)',
       },
     ],
   },
@@ -359,6 +381,17 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-kit',
+    workspaceDir: 'packages/enterprise-rate-limit-kit',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'all six packages/enterprise-rate-limit-*/package.json, the stock rate-limit-provider-{memory,redis} manifests, and OSS/app/create-app template manifests — Enterprise rate-limit commercial packaging boundary and SDK isolation',
       },
     ],
   },

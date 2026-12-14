@@ -37,6 +37,7 @@ import {
 import {
   commandScopeWhere,
   type CommandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -658,6 +659,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal

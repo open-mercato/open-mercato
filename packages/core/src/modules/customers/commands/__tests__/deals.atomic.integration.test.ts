@@ -5,6 +5,7 @@ import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainer
 import { commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CustomEntity, CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import * as customerEntities from '../../data/entities'
 import '../deals'
 
@@ -52,7 +53,7 @@ describePostgres('standalone deal command transactions', () => {
       dbName: 'deal_test',
       user: 'deal_test',
       password: 'deal_test',
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue],
+      entities: [...Object.values(customerEntities), Organization, Tenant, CustomEntity, CustomFieldDef, CustomFieldValue],
     })
     await orm.schema.create()
   }, 60000)
@@ -66,6 +67,8 @@ describePostgres('standalone deal command transactions', () => {
     await orm.schema.clear()
     const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
     const em = orm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Deal test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Deal test organization' })
     const person = em.create(CustomerEntity, { ...scope, kind: 'person', displayName: 'Contact' })
     const company = em.create(CustomerEntity, { ...scope, kind: 'company', displayName: 'Customer' })
     const pipeline = em.create(CustomerPipeline, { ...scope, name: 'Sales pipeline' })

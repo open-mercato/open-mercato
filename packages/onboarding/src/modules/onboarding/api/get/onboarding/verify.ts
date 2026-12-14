@@ -31,6 +31,7 @@ import {
   isProvisioningLeaseActive,
   startProvisioningLeaseHeartbeat,
   type ProvisioningLease,
+  ONBOARDING_PROCESSING_LOCK_MS,
 } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
@@ -158,7 +159,7 @@ async function handleGet(req: Request) {
   if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -177,17 +178,16 @@ async function handleGet(req: Request) {
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
-  const lockWindowMs = 15 * 60 * 1000
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
-  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
+  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
@@ -201,16 +201,20 @@ async function handleGet(req: Request) {
     // provisioning, which would throw USER_EXISTS and could strand the request (#2742).
     const currentService = new OnboardingService(em.fork())
     const current = await currentService.findById(request.id)
+    if (current && (
+      current.tokenHash !== request.tokenHash ||
+      (current.status === 'pending' && current.expiresAt <= new Date())
+    )) return redirectWithStatus(baseUrl, 'invalid')
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
       const recovered = await completeProvisionedRequest(current)
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   // From here on the request row is written only through lease-guarded native updates.
   // Detach it from the request EM so a flush issued by provisioning code sharing that EM
@@ -380,7 +384,7 @@ async function handleGet(req: Request) {
           organizationId: resolvedOrganizationId,
         })
       })
-      return redirectToPreparing(baseUrl, resolvedTenantId)
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
     })
   } catch (error) {
     const heldSince = lease ? await lease.release() : request.processingStartedAt ?? null
