@@ -31,11 +31,7 @@ function createEm() {
     config: { get: () => ({ max: 2 }) },
     fork: () => em,
     transactional: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> =>
-<<<<<<< HEAD
-      run({ getConnection: () => ({ execute: async () => undefined }) }),
-=======
       run({ execute: async () => [{ locked: true }] }),
->>>>>>> d1b6059eae (fix(tillio): reserve pool capacity for locked operations (#8129) (#11003))
   }
   return em
 }
