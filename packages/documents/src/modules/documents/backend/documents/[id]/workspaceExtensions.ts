@@ -12,7 +12,7 @@ export type DocumentOutlineMarker = {
 }
 
 /**
- * Per-heading markers shown in the outline (for example review severity dots).
+ * Per-heading markers shown in the outline (for example severity dots contributed by another module).
  * `read` receives the document positions of the outline headings and returns
  * markers keyed by heading position. The outline re-reads markers after any
  * document update and after a transaction `isRefreshTransaction` accepts.

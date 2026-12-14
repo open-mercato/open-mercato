@@ -4,7 +4,7 @@
 - **Status:** Implemented (branch `feat/documents-review-findings`)
 - **Scope:** OSS (`.ai/specs/`)
 - **Package:** `@open-mercato/documents` · module id `documents`
-- **Related:** `.ai/specs/2026-07-08-documents-collaborative-editor.md` (host module), `.ai/specs/2026-11-11-documents-ai-review-findings.md` (outline and finding section labels rely on heading nodes)
+- **Related:** `.ai/specs/2026-07-08-documents-collaborative-editor.md` (host module), `.ai/specs/enterprise/2026-11-11-documents-ai-review-findings.md` (outline and finding section labels rely on heading nodes)
 
 ## TLDR
 

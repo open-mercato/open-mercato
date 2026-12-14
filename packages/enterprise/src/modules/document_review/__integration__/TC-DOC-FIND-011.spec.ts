@@ -52,8 +52,8 @@ async function expectDecoratedFindings(page: Page): Promise<void> {
   await expect(termCard.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled({ timeout: 15_000 })
   await expect(termCard.getByTestId('documents-finding-location-message')).toHaveCount(0)
   const outline = page.getByRole('navigation', { name: 'Outline' })
-  await expect(outline.getByRole('button', { name: /2\. Obligations/ }).locator('[data-severity="blocking"]')).toHaveCount(1)
-  await expect(outline.getByRole('button', { name: /3\. Governing Law/ }).locator('[data-severity="warning"]')).toHaveCount(1)
+  await expect(outline.getByRole('button', { name: /2\. Obligations/ }).locator('[data-tone="error"]')).toHaveCount(1)
+  await expect(outline.getByRole('button', { name: /3\. Governing Law/ }).locator('[data-tone="warning"]')).toHaveCount(1)
 }
 
 test.describe('TC-DOC-FIND-011: Findings stay anchored when the document body is rebuilt', () => {

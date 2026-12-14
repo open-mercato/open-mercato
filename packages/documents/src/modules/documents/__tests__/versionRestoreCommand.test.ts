@@ -6,7 +6,7 @@ const mockFindOneWithDecryption = jest.fn()
 const mockAssertDocumentCommandCanEdit = jest.fn()
 const mockMutateDocumentContentState = jest.fn()
 const mockEnforceDocumentVersionRetention = jest.fn(async () => [])
-const mockReanchorOpenFindings = jest.fn()
+const mockRunContentRebuildHooks = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
@@ -39,8 +39,8 @@ jest.mock('../lib/historyLimits', () => ({
   enforceDocumentVersionRetention: (...args: unknown[]) => mockEnforceDocumentVersionRetention(...args),
 }))
 
-jest.mock('../lib/findingReanchoring', () => ({
-  reanchorOpenFindings: (...args: unknown[]) => mockReanchorOpenFindings(...args),
+jest.mock('../lib/contentRebuildHooks', () => ({
+  runDocumentContentRebuildHooks: (...args: unknown[]) => mockRunContentRebuildHooks(...args),
 }))
 
 jest.mock('../lib/versionContent', () => ({
@@ -210,9 +210,8 @@ describe('documents.version.restore command', () => {
       return content
     })
 
-    mockReanchorOpenFindings.mockImplementation(async () => {
-      order.push('reanchor-findings')
-      return { checked: 0, changed: 0, located: 0, unlocated: 0 }
+    mockRunContentRebuildHooks.mockImplementation(async () => {
+      order.push('content-rebuild-hooks')
     })
 
     const result = await restoreVersionCommand.execute(input(), ctx)
@@ -228,14 +227,14 @@ describe('documents.version.restore command', () => {
     expect(order.indexOf('lock-document')).toBeLessThan(order.indexOf('authorize'))
     expect(order.indexOf('authorize')).toBeLessThan(order.indexOf('lock-content'))
     expect(order.indexOf('enforce-retention')).toBeLessThan(order.indexOf('mutate-content'))
-    expect(order.indexOf('mutate-content')).toBeLessThan(order.indexOf('reanchor-findings'))
-    expect(order.indexOf('reanchor-findings')).toBeLessThan(order.indexOf('commit'))
-    expect(mockReanchorOpenFindings).toHaveBeenCalledWith(
-      expect.anything(),
-      documentId,
-      { tenantId, organizationId },
-      Buffer.from('materialized target'),
-    )
+    expect(order.indexOf('mutate-content')).toBeLessThan(order.indexOf('content-rebuild-hooks'))
+    expect(order.indexOf('content-rebuild-hooks')).toBeLessThan(order.indexOf('commit'))
+    expect(mockRunContentRebuildHooks).toHaveBeenCalledWith({
+      em: expect.anything(),
+      documentId: documentId,
+      scope: expect.objectContaining({ tenantId, organizationId }),
+      yjsState: Buffer.from('materialized target'),
+    })
     expect(order.indexOf('commit')).toBeLessThan(order.indexOf('buffer-index'))
     expect(content.contentHtml).toBe('<p>After body</p>')
     expect(content.contentText).toBe('After body')

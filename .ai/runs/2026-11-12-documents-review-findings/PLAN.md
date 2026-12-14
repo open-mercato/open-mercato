@@ -1,6 +1,6 @@
 # Documents review findings — execution plan
 
-Source spec: `.ai/specs/2026-11-11-documents-ai-review-findings.md`
+Source spec: `.ai/specs/enterprise/2026-11-11-documents-ai-review-findings.md`
 Branch: `feat/documents-review-findings`
 Validation runner: local (no compose `app` container running)
 

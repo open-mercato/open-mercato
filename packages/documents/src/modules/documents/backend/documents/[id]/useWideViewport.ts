@@ -34,7 +34,7 @@ export function useWideViewport(): boolean {
   return useSyncExternalStore(wideViewport.subscribe, wideViewport.getSnapshot, getServerSnapshot)
 }
 
-/** Room for the review workspace outline column next to the paper and the side panel. */
+/** Room for the wide workspace outline column next to the paper and the side panel. */
 export function useRoomyViewport(): boolean {
   return useSyncExternalStore(roomyViewport.subscribe, roomyViewport.getSnapshot, getServerSnapshot)
 }

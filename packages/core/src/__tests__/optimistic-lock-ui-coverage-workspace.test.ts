@@ -81,6 +81,9 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
   'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/allowlist/AiTenantAllowlistPageClient.tsx':
     'exempt — per-tenant AI allowlist config (single-admin settings), not a collaborative-edit record surface. Outside Step-5 named scope.',
   // --- enterprise security config surfaces ---
+  // --- document_review guidance links (junction add/remove) ---
+  'packages/enterprise/src/modules/document_review/backend/documents/review-playbooks/GuidanceDocuments.tsx':
+    'exempt — unlinks a playbook↔guidance-document junction row (add/remove, never field-edited); the command takes a pessimistic lock on the reference row and bumps the parent playbook version.',
   'packages/enterprise/src/modules/security/backend/security/enforcement/[id]/page.tsx':
     'exempt — tenant security-enforcement policy config (single-admin), not a collaborative-edit record surface. Outside Step-5 named scope.',
   'packages/enterprise/src/modules/security/backend/security/enforcement/page.tsx':

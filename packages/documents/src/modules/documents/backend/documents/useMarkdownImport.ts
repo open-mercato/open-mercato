@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -12,7 +13,7 @@ import {
   validateMarkdownImportSource,
   type MarkdownImportRejection,
 } from '../../lib/markdownImportValidation'
-import { readCreatedId } from './documentsListTypes'
+import { readCreatedId, readCreatedUpdatedAt } from './documentsListTypes'
 
 export type MarkdownImportProgress = { current: number; total: number }
 
@@ -65,6 +66,7 @@ export function useMarkdownImport(input: { folderId: string | null; enabled: boo
     }
 
     let documentId: string | null = null
+    let documentUpdatedAt: string | null = null
     try {
       const created = await runMutation({
         operation: () => apiCallOrThrow<unknown>(
@@ -76,6 +78,7 @@ export function useMarkdownImport(input: { folderId: string | null; enabled: boo
         mutationPayload: { action: 'import-markdown', title: converted.title, folderId },
       })
       documentId = readCreatedId(created.result)
+      documentUpdatedAt = readCreatedUpdatedAt(created.result)
     } catch {
       return { ok: false, message: t('documents.import.markdown.error.create', { name: file.name }) }
     }
@@ -97,7 +100,10 @@ export function useMarkdownImport(input: { folderId: string | null; enabled: boo
         mutationPayload: { action: 'import-markdown', id: createdId },
       })
     } catch {
-      await apiCallOrThrow(`/api/documents/${encodeURIComponent(createdId)}`, { method: 'DELETE' }).catch(() => undefined)
+      await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
+        () => apiCallOrThrow(`/api/documents/${encodeURIComponent(createdId)}`, { method: 'DELETE' }),
+      ).catch(() => undefined)
       return { ok: false, message: t('documents.import.markdown.error.content', { name: file.name }) }
     }
     return { ok: true, id: createdId }

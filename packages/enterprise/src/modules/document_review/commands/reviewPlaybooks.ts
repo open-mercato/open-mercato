@@ -8,7 +8,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   assertOptimisticLock,
-  enforceCommandOptimisticLock,
+  enforceCommandOptimisticLockWithGuards,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -666,7 +666,7 @@ export const updateReviewPlaybookCommand: CommandHandler<ReviewPlaybookUpdateCom
     await withAtomicFlush(em, [async () => {
       const scope = await authorizeReviewPlaybookMutation(ctx, input)
       playbook = await requireActivePlaybook(em, scope, input.playbook.id)
-      enforceCommandOptimisticLock({
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: DOCUMENT_REVIEW_ENTITY_IDS.documentReviewPlaybook,
         resourceId: playbook.id,
         current: playbook.updatedAt,
@@ -718,7 +718,7 @@ export const deleteReviewPlaybookCommand: CommandHandler<ReviewPlaybookDeleteCom
     await withAtomicFlush(em, [async () => {
       const scope = await authorizeReviewPlaybookMutation(ctx, input)
       playbook = await requireActivePlaybook(em, scope, input.playbookId)
-      enforceCommandOptimisticLock({
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: DOCUMENT_REVIEW_ENTITY_IDS.documentReviewPlaybook,
         resourceId: playbook.id,
         current: playbook.updatedAt,
@@ -908,7 +908,7 @@ export const updateReviewRuleCommand: CommandHandler<ReviewRuleUpdateCommandInpu
       }
       rule = current
       await requireActivePlaybook(em, scope, rule.playbookId)
-      enforceCommandOptimisticLock({
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: DOCUMENT_REVIEW_ENTITY_IDS.documentReviewRule,
         resourceId: rule.id,
         current: rule.updatedAt,
@@ -979,7 +979,7 @@ export const deleteReviewRuleCommand: CommandHandler<ReviewRuleDeleteCommandInpu
         throw await reviewError(404, 'document_review.playbooks.errors.ruleNotFound', 'Review rule not found.')
       }
       rule = current
-      enforceCommandOptimisticLock({
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: DOCUMENT_REVIEW_ENTITY_IDS.documentReviewRule,
         resourceId: rule.id,
         current: rule.updatedAt,

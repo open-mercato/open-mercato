@@ -389,160 +389,160 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
     />
   )
   return (
-      <Page style={wideWorkspace ? wideWorkspaceStyle() : undefined} data-layout={wideWorkspace ? 'wide-workspace' : 'default'}>
-        <PageHeader title={t('documents.nav.document')} actions={(
-          <>
-            {workspace.headerActions.map((action, index) => <React.Fragment key={`workspace-header-action-${index}`}>{action}</React.Fragment>)}
-            <LinkButton asChild variant="gray"><Link href="/backend/documents">{t('documents.actions.backToList')}</Link></LinkButton>
-            <SimpleTooltip content={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')} size="sm">
-              <IconButton
-                type="button"
-                variant="outline"
-                size="lg"
-                onClick={() => void runPersonalToggle('favorite', !document.isFavorite)}
-                aria-pressed={document.isFavorite}
-                aria-label={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')}
-              >
-                <Star />
-              </IconButton>
-            </SimpleTooltip>
-            <SimpleTooltip content={t(document.isWatching ? 'documents.actions.unwatch' : 'documents.actions.watch')} size="sm">
-              <IconButton
-                type="button"
-                variant="outline"
-                size="lg"
-                onClick={() => void runPersonalToggle('watch', !document.isWatching)}
-                aria-pressed={document.isWatching}
-                aria-label={t(document.isWatching ? 'documents.actions.unwatch' : 'documents.actions.watch')}
-              >
-                <Bell />
-              </IconButton>
-            </SimpleTooltip>
-            <Button type="button" variant={showVersions ? 'secondary' : 'outline'} onClick={toggleVersions} aria-pressed={showVersions}>
-              <History />{t('documents.actions.versions')}
+    <Page style={wideWorkspace ? wideWorkspaceStyle() : undefined} data-layout={wideWorkspace ? 'wide-workspace' : 'default'}>
+      <PageHeader title={t('documents.nav.document')} actions={(
+        <>
+          {workspace.headerActions.map((action, index) => <React.Fragment key={`workspace-header-action-${index}`}>{action}</React.Fragment>)}
+          <LinkButton asChild variant="gray"><Link href="/backend/documents">{t('documents.actions.backToList')}</Link></LinkButton>
+          <SimpleTooltip content={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')} size="sm">
+            <IconButton
+              type="button"
+              variant="outline"
+              size="lg"
+              onClick={() => void runPersonalToggle('favorite', !document.isFavorite)}
+              aria-pressed={document.isFavorite}
+              aria-label={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')}
+            >
+              <Star />
+            </IconButton>
+          </SimpleTooltip>
+          <SimpleTooltip content={t(document.isWatching ? 'documents.actions.unwatch' : 'documents.actions.watch')} size="sm">
+            <IconButton
+              type="button"
+              variant="outline"
+              size="lg"
+              onClick={() => void runPersonalToggle('watch', !document.isWatching)}
+              aria-pressed={document.isWatching}
+              aria-label={t(document.isWatching ? 'documents.actions.unwatch' : 'documents.actions.watch')}
+            >
+              <Bell />
+            </IconButton>
+          </SimpleTooltip>
+          <Button type="button" variant={showVersions ? 'secondary' : 'outline'} onClick={toggleVersions} aria-pressed={showVersions}>
+            <History />{t('documents.actions.versions')}
+          </Button>
+          <ExportMenu documentId={document.id} editor={editor} />
+          {capabilities.canDuplicate ? (
+            <Button type="button" variant="outline" disabled={isDuplicating} onClick={() => void handleDuplicate()}>
+              <Copy />{t('documents.actions.duplicate')}
             </Button>
-            <ExportMenu documentId={document.id} editor={editor} />
-            {capabilities.canDuplicate ? (
-              <Button type="button" variant="outline" disabled={isDuplicating} onClick={() => void handleDuplicate()}>
-                <Copy />{t('documents.actions.duplicate')}
-              </Button>
-            ) : null}
+          ) : null}
+          {capabilities.canArchive ? (
+            <Button type="button" variant="outline" onClick={() => void handleArchiveToggle()}>
+              {document.archivedAt ? <ArchiveRestore /> : <Archive />}
+              {t(document.archivedAt ? 'documents.actions.unarchive' : 'documents.actions.archive')}
+            </Button>
+          ) : null}
+          {capabilities.canShare ? <Button type="button" variant="outline" onClick={() => setShareOpen(true)}>{t('documents.actions.share')}</Button> : null}
+          {capabilities.canDelete ? <Button type="button" variant="destructive" onClick={() => void handleDelete()}><Trash2 />{t('documents.actions.delete')}</Button> : null}
+        </>
+      )} />
+      <PageBody>
+        {document.archivedAt ? (
+          <div
+            role="status"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-4 py-3 text-sm text-status-warning-text"
+          >
+            <span>{t('documents.archive.banner')}</span>
             {capabilities.canArchive ? (
               <Button type="button" variant="outline" onClick={() => void handleArchiveToggle()}>
-                {document.archivedAt ? <ArchiveRestore /> : <Archive />}
-                {t(document.archivedAt ? 'documents.actions.unarchive' : 'documents.actions.archive')}
+                <ArchiveRestore />{t('documents.actions.unarchive')}
               </Button>
             ) : null}
-            {capabilities.canShare ? <Button type="button" variant="outline" onClick={() => setShareOpen(true)}>{t('documents.actions.share')}</Button> : null}
-            {capabilities.canDelete ? <Button type="button" variant="destructive" onClick={() => void handleDelete()}><Trash2 />{t('documents.actions.delete')}</Button> : null}
-          </>
-        )} />
-        <PageBody>
-          {document.archivedAt ? (
-            <div
-              role="status"
-              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-4 py-3 text-sm text-status-warning-text"
-            >
-              <span>{t('documents.archive.banner')}</span>
-              {capabilities.canArchive ? (
-                <Button type="button" variant="outline" onClick={() => void handleArchiveToggle()}>
-                  <ArchiveRestore />{t('documents.actions.unarchive')}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-          {headerInjectionContext ? (
-            <InjectionSpot
-              spotId={extensionPoints.hosts.documentHeader.spotId}
-              context={headerInjectionContext}
-              data={document}
-            />
-          ) : null}
-          {workspaceInjectionContext ? (
-            <InjectionSpot
-              spotId={extensionPoints.hosts.documentWorkspace.spotId}
-              context={workspaceInjectionContext}
-              data={document}
-            />
-          ) : null}
-          <div className="flex flex-col gap-4 xl:flex-row">
-            <div className="min-w-0 flex-1">
-              <DocumentEditorErrorBoundary
-                resetKey={`${document.id}:${editorEpoch}`}
-                onRetry={retryEditorIsland}
-                fallback={(retry) => (
-                  <ErrorMessage
-                    label={t('documents.editor.error.load')}
-                    action={<Button type="button" variant="outline" onClick={retry}>{t('documents.actions.retry')}</Button>}
-                  />
-                )}
-              >
-                <DocumentEditorIsland
-                  key={`${document.id}:${editorEpoch}`}
-                  documentId={document.id}
-                  title={document.title}
-                  initialContentHtml={content.contentHtml}
-                  contentUpdatedAt={content.updatedAt}
-                  documentUpdatedAt={document.updatedAt}
-                  readOnly={!capabilities.canEdit}
-                  onEditorReady={setEditor}
-                  onSaveReady={registerContentSave}
-                  onContentConflict={handleContentConflict}
-                  onComment={capabilities.canComment ? requestCommentAt : undefined}
-                  wideWorkspace={wideWorkspace}
-                  editorBanners={workspace.editorBanners}
-                  outlineMarkers={workspace.outlineMarkers}
-                  outlineOpenByDefault={workspace.outlineOpenByDefault}
-                  onTitleChange={(title, updatedAt) => setState((current) => current.status === 'ready' ? {
-                    ...current,
-                    document: { ...current.document, title, updatedAt },
-                  } : current)}
-                />
-              </DocumentEditorErrorBoundary>
-              {workspace.belowEditor.map((node, index) => <React.Fragment key={`workspace-below-editor-${index}`}>{node}</React.Fragment>)}
-            </div>
-            <aside className={cn('space-y-4 xl:sticky xl:top-[calc(var(--topbar-height,0px)+1rem)] xl:max-h-[calc(100dvh-var(--topbar-height,0px)-2rem)] xl:shrink-0 xl:self-start xl:overflow-y-auto', DOCUMENT_SIDE_PANEL_WIDTH_CLASS)}>
-              {wideLayout ? null : documentNavigator}
-              {wideLayout ? null : relatedRecords}
-              {workspace.renderCommentsRail(commentsRail)}
-              {wideLayout ? (
-                <div className="rounded-lg border border-border bg-card p-3" data-testid="documents-workspace-secondary-panels">
-                  <CollapsibleSection title={t('documents.workspace.layout.secondaryPanels')} defaultCollapsed>
-                    <div className="space-y-4">
-                      {documentNavigator}
-                      {relatedRecords}
-                    </div>
-                  </CollapsibleSection>
-                </div>
-              ) : null}
-              {showVersions ? (
-                <div
-                  ref={versionsPanelRef}
-                  tabIndex={-1}
-                  className="scroll-mt-4 rounded-md focus-visible:outline-none focus-visible:shadow-focus"
-                >
-                  <VersionHistoryPanel
-                    documentId={document.id}
-                    canRestore={capabilities.canEdit}
-                    contentUpdatedAt={content.updatedAt}
-                    onRestored={reloadEditor}
-                    onBeforeSnapshot={saveBeforeSnapshot}
-                  />
-                </div>
-              ) : null}
-            </aside>
           </div>
-        </PageBody>
-        {capabilities.canShare ? (
-          <ShareDialog
-            documentId={document.id}
-            open={shareOpen}
-            onOpenChange={setShareOpen}
-            canManage={capabilities.canShare}
+        ) : null}
+        {headerInjectionContext ? (
+          <InjectionSpot
+            spotId={extensionPoints.hosts.documentHeader.spotId}
+            context={headerInjectionContext}
+            data={document}
           />
         ) : null}
-        {ConfirmDialogElement}
-      </Page>
+        {workspaceInjectionContext ? (
+          <InjectionSpot
+            spotId={extensionPoints.hosts.documentWorkspace.spotId}
+            context={workspaceInjectionContext}
+            data={document}
+          />
+        ) : null}
+        <div className="flex flex-col gap-4 xl:flex-row">
+          <div className="min-w-0 flex-1">
+            <DocumentEditorErrorBoundary
+              resetKey={`${document.id}:${editorEpoch}`}
+              onRetry={retryEditorIsland}
+              fallback={(retry) => (
+                <ErrorMessage
+                  label={t('documents.editor.error.load')}
+                  action={<Button type="button" variant="outline" onClick={retry}>{t('documents.actions.retry')}</Button>}
+                />
+              )}
+            >
+              <DocumentEditorIsland
+                key={`${document.id}:${editorEpoch}`}
+                documentId={document.id}
+                title={document.title}
+                initialContentHtml={content.contentHtml}
+                contentUpdatedAt={content.updatedAt}
+                documentUpdatedAt={document.updatedAt}
+                readOnly={!capabilities.canEdit}
+                onEditorReady={setEditor}
+                onSaveReady={registerContentSave}
+                onContentConflict={handleContentConflict}
+                onComment={capabilities.canComment ? requestCommentAt : undefined}
+                wideWorkspace={wideWorkspace}
+                editorBanners={workspace.editorBanners}
+                outlineMarkers={workspace.outlineMarkers}
+                outlineOpenByDefault={workspace.outlineOpenByDefault}
+                onTitleChange={(title, updatedAt) => setState((current) => current.status === 'ready' ? {
+                  ...current,
+                  document: { ...current.document, title, updatedAt },
+                } : current)}
+              />
+            </DocumentEditorErrorBoundary>
+            {workspace.belowEditor.map((node, index) => <React.Fragment key={`workspace-below-editor-${index}`}>{node}</React.Fragment>)}
+          </div>
+          <aside className={cn('space-y-4 xl:sticky xl:top-[calc(var(--topbar-height,0px)+1rem)] xl:max-h-[calc(100dvh-var(--topbar-height,0px)-2rem)] xl:shrink-0 xl:self-start xl:overflow-y-auto', DOCUMENT_SIDE_PANEL_WIDTH_CLASS)}>
+            {wideLayout ? null : documentNavigator}
+            {wideLayout ? null : relatedRecords}
+            {workspace.renderCommentsRail(commentsRail)}
+            {wideLayout ? (
+              <div className="rounded-lg border border-border bg-card p-3" data-testid="documents-workspace-secondary-panels">
+                <CollapsibleSection title={t('documents.workspace.layout.secondaryPanels')} defaultCollapsed>
+                  <div className="space-y-4">
+                    {documentNavigator}
+                    {relatedRecords}
+                  </div>
+                </CollapsibleSection>
+              </div>
+            ) : null}
+            {showVersions ? (
+              <div
+                ref={versionsPanelRef}
+                tabIndex={-1}
+                className="scroll-mt-4 rounded-md focus-visible:outline-none focus-visible:shadow-focus"
+              >
+                <VersionHistoryPanel
+                  documentId={document.id}
+                  canRestore={capabilities.canEdit}
+                  contentUpdatedAt={content.updatedAt}
+                  onRestored={reloadEditor}
+                  onBeforeSnapshot={saveBeforeSnapshot}
+                />
+              </div>
+            ) : null}
+          </aside>
+        </div>
+      </PageBody>
+      {capabilities.canShare ? (
+        <ShareDialog
+          documentId={document.id}
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          canManage={capabilities.canShare}
+        />
+      ) : null}
+      {ConfirmDialogElement}
+    </Page>
   )
 }
 

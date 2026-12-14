@@ -11552,7 +11552,6 @@ __metadata:
     yjs: "npm:^13.6.31"
   peerDependencies:
     "@mikro-orm/postgresql": ^7.0.14
-    "@open-mercato/core": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
@@ -12182,6 +12181,7 @@ __metadata:
     "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/documents": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/shared": "workspace:*"

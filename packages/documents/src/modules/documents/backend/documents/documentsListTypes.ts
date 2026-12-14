@@ -161,3 +161,10 @@ export function readCreatedId(payload: unknown): string | null {
     ?? readString(readRecord(root.item) ?? {}, 'id')
     ?? readString(readRecord(root.data) ?? {}, 'id')
 }
+
+export function readCreatedUpdatedAt(payload: unknown): string | null {
+  const root = readRecord(payload)
+  if (!root) return null
+  return readString(root, 'updatedAt')
+    ?? readString(readRecord(root.document) ?? {}, 'updatedAt')
+}

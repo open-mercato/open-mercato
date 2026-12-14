@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 
 /**
- * Side panel (document navigation, related records, review rail) width for
+ * Side panel (document navigation, related records, comments rail) width for
  * both the default layout and the wide workspace: 384px from `xl`, 416px
  * from `2xl`. Below `xl` the panel stacks under the editor at full width.
  */
