@@ -54,6 +54,8 @@ Command id uniqueness across files is already enforced at generation time (`rend
 
 ## Progress
 
+PR: #12612
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Registry tolerance
@@ -73,3 +75,5 @@ Command id uniqueness across files is already enforced at generation time (`rend
 ### Phase 4: Documentation
 
 - [x] 4.1 Note the hazard in packages/shared/AGENTS.md — 446bd88a8db
+
+Review fixes (om-auto-review-pr): 11c7fb93ae5 — loader duplicates get their own warning; aliased `@/modules/<id>/commands/...` imports are detected.
