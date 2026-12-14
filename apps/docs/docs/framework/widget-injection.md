@@ -487,6 +487,8 @@ Component replacement uses stable handle IDs:
   - `section:ui.detail.CustomDataSection`
   - `section:ui.detail.DetailFieldsSection`
   - `section:ui.detail.AttachmentsSection`
+- The backend header exposes `section:backend.organization-switcher` for the organization switcher. The default component is the app's `src/components/OrganizationSwitcher.tsx`; a replacement receives `{ initialOrganizationId?, initialTenantId? }`.
+- Record-access renderers: `section:record-access.masked-value` renders a `hidden` or `masked` `DataTable` cell and receives `{ entityId?, recordId?, field?, level?, value? }` (`value` is the server's mask token); `section:record-access.field-lock` renders the `CrudForm` lock icon beside a `read_only` or `masked` field and receives `{ entityId?, recordId?, field?, level }`. Wrap or replace them to add, for example, a reveal action.
 - **Admin layout wrapper**: `admin.page:<path-handle>:before|after` from `PageInjectionBoundary` (wraps every backend page).
 - **Global backend mutations**: `GLOBAL_MUTATION_INJECTION_SPOT_ID` resolves to `backend:record:current` for non-`CrudForm` save hooks. `backend-mutation:global` is still mounted in `AppShell` as a legacy compatibility slot.
 
@@ -698,6 +700,14 @@ const widget: InjectionWidgetModule<ContextType, DataType> = {
 
 export default widget
 ```
+
+`metadata.features` gating fails closed outside the staff backend chrome (#9743). On a backend
+page it is checked against `BackendChromeProvider`'s granted features, as before. On a customer
+portal page it is checked against the portal session's own resolved features instead (the bare
+`*` wildcard is never honored there, so a feature-gated widget can't be satisfied by a staff-only
+grant). On any other frontend context — one with neither a backend chrome payload nor a portal
+session — a feature-gated widget is now excluded rather than rendered unconditionally. A widget
+with no `features` declared is unaffected and still renders everywhere.
 
 ### 2. Create the Widget Component
 

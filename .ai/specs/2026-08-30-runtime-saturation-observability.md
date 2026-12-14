@@ -114,10 +114,10 @@ export function recordTelemetryMetric(point: TelemetryMetricPoint): boolean
 
 | Metric | Kind | Unit | Labels | Meaning |
 |---|---|---:|---|---|
-| `om.db.pool.connections` | gauge | `{connection}` | pool=`primary`, state=`idle\|used` | Current open connections by state. |
-| `om.db.pool.pending_requests` | gauge | `{request}` | pool=`primary` | Current callers waiting for a connection. |
-| `om.db.pool.max` | gauge | `{connection}` | pool=`primary` | Configured maximum pool size. |
-| `om.db.pool.wait_time` | histogram | `s` | pool=`primary` | Caller-observed `pool.connect` duration, including new-connection establishment. |
+| `om.db.pool.connections` | gauge | `{connection}` | pool=`primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>`, state=`idle\|used` | Current open connections by state per instrumented database pool. |
+| `om.db.pool.pending_requests` | gauge | `{request}` | pool=`primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | Current callers waiting for a connection per instrumented database pool. |
+| `om.db.pool.max` | gauge | `{connection}` | pool=`primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | Configured maximum pool size per instrumented database pool. |
+| `om.db.pool.wait_time` | histogram | `s` | pool=`primary\|search.pgvector\|events.publisher\|enterprise.kms\|replica:<i>\|replica:<module>:<i>` | Caller-observed `pool.connect` duration, including new-connection establishment (no `connect` wrapper installed when telemetry is off). |
 | `nodejs.eventloop.utilization` | gauge | `1` | none | Event-loop utilization for the previous interval. |
 | `nodejs.eventloop.delay.p50` | gauge | `s` | none | Interval p50 event-loop delay, including the 20 ms monitor resolution. |
 | `nodejs.eventloop.delay.p90` | gauge | `s` | none | Interval p90 event-loop delay, including the 20 ms monitor resolution. |
@@ -250,3 +250,7 @@ None.
 ### 2026-10-08
 
 - Review follow-up: moved the sampled pool metrics to `om.db.pool.*` so they no longer collide with the `db.client.connection.*` UpDownCounters that `@opentelemetry/instrumentation-pg` emits under OTLP, added a name/label-set regression test, gave second-unit histograms explicit second-scaled buckets in the OTLP provider, and documented the 20 ms event-loop delay floor.
+
+### 2026-12-11
+
+- Issue #12333: generalized `instrumentPrimaryPool` to `instrumentDatabasePool(pool, name)` (keeping `instrumentPrimaryPool` as a thin wrapper and `pool=primary` unchanged) and extended `om.db.pool.{connections,pending_requests,max,wait_time}` to read replicas (`replica:<i>`, `replica:<module>:<i>`), `search.pgvector`, `events.publisher`, and owned `enterprise.kms` pools. Wrappers install before `configureDatabasePool` / `configureDatabaseTransport`, ended pools are removed from reporting, and `pool.connect` is not wrapped when telemetry is off.

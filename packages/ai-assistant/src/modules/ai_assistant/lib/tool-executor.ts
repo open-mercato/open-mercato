@@ -1,3 +1,4 @@
+import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -10,7 +11,7 @@ import type {
 } from './types'
 import { getToolRegistry } from './tool-registry'
 import { hasRequiredFeatures } from './auth'
-import { parseToolInput } from './tool-input'
+import { parseLocalizedToolInput } from './tool-input'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isMutationTool } from './mcp-audit'
 import { isRefusedInApprovalMode, type McpMutationMode } from './mcp-exposure'
@@ -44,6 +45,7 @@ export type ExecuteToolOptions = {
    * only when this is true and `mutationMode` is `direct`.
    */
   explicitDirectMode?: boolean
+  validationLocale?: Locale
 }
 
 export const PENDING_ACTION_APPROVAL_PATH_PREFIX = '/backend/config/ai-assistant/pending-actions/'
@@ -380,7 +382,7 @@ export async function executeTool(
     effectiveInput = pin.input
   }
 
-  const parseResult = parseToolInput(tool.inputSchema, effectiveInput)
+  const parseResult = await parseLocalizedToolInput(tool.inputSchema, effectiveInput, options.validationLocale)
   if (!parseResult.success) {
     return {
       success: false,

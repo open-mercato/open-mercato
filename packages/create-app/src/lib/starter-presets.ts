@@ -1,4 +1,4 @@
-export type StarterPresetId = 'classic' | 'empty' | 'crm' | 'wms' | (string & {})
+export type StarterPresetId = 'classic' | 'empty' | 'crm' | 'wms' | 'wms-inventory' | (string & {})
 
 export type ModuleEntry = { id: string; from: string }
 
@@ -125,7 +125,7 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
   wms: {
     id: 'wms',
     label: 'WMS',
-    description: 'Empty preset plus warehouse and inventory capabilities',
+    description: 'Warehouses, inventory, and sales order fulfillment',
     extends: 'empty',
     modules: {
       mode: 'patch',
@@ -139,7 +139,27 @@ export const STARTER_PRESETS: Record<string, StarterPreset> = {
         { id: 'catalog', from: CORE },
         { id: 'sales', from: CORE },
         { id: 'wms', from: CORE },
+        { id: 'wms_sales', from: CORE },
+        { id: 'wms_customers', from: CORE },
         { id: 'currencies', from: CORE },
+      ],
+    },
+    ui: { startPageVariant: 'minimal', hideDemoLinks: true },
+    constraints: { rejectWithReadyApps: true },
+  },
+
+  'wms-inventory': {
+    id: 'wms-inventory',
+    label: 'WMS Inventory',
+    description: 'Warehouses and inventory with Catalog',
+    extends: 'empty',
+    modules: {
+      mode: 'patch',
+      add: [
+        { id: 'dictionaries', from: CORE },
+        { id: 'currencies', from: CORE },
+        { id: 'catalog', from: CORE },
+        { id: 'wms', from: CORE },
       ],
     },
     ui: { startPageVariant: 'minimal', hideDemoLinks: true },
