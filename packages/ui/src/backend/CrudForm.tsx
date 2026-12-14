@@ -373,6 +373,7 @@ export type CrudFormSubmitResult = {
 }
 
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
+  injectedFields?: Readonly<Record<string, unknown>>
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
   mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
@@ -411,6 +412,8 @@ export type CrudFormProps<
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
   /** Pass request-local write clients to ordinary submit and delete callbacks. */
   requestLocalMutations?: boolean
+  /** Expose visible widget-only fields separately from the native submit payload. */
+  includeInjectedFieldsInSubmitContext?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -878,6 +881,7 @@ function CrudFormImpl<
   onSubmitSuccess,
   onDelete,
   requestLocalMutations = false,
+  includeInjectedFieldsInSubmitContext = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -3515,7 +3519,7 @@ function CrudFormImpl<
     setPending(true)
 
     const nativeSubmitter = 'nativeEvent' in e ? (e.nativeEvent as SubmitEvent).submitter : null
-    const submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
+    let submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
       nativeSubmitter instanceof HTMLElement
         ? {
             submitter: {
@@ -3535,6 +3539,13 @@ function CrudFormImpl<
           }
         : undefined
     
+    if (includeInjectedFieldsInSubmitContext && !acceptedSectionPolicy) {
+      const entries = Object.entries(submitValues).filter(([id, value]) =>
+        injectedOnlyFieldIdSet.has(id) && !hiddenInjectedFieldIds.has(id) && value !== undefined,
+      )
+      if (entries.length) submitContext = { ...submitContext, injectedFields: Object.fromEntries(entries) }
+    }
+
     // Trigger onSave event for injection widgets
     if (resolvedInjectionSpotId) {
       try {

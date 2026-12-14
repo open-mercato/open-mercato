@@ -6,6 +6,7 @@ import {
   type CrudCustomFieldRenderProps,
   type CrudField,
   type CrudFormGroup,
+  type CrudFormSubmitContext,
 } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -101,8 +102,8 @@ export function TaskForm({
   const resolvedCancelLabel = cancelLabel ?? t('customers.people.detail.tasks.cancel', 'Cancel')
 
   const handleSubmit = React.useCallback(
-    async (values: Record<string, unknown>) => {
-      const payload = buildTaskSubmitPayload(values, t)
+    async (values: Record<string, unknown>, context?: CrudFormSubmitContext) => {
+      const payload = buildTaskSubmitPayload(values, t, context?.injectedFields ?? {})
       await onSubmit(payload)
     },
     [onSubmit, t],
@@ -120,6 +121,7 @@ export function TaskForm({
     <div>
       <CrudForm
         embedded
+        includeInjectedFieldsInSubmitContext
         entityId={formEntityId}
         fields={fields}
         groups={groups}
@@ -292,7 +294,11 @@ const reservedTaskKeys = new Set([
   'linkedEntities', 'guestPermissions', '__proto__', 'constructor', 'prototype',
 ])
 
-export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key: string, fallback?: string) => string): TaskFormPayload {
+export function buildTaskSubmitPayload(
+  values: Record<string, unknown>,
+  t: (key: string, fallback?: string) => string,
+  injectedFields: Readonly<Record<string, unknown>> = values,
+): TaskFormPayload {
   const rawTitle = typeof values.title === 'string' ? values.title.trim() : ''
   if (!rawTitle.length) {
     const message = t('customers.people.detail.tasks.titleRequired', 'Task name is required.')
@@ -329,7 +335,7 @@ export function buildTaskSubmitPayload(values: Record<string, unknown>, t: (key:
   const custom = collectCustomFieldValues(values, {
     transform: (value) => normalizeCustomFieldSubmitValue(value),
   })
-  const extra = Object.fromEntries(Object.entries(values).filter(([key, value]) => {
+  const extra = Object.fromEntries(Object.entries(injectedFields).filter(([key, value]) => {
     if (value === undefined || key.startsWith('cf_') || key.startsWith('cf:')) return false
     const normalizedKey = key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
     return !reservedTaskKeys.has(key) && !reservedTaskKeys.has(normalizedKey)
