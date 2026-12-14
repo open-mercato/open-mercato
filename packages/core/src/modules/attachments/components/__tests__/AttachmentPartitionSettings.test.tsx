@@ -172,4 +172,153 @@ describe('AttachmentPartitionSettings (baseline characterization)', () => {
     const saveButton = screen.getByText('Save changes') as HTMLButtonElement
     expect(saveButton.disabled).toBe(true)
   })
+
+  it('renders dynamic storageProviders catalog, Enterprise warning, driver-switch info, and submits dynamic configFields', async () => {
+    const catalog = [
+      {
+        id: 'open-mercato/local',
+        driverKey: 'local',
+        labelKey: 'attachments.storageProviders.local.label',
+        defaultLabel: 'Local filesystem',
+        mode: 'local' as const,
+        edition: 'oss' as const,
+        status: 'ready' as const,
+        capabilities: {
+          streamingUpload: true,
+          streamingDownload: true,
+          conditionalCreateOnly: true,
+          signedUrls: false,
+          listObjects: true,
+          pendingUploadCleanup: true,
+        },
+        credentialModes: ['none' as const],
+        configFields: [],
+        missingEnv: [],
+      },
+      {
+        id: 'open-mercato/enterprise-r2',
+        driverKey: 'cloudflare-r2',
+        labelKey: 'attachments.storageProviders.cloudflareR2.label',
+        defaultLabel: 'Cloudflare R2',
+        mode: 'remote' as const,
+        edition: 'enterprise' as const,
+        status: 'ready' as const,
+        capabilities: {
+          streamingUpload: true,
+          streamingDownload: true,
+          conditionalCreateOnly: true,
+          signedUrls: true,
+          listObjects: true,
+          pendingUploadCleanup: true,
+        },
+        credentialModes: ['env' as const],
+        configFields: [
+          {
+            key: 'bucket',
+            labelKey: 'attachments.partitions.form.bucketLabel',
+            defaultLabel: 'Bucket',
+            type: 'text' as const,
+            placeholder: 'acme-r2-bucket',
+          },
+          {
+            key: 'pathPrefix',
+            labelKey: 'attachments.partitions.form.pathPrefixLabel',
+            defaultLabel: 'Path prefix',
+            type: 'text' as const,
+            placeholder: 'media/',
+          },
+        ],
+        missingEnv: [],
+      },
+      {
+        id: 'open-mercato/enterprise-gcs',
+        driverKey: 'gcs',
+        labelKey: 'attachments.storageProviders.gcs.label',
+        defaultLabel: 'Google Cloud Storage',
+        mode: 'remote' as const,
+        edition: 'enterprise' as const,
+        status: 'enterprise_required' as const,
+        capabilities: {
+          streamingUpload: true,
+          streamingDownload: true,
+          conditionalCreateOnly: true,
+          signedUrls: true,
+          listObjects: true,
+          pendingUploadCleanup: true,
+        },
+        credentialModes: ['env' as const],
+        configFields: [],
+        missingEnv: [],
+      },
+    ]
+
+    mockReadApiResultOrThrow.mockResolvedValueOnce({
+      items: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          code: 'documents',
+          title: 'Documents',
+          description: 'Internal docs',
+          isPublic: false,
+          requiresOcr: false,
+          ocrModel: null,
+          storageDriver: 'local',
+          configJson: null,
+          hasAttachments: true,
+          envKey: 'ATTACHMENTS_PARTITION_DOCUMENTS_ROOT',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    })
+    mockApiCall.mockResolvedValueOnce({ ok: true, response: { ok: true } })
+
+    render(<AttachmentPartitionSettings s3Enabled={false} storageProviders={catalog} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('partition-row-documents')).toBeTruthy()
+    })
+
+    const docsRow = screen.getByTestId('partition-row-documents')
+    await act(async () => {
+      fireEvent.click(docsRow.querySelector('button')!)
+    })
+
+    const driverSelect = screen.getByLabelText('Storage Driver') as HTMLSelectElement
+    // Switch to Enterprise-gated GCS -> warning + Save disabled
+    await act(async () => {
+      fireEvent.change(driverSelect, { target: { value: 'gcs' } })
+    })
+    expect(screen.getByText(/OM_ENABLE_ENTERPRISE_MODULES=true/)).toBeTruthy()
+    expect(screen.getByText(/Existing attachments remain readable/)).toBeTruthy()
+    expect((screen.getByText('Save changes') as HTMLButtonElement).disabled).toBe(true)
+
+    // Switch to Ready Cloudflare R2 -> dynamic configFields rendered + Save enabled
+    await act(async () => {
+      fireEvent.change(driverSelect, { target: { value: 'cloudflare-r2' } })
+    })
+    const bucketInput = screen.getByLabelText('Bucket') as HTMLInputElement
+    await act(async () => {
+      fireEvent.change(bucketInput, { target: { value: 'eu-docs-bucket' } })
+    })
+    const saveButton = screen.getByText('Save changes') as HTMLButtonElement
+    expect(saveButton.disabled).toBe(false)
+
+    await act(async () => {
+      fireEvent.click(saveButton)
+    })
+
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/attachments/partitions',
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining('"storageDriver":"cloudflare-r2"'),
+      }),
+    )
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/attachments/partitions',
+      expect.objectContaining({
+        body: expect.stringContaining('"bucket":"eu-docs-bucket"'),
+      }),
+    )
+  })
 })
