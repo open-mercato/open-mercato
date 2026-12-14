@@ -95,3 +95,5 @@ The CI traces showed both forwarding fixtures uploading to a reply as its recipi
 - [x] 6.6 Return the shared interceptor refusal status and body for pricing override POST and DELETE, with regression tests for both handlers — e7c2fa476b
 
 - [x] 6.7 Refresh the RLS inventory and verify pricing coverage, wait for the requested message search, scroll mobile navigation into view and isolate dictionary translation scenarios — 47da98ef09
+
+- [x] 6.8 Run order undo cleanup in Playwright fixture teardown with the existing assertion timeout — f536c27b11
