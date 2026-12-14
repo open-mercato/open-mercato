@@ -61,6 +61,7 @@ export async function runGenerateWatchSuite(
   if (selected('search-token-providers')) record(await generators.generateSearchTokenProviders({ resolver, quiet }))
   if (selected('scheduler-providers')) record(await generators.generateSchedulerProviders({ resolver, quiet }))
   if (selected('rate-limit-providers')) record(await generators.generateRateLimitProviders({ resolver, quiet }))
+  if (selected('event-transport-providers')) record(await generators.generateEventTransportProviders({ resolver, quiet }))
   if (cascadeReason) {
     if (onOpenApiCascade) onOpenApiCascade(cascadeReason)
     else if (!quiet) console.log(`[generate:watch] Cascading; groups=openapi; reason=${cascadeReason}`)

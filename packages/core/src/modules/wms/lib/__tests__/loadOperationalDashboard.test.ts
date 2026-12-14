@@ -18,6 +18,7 @@ import {
 import {
   buildDailyBuckets,
   buildExpiryLotRows,
+  buildMonthlyMovementTrends,
   computeLowStockCounts,
   loadOperationalDashboard,
   mapDailyCountsToSparkline,
@@ -389,6 +390,19 @@ describe('loadOperationalDashboard helpers', () => {
       source: null,
     })
     expect(payload.expiryLots).toEqual([])
+    expect(payload.monthlyTrends).toHaveLength(6)
+    expect(payload.monthlyTrends[0]).toEqual({
+      month: 'Dec',
+      monthStart: '2025-12-01T00:00:00.000Z',
+      receive: 0,
+      allocate: 0,
+    })
+    expect(payload.monthlyTrends[5]).toEqual({
+      month: 'May',
+      monthStart: '2026-05-01T00:00:00.000Z',
+      receive: 0,
+      allocate: 0,
+    })
     expect(findWithDecryptionMock).toHaveBeenCalledWith(
       expect.anything(),
       ProductInventoryProfile,
@@ -612,6 +626,31 @@ describe('loadOperationalDashboard helpers', () => {
     ])
 
     jest.useRealTimers()
+  })
+
+  it('buildMonthlyMovementTrends keys buckets by UTC year-month across a year boundary and emits ISO monthStart', () => {
+    const now = new Date('2026-02-15T12:00:00.000Z')
+    const trends = buildMonthlyMovementTrends(
+      [
+        // Same calendar month name as 2026-02 but prior year: must not collide into 2026-02.
+        { month_start: new Date('2025-02-01T00:00:00.000Z'), type: 'receipt', count: 99 },
+        { month_start: '2025-11-01T00:00:00.000Z', type: 'receipt', count: 4 },
+        { month_start: '2025-11-01T00:00:00.000Z', type: 'return_receive', count: '2' },
+        { month_start: new Date('2025-12-01T00:00:00.000Z'), type: 'pick', count: 5 },
+        { month_start: new Date('2026-01-01T00:00:00.000Z'), type: 'pack', count: 3 },
+        { month_start: '2026-02-01T00:00:00.000Z', type: 'receipt', count: 7 },
+      ],
+      now,
+    )
+
+    expect(trends).toEqual([
+      { month: 'Sep', monthStart: '2025-09-01T00:00:00.000Z', receive: 0, allocate: 0 },
+      { month: 'Oct', monthStart: '2025-10-01T00:00:00.000Z', receive: 0, allocate: 0 },
+      { month: 'Nov', monthStart: '2025-11-01T00:00:00.000Z', receive: 6, allocate: 0 },
+      { month: 'Dec', monthStart: '2025-12-01T00:00:00.000Z', receive: 0, allocate: 5 },
+      { month: 'Jan', monthStart: '2026-01-01T00:00:00.000Z', receive: 0, allocate: 3 },
+      { month: 'Feb', monthStart: '2026-02-01T00:00:00.000Z', receive: 7, allocate: 0 },
+    ])
   })
 
   it('loadOperationalDashboard lists expiry cards for a warehouse whose stocked lots expire after 100 zero-stock ones', async () => {

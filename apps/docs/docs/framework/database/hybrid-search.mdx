@@ -128,7 +128,7 @@ Which store answers which query:
 - **Global search / Cmd+K** (`GET /api/search/global`) — uses the tenant's saved strategy set (default `['fulltext','vector','tokens']`). Fulltext (Meilisearch) is the intended fuzzy/typo-tolerant backend; tokens participate as an always-available fallback. `GET /api/search` additionally accepts a `strategies` override.
 - **AI assistant** (`search.hybrid_search`) — resolves the same `SearchService`.
 - **DataTable list / column filters** — do **not** go through `SearchService`. Each list route (customers, auth users, customer_accounts, messages) queries **`search_tokens` directly**, because searchable PII columns are **encrypted at rest** and `ILIKE` on ciphertext cannot match plaintext. This is why the token index must exist even when Meilisearch is configured.
-- **Exact-match on encrypted PII** (`fieldPolicy.hashOnly`: email, phone, tax_id) — served by token-hash presence, plus a dedicated `emailHash` column for email.
+- **Lookup on encrypted PII** (email, phone, tax ID) — uses token hashes for text search and dedicated hash columns, such as `emailHash`, for exact equality where available.
 
 ## Declaring Searchable Entities
 
@@ -185,7 +185,7 @@ export default searchConfig
 | `formatResult` | Shapes the result payload for UI consumers |
 | `resolveUrl` | Primary URL when a result is clicked |
 | `resolveLinks` | Additional action links (edit, view) |
-| `fieldPolicy` | Controls which fields go to external providers |
+| `fieldPolicy` | Controls fulltext and vector field selection and declares supported token-policy overrides |
 
 ## Strategy Interface
 
@@ -262,13 +262,13 @@ A strategy that fails or is unavailable is skipped, not fatal; if none are avail
 
 ## Field Policy
 
-Per-entity `fieldPolicy` controls which fields reach which store:
+The `searchable`, `hashOnly`, and `excluded` settings control plaintext field selection for fulltext indexing and vector fallback text.
 
-- `searchable` — fuzzy-indexed (Meilisearch / vector text).
-- `hashOnly` — hashed into `search_tokens` for exact/prefix match without exposing plaintext (email, phone, tax_id).
-- `excluded` — never indexed anywhere (passwords, secrets, government ids).
+- `searchable` allows selected fields through the plaintext field filter.
+- `hashOnly` omits fields from plaintext field selection for hash-based lookup. Use a configured hash column for exact equality where available.
+- `excluded` omits fields from fulltext and vector field selection. Keep sensitive values out of custom `buildSource` text and presenter output.
 
-In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash,private_key,credential` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
+The query index applies a separate token policy to index documents. A field in `excluded` can still support hashed lookup, including on an encrypted field. Use [`OM_SEARCH_FIELD_BLOCKLIST`](#excluding-fields-from-the-token-index) to keep a field out of `search_tokens`. Add the field to both controls when it must stay out of both plaintext field selection and the token index.
 
 ## Event Integration
 
@@ -371,13 +371,13 @@ matches the write path being checked — `buildIndexDoc` for incrementally-writt
 
 ### Excluding fields from the token index
 
-`OM_SEARCH_FIELD_BLOCKLIST` gates per-field tokens (and legacy `search_text` on pre-cutover tables).
+`OM_SEARCH_FIELD_BLOCKLIST` extends the built-in token blocklist (`password,token,secret,hash,private_key,credential`). It gates per-field tokens and legacy `search_text` on pre-cutover tables.
 
 Each comma-separated entry matches field names by substring (case-insensitive), and may carry
 an optional `entityType@` prefix to scope it to a single entity type:
 
 ```bash
-# `body` is excluded everywhere; `notes` only on customer interactions
+# Block field names containing "body" globally and "notes" on customer interactions
 OM_SEARCH_FIELD_BLOCKLIST=body,customers:customer_interaction@notes
 ```
 
