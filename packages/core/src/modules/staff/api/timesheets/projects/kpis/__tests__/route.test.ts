@@ -4,6 +4,8 @@ const mockRbac: { userHasAllFeatures: jest.Mock; getGrantedFeatures: jest.Mock }
   getGrantedFeatures: jest.fn(async () => []),
 }
 const mockStaffMember: { value: { id: string } | null } = { value: { id: 'member-1' } }
+const mockFindStaffMember = jest.fn(async () => mockStaffMember.value)
+const mockAuth = jest.fn(() => ({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' }))
 const mockComputePm = jest.fn(async () => ({ role: 'pm' }))
 const mockComputeCollab = jest.fn(async () => ({ role: 'collab' }))
 
@@ -18,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' }),
+  getAuthFromRequest: async () => mockAuth(),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -45,7 +47,7 @@ jest.mock('../../../_shared/withTimesheetInterceptors', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: async () => mockStaffMember.value,
+  findOneWithDecryption: async () => mockFindStaffMember(),
 }))
 
 jest.mock('../../../../../lib/timesheets-projects/computeProjectsKpis', () => ({
@@ -66,6 +68,7 @@ describe('GET /api/staff/timesheets/projects/kpis — PM vs own KPIs', () => {
     mockRbac.userHasAllFeatures.mockReset()
     mockComputePm.mockClear()
     mockComputeCollab.mockClear()
+    mockFindStaffMember.mockClear()
     mockStaffMember.value = { id: 'member-1' }
   })
 
@@ -88,6 +91,24 @@ describe('GET /api/staff/timesheets/projects/kpis — PM vs own KPIs', () => {
     expect(await res.json()).toEqual({ role: 'collab' })
     expect(mockComputePm).not.toHaveBeenCalled()
     expect(mockComputeCollab).toHaveBeenCalledWith(expect.objectContaining({ staffMemberId: 'member-1' }))
+  })
+
+  it.each([true, false])('uses an API key’s scoped grants without treating its creator as staff (%s)', async (allowed) => {
+    const keyAuth = {
+      sub: 'api_key:organization-key', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: true, userId: 'user-1',
+    }
+    mockAuth.mockReturnValueOnce(keyAuth)
+    mockRbac.userHasAllFeatures.mockResolvedValue(allowed)
+
+    const response = await GET(request())
+
+    expect(response.status).toBe(allowed ? 200 : 403)
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(keyAuth.sub, [MANAGE_FEATURE], {
+      tenantId: 'tenant-1', organizationId: 'org-1',
+    })
+    expect(mockFindStaffMember).not.toHaveBeenCalled()
+    expect(mockComputeCollab).not.toHaveBeenCalled()
+    if (allowed) expect(mockComputePm).toHaveBeenCalledWith(expect.objectContaining({ callerStaffMemberId: null }))
   })
 
   it('falls back to own KPIs instead of failing when the RBAC check throws', async () => {

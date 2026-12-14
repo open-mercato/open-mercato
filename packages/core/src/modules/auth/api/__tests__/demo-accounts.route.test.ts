@@ -40,6 +40,7 @@ describe('GET /api/auth/demo-accounts', () => {
     delete process.env.OM_INIT_EMPLOYEE_EMAIL
     delete process.env.OM_INIT_EMPLOYEE_PASSWORD
     delete process.env.OM_PREVIEW_DEPLOYMENT
+    delete process.env.DEMO_MODE
     delete process.env.OM_TEST_MODE
     delete process.env.OM_INTEGRATION_TEST
     delete process.env.DEPLOY_ENV
@@ -127,19 +128,26 @@ describe('GET /api/auth/demo-accounts', () => {
   it('returns an empty list and no guidance in production, preview, or non-local requests without touching the database', async () => {
     process.env.NODE_ENV = 'production'
     const { GET } = await loadRoute()
-    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(await (await GET()).json()).toEqual({ accounts: [], demoMode: true })
     expect(runtimeAccessSpy).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
 
     process.env.NODE_ENV = 'development'
     process.env.OM_PREVIEW_DEPLOYMENT = '1'
-    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(await (await GET()).json()).toEqual({ accounts: [], demoMode: false })
 
     delete process.env.OM_PREVIEW_DEPLOYMENT
     const forwardedRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
       headers: { 'x-forwarded-host': 'qa1.openmercato.com' },
     })
-    expect(await (await GET(forwardedRequest)).json()).toEqual({ accounts: [] })
+    expect(await (await GET(forwardedRequest)).json()).toEqual({ accounts: [], demoMode: false })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('does not flag a demo instance when DEMO_MODE is off', async () => {
+    process.env.NODE_ENV = 'production'
+    process.env.DEMO_MODE = 'false'
+    const { GET } = await loadRoute()
+    expect(await (await GET()).json()).toEqual({ accounts: [], demoMode: false })
   })
 })

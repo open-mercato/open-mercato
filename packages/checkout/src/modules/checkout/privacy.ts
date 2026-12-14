@@ -23,6 +23,9 @@ export const privacy: PrivacyModuleDeclaration = {
     checkout_link_templates: {
       reason: 'Merchant pay-link template configuration; no buyer personal data.',
     },
+    checkout_link_slug_owners: {
+      reason: 'Public checkout URL reservation keys and tenant/organization ownership; no payer fields or customer-subject references',
+    },
   },
 }
 

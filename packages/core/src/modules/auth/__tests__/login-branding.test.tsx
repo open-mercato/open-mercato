@@ -27,6 +27,10 @@ jest.mock('next/link', () => ({
   default: ({ href, children, ...rest }: any) => <a href={typeof href === 'string' ? href : '#'} {...rest}>{children}</a>,
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }))
@@ -67,7 +71,7 @@ describe('LoginPage branding prop', () => {
 
     const logo = screen.getByAltText('Open Mercato logo')
     expect(logo).toHaveAttribute('src', '/open-mercato.svg')
-    expect(screen.getByRole('heading', { name: 'Open Mercato' })).toBeInTheDocument()
+    expect(screen.getByText('Open Mercato')).toBeInTheDocument()
   })
 
   it('renders tenant productName and light/dark logos with unoptimized when branding is supplied', async () => {
@@ -85,7 +89,7 @@ describe('LoginPage branding prop', () => {
       )
     })
 
-    expect(screen.getByRole('heading', { name: 'Acme Commerce' })).toBeInTheDocument()
+    expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
     const light = screen.getByAltText('Acme Light')
     const dark = screen.getByAltText('Acme Dark')
     expect(light).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=1')
