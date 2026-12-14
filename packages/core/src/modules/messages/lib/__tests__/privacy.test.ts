@@ -40,6 +40,16 @@ describe('messages privacy handler', () => {
     expect(JSON.stringify(result)).not.toMatch(/hash/i)
   })
 
+  it('deletes matched participants on erase', async () => {
+    resolveRows([{ ...row, organizationId: scope.organizationId }])
+    const em = { nativeDelete: jest.fn(), flush: jest.fn() }
+    const handler = createMessagesPrivacyHandler(em as never)
+    const result = await handler.eraseSubject({ scope, lookup: { emails: ['a@example.com'] } } as never, {} as never)
+    expect(em.nativeDelete).toHaveBeenCalledWith(MessageExternalParticipant, { id: { $in: ['p1'] } })
+    expect(result.deleted).toBe(1)
+    expect(result.tableBreakdown).toContainEqual({ table: 'message_external_participants', action: 'delete', count: 1 })
+  })
+
   it('omits the organization filter when the scope has no organization', async () => {
     resolveRows([])
     const handler = createMessagesPrivacyHandler({} as never)
